@@ -212,7 +212,7 @@ func TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode(t *testing.T) {
 			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if response.Error != "session ses_target (planner) does not advertise steer" {
+			if response.Error != "session ses_target does not advertise steer" {
 				t.Fatalf("error = %q, want the standard does-not-advertise shape", response.Error)
 			}
 		})
@@ -299,7 +299,7 @@ func TestSendHandlerRefusesUnreadableOrAmbiguousDeliveryFrames(t *testing.T) {
 			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if response.Error != "session ses_target (planner) sent a delivery mode that cannot be read unambiguously" {
+			if response.Error != "session ses_target sent a delivery mode that cannot be read unambiguously" {
 				t.Fatalf("error = %q, want the unreadable-delivery refusal shape", response.Error)
 			}
 		})
@@ -337,7 +337,7 @@ func TestSendHandlerRefusesAModeThatIsNotADeliveryMode(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	if response.Error != "session ses_target (planner) sent a delivery mode that cannot be read unambiguously" {
+	if response.Error != "session ses_target sent a delivery mode that cannot be read unambiguously" {
 		t.Fatalf("error = %q, want the unreadable-delivery refusal shape", response.Error)
 	}
 }
@@ -376,7 +376,7 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	if response.Error != "session ses_target (planner) does not advertise btw" {
+	if response.Error != "session ses_target does not advertise btw" {
 		t.Fatalf("error = %q, want derived-payload capability refusal", response.Error)
 	}
 }
@@ -3883,7 +3883,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
 	private := func(topic, sessionID string) string {
-		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
 	for index, topic := range []string{
@@ -4003,6 +4003,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		native.SessionListPrefix + interestSession,
 		native.SessionListPrefix + "*",
 		native.SessionListPrefix + ">",
+		native.DeadLetterPrefix + interestSession + ".context",
+		native.DeadLetterPrefix + "*.*",
+		native.RoleDeadLetterPrefix + "ACME.reviewer",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

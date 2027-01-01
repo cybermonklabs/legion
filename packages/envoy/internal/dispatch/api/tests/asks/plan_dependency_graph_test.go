@@ -16,9 +16,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -195,22 +196,17 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 			consumer.AssertSelected(t, consumer.Plan)
 		})
 	}
-	tx, err := tour.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	project := core.LegionProjectOfForTest(target.Issue.Key)
-	if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make "+project+" private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 	ref := target.Need("work")
 	apitest.AssertPlanDependencyRefusal(t, tour.Serve(consumer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", ref))), ref)
 	consumer.AssertSelected(t, consumer.Plan)

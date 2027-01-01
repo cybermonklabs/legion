@@ -100,7 +100,12 @@ export function FileView({
           <FileText artifact={artifact} version={version} />
         </Suspense>
       );
-    default:
+    case "csv":
+    case "markdown":
+    case "other":
+    case "page":
+    case "pdf":
+    case "tsv":
       return <FileLine words={otherType(storedType(version))} />;
   }
 }

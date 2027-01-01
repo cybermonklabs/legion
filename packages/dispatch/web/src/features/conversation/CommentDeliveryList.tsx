@@ -69,6 +69,7 @@ function storedMentionTitles(
       return;
     const title = written.words.slice(MENTION_SIGN.length).trim();
     if (title !== "" && !titles.has(route.session)) titles.set(route.session, title);
+    return undefined;
   });
   return titles.size === 0 ? undefined : titles;
 }

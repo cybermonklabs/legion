@@ -1,4 +1,10 @@
-import { PRESS_LIMIT_MS, RENDER_SOURCE, type RenderTiming } from "./timing-contract";
+import { HIDDEN_BY_PAGE } from "./aria-hidden";
+import {
+  PHONE_THREAD_ATTRIBUTE,
+  PRESS_LIMIT_MS,
+  RENDER_SOURCE,
+  type RenderTiming,
+} from "./timing-contract";
 
 export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
@@ -22,11 +28,12 @@ export const DRAW_ATTRIBUTES = [
   "hidden",
 ];
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
+export const MARGIN_OR_PHONE_THREAD = `[data-margin-sheet], [${PHONE_THREAD_ATTRIBUTE}]`;
 
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
   const hidden = allowPendingMarkdown
-    ? "[hidden], [aria-hidden=true]"
-    : "[hidden], [aria-hidden=true], [data-markdown-pending]";
+    ? `[hidden], ${HIDDEN_BY_PAGE}`
+    : `[hidden], ${HIDDEN_BY_PAGE}, [data-markdown-pending]`;
   if (element.closest(hidden) !== null) return false;
   if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
     return false;
@@ -43,7 +50,7 @@ export function visible(element: Element, allowPendingMarkdown = false): boolean
     return false;
   }
   const scrollport = element.closest("[data-live-thread], [data-inbox-pane-scroller]");
-  if (element.closest("[data-margin-sheet]") !== null) return visibleInMargin(element, rect);
+  if (element.closest(MARGIN_OR_PHONE_THREAD) !== null) return visibleInMargin(element, rect);
   if (scrollport === null) return true;
   const clip = scrollport.getBoundingClientRect();
   return rect.bottom > clip.top && rect.top < clip.bottom;
@@ -95,6 +102,7 @@ export function firstVisibleTarget(
   for (const element of root.querySelectorAll(selector)) {
     if (visible(element, allowPendingMarkdown)) return element;
   }
+  return undefined;
 }
 
 function twoFrameBound(since: number) {
@@ -113,6 +121,7 @@ function twoFrameBound(since: number) {
     target = element;
     lower = at;
     queue();
+    return undefined;
   };
 }
 

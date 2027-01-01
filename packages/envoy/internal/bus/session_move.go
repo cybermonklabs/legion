@@ -3,8 +3,8 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -32,7 +32,11 @@ const (
 // A relay may pull from the consumer, and gets a message that awaits an acknowledgement again only once
 // its ack wait has passed.
 func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subjects []string) (start SessionConsumerStart, serves bool, err error) {
-	info, err := s.Info(ctx, sessionID)
+	filters, err := s.filtersOf(sessionID, subjects)
+	if err != nil {
+		return SessionConsumerStart{}, false, err
+	}
+	info, err := s.standingInfo(ctx, sessionID)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
@@ -40,19 +44,29 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	filters, err := s.filtersOf(sessionID, subjects)
-	if err != nil {
-		return SessionConsumerStart{}, false, err
-	}
 	floor := ackFloor(info)
 	start = SessionConsumerStart{
 		Name: info.Name, CreatedAt: info.Created, StartSeq: floor + 1, Gap: floor+1 < state.firstSeq, StreamID: state.id,
 		AckFloor: floor, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: info.NumAckPending > 0,
-		HandedOut: handedOutBefore(info),
+		HandedOut: handedOutBefore(info), Steps: []SessionConsumerStep{foundStep(info)},
 	}.withPrior(info)
 	s.doubtEnd(ctx, sessionID, start, state)
 	start.Unsettled = s.unsettledEnd(sessionID)
 	return start, covers(info.Config, filters), nil
+}
+
+// standingInfo leaves an open replacement open. The consumer can have passed mail of a topic that it lacked,
+// and only the replacement holds the start before that mail. It does not show whether it ever lacked one:
+// another process can have written the topic to it since.
+func (s *SessionConsumers) standingInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
+	if s.fresh == nil {
+		return s.Info(ctx, sessionID)
+	}
+	sel, err := s.freshSelected(ctx, sessionID, s.fresh.names.SelectStanding)
+	if err != nil && sel.Unsettled {
+		err = fmt.Errorf("%w: session %s", ErrSessionConsumerUnsettled, sessionID)
+	}
+	return sel.Info, err
 }
 
 func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]string, error) {
@@ -64,13 +78,8 @@ func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]str
 }
 
 func covers(config jetstream.ConsumerConfig, filters []string) bool {
-	var stands [][]string
-	for _, filter := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		stands = append(stands, strings.Split(filter, "."))
-	}
-	return !slices.ContainsFunc(filters, func(filter string) bool {
-		return !subjectCoveredByFilters(strings.Split(filter, "."), stands)
-	})
+	follows := filterCoverage(filterSubjectsOf(config))
+	return !slices.ContainsFunc(filters, func(filter string) bool { return !follows(filter) })
 }
 
 // NoteStart writes the start that only this process holds for the session's next consumer, kept or the one
@@ -88,7 +97,7 @@ func (s *SessionConsumers) NoteStart(ctx context.Context, sessionID string, kept
 	if start == 0 {
 		return false, nil
 	}
-	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
+	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutFor(sessionID, name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
 		return false, err
 	}
 	s.forgetStart(name)
@@ -132,7 +141,7 @@ func (s *SessionConsumers) forgetStart(name string) {
 	s.pendingMu.Lock()
 	s.setPendingStartLocked(name, 0)
 	if sent, underWay := s.creating[name]; underWay {
-		sent.start.StartSeq = 0
+		sent.start.StartSeq, sent.start.Clamped = 0, false
 		s.creating[name] = sent
 	}
 	s.pendingMu.Unlock()

@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
+import { type MouseEvent, type ReactNode, type Ref, type SubmitEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -40,7 +40,7 @@ import {
   usePlainHeadline,
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
-import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { keptChangeNote } from "./change-anchor";
@@ -508,13 +508,12 @@ function DecisionActs({
       {keep === undefined || keep.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
+          {doubtedNote(
+            keep.error,
+            `${stopped.keep.before}${name}${stopped.keep.after}`,
+            stopped.keep_done,
+            stopped.keep_anew
+          ) ?? keep.error.message}
         </p>
       )}
       {}
@@ -625,7 +624,7 @@ function ChangeForm({
   const { quote, quoteTree } = change;
   const quoted = useMarkdownHeadline(quoteTree, Number.POSITIVE_INFINITY, EMPTY_CUT);
   const blank = body.trim() === "";
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (blank || change.pending) return;
     onSend();
@@ -655,12 +654,8 @@ function ChangeForm({
       {change.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert">
           {}
-          {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                anew: stopped.change_anew,
-                stopped: change.error,
-              })
-            : change.error.message}
+          {doubtedNote(change.error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            change.error.message}
         </p>
       )}
       <div className={`flex flex-wrap gap-2 ${pressClearance}`}>

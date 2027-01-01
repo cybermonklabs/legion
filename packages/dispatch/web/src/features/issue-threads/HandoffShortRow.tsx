@@ -1,4 +1,4 @@
-import { KindGlyph } from "@legion/design/ui";
+import { Sign } from "@legion/design/forms";
 import type { MouseEvent, ReactNode } from "react";
 
 import type { HandoffSummary } from "../../api/types";
@@ -55,7 +55,7 @@ export function HandoffShortRow({
                 role="img"
               >
                 <span aria-hidden="true">
-                  <KindGlyph kind="handoff" />
+                  <Sign sign="handoff" />
                 </span>
               </span>
             );
@@ -81,7 +81,10 @@ export function HandoffShortRow({
                 off
               </p>
             ) : null;
-          default:
+          case "after":
+          case "approval":
+          case "check":
+          case "owner":
             return null;
         }
       }}

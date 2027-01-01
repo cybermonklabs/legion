@@ -3,11 +3,11 @@
 # must fail: TestANameKeepsThatItsWayWasSeen
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -50,7 +50,6 @@
- 			at[name.Session] = len(next.Sessions)
- 			next.Sessions = append(next.Sessions, name)
- 		case name.Since > next.Sessions[i].Since:
--			name.Led = next.Sessions[i].Led
- 			next.Sessions[i] = name
+@@ -117,7 +117,6 @@
+ 			held.BackBy = max(held.BackBy, name.BackBy)
+ 		}
+ 		if name.Since > held.Since {
+-			name.Led = held.Led
+ 			*held = name
  		}
  	}

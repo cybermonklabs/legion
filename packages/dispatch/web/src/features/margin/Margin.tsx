@@ -1,10 +1,17 @@
 import { Button, IconButton, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
-import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { useColumnSide } from "../../hooks/useColumnEdges";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
@@ -21,6 +28,7 @@ import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot"
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { AddressActsWatch } from "./AddressActsWatch";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -53,13 +61,7 @@ export function Margin({
   const { key } = useLocation();
   const own = useRef<AbortController | undefined>(undefined);
   const addressActs = given ?? own;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the address (`key`) is the trigger: each address starts a watch of the reader's acts of its own, and the watch reads nothing of it
-  useLayoutEffect(() => {
-    if (given !== undefined) return;
-    const acts = abortOnReaderAct();
-    own.current = acts;
-    return () => acts.abort();
-  }, [given, key]);
+  const watch = given === undefined ? <AddressActsWatch actsRef={own} key={key} /> : null;
   const model = useMarginSheet(addressActs);
   const {
     columnShown,
@@ -105,21 +107,25 @@ export function Margin({
 
   if (drawer !== undefined) {
     return (
-      <DetailsDrawer
-        drawer={drawer}
-        model={model}
-        onWidthChange={setClampedMarginWidth}
-        width={marginWidth}
-      />
+      <>
+        {watch}
+        <DetailsDrawer
+          drawer={drawer}
+          model={model}
+          onWidthChange={setClampedMarginWidth}
+          width={marginWidth}
+        />
+      </>
     );
   }
 
   if (!draws) {
-    return null;
+    return watch;
   }
 
   return (
     <>
+      {watch}
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
@@ -217,8 +223,6 @@ export function Margin({
   );
 }
 
-export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
-
 function DetailsDrawer({
   drawer,
   model,
@@ -236,19 +240,17 @@ function DetailsDrawer({
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);
-  const setOpenNow = useRef(setOpen);
-  setOpenNow.current = setOpen;
-  const pageNow = useRef(page);
-  pageNow.current = page;
+  const closeByReader = useEffectEvent(() => setOpen(false, "reader"));
+  const pageTakesLeaveFocus = useEffectEvent(() => page?.takesLeaveFocus() === true);
   const phoneOpen = open && isPhoneViewport;
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
     PHONE_VIEWPORT_QUERY,
     () => drawer.closedByReader() || model.readerNavigated()
   );
-  const sheet = useDialog<HTMLElement>({
+  const { containerRef: sheetRef } = useDialog<HTMLElement>({
     initialFocusRef: closeButton,
-    onClose: () => setOpenNow.current(false, "reader"),
+    onClose: () => setOpen(false, "reader"),
     open: phoneOpen,
     restoreFocusTo: restorePhone,
   });
@@ -261,7 +263,7 @@ function DetailsDrawer({
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
-            run: () => setOpenNow.current(false, "reader"),
+            run: () => setOpen(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
           },
         ]
@@ -269,7 +271,7 @@ function DetailsDrawer({
   );
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
+    const leavesFocus = pageTakesLeaveFocus();
     if (!open || isPhoneViewport) return;
     const drawerBox = box.current;
     const active = document.activeElement;
@@ -295,7 +297,7 @@ function DetailsDrawer({
       if (dialogOpen()) return;
       if (box.current?.querySelector('[role="menu"]') != null) return;
       event.preventDefault();
-      setOpenNow.current(false, "reader");
+      closeByReader();
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -307,24 +309,7 @@ function DetailsDrawer({
       }
     };
   }, [isPhoneViewport, open]);
-  useEffect(() => {
-    const drawerBox = box.current;
-    if (drawerBox === null || !open || !isPhoneViewport) return;
-    const closeOnLink = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const link = event.target.closest("a[href]");
-      if (
-        link !== null &&
-        !link.hasAttribute("download") &&
-        link.getAttribute("target") === null &&
-        link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
-      ) {
-        setOpenNow.current(false, "reader");
-      }
-    };
-    drawerBox.addEventListener("click", closeOnLink, true);
-    return () => drawerBox.removeEventListener("click", closeOnLink, true);
-  }, [isPhoneViewport, open]);
+  useCloseOnLink(box, phoneOpen, () => setOpen(false, "reader"));
 
   return (
     <>
@@ -350,7 +335,7 @@ function DetailsDrawer({
         hidden={!open}
         ref={(element) => {
           box.current = element;
-          sheet.containerRef.current = element;
+          sheetRef.current = element;
         }}
         role={isPhoneViewport ? "dialog" : undefined}
         style={isPhoneViewport ? undefined : { width: `${width}px` }}
@@ -400,7 +385,7 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed top-0 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`fixed inset-y-0 h-auto w-2 border-0 border-l cursor-col-resize min-[768px]:top-[var(--issue-identity-height,0px)] focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       style={{ right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {

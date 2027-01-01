@@ -406,8 +406,6 @@ export function ControlRow<TData = unknown>({
       : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
-  const displayNow = useRef(display);
-  displayNow.current = display;
 
   const causedByReader = () =>
     layout === layoutBefore.current ? byReader.current() : layout?.byReader === true;
@@ -455,7 +453,7 @@ export function ControlRow<TData = unknown>({
     const panelPlace = panel.length > 0 ? pending.panelPlace : null;
     const among = panelPlace === null ? [...line, ...panel] : panel;
     const at = panelPlace ?? pending.index;
-    const chip = at === -1 ? undefined : (among[at] ?? among[at - 1]);
+    const chip = at === -1 ? undefined : among[Math.min(at, among.length - 1)];
     const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
@@ -464,7 +462,7 @@ export function ControlRow<TData = unknown>({
   const inPlaceOfMore = (row: HTMLElement) => {
     if (controlIn(row, CONTROL.moreMenu) !== null) return null;
     const first = displayWasInMore.current ? controlIn(row, CONTROL.displayMenu) : null;
-    if (first !== null && displayNow.current?.open === true) return null;
+    if (first !== null && display?.open === true) return null;
     return first ?? row.querySelector<HTMLElement>("[data-bar-actions] button") ?? triggerNow();
   };
   useLayoutEffect(() => {
@@ -494,10 +492,9 @@ export function ControlRow<TData = unknown>({
     const held = focusedDisplay.current;
     const taken = held !== null && !held.isConnected;
     if (taken) focusedDisplay.current = null;
-    const menu = displayNow.current;
     const root = rowRef.current;
-    if (!moved || menu === undefined || !menu.open || root === null) return;
-    if (displayInMore) menu.onOpenChange(false);
+    if (!moved || display === undefined || !display.open || root === null) return;
+    if (displayInMore) display.onOpenChange(false);
     if (keepHandBack(root) || !displayInMore) return;
     if (!taken || !changedByReader.current || !focusOnDocument()) return;
     const more = controlIn(root, CONTROL.moreMenu);
@@ -525,7 +522,7 @@ export function ControlRow<TData = unknown>({
 
   const chipsBox = (
     <div
-      className={`flex flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 [&>button]:tabular-nums ${
         narrowBar && inPanel.length > 0
           ? "min-w-0 shrink-0"
           : searchGivesWay

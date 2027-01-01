@@ -2,7 +2,6 @@ package mergewindow
 
 import (
 	"context"
-	"slices"
 	"sync"
 )
 
@@ -15,7 +14,7 @@ type HeadRef struct {
 
 type BotView interface {
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) BotTake
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest, base string) BotTake
 }
 
 type BotFacts struct {
@@ -75,26 +74,18 @@ func BotRefuses(p PullRequest) BotRefusal {
 	return ""
 }
 
-func ApprovalSubject(s Snapshot, p PullRequest) bool {
-	return !p.Draft && (p.Queued || approvalEvidence(s.ApprovalCheck.CheckMode(s.RequiredChecks), p))
-}
-
-func approvalEvidence(checkMode bool, p PullRequest) bool {
-	if checkMode {
-		return checkEvidence(p)
-	}
-	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
-}
-
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil
 	}
 	var asked []int
 	for i := range w.prs {
-		if w.maySetRank(i) {
+		if w.maySetRank(i) || w.unreadLayer[i].Fact == UnreadMergeability && w.mayLendUnreadRank(i) {
 			asked = append(asked, i)
 		}
+	}
+	if len(asked) == 0 {
+		return nil
 	}
 	answers := make([]BotTake, len(asked))
 	slots := make(chan struct{}, takesAtOnce)
@@ -103,7 +94,8 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k] = e.Bot.WouldTake(ctx, s, w.prs[i])
+			pr := w.prs[i]
+			answers[k] = e.Bot.WouldTake(ctx, s, pr, w.bases[pr.BaseRef])
 		})
 	}
 	wg.Wait()

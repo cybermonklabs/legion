@@ -38,10 +38,12 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
     if (display?.open === true) display.onOpenChange(false);
   };
   const displayOpen = useRef(false);
+  const displayShown = display !== undefined;
+  const displayNowOpen = display?.open === true;
   useLayoutEffect(() => {
-    if (display === undefined && displayOpen.current) setEntry(null);
-    displayOpen.current = display?.open === true;
-  });
+    if (!displayShown && displayOpen.current) setEntry(null);
+    displayOpen.current = displayNowOpen;
+  }, [displayShown, displayNowOpen]);
   const trigger = useRef<HTMLButtonElement>(null);
   const parts = usePanelParts();
   const close = () => {

@@ -11,13 +11,15 @@ import {
   useState,
 } from "react";
 
+import { errorWorthRetry } from "../../api/client";
 import {
   artifactQueryOptions,
+  artifactRowQuery,
   issueQuery,
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
@@ -31,7 +33,12 @@ import {
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import {
+  cancelBlockScroll,
+  scrollBlockToTop,
+  scrollElementToTop,
+  stuckHeadRoom,
+} from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
@@ -73,6 +80,8 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
   return left?.height === right?.height && left?.top === right?.top;
 }
 
+const ANCHORED_COMMENT = "[data-dispatch-thread-slot] [data-inbox-thread-turn]";
+
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
   if (spans.length === 0) {
@@ -85,11 +94,15 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
+  const shown = content.querySelector(ANCHORED_COMMENT)?.getBoundingClientRect() ?? { bottom, top };
   const box = column.getBoundingClientRect();
-  if (top < box.top) {
-    moveTheBox(column, -Math.ceil(box.top - top));
-  } else if (bottom > box.bottom) {
-    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
+  const under = box.top + stuckHeadRoom(column);
+  const by = Math.min(
+    Math.max(Math.ceil(shown.bottom - box.bottom), Math.min(0, Math.floor(top - under))),
+    Math.floor(shown.top - under)
+  );
+  if (by !== 0) {
+    moveTheBox(column, by);
   }
 }
 
@@ -165,9 +178,10 @@ export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus |
 }
 
 export interface DocumentAtBlock {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
+  readonly error: unknown;
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onBusy: () => void;
@@ -204,11 +218,15 @@ function useDocumentAtBlock({
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
-  const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
+  const placement = useRef<
+    { hold: SectionHold; item: string; openAt: "section" | "start" } | undefined
+  >(undefined);
   const settled = useSettledOnDocument(artifactId);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is the trigger: another item opens at the start of the column, which keeps its scroller, and the effect reads nothing of the item
+  const columnOpened = useRef<{ item: string; openAt: "section" | "start" } | undefined>(undefined);
   useLayoutEffect(() => {
+    if (columnOpened.current?.item === item && columnOpened.current.openAt === openAt) return;
+    columnOpened.current = { item, openAt };
     const column = scroller.current;
     if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
   }, [item, openAt]);
@@ -218,7 +236,18 @@ function useDocumentAtBlock({
     ...issueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const queryClient = useQueryClient();
+  const readWithVersions = () =>
+    queryClient.getQueryState(artifactQueryOptions(artifactId).queryKey);
+  const artifactQuery = useQuery({
+    ...artifactRowQuery(artifactId),
+    enabled: settled,
+    initialData: () => readWithVersions()?.data,
+    initialDataUpdatedAt: () => {
+      const read = readWithVersions();
+      return read?.isInvalidated === true ? 0 : read?.dataUpdatedAt;
+    },
+  });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
@@ -231,9 +260,21 @@ function useDocumentAtBlock({
     failedUnread(textQuery) ||
     (refused && textQuery.isError);
   const showsDocument = !failed && artifact !== undefined;
-  useEffect(() => {
-    if (refused && !textQuery.isError) setUnavailable(undefined);
-  }, [refused, textQuery.isError]);
+  if (refused && !textQuery.isError) setUnavailable(undefined);
+  const placing = { blockId, item, markId, openAt, showsDocument };
+  const [placedFor, setPlacedFor] = useState(placing);
+  if (
+    placedFor.blockId !== blockId ||
+    placedFor.item !== item ||
+    placedFor.markId !== markId ||
+    placedFor.openAt !== openAt ||
+    placedFor.showsDocument !== showsDocument
+  ) {
+    setPlacedFor(placing);
+    setSectionBar(undefined);
+    setSectionBlockId(undefined);
+    setBlockFound(undefined);
+  }
   useTextAgainOnFocus({
     artifact,
     artifactId,
@@ -242,9 +283,6 @@ function useDocumentAtBlock({
   });
 
   useEffect(() => {
-    setSectionBar(undefined);
-    setSectionBlockId(undefined);
-    setBlockFound(undefined);
     const column = scroller.current;
     const drawn = content.current;
     if (column === null || drawn === null || !showsDocument) {
@@ -252,7 +290,7 @@ function useDocumentAtBlock({
     }
     if (placement.current?.item !== item) {
       placement.current?.hold.release();
-      placement.current = { hold: holdSection(column), item };
+      placement.current = { hold: holdSection(column), item, openAt };
     }
     const place = () => {
       const hold = placement.current?.hold;
@@ -302,11 +340,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
-      placement.current?.hold.release();
-      placement.current = undefined;
+      const held = placement.current;
+      if (held?.item === item && held.openAt === openAt) {
+        held.hold.release();
+        placement.current = undefined;
+      }
       cancelBlockScroll();
       setBusy(undefined);
     };
@@ -320,7 +360,6 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const queryClient = useQueryClient();
   const retry = () => {
     setBusy(undefined);
     setUnavailable(undefined);
@@ -340,6 +379,12 @@ function useDocumentAtBlock({
     artifact,
     blockFound,
     content,
+    error:
+      busy === artifactId
+        ? undefined
+        : errorWorthRetry(
+            [artifactQuery, textQuery].filter((read) => read.isError).map((read) => read.error)
+          ),
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onBusy: () => setBusy(artifactId),
@@ -368,7 +413,7 @@ function PaneDocument({
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
+  artifact: ShownArtifact;
   document: DocumentAtBlock;
   hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
@@ -466,6 +511,7 @@ export function DocumentPane({
     }
     const drawn = saysUnread ? (
       <QueryError
+        error={document.error}
         message={`Could not open ${artifact?.name ?? loadingName}.`}
         onRetry={document.retry}
         retrying={document.retrying}

@@ -1,15 +1,25 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
-import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
-import { moveTheBox, scrollportHeight, whereTheReaderIs } from "../doc/readers-place";
+import {
+  focusedControlFor,
+  pressArmed,
+  pressMadeIn,
+  scrollToNearest,
+} from "../../components/focus-place";
+import { AnchoringHold } from "../../lib/native-anchoring";
+import {
+  moveTheBox,
+  scrollportHeight,
+  thePageShowedPartOf,
+  thePagesOwnScrollCount,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
-import { AnchoringHold } from "./native-anchoring";
 import {
   type AnchorRow,
   beside,
   type FocusSight,
-  focusedControl,
   freedBy,
   type HeldPlace,
   keptIn,
@@ -600,7 +610,7 @@ export class ViewportAnchor extends Component<
     const root = this.root;
     if (root === null) return null;
     const selector = `[${this.props.item}]`;
-    const focused = rowWithin(root, selector, focusedControl());
+    const focused = rowWithin(root, selector, focusedControlFor(root));
     const resting =
       this.hovered !== null && (!this.onOwnCard || refPreviewOpenedIn(this.hovered))
         ? this.hovered
@@ -865,6 +875,7 @@ export class ViewportAnchor extends Component<
       id: current.id,
       leaving,
       listBefore,
+      scrolls: thePagesOwnScrollCount(),
       selfLeaving,
       standIn,
       top,
@@ -895,11 +906,18 @@ export class ViewportAnchor extends Component<
       this.keepPressedRow(snapshot);
       return;
     }
+    const current = this.rowById(snapshot.id);
+    if (
+      current !== null &&
+      thePageShowedPartOf(current, this.scrollerElement(), snapshot.scrolls)
+    ) {
+      this.rebaseHeld();
+      return;
+    }
     const { windowTop } = snapshot;
     if (windowTop !== null && Math.abs(whereTheReaderIs(null) - windowTop) > 0.5) {
       this.moveBy(windowTop - whereTheReaderIs(null));
     }
-    const current = this.rowById(snapshot.id);
     const place = current === null ? snapshot.standIn : snapshot;
     const element = current ?? (place === null ? null : this.rowById(place.id));
     if (place === null || element === null) return;

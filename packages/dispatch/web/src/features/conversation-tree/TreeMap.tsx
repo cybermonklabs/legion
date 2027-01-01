@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import type { MapEntry, RowKind } from "./assemble";
 import { rowDomId } from "./TreeRow";
@@ -14,7 +14,8 @@ function dotColour(kind: RowKind, person: boolean): string {
       return "bg-page-check";
     case "constraint":
       return "bg-page-step";
-    default:
+    case "answer":
+    case "post":
       return person ? "bg-page-person" : "bg-page-bullet";
   }
 }
@@ -23,7 +24,7 @@ function stepsOf(entry: MapEntry): number {
   return Math.min(entry.depth, 4);
 }
 
-export function TreeMap({
+function TreeMapView({
   entries,
   current,
   onPick,
@@ -39,7 +40,7 @@ export function TreeMap({
           <li key={entry.id}>
             <a
               aria-current={entry.id === current ? "true" : undefined}
-              className={`relative flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-page-mark ${entry.sub ? "text-page-muted" : "text-page-ink"} ${entry.id === current ? "bg-page-mark shadow-[inset_2px_0_0_var(--color-page-ink)]" : ""}`}
+              className={`relative flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-page-mark ${entry.sub ? "text-page-muted" : "text-page-ink"} ${entry.id === current ? "bg-page-mark" : ""}`}
               data-tree-map={entry.id}
               href={`#${rowDomId(entry.id)}`}
               onClick={(event) => {
@@ -88,3 +89,5 @@ export function TreeMap({
     </nav>
   );
 }
+
+export const TreeMap = memo(TreeMapView);

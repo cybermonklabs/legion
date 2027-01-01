@@ -54,7 +54,7 @@ function createStageBoard(): StageBoard {
 const StageContext = createContext<StageBoard | undefined>(undefined);
 
 export function DocumentStages({ children }: { children: ReactNode }): ReactNode {
-  const board = useMemo(createStageBoard, []);
+  const board = useMemo(() => createStageBoard(), []);
   return <StageContext.Provider value={board}>{children}</StageContext.Provider>;
 }
 

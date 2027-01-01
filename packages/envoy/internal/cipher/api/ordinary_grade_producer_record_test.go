@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // The broker records the grading producer that its own observation verified, and the next roster
@@ -95,7 +96,7 @@ func TestOrdinaryGradeObservationRecordsTheVerifiedProducer(t *testing.T) {
 				firstJobs: `{"total_count":1,"jobs":[` + merge + `]}`,
 				retryJobs: `{"total_count":2,"jobs":[` + copied + "," + publish + `]}`,
 			}
-			transport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				uri := req.URL.RequestURI()
 				body, ok := answers[uri]
 				if strings.HasPrefix(uri, discovery) {

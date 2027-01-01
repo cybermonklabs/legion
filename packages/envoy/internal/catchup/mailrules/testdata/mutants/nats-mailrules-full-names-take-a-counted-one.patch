@@ -3,12 +3,12 @@
 # must fail: TestARepeatedRequestCountsNobodyTwice
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -62,7 +62,7 @@
- 		stated[name.Session] = true
+@@ -139,7 +139,7 @@
+ 		}
  	}
  	delete(stated, own)
 -	if len(n.Sessions) < NamesMax {
-+	if true {
++	if len(n.Sessions) <= NamesMax {
  		for _, name := range n.Sessions {
  			newest = min(newest, name.Since)
  		}

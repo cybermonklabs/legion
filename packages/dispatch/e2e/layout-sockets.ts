@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
-import { answerTo, type LiveClientFrame } from "./stub/live-frames";
+import { answerTo, type LiveClientFrame } from "./fake/live";
 import { recordingPath } from "./stub/recordings";
 import { stubRecording } from "./stub/selection";
 

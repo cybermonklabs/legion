@@ -452,8 +452,14 @@ export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
 
-export function getIssueLegion(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
+export async function getIssueLegion(key: string, options: ApiOptions = {}) {
+  const { legion } = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { exclude: ["artifacts"], include: ["legion"] } },
+    options
+  );
+  if (legion === undefined) throw new Error(`${key}'s read carries no Legion state`);
+  return legion;
 }
 
 export function getIssueEvents(
@@ -494,8 +500,8 @@ export function recordCheckResult(
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
-export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/deploys", { body: input }, options);
+export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/deploys", { body: input }, options);
 }
 
 export function retractCheckResult(
@@ -1237,6 +1243,15 @@ export function replyToMessageDelivery(
   );
 }
 
+export function reportHeldMessages(actor: Actor, count: number, reason?: string) {
+  return request(
+    `/api/v2/agents/${encodeURIComponent(actor.id)}`,
+    "PATCH",
+    { held_messages: { count, ...(reason === undefined ? {} : { reason }) } },
+    { actor, as: "agent", idempotencyKey: crypto.randomUUID() }
+  );
+}
+
 export function acceptAgentDelivery(messageID: string, attempt: number, actor: Actor) {
   return post(
     "/api/v1/messages/{id}/deliveries/{attempt}/accept",
@@ -1291,10 +1306,10 @@ export function putStep(
 
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+  holders: NonNullable<Body<"/api/v2/issues/{key}/role-holder-set", "put">["holders"]>
 ) {
   return put(
-    "/api/v1/issues/{key}/role-holders",
+    "/api/v2/issues/{key}/role-holder-set",
     { body: { holders }, params: { key } },
     { actor: legionDaemonOf(key), as: "agent" }
   );

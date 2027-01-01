@@ -1,6 +1,6 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
@@ -26,7 +26,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
@@ -94,12 +94,11 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({
         kind: "save",
         message:
-          error instanceof SendStoppedError
-            ? stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
-                method: "PUT",
-                stopped: error,
-              })
-            : apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
+          stoppedNote(
+            { error, method: "PUT" },
+            `the Legion daemon of ${variables.project}`,
+            "saved"
+          ) ?? apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
       });
     },
     onMutate: (variables) => {
@@ -136,12 +135,11 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({
         kind: "remove",
         message:
-          error instanceof SendStoppedError
-            ? stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
-                method: "DELETE",
-                stopped: error,
-              })
-            : apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
+          stoppedNote(
+            { error, method: "DELETE" },
+            `the removal of ${named}'s Legion daemon`,
+            "made"
+          ) ?? apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
       });
     },
     onMutate: (named) => {
@@ -166,7 +164,7 @@ export function LegionDaemonsSection(): ReactNode {
     }
   };
   const writing = saveDaemon.isPending || removeDaemon.isPending;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (writing) return;
     if (project === "") {
@@ -202,6 +200,7 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isError ? (
         <div className="mt-6">
           <QueryError
+            error={legion.error}
             message="Couldn't load the Legion daemons."
             onRetry={legion.retry}
             retrying={legion.isFetching}

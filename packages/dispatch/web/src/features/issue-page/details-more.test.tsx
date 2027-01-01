@@ -8,12 +8,29 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type {
+  AskRead,
+  AskThread,
+  Comment,
+  CommentDelivery,
+  DispatchEvent,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDetails,
+  IssueSteps,
+  LegionIssueResponse,
+  MessageDelivery,
+  MessageRead,
+  StepRecord,
+  Subscriber,
+  UserState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -38,25 +55,8 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AskRead,
-  AskThread,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDetails,
-  IssueSteps,
-  LegionIssueResponse,
-  MessageDelivery,
-  MessageRead,
-  StepRecord,
-  Subscriber,
-  UserState,
-} from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import {
   answeredWithErrorGuidance,
@@ -78,7 +78,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
@@ -213,7 +212,10 @@ test("with no node focused, the facts are the issue's", () => {
 test("Edit on the reader's own comment sets the writer to edit it", async () => {
   let writer: OutlineWriter | undefined;
   function Probe(): ReactNode {
-    writer = useOutlineWriter();
+    const drawnWriter = useOutlineWriter();
+    useLayoutEffect(() => {
+      writer = drawnWriter;
+    }, [drawnWriter]);
     return null;
   }
   const comment: FocusedNode = {
@@ -851,7 +853,7 @@ test.each([
       async () => subscribed
     );
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+      new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
     const view = renderPeople();
     try {
@@ -1100,7 +1102,10 @@ test("each following of the collaborators' address opens their list, though the 
   const address = buildIssuePath({ key: KEY, kind: "collaborators" });
   let navigate: NavigateFunction | undefined;
   function Navigator(): ReactNode {
-    navigate = useNavigate();
+    const go = useNavigate();
+    useLayoutEffect(() => {
+      navigate = go;
+    }, [go]);
     return null;
   }
   const view = render(
@@ -2247,13 +2252,25 @@ interface DrawerHold {
   read?: (state: UserState) => void;
 }
 
-function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDetails }): ReactNode {
+function handTo<Hold extends object>(hold: Hold): (held: Hold) => void {
+  return (held) => {
+    Object.assign(hold, held);
+  };
+}
+
+function HistoryInDrawer({
+  hand,
+  of = issue,
+}: {
+  hand: (held: DrawerHold) => void;
+  of?: IssueDetails;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState(() => readTo(2));
-  hold.isOpen = open;
-  hold.open = setOpen;
-  hold.navigate = useNavigate();
-  hold.read = setState;
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    hand({ isOpen: open, navigate, open: setOpen, read: setState });
+  }, [hand, open, navigate]);
   const drawer: MarginDrawer = {
     closedByReader: () => false,
     open,
@@ -2295,7 +2312,7 @@ test("the line that says what is new holds across a close and an open of Details
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} />
+        <HistoryInDrawer hand={handTo(hold)} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -2417,7 +2434,7 @@ describe("the runs are read as their table says", () => {
       const view = render(
         <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
           <QueryClientProvider client={client}>
-            <HistoryInDrawer hold={hold} />
+            <HistoryInDrawer hand={handTo(hold)} />
           </QueryClientProvider>
         </MemoryRouter>
       );
@@ -2473,7 +2490,7 @@ describe("the runs are read as their table says", () => {
     const view = render(
       <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
         <QueryClientProvider client={client}>
-          <HistoryInDrawer hold={hold} />
+          <HistoryInDrawer hand={handTo(hold)} />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -2546,7 +2563,7 @@ describe("the runs are read as their table says", () => {
       const view = render(
         <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
           <QueryClientProvider client={client}>
-            <HistoryInDrawer hold={hold} />
+            <HistoryInDrawer hand={handTo(hold)} />
           </QueryClientProvider>
         </MemoryRouter>
       );
@@ -2654,7 +2671,7 @@ describe("a fold lasts while the reader stays on the issue", () => {
     const drawIn = (of: IssueDetails) => (
       <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
         <QueryClientProvider client={client}>
-          <HistoryInDrawer hold={hold} of={of} />
+          <HistoryInDrawer hand={handTo(hold)} of={of} />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -2834,7 +2851,7 @@ test("an agents' turn's address opens Details at it once every read the outline 
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={{}} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInDrawer hand={() => undefined} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -2886,7 +2903,7 @@ test("an agents' turn's address draws the history down to it, and each following
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInDrawer hand={handTo(hold)} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -2936,7 +2953,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
       initialEntries={[buildIssuePath({ id: note.message.id, key: KEY, kind: "message" })]}
     >
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInDrawer hand={handTo(hold)} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -2998,7 +3015,7 @@ test("a fragment typed at the history's address opens Details again, though the 
   const view = renderAtBrowserEntry(
     activity,
     <QueryClientProvider client={readsHeld()}>
-      <HistoryInDrawer hold={hold} />
+      <HistoryInDrawer hand={handTo(hold)} />
     </QueryClientProvider>
   );
   try {
@@ -3033,7 +3050,7 @@ test("a closed Details stays closed when the outline's reads answer again for th
   const view = renderAtBrowserEntry(
     address,
     <QueryClientProvider client={client}>
-      <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+      <HistoryInDrawer hand={handTo(hold)} of={{ ...issueDetails(), artifacts: [] }} />
     </QueryClientProvider>
   );
   try {
@@ -3096,7 +3113,7 @@ test("Back to the history's address from the issue's own address opens Details a
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: KEY, kind: "activity" })]}>
       <QueryClientProvider client={readsHeld()}>
-        <HistoryInDrawer hold={hold} />
+        <HistoryInDrawer hand={handTo(hold)} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -3129,7 +3146,7 @@ test("Back to the history's address from a comment's address with a row of the o
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: KEY, kind: "activity" })]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInDrawer hand={handTo(hold)} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -3209,22 +3226,23 @@ function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
 
 function PeopleInDrawer({
   elsewhere,
-  hold,
+  hand,
   of,
   peopleSection = false,
   waiting = false,
 }: {
   elsewhere: boolean;
-  hold: PeopleHold;
+  hand: (held: PeopleHold) => void;
   of: IssueDetails;
   peopleSection?: boolean;
   waiting?: boolean;
 }): ReactNode {
   const [drawn, setDrawn] = useState(!waiting);
-  hold.draw = () => setDrawn(true);
   const [open, setOpen] = useState(false);
-  hold.open = setOpen;
-  hold.navigate = useNavigate();
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    hand({ draw: () => setDrawn(true), navigate, open: setOpen });
+  }, [hand, navigate]);
   const drawer: MarginDrawer = {
     closedByReader: () => false,
     open,
@@ -3434,7 +3452,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const content = (
     <PeopleInDrawer
       elsewhere={drawn.elsewhere === true}
-      hold={hold}
+      hand={handTo(hold)}
       of={drawn.issue ?? issue}
       peopleSection={drawn.peopleSection === true}
       waiting={drawn.waiting === true}
@@ -4434,7 +4452,9 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
     const hold: { draw?: () => void } = {};
     function PendingHistory(): ReactNode {
       const [drawn, setDrawn] = useState(false);
-      hold.draw = () => setDrawn(true);
+      useLayoutEffect(() => {
+        hold.draw = () => setDrawn(true);
+      }, []);
       return drawn ? <DetailsHistory issue={issue} state={READ_THROUGH_TWO} /> : null;
     }
     const view = render(
@@ -4523,7 +4543,10 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
   }
   function Pages(): ReactNode {
     const { pathname } = useLocation();
-    hold.navigate = useNavigate();
+    const navigate = useNavigate();
+    useLayoutEffect(() => {
+      hold.navigate = navigate;
+    }, [navigate]);
     return <Page addressed={pathname.endsWith("/collaborators")} key={pathname} />;
   }
   const view = render(
@@ -4615,11 +4638,13 @@ function drawPhoneDetails(path: string) {
   function PendingPane(): ReactNode {
     const [drawn, setDrawn] = useState(false);
     const drawer = useMarginDrawer();
-    hold.closeAutomatically = () => drawer?.setOpen(false, "automatic");
     const openAt = useOpenDetailsAt();
-    hold.draw = () => setDrawn(true);
-    hold.reach = (address) =>
-      openAt("collaborators", false, { focus: address, reveal: revealing.signal });
+    useLayoutEffect(() => {
+      hold.closeAutomatically = () => drawer?.setOpen(false, "automatic");
+      hold.draw = () => setDrawn(true);
+      hold.reach = (address) =>
+        openAt("collaborators", false, { focus: address, reveal: revealing.signal });
+    }, [drawer, openAt]);
     return (
       <>
         <Opener row="collaborators" />

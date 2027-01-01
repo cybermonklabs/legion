@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,24 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-var typesReached sync.Map
-
-func typesReachedFrom(body reflect.Type) map[reflect.Type]bool {
-	if known, held := typesReached.Load(body); held {
-		return known.(map[reflect.Type]bool)
-	}
-	reached := map[reflect.Type]bool{}
-	openAPIReach(body, reached, nil)
-	typesReached.Store(body, reached)
-	return reached
-}
-
 func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 	shape := route.ShapeForAPI()
-	for _, answer := range append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...) {
+	for _, answer := range append([]routing.StatusBody{{Body: shape.Response}}, shape.Also...) {
 		if answer.Body == nil {
 			continue
 		}

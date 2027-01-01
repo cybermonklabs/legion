@@ -1,7 +1,7 @@
 import { jest, spyOn } from "bun:test";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, StrictMode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -41,7 +41,10 @@ function Navigator(): ReactNode {
   return null;
 }
 
-export function page(listed: () => readonly Agent[]) {
+export function page(
+  listed: () => readonly Agent[],
+  { strict = false }: { readonly strict?: boolean } = {}
+) {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
   jest.useFakeTimers();
@@ -60,15 +63,18 @@ export function page(listed: () => readonly Agent[]) {
     return [...listed()];
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (children: ReactNode) => (
-    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={client}>
-        <Navigator />
-        <AgentRegistryPoller />
-        {children}
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const tree = (children: ReactNode) => {
+    const drawn = (
+      <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+        <QueryClientProvider client={client}>
+          <Navigator />
+          <AgentRegistryPoller />
+          {children}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    return strict ? <StrictMode>{drawn}</StrictMode> : drawn;
+  };
   const view = render(tree(null));
   return {
     client,

@@ -5,11 +5,13 @@ import {
   type FormValue,
   formMaxBytes,
 } from "./envoy-native-forms";
+import { PROJECT_KEY_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIST_MAX_BYTES,
   isNativeSessionId,
 } from "./envoy-native-subjects";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const FANOUT_BUCKET = "envoy_fanout";
 export const FANOUT_SLICES = 8;
@@ -27,6 +29,22 @@ export const FANOUT_BEHIND_REASONS = [
 export type FanoutBehindReason = (typeof FANOUT_BEHIND_REASONS)[number];
 export const FANOUT_STOP_CAUSES = ["sign_note", "loss_look", "hub_refused", "settings"] as const;
 export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
+export const FANOUT_QUESTION_VERSION = 1;
+export const FANOUT_SEES = ["all", "public", "listed"] as const;
+export type FanoutSees = (typeof FANOUT_SEES)[number];
+export const FANOUT_INCOMPLETE_REASONS = [
+  "list_unresolved",
+  "private_list_unreadable",
+  "private_list_unsynced",
+  "private_list_stale",
+] as const;
+export type FanoutIncompleteReason = (typeof FANOUT_INCOMPLETE_REASONS)[number];
+export const FANOUT_REFUSAL_CODES = ["bad_request", "answer_too_large"] as const;
+export type FanoutRefusalCode = (typeof FANOUT_REFUSAL_CODES)[number];
+export const FANOUT_REFUSAL_REASON_MAX_BYTES = 256;
+/** The most bytes of a topic that matches a subject, in either spelling: the one that names the
+ *  project apart is longer than a subject of the other by the project's token. */
+export const FANOUT_TOPIC_MAX_BYTES = SUBJECT_MAX_BYTES + 1 + PROJECT_KEY_MAX_BYTES;
 
 const KEY_SUBJECT_PREFIX = `$KV.${FANOUT_BUCKET}.`;
 
@@ -324,6 +342,30 @@ export const FANOUT_WIRE_FORMS = {
       doc: "That message's server stored time, in nanoseconds since 1970.",
     },
     {
+      name: "look_sum",
+      go: "LookSum",
+      kind: "checksum",
+      optional: true,
+      doc: "The checksum of what the slice read of the log above look_seq and up to log_seq, under log_id. A place without it holds neither look_seq nor look_at, and its next look starts at log_seq.",
+    },
+    {
+      name: "look_seq",
+      go: "LookSeq",
+      kind: "uint",
+      zero: "v109 design, The stored start of the look: a first start in an empty log is 0",
+      beside: "look_sum",
+      notAbove: "log_seq",
+      doc: "The log number at which the slice's next look starts, under log_id.",
+    },
+    {
+      name: "look_at",
+      go: "LookAt",
+      kind: "time",
+      zero: "v109 design, The stored start of the look: 0 where no message stands at the start",
+      beside: "look_sum",
+      doc: "The server stored time of the message at look_seq, in nanoseconds since 1970, and 0 where no message stands there.",
+    },
+    {
       name: "began",
       go: "Began",
       kind: "FanoutBegan",
@@ -490,6 +532,13 @@ export const FANOUT_WIRE_FORMS = {
       optional: true,
       doc: "For a new session: the mail that waited for it at its first list.",
     },
+    {
+      name: "owes_since",
+      go: "OwesSince",
+      kind: "int",
+      optional: true,
+      doc: "Only while the session is owed a gap that its mailbox refused or did not answer: the since of that gap, as the gap would store it, in milliseconds since 1970.",
+    },
   ],
   FanoutSign: [
     {
@@ -503,27 +552,53 @@ export const FANOUT_WIRE_FORMS = {
       name: "seq",
       go: "Seq",
       kind: "uint",
-      doc: "The number that the sign names: a copy's or log message's number, or a list entry's own number in the log.",
+      doc: "The number that the sign names: a copy's or a log message's number, a list entry's own number in the log, or the log number of the slice's stored place.",
     },
     {
       name: "publication_digest",
       go: "PublicationDigest",
       kind: "digest",
       optional: true,
-      doc: "For a copy or log sign: the digest of the message noted at that number.",
+      doc: "Only where the sign names a copy or a log message: the digest of the message noted at that number.",
     },
     {
       name: "write_id",
       go: "WriteID",
       kind: "id",
+      optional: true,
       unless: "publication_digest",
-      doc: "For a row-entry sign, which names no digest: the entry's Envoy-List-Write id.",
+      doc: "Only where the sign names a list entry that a row keeps: the entry's Envoy-List-Write id.",
     },
     {
       name: "stored_at",
       go: "StoredAt",
-      kind: "time",
-      doc: "The server stored time of the noted message, or of the list entry as its row keeps it, in nanoseconds since 1970.",
+      kind: "uint",
+      doc: "The server stored time that the owner noted for seq, in milliseconds since 1970.",
+    },
+    {
+      name: "look_sum",
+      go: "LookSum",
+      kind: "checksum",
+      optional: true,
+      unless: ["publication_digest", "write_id"],
+      doc: "Only where the sign names the slice's stored place: that place's look_sum, the checksum of what the slice read of the log above look_seq and up to seq.",
+    },
+    {
+      name: "look_seq",
+      go: "LookSeq",
+      kind: "uint",
+      zero: "v109 design, The stored start of the look: a first start in an empty log is 0",
+      beside: "look_sum",
+      notAbove: "seq",
+      doc: "That place's look_seq, the log number at which the slice's next look starts.",
+    },
+    {
+      name: "look_at",
+      go: "LookAt",
+      kind: "uint",
+      zero: "v109 design, The stored start of the look: 0 where no message stands at the start",
+      beside: "look_sum",
+      doc: "That place's look_at, the server stored time of the message at look_seq, in milliseconds since 1970, and 0 where no message stands there.",
     },
   ],
   FanoutLoss: [
@@ -532,15 +607,14 @@ export const FANOUT_WIRE_FORMS = {
       name: "before",
       go: "Before",
       kind: "prior_id",
-      doc: "The loss value before it, empty at the first draw.",
+      doc: "The loss value before it, empty at the first draw and where a rebuild of the key finds no copy that carries an older stream's value.",
     },
     {
       name: "through",
       go: "Through",
       kind: "uint",
       zero: "v105 design, Rows, places and behind marks: the loss keys, through 0 at first use and after a rebuild",
-      zeroUnless: "before",
-      doc: "The store's last number up to which nothing was lost under before, 0 at the first draw and after a rebuild that lost it.",
+      doc: "The store's last number up to which nothing was lost. It is 0 at the first draw and after a rebuild that cannot prove one. A rebuild of the log's key proves the highest number that a place names where the same message still stands there, also while before is empty.",
     },
     {
       name: "at",
@@ -553,6 +627,137 @@ export const FANOUT_WIRE_FORMS = {
       go: "StreamID",
       kind: "stream",
       doc: "The store's envoy_stream_id.",
+    },
+  ],
+  FanoutRequester: [
+    {
+      name: "sees",
+      go: "Sees",
+      kind: "word",
+      words: FANOUT_SEES,
+      wordPrefix: "FanoutSees",
+      doc: "What the requester may see. all is every project, for an asker that judges for its own callers. public is each project that is not private, and the private ones that projects names. listed is what projects names alone, a restricted member's rights.",
+    },
+    {
+      name: "projects",
+      go: "Projects",
+      kind: "project_key",
+      many: "some",
+      optional: true,
+      doc: "The projects that the requester may see by name, absent where there are none.",
+    },
+  ],
+  FanoutQuestion: [
+    {
+      name: "v",
+      go: "V",
+      kind: "int",
+      max: FANOUT_QUESTION_VERSION,
+      doc: "The version of this form.",
+    },
+    {
+      name: "requester",
+      go: "Requester",
+      kind: "FanoutRequester",
+      doc: "For whom the question is asked.",
+    },
+    {
+      name: "topic",
+      go: "Topic",
+      kind: "subject",
+      doc: "The topic that the question is about: a subject without a wildcard, as a message is stored on.",
+    },
+  ],
+  FanoutFollower: [
+    {
+      name: "session",
+      go: "Session",
+      kind: "session",
+      doc: "The session's id.",
+    },
+    {
+      name: "topics",
+      go: "Topics",
+      kind: "text",
+      max: FANOUT_TOPIC_MAX_BYTES,
+      many: "some",
+      doc: "The topics of the session's list that match the asked one, as the list writes them and in its order.",
+    },
+  ],
+  FanoutRefusal: [
+    {
+      name: "code",
+      go: "Code",
+      kind: "word",
+      words: FANOUT_REFUSAL_CODES,
+      wordPrefix: "FanoutRefused",
+      doc: "bad_request for a question that this build does not read, and answer_too_large for a slice's answer above the server's limit for a message.",
+    },
+    {
+      name: "reason",
+      go: "Reason",
+      kind: "text",
+      max: FANOUT_REFUSAL_REASON_MAX_BYTES,
+      doc: "For a log line. It holds no value of the question.",
+    },
+  ],
+  FanoutAnswer: [
+    {
+      name: "v",
+      go: "V",
+      kind: "int",
+      max: FANOUT_QUESTION_VERSION,
+      doc: "The version of this form.",
+    },
+    {
+      name: "refusal",
+      go: "Refusal",
+      kind: "FanoutRefusal",
+      optional: true,
+      doc: "Why there is no answer. The fields below stand only without it.",
+    },
+    {
+      name: "slice",
+      go: "Slice",
+      kind: "int",
+      zero: "v105 design, Ownership, liveness and takeover: a slice is a remainder modulo FANOUT_SLICES",
+      max: FANOUT_SLICES - 1,
+      unless: "refusal",
+      doc: "The slice that answers.",
+    },
+    {
+      name: "log_id",
+      go: "LogID",
+      kind: "store",
+      unless: "refusal",
+      doc: "The log identity of log_seq.",
+    },
+    {
+      name: "log_seq",
+      go: "LogSeq",
+      kind: "int",
+      zero: "v105 design, Rows, places and behind marks: the log place; a first place on an empty log is 0",
+      unless: "refusal",
+      doc: "The log number at which the answer stands.",
+    },
+    {
+      name: "followers",
+      go: "Followers",
+      kind: "FanoutFollower",
+      many: "any",
+      unless: "refusal",
+      doc: "The slice's sessions whose list in force follows the topic, in no order. A session that the requester may not see is left out without a word, and the answer is no less whole for it.",
+    },
+    {
+      name: "incomplete",
+      go: "Incomplete",
+      kind: "word",
+      words: FANOUT_INCOMPLETE_REASONS,
+      wordPrefix: "FanoutIncomplete",
+      many: "some",
+      optional: true,
+      unless: "refusal",
+      doc: "Why followers can be missing, naming no session and no count. list_unresolved is a session whose list the slice cannot read or has yet to find. The others are why the list of private projects does not count, where only that list could show who is a follower.",
     },
   ],
 } as const satisfies Forms;
@@ -568,11 +773,13 @@ export type FanoutOwner = Form<"FanoutOwner">;
 export type FanoutNameCount = Form<"FanoutNameCount">;
 export type FanoutNewSession = Form<"FanoutNewSession">;
 export type FanoutBehind = Form<"FanoutBehind">;
-type SignFields = Form<"FanoutSign">;
-export type FanoutSign =
-  | (Omit<SignFields, "write_id"> & { readonly publication_digest: string })
-  | (Omit<SignFields, "publication_digest"> & { readonly write_id: string });
+export type FanoutSign = Form<"FanoutSign">;
 export type FanoutLoss = Form<"FanoutLoss">;
+export type FanoutRequester = Form<"FanoutRequester">;
+export type FanoutQuestion = Form<"FanoutQuestion">;
+export type FanoutFollower = Form<"FanoutFollower">;
+export type FanoutRefusal = Form<"FanoutRefusal">;
+export type FanoutAnswer = Form<"FanoutAnswer">;
 
 export const FANOUT_ROW_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutRow");
 export const FANOUT_PLACE_MAX_BYTES = formMaxBytes(FANOUT_WIRE_FORMS, "FanoutPlace");
@@ -605,3 +812,12 @@ export const decodeFanoutLoss = (body: string | Uint8Array): FanoutLoss =>
   decodeForm(FANOUT_WIRE_FORMS, "FanoutLoss", body, FANOUT_LOSS_MAX_BYTES);
 export const encodeFanoutLoss = (value: FanoutLoss): string =>
   encodeForm(FANOUT_WIRE_FORMS, "FanoutLoss", value, FANOUT_LOSS_MAX_BYTES);
+
+export const decodeFanoutQuestion = (body: string | Uint8Array): FanoutQuestion =>
+  decodeForm(FANOUT_WIRE_FORMS, "FanoutQuestion", body);
+export const encodeFanoutQuestion = (value: FanoutQuestion): string =>
+  encodeForm(FANOUT_WIRE_FORMS, "FanoutQuestion", value);
+export const decodeFanoutAnswer = (body: string | Uint8Array): FanoutAnswer =>
+  decodeForm(FANOUT_WIRE_FORMS, "FanoutAnswer", body);
+export const encodeFanoutAnswer = (value: FanoutAnswer): string =>
+  encodeForm(FANOUT_WIRE_FORMS, "FanoutAnswer", value);

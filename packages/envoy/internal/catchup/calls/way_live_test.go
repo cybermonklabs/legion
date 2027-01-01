@@ -3,6 +3,7 @@
 package calls
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,8 +145,8 @@ func TestAWayThatChangesBetweenItsReadingsIsReadAnew(t *testing.T) {
 		return err
 	}
 	beats := func(p *replica, session string) error {
-		_, err := p.calls.MailStands(s.context(), p.conn, session)
-		return err
+		_, read, err := p.calls.MailStands(s.context(), p.conn, session)
+		return errors.Join(err, p.calls.FollowUp(s.context(), p.conn, read))
 	}
 	for i, row := range []struct {
 		name    string
@@ -231,7 +232,7 @@ func TestAnOpenListThatLeadsElsewhereIsFinishedBeforeAWayCounts(t *testing.T) {
 		var again *lists.TryAgain
 		_, err := s.mailOf(s.context(), s.replica, session, nil)
 		require.ErrorAs(t, err, &again, row.name)
-		_, err = s.calls.MailStands(s.context(), s.conn, session)
+		_, _, err = s.calls.MailStands(s.context(), s.conn, session)
 		require.ErrorAs(t, err, &again, row.name)
 		require.Empty(t, s.led(session), row.name)
 		s.advance(time.Minute)
@@ -378,7 +379,7 @@ func TestAHandoverThatTheLogRefusesIsCountedByEachHeartbeat(t *testing.T) {
 		_, err := s.mailOf(s.context(), s.replica, session, nil)
 		require.ErrorAs(t, err, &again)
 		before := len(s.found)
-		_, err = s.calls.MailStands(s.context(), s.conn, session)
+		_, _, err = s.calls.MailStands(s.context(), s.conn, session)
 		require.ErrorAs(t, err, &again)
 		unread := slices.DeleteFunc(slices.Clone(s.found[before:]), func(each lists.Case) bool { return each != ReplacedUnread })
 		require.Equal(t, []lists.Case{ReplacedUnread}, unread)

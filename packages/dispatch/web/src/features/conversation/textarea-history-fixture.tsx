@@ -3,9 +3,8 @@ import { Button, GrowingTextarea } from "@legion/design/ui";
 import { fireEvent, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-
-import { appendToDraft, appendUploadText, markHostEdit } from "./textarea-edit";
-import { resetTextareaHistory, useTextareaHistory } from "./textarea-history";
+import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+import { appendToDraft, appendUploadText, markHostEdit } from "../../lib/textarea-edit";
 import { textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -98,6 +97,20 @@ export function SharedDraft(): ReactNode {
       >
         Land
       </Button>
+    </>
+  );
+}
+
+export function SplitDraft(): ReactNode {
+  const [card, setCard] = useState("");
+  const [margin, setMargin] = useState("");
+  const [, setDraws] = useState(0);
+  return (
+    <>
+      <Box draft="answer:ask-1" label="Card" onText={setCard} text={card} />
+      <Box draft="answer:ask-1" label="Margin" onText={setMargin} text={margin} />
+      <Button onClick={() => setDraws((draws) => draws + 1)}>Draw again</Button>
+      <Button onClick={() => setMargin("written")}>Write margin</Button>
     </>
   );
 }

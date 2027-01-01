@@ -1,13 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { ApiError, api } from "../../api/client";
-import type { Ask } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { MarginProvider } from "../margin/margin-context";
@@ -56,8 +55,17 @@ function IssueScope(): ReactNode {
   return null;
 }
 
-function PageBody({ held, root }: { held: { writer?: OutlineWriter }; root: TreeNode }): ReactNode {
-  held.writer = useOutlineWriter();
+function PageBody({
+  hand,
+  root,
+}: {
+  hand: (writer: OutlineWriter | undefined) => void;
+  root: TreeNode;
+}): ReactNode {
+  const writer = useOutlineWriter();
+  useLayoutEffect(() => {
+    hand(writer);
+  }, [hand, writer]);
   return (
     <IssueTree
       artifacts={new Map()}
@@ -98,7 +106,12 @@ function renderPage(
           <MarginProvider>
             <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
               <IssueScope />
-              <PageBody held={held} root={root} />
+              <PageBody
+                hand={(writer) => {
+                  held.writer = writer;
+                }}
+                root={root}
+              />
             </OutlineWriterProvider>
           </MarginProvider>
         </KeymapProvider>

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -209,6 +209,7 @@
+ 
+ func (p *Process) take(ctx, run context.Context, slice int, seen view) (try, error) {
+ 	revision := seen.read[slice].Revision
++	p.begin(run, slice, state.Owner{Process: p.id, Revision: revision}, seen.ended)
+ 	owner, answer, err := p.owners.TakeOwner(ctx, slice, p.id, revision)
+ 	if answer.Outcome == state.Stored {
+ 		p.begin(run, slice, owner, seen.ended)

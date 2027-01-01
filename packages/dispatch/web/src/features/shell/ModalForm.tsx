@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode, RefObject } from "react";
+import type { ReactNode, RefObject, SubmitEvent } from "react";
 
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { AppDialog } from "./AppDialog";
@@ -16,7 +16,7 @@ export function ModalForm({
   initialFocusRef?: RefObject<HTMLElement | null>;
   noValidate?: boolean;
   onCancel: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   restoreFocusTo?: () => HTMLElement | undefined;
   title: string;
 }): ReactNode {

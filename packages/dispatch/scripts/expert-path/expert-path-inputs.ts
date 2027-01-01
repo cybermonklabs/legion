@@ -4,7 +4,7 @@ import {
   CREDENTIALS_PATH,
   INBOX_PATH,
   ISSUE_PATH,
-} from "../../web/src/app-route-paths";
+} from "../../web/src/lib/app-route-paths";
 import {
   type DisplayMissingReason,
   isDisplayMissingReason,
@@ -89,6 +89,7 @@ export function record(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
+  return undefined;
 }
 
 export function parseJSON(text: string, source: string): unknown {
@@ -105,6 +106,7 @@ export function timestamp(value: unknown): number | undefined {
   }
   const ms = Date.parse(value);
   if (Number.isFinite(ms) && stamp(ms).slice(0, 19) === value.slice(0, 19)) return ms;
+  return undefined;
 }
 
 function listenerTime(value: string): string | undefined {
@@ -116,6 +118,7 @@ function listenerTime(value: string): string | undefined {
   const minutes = 60 * Number(zone[2]) + Number(zone[3]);
   const utc = stamp(at + (zone[1] === "+" ? -minutes : minutes) * 60_000);
   if (utc.length === 24) return utc.slice(0, 19) + local.slice(19);
+  return undefined;
 }
 
 export function logElapsed(later: string, earlier: string): number {
@@ -126,19 +129,23 @@ export function logElapsed(later: string, earlier: string): number {
 
 function number(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  return undefined;
 }
 
 function integer(value: unknown): number | undefined {
   const n = number(typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value);
   if (n !== undefined && Number.isSafeInteger(n)) return n;
+  return undefined;
 }
 
 function attemptCount(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  return undefined;
 }
 
 export function text(value: unknown, pattern: RegExp): string | undefined {
   if (typeof value === "string" && pattern.test(value)) return value;
+  return undefined;
 }
 
 export const loginPattern = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/;
@@ -491,6 +498,7 @@ export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   const commit = text(fields.commit, commitPattern);
   const at = timestamp(fields.time) ?? timestamp(entry?.timestamp);
   if (commit && at !== undefined) return { commit, at };
+  return undefined;
 }
 
 export type LogRow = RequestRow | ListenerRow;
@@ -499,6 +507,7 @@ function projectLogEntry(entry: unknown): LogRow | undefined {
   const log = unwrapLog(entry);
   if (log.fields?.msg === REQUEST) return requestLog(log);
   if (log.fields?.msg === LISTENER_SEND) return listenerLog(log);
+  return undefined;
 }
 
 export function projectLogLine(source: string): LogRow | undefined {
@@ -574,6 +583,7 @@ export function projectJournal(
       return { ...base, kind: "accept" };
     }
   }
+  return undefined;
 }
 
 export interface Turn {

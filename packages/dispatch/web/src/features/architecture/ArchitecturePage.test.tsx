@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -194,22 +194,24 @@ function renderPane(
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
-  const page = <ArchitecturePage project="CORE" />;
-  const view = render(
+  const page = () => <ArchitecturePage project="CORE" />;
+  const drawn = () => (
     <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          {inMain ? <main>{page}</main> : page}
+          {inMain ? <main>{page()}</main> : page()}
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(drawn());
   return {
     getArchitecture,
     getIssue,
     patchIssue,
     queryClient,
+    redraw: () => view.rerender(drawn()),
     restore: () => {
       view.unmount();
       getArchitecture.mockRestore();
@@ -387,11 +389,11 @@ test("the details list open work first by status then activity, fold the done is
     expect(screen.queryByTestId("work-CORE-1")).not.toBeInTheDocument();
     const showDone = within(details).getByRole("button", { name: "Show 1 done" });
     expect(showDone).toHaveAttribute("aria-expanded", "false");
-    expect(showDone.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    expect(showDone).toHaveAttribute("data-design-dense", "");
+    expect(showDone.firstElementChild?.tagName.toLowerCase()).toBe("svg");
     await user.click(showDone);
     const hideDone = within(details).getByRole("button", { name: "Hide 1 done" });
     expect(hideDone).toHaveAttribute("aria-expanded", "true");
-    expect(hideDone.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-down");
     expect(screen.getByTestId("work-CORE-1")).toBeTruthy();
     expect(within(details).getByRole("link", { name: "CORE-1 · Title of CORE-1" })).toHaveAttribute(
       "href",
@@ -592,7 +594,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
     } as never);
     await screen.findByTestId("work-CORE-2");
     const chevron = screen.getByRole("button", { name: "Expand children of CORE-2" });
-    expect(chevron.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    expect(chevron.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("triangle-right");
     await user.click(chevron);
     const children = await screen.findByRole("list", { name: "Children of CORE-2" });
     expect(
@@ -600,7 +602,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         .getByRole("button", { name: "Collapse children of CORE-2" })
         .querySelector("[data-icon]")
         ?.getAttribute("data-icon")
-    ).toBe("chevron-down");
+    ).toBe("triangle-down");
     expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
       artifacts: "documents",
       referenced_by_count: "none",
@@ -888,6 +890,33 @@ test("a failed import shows the banner with the last model's commit and hatches 
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {
     stale.restore();
+  }
+});
+
+test("a source's staleness reads the clock at each drawing: nothing moves before seventy minutes, and the source and its rows turn stale once the clock passes them and the page draws again", async () => {
+  const now = Date.parse("2026-11-19T12:00:00Z");
+  setSystemTime(new Date(now));
+  const pane = renderPane(
+    fixture({
+      sources: [legionSource({ last_sync_at: new Date(now - 69 * 60_000).toISOString() })],
+    })
+  );
+  try {
+    expect(await screen.findByTestId("architecture-source")).not.toHaveTextContent("(stale)");
+    expect(rowFor("Legion")).not.toHaveClass("border-dashed");
+
+    setSystemTime(new Date(now + 30_000));
+    pane.redraw();
+    expect(screen.getByTestId("architecture-source")).not.toHaveTextContent("(stale)");
+    expect(rowFor("Legion")).not.toHaveClass("border-dashed");
+
+    setSystemTime(new Date(now + 60_001));
+    pane.redraw();
+    expect(screen.getByTestId("architecture-source")).toHaveTextContent("(stale)");
+    expect(rowFor("Legion")).toHaveClass("border-dashed");
+  } finally {
+    pane.restore();
+    setSystemTime();
   }
 });
 

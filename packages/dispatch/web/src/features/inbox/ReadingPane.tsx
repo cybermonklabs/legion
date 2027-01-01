@@ -18,7 +18,7 @@ import {
   isText,
   versionsNewestFirst,
 } from "../../api/artifact-version";
-import { isReadRefusal } from "../../api/client";
+import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -205,7 +205,12 @@ type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version:
 type ApprovedMark =
   | { readonly approved: MarkedAgainst | undefined; readonly read: "settled" }
   | { readonly read: "reading" }
-  | { readonly read: "failed"; readonly retry: () => void; readonly retrying: boolean };
+  | {
+      readonly error: unknown;
+      readonly read: "failed";
+      readonly retry: () => void;
+      readonly retrying: boolean;
+    };
 
 function markedWords(
   name: string,
@@ -258,6 +263,7 @@ function MarkingLine({
     return (
       <div className="mb-2" data-approval-marking="">
         <QueryError
+          error={mark.error}
           message={markedWords(name, version, mark, counted)}
           onRetry={mark.retry}
           retrying={mark.retrying}
@@ -338,6 +344,7 @@ function useApprovedMark(
   if (read !== undefined) return { approved: latestApproval(read), read: "settled" };
   if (!reviews.isError) return { read: "reading" };
   return {
+    error: reviews.error,
     read: "failed",
     retry: () => void reviews.refetch(),
     retrying: reviews.isFetching,
@@ -381,7 +388,7 @@ function ApprovalBody({
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const nextChangeAt = useRef({ at: 0, of: "" });
-  const hold = useRef<SectionHold | undefined>(undefined);
+  const hold = useRef<{ request: string; section: SectionHold } | undefined>(undefined);
   const [asked, setAsked] = useState<
     { artifactId: string; askId: string; version?: number } | undefined
   >(undefined);
@@ -418,6 +425,10 @@ function ApprovalBody({
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
     documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
+  const pickUnread = [
+    ...(documentUnread || latestVersion === undefined ? [pickedQuery] : []),
+    ...(versionUnread ? [pickedVersionQuery] : []),
+  ];
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -478,27 +489,31 @@ function ApprovalBody({
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
       return;
     }
-    const held = holdSection(column);
-    hold.current = held;
+    const section = holdSection(column);
+    hold.current = { request: ask.id, section };
     return () => {
-      held.release();
+      section.release();
       hold.current = undefined;
     };
   }, [ask.id]);
   useEffect(() => {
     const column = scroller.current;
     const held = hold.current;
-    if (opened === undefined || column === null || held?.writes() !== true) {
+    if (
+      opened === undefined ||
+      column === null ||
+      held?.request !== opened ||
+      !held.section.writes()
+    ) {
       return;
     }
     putTheBoxAt(column, 0);
-    held.release();
+    held.section.release();
   }, [opened]);
 
   const stepping = `${ask.id}:${shownId}:${shownVersion ?? ""}`;
@@ -559,7 +574,7 @@ function ApprovalBody({
         documentLink={failed}
         documents={
           <div data-inbox-approval-content="">
-            <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
+            <ApprovalDocumentFloor settled={pickLanded || pickFailed}>
               {onPhone && documents.length > 1 ? (
                 <div className="mb-3 flex flex-wrap">
                   <RequestAwaits documents={documents} />
@@ -601,15 +616,9 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
+                  error={errorWorthRetry(pickUnread.map((read) => read.error))}
                   message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
-                  onRetry={() =>
-                    Promise.all([
-                      documentUnread || latestVersion === undefined
-                        ? pickedQuery.refetch()
-                        : undefined,
-                      versionUnread ? pickedVersionQuery.refetch() : undefined,
-                    ])
-                  }
+                  onRetry={() => Promise.all(pickUnread.map((read) => read.refetch()))}
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}

@@ -61,7 +61,7 @@ import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { treeEnterKey } from "../useTreeKeymap";
+import { treeEnterKey, treeEntry } from "../useTreeKeymap";
 import { axisFor, axisTicksFor, GanttChart } from "./GanttChart";
 import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
 import { type GanttTick, wallClock } from "./gantt-time";
@@ -2352,7 +2352,7 @@ test("the chart registers its one tab stop and the outline's nine keys under the
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
   try {
-    const enter = treeEnterKey({ entry: { armed: true }, moveTo: () => {}, rows: () => [] }).id;
+    const enter = treeEnterKey({ entry: treeEntry(), moveTo: () => {}, rows: () => [] }).id;
     const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
     const keysOf = (id: string) =>
       issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);

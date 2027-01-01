@@ -78,6 +78,7 @@ type outbox struct {
 	readRunReport         func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
+	checkAutomaticClose   func(context.Context, dispatch.Issue) (held, recheck bool, err error)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
@@ -138,6 +139,7 @@ type outbox struct {
 	controllerLaunched    bool
 	marks                 runtime.GatewayClassWriter
 	callers               callerNotes
+	agentRuns             *taskwayRuns
 	runs                  func(record.OutboxLane) bool
 	mu                    sync.Mutex
 	running               bool
@@ -265,13 +267,19 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
+	undecidedBefore := row.FirstPublish != nil && row.Kind.KeptForRole()
+	if row.FirstPublish != nil && row.Kind == record.OutboxKindNotice {
+		payload, _ := record.DecodeOutboxPayload(row)
+		notice, _ := payload.(record.Notice)
+		undecidedBefore = notice.Kind == record.ProductionVerificationEndedNotice
+	}
 	counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	return store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, undecidedBefore)
 	})
 }
 
@@ -417,7 +425,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished); err != nil {
+		err := r.finish(ctx, row, finished)
+		if errors.Is(err, errStopLifted) {
+			err = r.retry(ctx, row, err)
+		}
+		if err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -493,6 +505,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 }
 
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *finishedWith) error {
+	keepsOtherCloses := finished != nil && (finished.closeHeld || finished.recheckClose)
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -500,6 +513,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+		if finished != nil && finished.stopped != "" {
+			if err := keepStop(ctx, tx, finished.stopped, row.ID); err != nil {
+				return err
+			}
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -510,7 +528,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 			return err
 		}
-		if row.Kind == record.OutboxKindDispatchStatus {
+		if row.Kind == record.OutboxKindDispatchStatus && !keepsOtherCloses {
 			if err := r.records.DropCloseRequestsBeside(ctx, tx, row); err != nil {
 				return err
 			}
@@ -521,7 +539,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil {
+		if finished != nil && !keepsOtherCloses && finished.stopped == "" {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
@@ -529,6 +547,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		return r.expediteNextRoleMessage(ctx, tx, row)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
+	if finished != nil && finished.recheckClose && r.wakeFoldTasks != nil {
+		r.wakeFoldTasks(row.Issue)
 	}
 	return nil
 }
@@ -898,6 +919,15 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if row.Kind == record.OutboxKindOutstandingDeliveryCheckRead && row.LeaseToken != "" {
+			waiting, err := record.HasWaitingFinalizedDeliverySuccessor(ctx, tx, row, r.nowFor(row.Kind))
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+			}
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -1099,6 +1129,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.checkWake(ctx, row, value)
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
+	case record.OutstandingDeliveryCheckRead:
+		return r.readOutstandingDeliveryChecks(ctx, row.Issue, value)
 	case record.WaitDue:
 		if value.DeclarationEvent != 0 {
 			return r.personWaitDue(ctx, row.Issue, value)
@@ -1322,11 +1354,45 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 
 const closedOutcome = "closed"
 
+// finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
+// ended an architect's start still stands.
 type finishedWith struct {
-	successor record.OutboxRow
+	successor    record.OutboxRow
+	closeHeld    bool
+	recheckClose bool
+	stopped      claim.Token
+}
+
+// errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
+// the outbox and queued no other, so the start runs again.
+var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
+
+// endsStopped ends the start of an architect that a stop of its claim ended.
+func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
+	if payload.Role != claim.RoleArchitect {
+		return nil
+	}
+	return &finishedWith{stopped: token}
+}
+
+func keepStop(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) error {
+	stop, err := store.KeepClaimStartStop(ctx, tx, token, row)
+	if err == nil && stop == 0 {
+		err = fmt.Errorf("end the start of claim %s: %w", token, errStopLifted)
+	}
+	return err
 }
 
 func (f *finishedWith) Error() string {
+	if f.stopped != "" {
+		return fmt.Sprintf("the row's run is done: a stop of %s ended it", f.stopped)
+	}
+	if f.recheckClose {
+		return "the close row's run is done, and its issue needs a new read"
+	}
+	if f.closeHeld {
+		return "the automatic close waits for the reopened root's architect"
+	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
 
@@ -1334,15 +1400,17 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 	if r.requestClose == nil {
 		return errors.New("the close request executor has no Dispatch close route")
 	}
-	stands, err := closeStands(ctx, r, row, payload)
-	if err != nil {
-		return err
-	}
-	asks := stands && !payload.OnlyLooks()
+	asks := !payload.OnlyLooks()
 	for range statusWriteReads {
 		issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 		if err != nil {
 			return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
+		}
+		if asks {
+			asks, err = closeStands(ctx, r, row, payload)
+			if err != nil {
+				return err
+			}
 		}
 		closed, err := r.closedByRow(ctx, row)
 		if err != nil {
@@ -1352,6 +1420,15 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 			r.log.Info("outbox close request asked Dispatch nothing; its reason is posted only where this row had closed the issue",
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
+		}
+		if payload.Reason == "" && issue.HandedOver && issue.Parent == nil && r.checkAutomaticClose != nil {
+			held, recheck, err := r.checkAutomaticClose(ctx, issue)
+			if err != nil {
+				return err
+			}
+			if held || recheck {
+				return &finishedWith{closeHeld: held, recheckClose: recheck}
+			}
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
@@ -1798,11 +1875,6 @@ func statusMoved(payload record.StatusWrite, issue dispatch.Issue) bool {
 	return issue.Status != payload.ObservedStatus && issue.Status != payload.Status
 }
 
-// overAcceptance drops an ordinary status row whose issue the daemon has already accepted or
-// closed, where Dispatch shows that acceptance or close. The close reads record.ClosedByItsRecord,
-// the one condition the listing gates and record.ChildOpen read: a recorded status of done no
-// longer says on its own that the daemon finished, since a close on the issue's checks leaves the
-// status the issue ended in until Dispatch's close arrives, and the row runs inside that window.
 func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
 	if payload.Kind != record.OrdinaryStatusRow ||
 		payload.Status == shown.Status {
@@ -1962,10 +2034,6 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	if err := r.dispatch.PutGatedSteps(ctx, payload.Project, record.StepNames(payload.Steps)); err != nil {
 		return fmt.Errorf("publish the gated steps of %s: %w", payload.Project, err)
 	}
-	// The gated steps decide which checks hold a verified close, and Dispatch's write of them
-	// changes no issue's revision and publishes no event of an issue. A settled issue whose close
-	// Dispatch refused for a check the old steps counted asks again only in a pass, so the roster's
-	// read gives each open issue one.
 	if r.requestRoster != nil {
 		r.requestRoster()
 	}
@@ -2379,16 +2447,24 @@ func messageKey(project string, row int64) string {
 	return "legion-" + project + "-outbox-" + strconv.FormatInt(row, 10)
 }
 
+func messageDocumentKey(project string, row int64) string {
+	return messageKey(project, row) + "-document"
+}
+
 func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, artifact record.MessageArtifact) (*dispatch.Error, error) {
 	held, err := r.dispatch.Artifacts(ctx, row.Issue)
 	if err == nil && slices.ContainsFunc(held, func(document dispatch.Artifact) bool { return document.Slug == artifact.Name }) {
 		return nil, nil
 	}
-	slug := ""
+	slug, key := "", messageDocumentKey(r.dispatchProject, row.ID)
 	if err == nil {
-		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
+		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content, key)
 	}
-	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
+	refusal, permanent := dispatch.PermanentRefusal(err)
+	if permanent && refusal.Code == dispatch.IdempotencyKeyReused {
+		return nil, fmt.Errorf("put the document %s of a Dispatch comment on %s under %s: %v", artifact.Name, row.Issue, key, err)
+	}
+	if permanent {
 		r.logger().Error("outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so",
 			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
 		return refusal, nil
@@ -2555,7 +2631,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return nil
 	}
-	// Where the architect will not hold its role again, the decision is kept for the next one, as today.
 	if payload.Kind == "carried-gate-opened" && architectEnded(tree, held.State) == "" {
 		r.log.Info("outbox notice finished without publishing: the opening of a carried gate asks nothing of its architect",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "version", payload.Version)
@@ -2639,9 +2714,28 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
+	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
+	if payload.Kind == record.ProductionVerificationEndedNotice {
+		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
+		if err != nil {
+			var response *dispatch.Error
+			if !errors.As(err, &response) || (response.Status != http.StatusNotFound && response.Status != http.StatusGone) {
+				return err
+			}
+		}
+		if !publish {
+			r.log.Info("outbox verification notice finished without publishing: Dispatch no longer reports its list of outstanding checks",
+				"row", row.ID, "issue", row.Issue)
+			return nil
+		}
+		composed.Topic = topic
+	}
+	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding)
 	if err != nil {
 		return err
+	}
+	if first.Topic != "" {
+		topic = first.Topic
 	}
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
@@ -3175,8 +3269,6 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	return nil
 }
 
-// startRetry is the retry of an outbox start row, which StartedBy recorded first. It names the row, so a person's
-// or the controller's stop still refuses it when the row was written before the stop (spec R36).
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork, row int64) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
 		Readmission: readmissionOf(payload), Start: work, Row: row}
@@ -3292,7 +3384,6 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (runErr error) {
 	var releasedOutside bool
 	if r.releaseOutsideForTeam != nil && (payload.Op == "issue_close" || payload.Op == "tree_close") {
-		// A superseded row can settle custody it already closed before the outbox acknowledges it.
 		defer func() {
 			if runErr == nil && !releasedOutside {
 				runErr = r.releaseOutsideForTeam(ctx, row, false)
@@ -3363,8 +3454,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		payload = started
 	case checkWaitStart(payload):
-		// A release before SAMI-1 queued this wake of a checker between looks. The daemon starts no
-		// production look, so the wake resumes nothing.
 		return r.finishCheckerWake(row, issue.Key, token, "the daemon starts no production look")
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -3457,7 +3546,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && found && machine.TakesTasksByCommand() {
 				return r.queueStartWords(row, payload, token)
 			}
-			return r.owedRowDropped(ctx, issue.Key, payload)
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+				return err
+			}
+			return endsStopped(payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -3730,7 +3822,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return nil
+			return endsStopped(payload, token)
 		}
 		if brought != nil {
 			return brought
@@ -4292,7 +4384,6 @@ func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.Nativ
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) (runErr error) {
 	var authorized bool
 	if r.releaseOutsideForTeam != nil {
-		// The pod's suspension may be obsolete while its exact task release still stands.
 		defer func() {
 			if runErr == nil && !authorized {
 				runErr = r.releaseOutsideForTeam(ctx, row, false)
@@ -5058,9 +5149,6 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the issue's plan named " + string(role)
 }
 
-// whyLookStartActsNot reads why a look start acts not. The daemon starts no production look, so
-// every look start, one a release before SAMI-1 queued among them, finishes without acting
-// (record.WhyLookDoesNotHold).
 func (r *outbox) whyLookStartActsNot(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (string, error) {
 	var check *record.ProductionCheck
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -5143,9 +5231,6 @@ func (r *outbox) reopenTreeForRetro(ctx context.Context, row record.OutboxRow, i
 	return nil
 }
 
-// checkWake applies a production check's wake that a release before SAMI-1 queued, a start hold's
-// recheck among them, when it comes due: the wake closes its check as not run (workflow's
-// checkWakeDue), and nothing reads whether a look could start.
 func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload record.CheckWakeDue) error {
 	fact := intake.CheckWakeOf(row.Issue, payload)
 	if payload.WakeAt.IsZero() {

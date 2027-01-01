@@ -7,18 +7,18 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 
 function Palette({ onClose }: { onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Search" ref={containerRef} role="dialog">
       <button type="button">Search</button>
     </div>
   );
 }
 
 function FieldPalette({ onClose }: { onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Search" ref={containerRef} role="dialog">
       {/* biome-ignore lint/a11y/noAutofocus: a field that takes the focus as it is drawn is the case under test */}
       <input aria-label="Search for" autoFocus />
     </div>
@@ -26,9 +26,9 @@ function FieldPalette({ onClose }: { onClose: () => void }) {
 }
 
 function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Sheet" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Sheet" ref={containerRef} role="dialog">
       <button onClick={onSearch} type="button">
         Open search
       </button>
@@ -110,10 +110,10 @@ async function closeAfterTheActWent({
     ).toHaveFocus()
   );
   expect(
-    screen.queryByRole("button", { name: "Copy reference" }),
+    screen.queryByText("Copy reference"),
     `the act stayed drawn once the row lost the focus to the palette${field ? "'s box" : ""}`
   ).toBeNull();
-  const rowFocus = spyOn(screen.getByRole("treeitem"), "focus");
+  const rowFocus = spyOn(screen.getByRole("treeitem", { hidden: true }), "focus");
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();
   return { rowFocus, unmount: () => view.unmount() };
@@ -174,14 +174,11 @@ test("a dialog that the act's dialog hands its target to gives the focus to the 
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Open search" })).toHaveFocus());
     expect(
-      screen.queryByRole("button", { name: "Menu" }),
+      screen.queryByText("Menu"),
       "the act stayed drawn once the row lost the focus to the sheet"
     ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Open search" }));
-    expect(
-      screen.queryByRole("dialog", { name: "Sheet" }),
-      "Open search left the sheet open"
-    ).toBeNull();
+    expect(screen.queryByLabelText("Sheet"), "Open search left the sheet open").toBeNull();
     await waitFor(() => expect(screen.getByRole("button", { name: "Search" })).toHaveFocus());
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();

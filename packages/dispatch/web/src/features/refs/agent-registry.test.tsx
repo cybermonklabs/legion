@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
-import { type ReactNode, StrictMode } from "react";
+import { type ReactNode, StrictMode, useLayoutEffect } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
@@ -9,8 +10,8 @@ import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
+import { capabilitiesForTarget } from "../conversation/delivery";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
@@ -64,6 +65,46 @@ function Citation({
   return (
     <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
   );
+}
+
+function ModesReader({
+  name,
+  sessionId,
+}: {
+  readonly name: string;
+  readonly sessionId: string;
+}): ReactNode {
+  const { agents } = useAgentStates({ sessions: [sessionId] });
+  const modes = capabilitiesForTarget(`session:${sessionId}`, agents) ?? ["-"];
+  return <p data-testid={name}>{[...modes].sort().join(" ") || "none"}</p>;
+}
+
+function GenerationOf({
+  onDrawn,
+  source,
+}: {
+  readonly onDrawn: (generation: unknown) => void;
+  readonly source: string;
+}): ReactNode {
+  const text = useAgentText(source);
+  useLayoutEffect(() => {
+    onDrawn(text.generation);
+  });
+  return <p data-testid="generation">{text.author({ id: source, kind: "session" })}</p>;
+}
+
+function RegistryOf({
+  onDrawn,
+  sessions,
+}: {
+  readonly onDrawn: (registry: unknown) => void;
+  readonly sessions: readonly string[];
+}): ReactNode {
+  const registry = useAgentRegistry({ sessions });
+  useLayoutEffect(() => {
+    onDrawn(registry);
+  });
+  return <p data-testid="registry">{sessions.map((id) => registry.state(id)).join(" ")}</p>;
 }
 
 function MachineReader({
@@ -199,6 +240,34 @@ test("the route changes: the set starts again from the names the page draws now"
   }
 });
 
+test("under StrictMode, the route change starts the set again once, from the names the page draws now", async () => {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed, { strict: true });
+  try {
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Routes>
+          <Route element={<Reader name="b" sessions={["s-2"]} />} path="/issues/CORE-1" />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2" />
+        </Routes>
+      </>
+    );
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
+    const before = view.reads.length;
+    await view.navigate("/issues/CORE-2");
+    await tick(0);
+    expect(text("c")).toBe("s-3:running:-");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([
+      ["s-1", "s-3"],
+      ["s-1", "s-3"],
+    ]);
+  } finally {
+    view.end();
+  }
+});
+
 test("the route changes: a text reader still naming its session keeps it in the set, so the change sends one read", async () => {
   const listed = [session("s-1"), session("s-2"), session("s-3")];
   const view = page(() => listed);
@@ -273,9 +342,14 @@ async function openRecordAndGoBack(
     }
   });
   let drawn = 0;
+  const countDrawn = () => {
+    drawn += 1;
+  };
   function CountedCitation(): ReactNode {
     const text = useAgentText("one source on every Threads address");
-    drawn += 1;
+    useLayoutEffect(() => {
+      countDrawn();
+    });
     return <p data-testid="counted">{text.author({ id: "s-1", kind: "session" })}</p>;
   }
   try {
@@ -488,6 +562,21 @@ test("a poll that changes only a session's machine label redraws its states read
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads).toHaveLength(2);
     expect(text("machine")).toBe("example-labs");
+  } finally {
+    view.end();
+  }
+});
+
+test("a poll that changes only whether the listener knows a session by its record alone redraws its states reader", async () => {
+  let listed = [session("s-1", { capabilities: [], state: "unresponsive" })];
+  const view = page(() => listed);
+  try {
+    await view.show(<ModesReader name="modes" sessionId="s-1" />);
+    expect(text("modes")).toBe("none");
+    listed = [session("s-1", { capabilities: [], from_record: true, state: "unresponsive" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(2);
+    expect(text("modes")).toBe("aside btw steer");
   } finally {
     view.end();
   }
@@ -729,6 +818,50 @@ test("a mounted draft citation replaces its session without a key change", async
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-2"]]);
     expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a text drawn again from the same source keeps its naming generation, and a new source starts another", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  const seen: unknown[] = [];
+  const drawn = (generation: unknown) => {
+    seen.push(generation);
+  };
+  try {
+    await view.show(<GenerationOf onDrawn={drawn} source="s-1" />);
+    await view.show(<GenerationOf onDrawn={drawn} source="s-1" />);
+    expect(text("generation")).toBe("Title of s-1");
+    expect(seen.length, "the second drawing ran no layout effect").toBeGreaterThan(1);
+    expect(new Set(seen).size, "an equal source started a new generation").toBe(1);
+    await view.show(<GenerationOf onDrawn={drawn} source="s-2" />);
+    expect(text("generation")).toBe("Title of s-2");
+    expect(new Set(seen).size, "a new source kept the old generation").toBe(2);
+  } finally {
+    view.end();
+  }
+});
+
+test("a reader drawn again with equal names keeps its registry and reads nothing, and a new name reads again", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  const seen: unknown[] = [];
+  const drawn = (registry: unknown) => {
+    seen.push(registry);
+  };
+  try {
+    await view.show(<RegistryOf onDrawn={drawn} sessions={["s-1"]} />);
+    expect(text("registry")).toBe("running");
+    const settled = seen.at(-1);
+    const drawings = seen.length;
+    await view.show(<RegistryOf onDrawn={drawn} sessions={["s-1"]} />);
+    expect(seen.length, "the second drawing ran no layout effect").toBeGreaterThan(drawings);
+    expect(seen.at(-1), "equal names gave a new registry").toBe(settled);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    await view.show(<RegistryOf onDrawn={drawn} sessions={["s-1", "s-2"]} />);
+    expect(text("registry")).toBe("running running");
+    expect(seen.at(-1)).not.toBe(settled);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1", "s-2"]]);
   } finally {
     view.end();
   }

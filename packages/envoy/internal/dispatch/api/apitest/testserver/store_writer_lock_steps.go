@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -177,7 +177,7 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 
 func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "recordGoingRequest",
+		Name: "RecordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
@@ -734,9 +734,10 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 			r.eventAppendStep(),
 			{
 				Name: "the requester's node", Order: apitest.NodeStep, Caused: true,
-				Hold: apitest.HoldNewNode, At: apitest.FollowStatement,
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}, {Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
+				Hold: apitest.HoldNewNode, At: apitest.ArmsStatement,
+				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
+			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			session := r.usedSession(t, ctx, "lock-steps-requester")

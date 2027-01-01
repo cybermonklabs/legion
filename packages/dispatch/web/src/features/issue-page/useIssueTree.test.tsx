@@ -1,15 +1,4 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { liveSocketFor } from "../../api/live-socket";
-import { referenceTargetsQuery } from "../../api/queries";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactBlock,
@@ -21,7 +10,17 @@ import type {
   IssueAskRow,
   IssueDetails,
   ReferenceTarget,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { type ReactNode, useLayoutEffect } from "react";
+import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { liveSocketFor } from "../../api/live-socket";
+import { referenceTargetsQuery } from "../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
 import {
@@ -648,12 +647,16 @@ interface Seen {
   names?: ReadonlyMap<string, string>;
 }
 
-function Reader({ seen }: { readonly seen: Seen }): ReactNode {
+function Reader({ hand }: { readonly hand: (seen: Seen) => void }): ReactNode {
   const known = useKnownReferences();
-  seen.ambiguous = known.ambiguous;
-  seen.deleted = known.deleted;
-  seen.edited = known.edited;
-  seen.names = known.names;
+  useLayoutEffect(() => {
+    hand({
+      ambiguous: known.ambiguous,
+      deleted: known.deleted,
+      edited: known.edited,
+      names: known.names,
+    });
+  }, [hand, known]);
   return null;
 }
 
@@ -687,7 +690,11 @@ test("one publisher leaving keeps the names and ambiguous references another pub
     <ReferenceNamesProvider>
       {mounted.page && <Publisher published={published.page} />}
       {mounted.sheet && <Publisher published={published.sheet} />}
-      <Reader seen={seen} />
+      <Reader
+        hand={(known) => {
+          Object.assign(seen, known);
+        }}
+      />
     </ReferenceNamesProvider>
   );
 
@@ -739,7 +746,11 @@ test("the edited mark a link reads is the one of the publisher whose name stands
     <ReferenceNamesProvider>
       {mounted.page && <Publisher published={page} />}
       {mounted.sheet && <Publisher published={sheet} />}
-      <Reader seen={seen} />
+      <Reader
+        hand={(known) => {
+          Object.assign(seen, known);
+        }}
+      />
     </ReferenceNamesProvider>
   );
 
@@ -779,7 +790,11 @@ test("the delete a link reads is the one of the publisher whose name stands", ()
     <ReferenceNamesProvider>
       {mounted.page && <Publisher published={page} />}
       {mounted.sheet && <Publisher published={sheet} />}
-      <Reader seen={seen} />
+      <Reader
+        hand={(known) => {
+          Object.assign(seen, known);
+        }}
+      />
     </ReferenceNamesProvider>
   );
 

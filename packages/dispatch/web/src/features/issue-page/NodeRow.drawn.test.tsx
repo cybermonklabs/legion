@@ -1,4 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Actor,
+  Agent,
+  Decision,
+  DisplayTree,
+  IssueChild,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -9,7 +17,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
@@ -18,14 +26,6 @@ import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type {
-  Actor,
-  Agent,
-  Decision,
-  DisplayTree,
-  IssueChild,
-  ReferenceTarget,
-} from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -3046,7 +3046,10 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
   );
   const seen: { writer?: OutlineWriter } = {};
   function Probe(): ReactNode {
-    seen.writer = useOutlineWriter();
+    const writer = useOutlineWriter();
+    useLayoutEffect(() => {
+      seen.writer = writer;
+    }, [writer]);
     return null;
   }
   try {

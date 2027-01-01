@@ -5,6 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -30,7 +31,8 @@ import {
   installInboxIssueAskReads,
   mockCommentThreadReads,
 } from "./inbox-fixture";
-import { ThreadPane } from "./ThreadPane";
+import { DocumentPane } from "./PaneDocument";
+import { PaneCard, ThreadPane } from "./ThreadPane";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -45,7 +47,7 @@ let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => documentRow(spec(id)));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -136,8 +138,9 @@ const COLUMN_HEIGHT = 300;
 const HEADING_AT = 1000;
 const MARK_AT = 2000;
 const MARK_HEIGHT = 20;
+const HEAD_LINE_HEIGHT = 44;
 
-function layOutColumn(): () => void {
+function layOutColumn(commentHeight = 0): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -152,6 +155,12 @@ function layOutColumn(): () => void {
     }
     if (this.matches('[data-id="mark-1"]')) {
       return new DOMRect(0, MARK_AT - scrolled, 120, MARK_HEIGHT);
+    }
+    if (this.matches("[data-drawn-comment]")) {
+      return new DOMRect(0, MARK_AT + MARK_HEIGHT - scrolled, 400, commentHeight);
+    }
+    if (this.matches("[data-drawn-head-line]")) {
+      return new DOMRect(0, 0, 400, HEAD_LINE_HEIGHT);
     }
     return real.call(this);
   });
@@ -172,15 +181,7 @@ function recordScrollWrites(column: HTMLElement): number[] {
   return writes;
 }
 
-function renderPane(
-  thread: MyReplyThreadRow,
-  createEditor?: (inner: CreateEditor) => CreateEditor
-) {
-  const fake = fakeDocumentRuntime({ text: "The live document" });
-  const runtime =
-    createEditor === undefined
-      ? fake.runtime
-      : { ...fake.runtime, createEditor: createEditor(fake.runtime.createEditor) };
+function seededClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -192,6 +193,19 @@ function renderPane(
     client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
+  return client;
+}
+
+function renderPane(
+  thread: MyReplyThreadRow,
+  createEditor?: (inner: CreateEditor) => CreateEditor
+) {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const runtime =
+    createEditor === undefined
+      ? fake.runtime
+      : { ...fake.runtime, createEditor: createEditor(fake.runtime.createEditor) };
+  const client = seededClient();
   const tree = (row: MyReplyThreadRow) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -213,6 +227,129 @@ function renderPane(
     view,
   };
 }
+
+const OWN_CARD = "The item's own card";
+
+function renderDocumentPane(item: string, hostedBlockId?: string) {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const client = seededClient();
+  const tree = (shown: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <MarginProvider>
+            <DocumentPane
+              anchoredThread={undefined}
+              around={(document) => <PaneCard>{document}</PaneCard>}
+              artifactId="artifact-1"
+              blockId="budget"
+              fallback={<p>{OWN_CARD}</p>}
+              hostedBlockId={hostedBlockId}
+              issueKey="CORE-1"
+              item={shown}
+              loadingName="spec.md"
+            />
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(item));
+  return {
+    client,
+    rerender: (shown: string) => view.rerender(tree(shown)),
+    runtime: fake,
+    view,
+  };
+}
+
+test("a pane that opens another item at its start puts the column it keeps at the top, and a rerender of the same item leaves the column where it is", () => {
+  const { rerender, view } = renderDocumentPane("item-a", "budget");
+  try {
+    const column = screen.getByTestId("inbox-pane-scroller");
+    recordScrollWrites(column);
+    column.scrollTop = 300;
+    const moves: unknown[] = [];
+    column.scrollTo = ((options: ScrollToOptions) => {
+      moves.push(options);
+    }) as typeof column.scrollTo;
+    rerender("item-a");
+    expect(moves).toEqual([]);
+    rerender("item-b");
+    expect(screen.getByTestId("inbox-pane-scroller")).toBe(column);
+    expect(moves).toEqual([{ top: 0 }]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pane whose document Dispatch is too busy to open keeps saying so on a rerender of the same item, and opens the document for another item", async () => {
+  const { rerender, runtime, view } = renderDocumentPane("item-a");
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    expect(screen.getByText(OWN_CARD)).toBeDefined();
+    rerender("item-a");
+    await act(async () => {});
+    expect(screen.getByText(OWN_CARD)).toBeDefined();
+    rerender("item-b");
+    await waitFor(() => expect(screen.queryByText(OWN_CARD)).toBeNull());
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(2));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pane whose document's text read failed stays open, once the read comes back, through a later failed read of the text", async () => {
+  getArtifactText.mockRejectedValue(new Error("the text is unread"));
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const { client, runtime, view } = renderDocumentPane("item-a");
+  const text = { exact: true, queryKey: ["artifact", "artifact-1", "text"] };
+  try {
+    expect(await screen.findByText(OWN_CARD)).toBeDefined();
+    getArtifactText.mockResolvedValue({ markdown: "", token: "", unsettled: false, version: null });
+    await act(async () => client.refetchQueries(text));
+    await waitFor(() => expect(screen.queryByText(OWN_CARD)).toBeNull());
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    getArtifactText.mockRejectedValue(new Error("the connection dropped"));
+    await act(async () => client.refetchQueries(text));
+    expect(client.getQueryState(text.queryKey)?.status).toBe("error");
+    expect(screen.queryByText(OWN_CARD)).toBeNull();
+  } finally {
+    view.unmount();
+    getArtifactBlocks.mockRestore();
+  }
+});
+
+test("a pane that opens another thread drops the last thread's section bar until its own document draws, and a rerender of the same thread keeps the bar", async () => {
+  const { rerender, runtime, view } = renderPane(issueThread(), drawDocument([]));
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await screen.findByTestId("pane-section-bar")).toBeDefined();
+    rerender(issueThread());
+    expect(screen.getByTestId("pane-section-bar")).toBeDefined();
+    rerender(
+      issueThread({
+        anchor: {
+          artifact_id: "artifact-2",
+          block_id: "budget",
+          mark_id: "mark-1",
+          orphaned: false,
+          quote: "three attempts",
+          version: 1,
+        },
+        thread_id: "comment-9",
+      })
+    );
+    expect(screen.queryByTestId("pane-section-bar")).toBeNull();
+    await waitFor(() => expect(runtime.connections).toHaveLength(2));
+    act(() => runtime.sync());
+    expect(await screen.findByTestId("pane-section-bar")).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("the mark comes into view after the section is placed", async () => {
@@ -240,6 +377,37 @@ test("the mark comes into view after the section is placed", async () => {
     restoreLayout();
   }
 });
+
+for (const [words, height, at] of [
+  ["a short comment stands whole at the foot of the column", 50, MARK_AT + MARK_HEIGHT + 50 - 300],
+  [
+    "a comment taller than the column starts right under the pane's first line",
+    1000,
+    MARK_AT + MARK_HEIGHT - HEAD_LINE_HEIGHT,
+  ],
+] as const) {
+  test(`${words}, when its words stand far down the section`, async () => {
+    const restoreLayout = layOutColumn(height);
+    const { runtime, view } = renderPane(
+      issueThread(),
+      drawDocument(
+        [],
+        `<div data-pane-head-line data-drawn-head-line></div>${DRAWN_DOCUMENT}` +
+          "<div data-dispatch-thread-slot><div data-inbox-thread-turn data-drawn-comment>Why three?</div></div>"
+      )
+    );
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      recordScrollWrites(scroller);
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      act(() => runtime.sync());
+      await waitFor(() => expect(scroller.scrollTop).toBe(at));
+    } finally {
+      view.unmount();
+      restoreLayout();
+    }
+  });
+}
 
 test("bringing the mark into view moves no focus", async () => {
   const restoreLayout = layOutColumn();
@@ -307,7 +475,7 @@ test("a comment anchored in a document has one level-two heading with its subjec
   const opened = Promise.withResolvers<void>();
   getArtifact.mockImplementation(async (id) => {
     await opened.promise;
-    return spec(id);
+    return documentRow(spec(id));
   });
   const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
   getComment.mockImplementation(() => {

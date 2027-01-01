@@ -7,9 +7,15 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
-import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import {
+  api,
+  apiErrorMessage,
+  errorWorthRetry,
+  isSourceNotFound,
+  removedEvenIfGone,
+} from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
@@ -52,6 +58,7 @@ function sourcesKey(project: string): QueryKey {
 function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
   const failed = reads.filter((read) => read.isError);
   return {
+    error: errorWorthRetry(failed.map((read) => read.error)),
     isError: failed.length > 0,
     isFetching: failed.some((read) => read.isFetching),
     isPending: reads.some((read) => read.isPending),
@@ -128,7 +135,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     refreshSource.isPending &&
     refreshSource.variables.project === source.project &&
     refreshSource.variables.repo === source.repo;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
     if (project === "") {
@@ -309,6 +316,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           {sources.isError ? (
             <div className="mt-6">
               <QueryError
+                error={sources.error}
                 message="Couldn't load architecture sources."
                 onRetry={sources.refetch}
                 retrying={sources.isFetching}

@@ -104,4 +104,5 @@ export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["joi
   const next = first?.children.at(1);
   if (next === undefined || next.type === "list") return 1;
   if (next.type !== "paragraph" && typeof first?.checked !== "boolean") return 1;
+  return undefined;
 };

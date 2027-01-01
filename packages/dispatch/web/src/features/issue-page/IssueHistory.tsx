@@ -1,3 +1,4 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
@@ -15,7 +16,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
@@ -25,7 +25,6 @@ import {
   issueStepsQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { IssueDetails, UserState } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
@@ -360,6 +359,7 @@ export function IssueHistory({
   const [scroller] = useState(() => scrollerOf(anchorRoot));
   useLayoutEffect(() => {
     if (listDrawn) return () => bodies.band.stop();
+    return undefined;
   }, [bodies.band, listDrawn]);
   useLayoutEffect(() => {
     if (listDrawn) bodies.band.observeIn(scroller.current);

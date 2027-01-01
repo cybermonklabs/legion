@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import {
@@ -13,7 +13,6 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../api/queries";
-import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { buildDispatchReference } from "../refs/routes";
@@ -44,9 +43,24 @@ interface Held {
   second?: outlineReads.OutlineReads;
 }
 
-function SecondCaller({ held, issue }: { held: Held; issue: IssueDetails }): ReactNode {
-  held.second = useOutlineReadsItself(issue);
+function SecondCaller({
+  hand,
+  issue,
+}: {
+  hand: (second: outlineReads.OutlineReads) => void;
+  issue: IssueDetails;
+}): ReactNode {
+  const second = useOutlineReadsItself(issue);
+  useLayoutEffect(() => {
+    hand(second);
+  }, [hand, second]);
   return null;
+}
+
+function handTo(held: Held): (second: outlineReads.OutlineReads) => void {
+  return (second) => {
+    held.second = second;
+  };
 }
 
 function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
@@ -55,7 +69,7 @@ function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
     <MemoryRouter>
       <AppProviders client={client}>
         <ProvidersSlot issue={issue} route={route}>
-          <SecondCaller held={held} issue={issue} />
+          <SecondCaller hand={handTo(held)} issue={issue} />
         </ProvidersSlot>
       </AppProviders>
     </MemoryRouter>
@@ -154,7 +168,7 @@ function renderBodyAndReads(issue: IssueDetails, client: QueryClient, held: Held
         <ProvidersSlot issue={issue} route={route}>
           <BodySlot issue={issue} route={route} />
         </ProvidersSlot>
-        <SecondCaller held={held} issue={issue} />
+        <SecondCaller hand={handTo(held)} issue={issue} />
       </AppProviders>
     </MemoryRouter>
   );

@@ -15,6 +15,7 @@ import {
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { isContentsEntry } from "./contents-entries";
+import { pressContentsKey } from "./contents-keys";
 import { drawnLine, firstLineOf } from "./first-line";
 import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";
 import { MenuMark } from "./IssuePresets";
@@ -219,38 +220,8 @@ export function ContentsList({
     setStop(id);
     list.current?.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(id)}"]`)?.focus();
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>, at: number) => {
-    const row = rows[at];
-    if (row === undefined) return;
-    const id = row.entry.node.id;
-    const holds = row.entry.children.length > 0;
-    const keys: Record<string, () => void> = {
-      ArrowDown: () => moveTo(ids[at + 1]),
-      ArrowLeft: () => {
-        if (holds && !folded.has(id)) fold(id, true);
-        else
-          moveTo(
-            rows
-              .slice(0, at)
-              .filter((above) => above.depth < row.depth)
-              .at(-1)?.entry.node.id
-          );
-      },
-      ArrowRight: () => {
-        if (holds && folded.has(id)) fold(id, false);
-        else if (holds) moveTo(ids[at + 1]);
-      },
-      ArrowUp: () => moveTo(ids[at - 1]),
-      End: () => moveTo(ids.at(-1)),
-      Enter: () => onGo(id),
-      Home: () => moveTo(ids[0]),
-    };
-    const run = keys[event.key];
-    if (run === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
-    run();
-  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, at: number) =>
+    pressContentsKey(event, at, { folded, ids, rows }, { fold, go: onGo, moveTo });
 
   return (
     <>

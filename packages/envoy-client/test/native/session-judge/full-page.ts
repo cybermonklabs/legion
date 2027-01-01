@@ -39,11 +39,13 @@ export function fullPageFacts(
   const names = page.gaps.map(gapName);
   const next = crossesGaps(facts, page);
   const { slept } = next;
-  const isOpen = (slept.isLost || slept.from !== undefined) && call > facts.invalidatedThrough;
+  const isEarly = facts.signedInOn !== facts.link;
+  const isOpen =
+    (isEarly || slept.isLost || slept.from !== undefined) && call > facts.invalidatedThrough;
   const isTaken = isOpen && !isLate && call > Math.max(facts.listResetThrough, facts.movedAt);
   const isLeft = page.mailbox_id !== facts.store && call < facts.storeFrom;
   const words = page.gaps
-    .filter((gap) => isOwnLoss(gap) && (isOpen || isAsked || slept.isLost))
+    .filter((gap) => isOwnLoss(gap) && (isEarly || isOpen || isAsked || slept.isLost))
     .map(gapName)
     .filter((name) => !facts.gaps.has(name) && !isToldByList(facts, name))
     .map((name) => {
@@ -63,7 +65,11 @@ export function fullPageFacts(
         }),
     broughtGaps: new Set([...next.broughtGaps, ...names]),
     fullGaps: isLeft ? next.fullGaps : new Set([...next.fullGaps, ...names]),
-    slept: { ...slept, gaps: new Map([...words, ...broughtAgain(slept.gaps, page)]) },
+    slept: {
+      ...slept,
+      gaps: new Map([...words, ...broughtAgain(slept.gaps, page)]),
+      early: isEarly ? new Set([...slept.early, ...words.map(([name]) => name)]) : slept.early,
+    },
   };
 }
 

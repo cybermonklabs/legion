@@ -49,6 +49,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { useCardReadHold } from "../writes/read-hold";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
@@ -316,6 +317,7 @@ export function useDraftUploadWithCounter<Draft = void>({
   settle,
 }: DraftUploadCounter<Draft>): DraftUpload<Draft> {
   const queryClient = useQueryClient();
+  const readHeld = useCardReadHold();
   const retried = useRef<File | null>(null);
   const [retrying, setRetrying] = useState(false);
   const drawn = useDrawn(true);
@@ -367,6 +369,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     draft: Draft,
     uploadSource?: UploadSource
   ) => {
+    if (readHeld()) return;
     upload.forgetUnanswered();
     void send(files, owner, draft, uploadSource);
   };
@@ -779,7 +782,7 @@ export function ArtifactDropZone({
   children: ReactNode;
   upload: ArtifactUpload;
 }): ReactNode {
-  const { dropTarget } = upload;
+  const { dropTarget, fileInputRef, refusal, selectFile } = upload;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a passive drag-and-drop surface — the host's own picker button remains the keyboard-reachable way to add a file.
     <div
@@ -794,9 +797,9 @@ export function ArtifactDropZone({
       <input
         aria-label="Upload artifact"
         className="sr-only left-0"
-        disabled={upload.refusal !== null}
-        onChange={upload.selectFile}
-        ref={upload.fileInputRef}
+        disabled={refusal !== null}
+        onChange={selectFile}
+        ref={fileInputRef}
         type="file"
       />
     </div>

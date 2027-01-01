@@ -394,6 +394,7 @@ function controls({
     if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
       return { kind: "unavailable" as const };
     }
+    return undefined;
   }
   const top =
     reducer.historyTopControl === undefined
@@ -525,6 +526,7 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
   if (shown.length !== size) return "extra or duplicate turn";
   if (Object.keys(results).length !== shownResults) return "extra or duplicate result";
   if (matchedMarks !== view.gaps.length) return "inline line not attached to a delivered turn";
+  return undefined;
 }
 
 function deliver(
@@ -626,7 +628,12 @@ const actionName = (action: Action): string => {
       return action.restored ? "restart restored" : "restart empty";
     case "read":
       return `${action.source} ${action.target}${action.transient ? " transient" : ""}`;
-    default:
+    case "cut":
+    case "ended":
+    case "re-arm":
+    case "sleep":
+    case "wake":
+    case "write":
       return action.kind;
   }
 };
@@ -916,7 +923,14 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       run.coverage.add("live turn");
       return { host, mount: publish(mount, host, order) };
     }
-    default:
+    case "answer":
+    case "connect":
+    case "cut":
+    case "drop":
+    case "ended":
+    case "re-arm":
+    case "read":
+    case "restart":
       if (mount === undefined) return run.fail("event requires a mount");
   }
   switch (action.kind) {

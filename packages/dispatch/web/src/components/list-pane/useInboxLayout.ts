@@ -19,7 +19,7 @@ import {
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
 } from "../../features/shell/useDialog";
-import { useUserPreference } from "../../features/shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 export { useSearchFocusAcrossLayouts } from "./search-focus-across-layouts";

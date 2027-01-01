@@ -12,11 +12,13 @@ function List({
   anchored = true,
   closings = [],
   dialog,
+  focusOnOpen,
   staysPut,
 }: {
   anchored?: boolean;
   closings?: PanelDismissal[];
   dialog?: boolean;
+  focusOnOpen?: boolean;
   staysPut?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -45,6 +47,7 @@ function List({
         className=""
         data-testid="panel"
         dialog={dialog}
+        focusOnOpen={focusOnOpen}
         label="People"
         onOpenChange={(_open, how) => {
           closings.push(how);
@@ -143,6 +146,32 @@ test("a press on a panel's words takes the focus into the panel, and one with th
     act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
     fireEvent.pointerDown(words);
     expect(screen.getByTestId("panel")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a panel takes the focus when it opens where its host says so by then, also where the host said otherwise while it was shut", async () => {
+  const user = userEvent.setup();
+  const view = render(<List focusOnOpen={false} />);
+  try {
+    view.rerender(<List focusOnOpen />);
+    await user.click(screen.getByRole("button", { name: "Hand on" }));
+    expect(screen.getByRole("button", { name: "Ann" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a panel leaves the focus where it is when it opens where its host says so by then, also where the host said otherwise while it was shut", async () => {
+  const user = userEvent.setup();
+  const view = render(<List focusOnOpen />);
+  try {
+    view.rerender(<List focusOnOpen={false} />);
+    const opener = screen.getByRole("button", { name: "Hand on" });
+    await user.click(opener);
+    expect(screen.getByTestId("panel")).toBeTruthy();
+    expect(opener).toHaveFocus();
   } finally {
     view.unmount();
   }

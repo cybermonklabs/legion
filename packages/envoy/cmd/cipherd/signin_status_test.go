@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type signInStatus struct {
@@ -119,10 +120,6 @@ func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	}
 }
 
-type answeringTransport func(*http.Request) (*http.Response, error)
-
-func (f answeringTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 //nolint:paralleltest // it replaces http.DefaultTransport, which every client of the process with no transport of its own sends through.
 func TestClientCheckRunsWithNoGiveUpSet(t *testing.T) {
 	const issuer = "https://issuer.example"
@@ -131,7 +128,7 @@ func TestClientCheckRunsWithNoGiveUpSet(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = shipped })
 	var asked []string
 	began := time.Now()
-	http.DefaultTransport = answeringTransport(func(r *http.Request) (*http.Response, error) {
+	http.DefaultTransport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if "https://"+r.URL.Host != issuer {
 			return shipped.RoundTrip(r)
 		}

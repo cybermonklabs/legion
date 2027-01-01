@@ -1,5 +1,5 @@
 import { hashKey, type QueryKey, type QueryState, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent } from "react";
 
 import { readOut } from "../api/query-client";
 import { backgroundRead, readingAs } from "../api/read-purpose";
@@ -19,8 +19,8 @@ export function useReadAgainOnFocus({
 }): void {
   const queryClient = useQueryClient();
   const queryHash = hashKey(queryKey);
-  const shown = useRef({ failed, failedRead });
-  shown.current = { failed, failedRead };
+  const shownFailed = useEffectEvent((state: QueryState) => failed || failedRead(state));
+  const readFailed = useEffectEvent((state: QueryState) => failedRead(state));
   useEffect(() => {
     if (!watches) return;
     let stopped = false;
@@ -35,13 +35,13 @@ export function useReadAgainOnFocus({
         );
       const out = readOut(queryClient, queryKey);
       if (out === undefined) {
-        if (shown.current.failed || shown.current.failedRead(query.state)) readAgain();
+        if (shownFailed(query.state)) readAgain();
         return;
       }
       if (out === awaited) return;
       awaited = out;
       const settled = () => {
-        if (!stopped && shown.current.failedRead(query.state)) readAgain();
+        if (!stopped && readFailed(query.state)) readAgain();
       };
       void out.then(settled, settled);
     };

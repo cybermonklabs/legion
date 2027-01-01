@@ -1,3 +1,4 @@
+import type { Actor } from "@legion/contracts";
 import {
   actorAttribution,
   actorName,
@@ -7,7 +8,7 @@ import {
 import { Icon } from "@legion/design/ui";
 import type { MouseEventHandler, ReactNode } from "react";
 
-import type { Actor } from "../../api/types";
+import { useTickedReading } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
@@ -64,16 +65,20 @@ export function resolveAgent(ref: AgentRef, registry: RegistryTitles): ResolvedA
   };
 }
 
+export function sessionTitle(ref: SessionRef, registry: RegistryTitles): string | undefined {
+  const sessionId = "actor" in ref ? ref.actor.id : ref.sessionId;
+  const storedTitle = "actor" in ref ? ref.actor.origin?.session_title : ref.storedTitle;
+  return (registry.title(sessionId) ?? storedTitle?.trim()) || undefined;
+}
+
 export function drawnSessionName(
   ref: SessionRef,
   registry: RegistryTitles,
   words: PageWords | null
 ): { readonly name: string; readonly unnamed: boolean } {
   if (words === null) return { name: resolveAgent(ref, registry).name, unnamed: false };
-  const sessionId = "actor" in ref ? ref.actor.id : ref.sessionId;
-  const storedTitle = "actor" in ref ? ref.actor.origin?.session_title : ref.storedTitle;
-  const title = registry.title(sessionId) ?? storedTitle?.trim();
-  return title === undefined || title === ""
+  const title = sessionTitle(ref, registry);
+  return title === undefined
     ? { name: words.CONTROL_LABELS.unnamed_author, unnamed: true }
     : { name: title, unnamed: false };
 }
@@ -147,10 +152,12 @@ function AgentStateMark({
   words?: AgentStateWords;
 }): ReactNode {
   const tooltips = useTooltips();
-  const seen =
-    (state === "running" || state === "unresponsive") && lastSeen !== undefined
-      ? relativeTimeLabel(new Date(lastSeen), Date.now())
-      : undefined;
+  const live = state === "running" || state === "unresponsive";
+  const seen = useTickedReading(
+    (now) =>
+      live && lastSeen !== undefined ? relativeTimeLabel(new Date(lastSeen), now) : undefined,
+    live && lastSeen !== undefined
+  );
   const reading = `${words.labels[state]}${seen === undefined ? "" : `${words.seen}${seen}`}${words.notes[state]}`;
   return (
     <span

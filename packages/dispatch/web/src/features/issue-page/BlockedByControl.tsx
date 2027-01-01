@@ -1,7 +1,6 @@
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import type { IssueDetails } from "@legion/contracts";
+import { type ReactNode, type RefObject, type SubmitEvent, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueDetails } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -70,7 +69,7 @@ export function BlockedByControl({
   const close = () => {
     if (!write.pending) onEditing(false);
   };
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     write.save(issueKeysIn(draft));
   };
@@ -161,7 +160,7 @@ export function IssueLine({
   title: string | undefined;
 }): ReactNode {
   return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]" data-issue-line={issueKey}>
       <Link
         className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} ${pageInkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}

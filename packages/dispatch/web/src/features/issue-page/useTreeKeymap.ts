@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
@@ -70,14 +70,25 @@ function pressedByAKey(control: HTMLElement): boolean {
 }
 
 export interface TreeEntry {
-  armed: boolean;
+  readonly arm: (armed: boolean) => void;
+  readonly armed: () => boolean;
+}
+
+export function treeEntry(): TreeEntry {
+  let armed = true;
+  return {
+    arm: (next) => {
+      armed = next;
+    },
+    armed: () => armed,
+  };
 }
 
 export function useTreeEntry(): TreeEntry {
-  const entry = useRef<TreeEntry>({ armed: true }).current;
+  const [entry] = useState(treeEntry);
   useEffect(() => {
     const tabbed = (event: KeyboardEvent): void => {
-      if (event.key === "Tab" && !focusOnDocument()) entry.armed = false;
+      if (event.key === "Tab" && !focusOnDocument()) entry.arm(false);
     };
     window.addEventListener("keydown", tabbed, true);
     return () => window.removeEventListener("keydown", tabbed, true);
@@ -101,11 +112,11 @@ export function treeEnterKey({
     label: "Move into the tree",
     palette: false,
     run: () => {
-      entry.armed = false;
+      entry.arm(false);
       const stop = rows().findIndex((row) => row.tabIndex === 0);
       moveTo(stop === -1 ? 0 : stop);
     },
-    when: () => entry.armed && focusOnDocument() && rows().length > 0,
+    when: () => entry.armed() && focusOnDocument() && rows().length > 0,
   };
 }
 
@@ -552,7 +563,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       run: () => {
         const item = focusedItem();
         if (item === document.activeElement) {
-          entry.armed = true;
+          entry.arm(true);
           item?.blur();
         } else item?.focus();
       },

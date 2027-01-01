@@ -1,12 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Agent } from "../../api/types";
 import { AgentName, useAgentText } from "./AgentName";
 import {
   FullListReader,
@@ -88,5 +87,37 @@ test("the state mark: running shows no seen time from a states read and its seen
     view.unmount();
     states.mockRestore();
     full.mockRestore();
+  }
+});
+
+test("the state mark's seen time reads the clock at each drawing: twenty minutes, then thirty once the clock moves on and the name draws again", async () => {
+  const stalledId = "5a5a5a5a5a5a5a5a";
+  const rows: Agent[] = [
+    { ...listed(stalledId, "Stalled", Date.now() - 20 * 60_000), state: "unresponsive" },
+  ];
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf(rows));
+  const name = () => <AgentName actor={{ id: stalledId, kind: "session" }} />;
+  const client = newClient();
+  const { view } = renderWith(name(), client);
+  const clock = spyOn(Date, "now");
+  try {
+    await waitFor(() =>
+      expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
+        "Unresponsive · seen 20 minutes ago"
+      )
+    );
+    clock.mockReturnValue(Date.now() + 10 * 60_000);
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>{name()}</QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
+      "Unresponsive · seen 30 minutes ago"
+    );
+  } finally {
+    clock.mockRestore();
+    view.unmount();
+    states.mockRestore();
   }
 });

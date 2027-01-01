@@ -162,7 +162,7 @@ export function useGanttKeys({
         const held = items();
         const active = document.activeElement as HTMLElement | null;
         if (active !== null && held.includes(active)) {
-          entry.armed = true;
+          entry.arm(true);
           active.blur();
           return;
         }

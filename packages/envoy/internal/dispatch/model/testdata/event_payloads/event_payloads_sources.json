@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 96,
+    "event_types": 98,
     "production_recordings": 249,
-    "additional_recordings": 187,
-    "total_recordings": 436
+    "additional_recordings": 189,
+    "total_recordings": 438
   },
   "copied_recordings": [
     {
@@ -2108,6 +2108,46 @@
       ]
     },
     {
+      "file": "check_in.changed-writer.json",
+      "event_type": "check_in.changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
+      "source_symbol": "server.appendCheckInChanges",
+      "notes": "The writers and their struct came after base_commit, with this fixture. Dispatch writes the event where a person turns a check-in on, moves it to another thread of its issue, changes its agent, prompt or interval, pauses, resumes or removes it (server.appendCheckInChanges), where a takeover moves the check-in of the claim's former session (server.moveCheckInsOnTakeover), where a reopen restarts it (Server.PrepareIssueWrite), and where a delete of its thread's first comment removes it (server.removeDeletedThreadCheckIn). This recording is a move that also changes the agent, so it holds both previous members. Values are manually constructed from the writers, not observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/api/issue_claim.go",
+          "symbol": "server.moveCheckInsOnTakeover"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+          "symbol": "Server.PrepareIssueWrite"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/api/check_ins.go",
+          "symbol": "server.removeDeletedThreadCheckIn"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+          "symbol": "CheckInChangedPayload"
+        }
+      ]
+    },
+    {
+      "file": "check_in.reminded-writer.json",
+      "event_type": "check_in.reminded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
+      "source_symbol": "server.recordCheckInReminder",
+      "notes": "The writer and its struct came after base_commit, with this fixture. Values are manually constructed from the writer, not observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+          "symbol": "CheckInRemindedPayload"
+        }
+      ]
+    },
+    {
       "file": "child.added-writer.json",
       "event_type": "child.added",
       "construction": "manually_constructed_from_writer",
@@ -2219,7 +2259,7 @@
       "file": "comment.created-writer-under.json",
       "event_type": "comment.created",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_row.go",
       "source_symbol": "Server.QueueCommentCreated",
       "additional_sources": [
         {
@@ -4410,6 +4450,37 @@
       ]
     },
     {
+      "event_type": "check_in.changed",
+      "files": [
+        "check_in.changed-writer.json"
+      ],
+      "payload_members": [
+        "change",
+        "check_in_id",
+        "previous_session_id",
+        "previous_thread_id",
+        "session_id",
+        "state",
+        "thread_id"
+      ]
+    },
+    {
+      "event_type": "check_in.reminded",
+      "files": [
+        "check_in.reminded-writer.json"
+      ],
+      "payload_members": [
+        "check_in_id",
+        "due_at",
+        "inserted_at",
+        "issue",
+        "recorded_at",
+        "session_id",
+        "text",
+        "thread_id"
+      ]
+    },
+    {
       "event_type": "child.added",
       "files": ["child.added-writer.json"],
       "payload_members": ["child_key"]
@@ -5818,7 +5889,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 167,
+    "manually_constructed_from_writer": 169,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

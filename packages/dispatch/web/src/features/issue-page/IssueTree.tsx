@@ -1,3 +1,4 @@
+import type { Artifact, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,9 +12,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
@@ -36,7 +35,7 @@ import {
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { LineAct } from "./LineAct";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { DETAILS_OR_PHONE_THREAD } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
@@ -448,7 +447,6 @@ export function IssueTree({
 
   useEffect(() => {
     if (wanted === undefined) return;
-    setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
     if (row === null || row === undefined) return;
@@ -611,20 +609,7 @@ export function IssueTree({
       row,
       signal: landOnRow(row, onScreenHold, landed, addressActs?.current?.signal).signal,
     };
-  }, [
-    addressActs,
-    focusReveal,
-    following,
-    landingKey,
-    landingReport,
-    marginRow,
-    namedPost,
-    reportHere,
-    rootId,
-    rows,
-    tabStop,
-    targetId,
-  ]);
+  });
 
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
@@ -686,16 +671,28 @@ export function IssueTree({
     );
     return () => listening.abort();
   }, [addressActs, arrive]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
+  const settling = useRef<
+    { readonly arrival: number; readonly watch: AbortController } | undefined
+  >(undefined);
+  useEffect(
+    () => () => {
+      settling.current?.watch.abort();
+      settling.current = undefined;
+    },
+    []
+  );
   useEffect(() => {
-    const settle = abortOnReaderAct(() => {
-      opening.current.done = true;
-      holdOnFocus.current = undefined;
-      setUnplaced(undefined);
-    });
-    return () => settle.abort();
-  }, [arrival]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
+    if (settling.current?.arrival === arrival) return;
+    settling.current?.watch.abort();
+    settling.current = {
+      arrival,
+      watch: abortOnReaderAct(() => {
+        opening.current.done = true;
+        holdOnFocus.current = undefined;
+        setUnplaced(undefined);
+      }),
+    };
+  });
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -835,18 +832,7 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [
-    addressActs,
-    arrival,
-    goToNode,
-    readsSettled,
-    retryLine,
-    root,
-    rootRow,
-    rows,
-    targetId,
-    unfoldTo,
-  ]);
+  });
 
   const presses = useRef(0);
   useEffect(() => {
@@ -900,7 +886,7 @@ export function IssueTree({
     ownAct.current = noteAfterDraw(ownAct.current, root, editingRow);
     const focused = focusedRowNote(tree, order);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
+  });
 
   const landing = writer?.landing?.in === "outline" ? writer.landing : undefined;
   const heldAtMount = useRef(landing);
@@ -1213,7 +1199,7 @@ export function useReleaseFocus({
     function keep(tree: HTMLElement, to: EventTarget | null) {
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
-      if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+      if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
       const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
       if (box === null) {
         setFocusedNode(undefined);

@@ -1,7 +1,7 @@
 import { expect, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import {
   createPath,
   MemoryRouter,
@@ -42,13 +42,16 @@ interface StageViews {
 }
 
 interface StageProps extends StageViews {
-  readonly held: { navigate?: NavigateFunction };
+  readonly hand: (navigate: NavigateFunction) => void;
   readonly issue: IssueDetails;
 }
 
-export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
+export function AddressedStage({ filled, hand, issue, views }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
-  held.navigate = useNavigate();
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    hand(navigate);
+  }, [hand, navigate]);
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
@@ -160,7 +163,13 @@ export function drawStage(
 ): RenderResult {
   return render(
     <MemoryRouter initialEntries={[`${presetPath(KEY, preset)}${after}`]}>
-      <ProvidedStage client={client} held={held} issue={issue} />
+      <ProvidedStage
+        client={client}
+        hand={(navigate) => {
+          held.navigate = navigate;
+        }}
+        issue={issue}
+      />
     </MemoryRouter>
   );
 }
@@ -186,7 +195,7 @@ export function drawAtBrowserEntry(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderAtBrowserEntry(
     address,
-    <ProvidedStage {...stage} client={client} held={{}} issue={issue} />
+    <ProvidedStage {...stage} client={client} hand={() => undefined} issue={issue} />
   );
 }
 

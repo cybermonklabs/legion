@@ -833,7 +833,7 @@ const scrollPageTo = (top: number) => {
   });
 };
 
-function layOutPage(heightOf: (row: string) => number): void {
+function layOutPage(heightOf: (row: string) => number, listTop = () => LIST_TOP_PX): void {
   const { innerHeight } = window;
   window.innerHeight = SCREEN_PX;
   const px = (length: string) => Number.parseFloat(length) || 0;
@@ -842,7 +842,7 @@ function layOutPage(heightOf: (row: string) => number): void {
   ) {
     const list = this.closest<HTMLElement>("ul");
     if (list === null) return new DOMRect();
-    let top = LIST_TOP_PX - window.scrollY;
+    let top = listTop() - window.scrollY;
     if (this === list) return new DOMRect(0, top, 100, SCREEN_PX);
     top += px(list.style.paddingTop);
     for (const row of list.querySelectorAll<HTMLElement>(":scope > li")) {
@@ -955,6 +955,38 @@ test("RowWindow in a scroll it shares holds the space of its unmounted rows in i
     expect(names.length).toBeLessThan(200);
     expect(padding).toBe(0);
     expect(space.at(-1)).toBe((200 - names.length) * ROW_PX);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow reads where its list stands on the page at each commit, and a commit that leaves the list in place keeps its rows", async () => {
+  const place = { top: 0 };
+  layOutPage(
+    () => ROW_PX,
+    () => place.top
+  );
+  const drawn = () => document.querySelectorAll("ul > li").length;
+  const view = render(<List rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const atTop = drawn();
+    expect(atTop).toBeGreaterThan(SCREEN_PX / ROW_PX);
+
+    place.top = 10 * SCREEN_PX;
+    view.rerender(<List rows={rowsOf(0, 200)} />);
+    await afterFrameAndTasks();
+    const below = drawn();
+    expect(below).toBeLessThan(atTop);
+
+    view.rerender(<List rows={rowsOf(0, 200)} />);
+    await afterFrameAndTasks();
+    expect(drawn()).toBe(below);
+
+    place.top = 0;
+    view.rerender(<List rows={rowsOf(0, 200)} />);
+    await afterFrameAndTasks();
+    expect(drawn()).toBe(atTop);
   } finally {
     view.unmount();
   }

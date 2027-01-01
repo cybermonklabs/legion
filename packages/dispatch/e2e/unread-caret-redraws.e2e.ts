@@ -11,6 +11,7 @@ import {
   putDocumentRead,
 } from "./api";
 import { documentEditor, marginCard, markSpan, openSpec, placeCaret } from "./editor";
+import { pauseClock } from "./page-clock";
 import { type HeldReads, holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import {
@@ -68,33 +69,6 @@ interface CaretRecord {
   beforeRelease: Reading;
   afterRelease: Reading | null;
   storedParagraph: string | null;
-}
-
-declare global {
-  interface Window {
-    __holdPulseEnd?: boolean;
-    __heldPulseEnds?: (() => void)[];
-  }
-}
-
-async function installPulseHold(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const browserWindow: Window = window;
-    const realSetTimeout = browserWindow.setTimeout.bind(browserWindow);
-    const held: (() => void)[] = [];
-    window.__heldPulseEnds = held;
-    browserWindow.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-      if (
-        window.__holdPulseEnd === true &&
-        typeof handler === "function" &&
-        handler.toString().includes("pulse-end")
-      ) {
-        held.push(() => handler(...args));
-        return -held.length;
-      }
-      return realSetTimeout(handler, delay, ...args);
-    };
-  });
 }
 
 function readParagraphCarets(caret: Locator): Promise<Carets> {
@@ -156,7 +130,7 @@ for (const path of paths) {
       let answer: HeldReads | undefined;
       let margin: MarginComment | undefined;
       if (path === "pulse end") {
-        await installPulseHold(page);
+        await page.clock.install();
       } else if (path === "reference title") {
         const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
         expect(reference.key, "the issue the reference paragraph names").toBe(REFERENCE_KEY);
@@ -231,17 +205,13 @@ for (const path of paths) {
         if (path === "pulse end") {
           const blockId = await other.getAttribute("data-block-id");
           expect(blockId, "the pulse target's block id").toMatch(/^[A-Za-z0-9-]+$/);
+          await pauseClock(page);
           await page.evaluate((id) => {
-            window.__holdPulseEnd = true;
             window.location.hash = `b-${id}`;
           }, blockId);
           await expect(other, "the focused hash starts the block pulse").toHaveClass(
             /dispatch-mark-pulse/
           );
-          expect(
-            await page.evaluate(() => window.__heldPulseEnds?.length),
-            "the pulse-end timer itself is held"
-          ).toBeGreaterThan(0);
         }
 
         const drawing = drawingOf(page, path, other, margin);
@@ -275,13 +245,7 @@ for (const path of paths) {
 
         if (answer !== undefined) answer.release();
         else if (path === "pulse end") {
-          await page.evaluate(() => {
-            window.__holdPulseEnd = false;
-            const held = window.__heldPulseEnds;
-            if (held === undefined || held.length === 0)
-              throw new Error("no pulse-end timer is held");
-            for (const handler of held.splice(0)) handler();
-          });
+          await page.clock.runFor(2_000);
         } else {
           if (margin === undefined) throw new Error("the margin hover has no comment card");
           await marginCard(page, margin.commentId).hover();
@@ -297,6 +261,7 @@ for (const path of paths) {
         }
         record.afterRelease = await readNow();
         annotation.description = JSON.stringify(record);
+        if (path === "pulse end") await page.clock.resume();
         await endSelectionHold(page);
         await page.keyboard.type("X");
         await expect

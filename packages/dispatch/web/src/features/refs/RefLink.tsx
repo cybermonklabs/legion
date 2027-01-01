@@ -124,6 +124,7 @@ export function RefLink({
     if (anchor instanceof HTMLAnchorElement && href !== undefined) {
       anchor.setAttribute("href", href);
     }
+    return undefined;
   }, [anchor, href, missing, paintedAttributes, readAuthoredAttributes]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);

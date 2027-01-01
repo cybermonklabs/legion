@@ -122,7 +122,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
-		requireBothUpkeepRoutesNotFilled(t, p)
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -131,7 +131,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		`select count(*) from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID)
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
-		requireBothUpkeepRoutesNotFilled(t, p)
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -160,16 +160,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
-}
-
-func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	for _, path := range upkeepCoveragePaths {
-		answer := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-		if answer.status != http.StatusServiceUnavailable || !strings.Contains(string(answer.body), "SEARCH_COVERAGE_NOT_FILLED") {
-			t.Fatalf("%s before activation: %s", path, answer)
-		}
-	}
 }
 
 func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {
@@ -240,16 +230,6 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 		}
 		return strings.Join(marks, "\n"), len(marks) == 0
 	})
-}
-
-const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
-	and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
-	and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
-	and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`
-
-func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
-	t.Helper()
-	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select `+noOwnerOwedWindows)
 }
 
 type upkeepShape bool

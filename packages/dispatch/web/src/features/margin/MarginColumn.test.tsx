@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
@@ -66,7 +66,10 @@ test("the fallback draws nothing where the margin draws no desktop column", () =
 const steering: { navigate?: NavigateFunction } = {};
 
 function Steering(): null {
-  steering.navigate = useNavigate();
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    steering.navigate = navigate;
+  }, [navigate]);
   return null;
 }
 

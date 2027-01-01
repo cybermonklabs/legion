@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
-import type { IssueDetails, UserIssueState } from "../../api/types";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
@@ -149,9 +148,9 @@ test("the Escape that ends an input method's composition closes neither form", a
 
 function Sheet({ children }: { children: ReactNode }): ReactNode {
   const [open, setOpen] = useState(true);
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return open ? (
-    <div aria-label={SHEET} ref={dialog.containerRef} role="dialog">
+    <div aria-label={SHEET} ref={containerRef} role="dialog">
       {children}
     </div>
   ) : null;

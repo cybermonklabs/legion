@@ -73,10 +73,9 @@ import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
-import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -86,6 +85,7 @@ import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
+import { useHeldPress } from "../writes/second-press";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
@@ -95,7 +95,8 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
-import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
+import { AnswerActionsSlot } from "./answer-actions-slot";
+import { AskAgent, BYLINE_NAME } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -201,13 +202,13 @@ function AskByline({
     );
   return (
     <div
-      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
+      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[1.25rem_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
       data-ask-byline=""
       data-quote-skip=""
     >
       {author.id === "" ? null : (
         <span className="flex h-(--byline-box) items-center">
-          <AskAvatar actor={author} />
+          <Avatar actor={author} size="small" />
         </span>
       )}
       <span
@@ -351,7 +352,7 @@ export function AskBody({
     otherSelected,
     questionBackOut,
     questionLabel,
-    reasonFieldShownBefore,
+    reasonFieldShownBefore: reasonFieldShownBeforeRef,
     reasonRequired: changesPicked,
     requiresReason,
     refusing,
@@ -395,11 +396,11 @@ export function AskBody({
       : answerPlaceholder;
   const outline = frame === "outline";
   const inBlock = frame === "block" || outline;
-  const retriedNote = useRef<typeof mutation.kept>(undefined);
-  useLayoutEffect(() => {
-    if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
-  });
-  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
+  const [retriedNote, setRetriedNote] = useState<typeof mutation.kept>(undefined);
+  if (retriedNote !== undefined && (mutation.kept !== undefined || !mutation.keptPending)) {
+    setRetriedNote(undefined);
+  }
+  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote : undefined);
   const retryAnswer = keptAnswer?.retry;
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
@@ -416,8 +417,8 @@ export function AskBody({
     if (otherSelected) focusAnswerField(answerFieldRef.current?.textarea());
   });
   useEffect(() => {
-    if (reasonRequired === reasonFieldShownBefore.current) return;
-    reasonFieldShownBefore.current = reasonRequired;
+    if (reasonRequired === reasonFieldShownBeforeRef.current) return;
+    reasonFieldShownBeforeRef.current = reasonRequired;
     if (reasonRequired && focusReasonOnShow.current) {
       answerFieldRef.current?.textarea()?.focus();
     }
@@ -429,7 +430,7 @@ export function AskBody({
         .querySelector<HTMLElement>("[data-ask-request-changes]")
         ?.focus({ preventScroll: true });
     }
-  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBeforeRef]);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -478,6 +479,7 @@ export function AskBody({
   const { draft, original, shownRewrite } = rewriting;
   const boxSlot = useContext(BlockInstructionsSlot);
   const blockQuestionSlot = useContext(BlockQuestionSlot);
+  const actionsSlot = useContext(AnswerActionsSlot);
   const instructionsBox =
     rewriting.instructions === undefined ? null : (
       <RewriteInstructionsBox
@@ -521,7 +523,16 @@ export function AskBody({
   );
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const growing = active && rewriting.running;
-  const placement = useBlockQuestionPlacement({
+  const {
+    handBackScroll,
+    onSavedRendered,
+    optionWording: placedOptionWording,
+    ref: placeQuestion,
+    saved: savedPainted,
+    savedQuestion,
+    showSaved,
+    wording: placedWording,
+  } = useBlockQuestionPlacement({
     ask: displayedAsk,
     draft: rewriting.blockDraft,
     editor: questionSlot === null ? undefined : blockQuestionSlot?.editorQuestion,
@@ -533,25 +544,24 @@ export function AskBody({
     runAt: rewriting.runAt,
     slot: questionSlot,
   });
-  const optionWording = original ?? placement.optionWording;
+  const optionWording = original ?? placedOptionWording;
   const optionsBox = useGrowingBox(!inBlock && drafting, !inBlock && drafting);
   const decisionQuestion =
-    questionSlot === null ||
-    (placement.wording === undefined && placement.savedQuestion === undefined)
+    questionSlot === null || (placedWording === undefined && savedQuestion === undefined)
       ? null
       : createPortal(
           <>
-            {placement.wording === undefined ? null : (
+            {placedWording === undefined ? null : (
               <div
                 aria-busy={growing || undefined}
                 aria-live="polite"
                 data-ask-question=""
                 data-ask-wording="shown"
-                ref={placement.ref}
+                ref={placeQuestion}
               >
                 <div className="flow-root">
                   {renderText({
-                    markdown: placement.wording,
+                    markdown: placedWording,
                     source,
                     surface: "ask-card-question",
                     tree: originalTree,
@@ -559,23 +569,21 @@ export function AskBody({
                 </div>
               </div>
             )}
-            {placement.savedQuestion === undefined ? null : (
+            {savedQuestion === undefined ? null : (
               <div
-                aria-live={placement.showSaved ? "polite" : undefined}
-                data-ask-question={placement.showSaved ? "" : undefined}
+                aria-live={showSaved ? "polite" : undefined}
+                data-ask-question={showSaved ? "" : undefined}
                 data-ask-saved-question=""
-                data-ask-wording={
-                  placement.showSaved ? (placement.saved ? "saved" : "shown") : undefined
-                }
-                hidden={!placement.showSaved}
-                key={`${placement.savedQuestion.runAt}:${placement.savedQuestion.snapshot}`}
-                ref={placement.showSaved ? placement.ref : undefined}
+                data-ask-wording={showSaved ? (savedPainted ? "saved" : "shown") : undefined}
+                hidden={!showSaved}
+                key={`${savedQuestion.runAt}:${savedQuestion.snapshot}`}
+                ref={showSaved ? placeQuestion : undefined}
               >
                 {renderText({
                   inheritBlockProse: true,
                   keepsPlace: false,
-                  markdown: placement.savedQuestion.words,
-                  onCurrentRendered: placement.onSavedRendered,
+                  markdown: savedQuestion.words,
+                  onCurrentRendered: onSavedRendered,
                   source,
                   surface: "ask-card-question",
                 })}
@@ -816,7 +824,9 @@ export function AskBody({
       </div>
     ) : (
       <div className="flex gap-2">
+        {/* The tree draws these buttons outside the form (AnswerActionsSlot), so the action names it. */}
         <AskMenuButton
+          form={formId}
           menu={menu}
           onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
           reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
@@ -895,7 +905,11 @@ export function AskBody({
                 writing={dispatchWritingBox("ask-answer", "ask-answer")}
               />
               <AskAnswerNotes {...notes} />
-              {answerClosed ? null : answerActions({ reasonId, refusedPress })}
+              {answerClosed
+                ? null
+                : outline && !changing && actionsSlot !== null
+                  ? createPortal(answerActions({ reasonId, refusedPress }), actionsSlot)
+                  : answerActions({ reasonId, refusedPress })}
             </>
           )}
         </AskAnswerArea>
@@ -1096,7 +1110,7 @@ export function AskBody({
           onRetry={
             retryAnswer &&
             (() => {
-              retriedNote.current = keptAnswer;
+              setRetriedNote(keptAnswer);
               retryAnswer();
             })
           }
@@ -1327,6 +1341,7 @@ export function AskBody({
   );
   return (
     <>
+      {handBackScroll}
       {decisionQuestion}
       {controls}
     </>

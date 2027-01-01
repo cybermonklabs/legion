@@ -693,6 +693,12 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
+
 // KeptFilter names the whole kept lane, including role copies, cursors and notices.
 func KeptFilter() string {
 	return KeptTopicPrefix + ">"
@@ -882,6 +888,7 @@ var privateStreamSubjects = []string{
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
 	native.SessionListPrefix + ">",
+	native.DeadLetterPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -954,8 +961,9 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
-// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
-// (native.SessionListPrefix), a session's own included, another project's controller notice lane, and
+// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane, a list
+// (native.SessionListPrefix) and the record of a refused message (native.DeadLetterPrefix), a
+// session's own included, another project's controller notice lane, and
 // wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
 // count. It permits an exact task-subagent subject that names this session as parent, with no
 // wildcard in either form. It also permits the session's agent subject, in either form
@@ -1093,21 +1101,6 @@ func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Con
 
 func reportedVersion(_ context.Context, conn *nats.Conn) string {
 	return conn.ConnectedServerVersion()
-}
-
-// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
-// an error of read for a connection that reports no version. No program sets it.
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return clientOption(func(o *connectOpts) {
-		o.connectedVersion = read
-		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
-			version, err := read(ctx, conn)
-			if err != nil {
-				return ""
-			}
-			return version
-		}
-	})
 }
 
 func serverDefaultsAnUnsetCap(serverVersion string) bool {

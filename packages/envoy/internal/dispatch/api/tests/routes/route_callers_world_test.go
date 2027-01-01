@@ -22,8 +22,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -254,7 +255,6 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 		EnvoyURL:                 fakes.Envoy,
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     apitest.ServiceVerifierAt(t, fakes.ServiceIssuer),
 		ProjectRepositoryReaders: callerProjectRepositoryReaders,
@@ -301,7 +301,6 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		DocumentLogger:           callerQuiet,
 		AgentStream:              agentStream,
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
 		CiStamps:                 testserver.StampedCIStamps{},
 	}
@@ -740,16 +739,16 @@ type callerTarget struct {
 
 func (w *callerWorld) sessionToken(session, scope string, projects []string) string {
 	return w.says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
-		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
+		Active: true, Session: session, Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: projects,
+		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.key.Jkt,
 	})
 }
 
 func (w *callerWorld) personSessionToken(session, person string, projects []string, personPod bool) string {
 	return w.says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
+		Active: true, Session: session, Person: person, ProjectScope: cipheroauth.ProjectScopePerson, Projects: projects,
 		Scope: "dispatch.write", PersonPod: personPod, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.key.Jkt,
 	})
 }
 

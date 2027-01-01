@@ -1,9 +1,13 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
@@ -50,6 +54,28 @@ func issueRowSecurityKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 			policyIssueKeys(t, ctx, request.pool, nil)
 		},
 	}}
+}
+
+func TestIssueRowSecurityMetadataMatchesInstalledPolicies(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	metadata := rowSecurityMetadataOf(t, "issues")
+	var enabled, forced bool
+	if err := database.Pool.QueryRow(t.Context(), `select relrowsecurity, relforcerowsecurity from pg_class where oid = 'public.issues'::regclass`).Scan(&enabled, &forced); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled || forced {
+		t.Errorf("issues RLS enabled=%t forced=%t, want enabled and not forced", enabled, forced)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		differences, err := contentPolicyDifferences(t.Context(), tx, "issues", metadata.Policies)
+		for _, difference := range differences {
+			t.Error(difference)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("compare installed issues policies: %v", err)
+	}
 }
 
 func TestIssueRowSecurityActivationSchedulesNoRewriteFill(t *testing.T) {

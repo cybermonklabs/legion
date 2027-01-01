@@ -24,7 +24,10 @@ import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useTextareaHistory } from "../../hooks/textarea-history";
 import { type PopSide, popPlace } from "../../lib/pop-place";
+import { skipEchoedDefault } from "../../lib/textarea-default";
+import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
@@ -47,8 +50,6 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { refusesTyping, replaceInTextareaOrNote } from "./textarea-edit";
-import { useTextareaHistory } from "./textarea-history";
 import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -340,6 +341,7 @@ export function MentionField({
       element.current = node;
       if (node === null) return;
       attachHistory(node);
+      const releaseDefault = skipEchoedDefault(node);
       const recordEdit = (input: InputEvent) => {
         let start = node.selectionStart;
         let end = node.selectionEnd;
@@ -357,6 +359,7 @@ export function MentionField({
         node.removeEventListener("beforeinput", recordEdit);
         node.removeEventListener("keydown", pickerKeyDown);
         attachHistory(null);
+        releaseDefault();
         element.current = null;
       };
     },

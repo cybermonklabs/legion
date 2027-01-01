@@ -2,17 +2,26 @@ import { expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  StrictMode,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { heldPress } from "../../components/held-press";
+import { KeptPanel } from "../../components/KeptPanel";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
-import { type UseDialogOptions, useDialog } from "./useDialog";
+import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
 
 function Dialog({
   label,
@@ -25,10 +34,10 @@ function Dialog({
   open: boolean;
   children?: ReactNode;
 }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open });
   if (!open) return null;
   return (
-    <div aria-label={label} ref={dialog.containerRef} role="dialog">
+    <div aria-label={label} ref={containerRef} role="dialog">
       <button type="button">{`First control of ${label}`}</button>
       {children}
     </div>
@@ -121,6 +130,65 @@ test("Escape pressed outside an open dialog still closes it", async () => {
   } finally {
     view.unmount();
   }
+});
+
+test("while a dialog that stays in the page is open, the page behind it is not read", () => {
+  const page = (open: boolean) => (
+    <KeymapProvider>
+      <main>
+        <button type="button">Behind</button>
+        <Dialog label="Details" onClose={() => undefined} open={open} />
+      </main>
+    </KeymapProvider>
+  );
+  const view = render(page(true));
+  expect(view.getByRole("button", { name: "First control of Details" })).toBeVisible();
+  expect(view.queryByRole("button", { name: "Behind" })).toBeNull();
+  view.rerender(page(false));
+  expect(view.getByRole("button", { name: "Behind" })).toBeVisible();
+});
+
+test("a dialog in a hidden view holds neither the page nor its keys, and takes the focus again with its view", async () => {
+  let closes = 0;
+  let pressed = 0;
+  function PageKey(): ReactNode {
+    useKeymap("global", [
+      { effect: "moves nothing", id: "test.p", keys: "p", label: "P", run: () => (pressed += 1) },
+    ]);
+    return null;
+  }
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <PageKey />
+      <button type="button">Other view</button>
+      <KeptPanel shown={shown}>
+        <Dialog label="Reviews" onClose={() => (closes += 1)} open />
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  const view = render(page(true));
+  await act(afterFrameAndTasks);
+  expect(focusedName()).toBe("First control of Reviews");
+  expect(view.queryByRole("button", { name: "Other view" })).toBeNull();
+  await user.keyboard("p");
+  expect(pressed, "a key of the page went past the open dialog").toBe(0);
+
+  view.rerender(page(false));
+  await act(afterFrameAndTasks);
+  expect(dialogOpen()).toBe(false);
+  const other = view.getByRole("button", { name: "Other view" });
+  expect(document.body).toHaveFocus();
+  await user.click(other);
+  await user.keyboard("p{Escape}");
+  expect([pressed, closes], "the hidden dialog still takes the keys").toEqual([1, 0]);
+
+  view.rerender(page(true));
+  await act(afterFrameAndTasks);
+  expect(focusedName()).toBe("First control of Reviews");
+  expect(view.queryByRole("button", { name: "Other view" })).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(closes).toBe(1);
 });
 
 function Notice(): ReactNode {
@@ -226,7 +294,7 @@ function ApproveOrRequestChanges({
       run: () => setOpen(true),
     },
   ]);
-  const dialog = useDialog<HTMLDivElement>({
+  const { containerRef } = useDialog<HTMLDivElement>({
     initialFocusRef: reason,
     onClose: () => setOpen(false),
     open,
@@ -237,7 +305,7 @@ function ApproveOrRequestChanges({
         Approve
       </button>
       {open ? (
-        <div aria-label="Request changes" ref={dialog.containerRef} role="dialog">
+        <div aria-label="Request changes" ref={containerRef} role="dialog">
           <button type="button">Cancel</button>
           <textarea aria-label="What should change" ref={reason} />
           {children}
@@ -283,14 +351,14 @@ function FocusesItselfInAnEffect(): ReactNode {
 
 function SheetAroundAField({ field }: { field: "autoFocus" | "effect" }): ReactNode {
   const [open, setOpen] = useState(false);
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return (
     <>
       <button onClick={() => setOpen(true)} type="button">
         Open
       </button>
       {open ? (
-        <div aria-label="Sheet" ref={dialog.containerRef} role="dialog">
+        <div aria-label="Sheet" ref={containerRef} role="dialog">
           <button type="button">Close</button>
           {field === "effect" ? (
             <FocusesItselfInAnEffect />
@@ -531,7 +599,7 @@ test("Tab and Shift+Tab from a pressed control out of the Tab order stay in the 
 function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const confirm = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
+  const { containerRef } = useDialog<HTMLDivElement>({
     initialFocusRef: confirm,
     onClose: () => setOpen(false),
     open,
@@ -542,7 +610,7 @@ function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNod
         Delete
       </button>
       {open ? (
-        <div aria-label="Delete it?" ref={dialog.containerRef} role="dialog">
+        <div aria-label="Delete it?" ref={containerRef} role="dialog">
           <button type="button">Cancel</button>
           <button onClick={onConfirm} ref={confirm} type="button">
             Confirm
@@ -582,13 +650,13 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
 
 function NamesAListOpener({ held, onSend }: { held: boolean; onSend: () => void }): ReactNode {
   const opener = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
+  const { containerRef } = useDialog<HTMLDivElement>({
     initialFocusRef: opener,
     onClose: () => {},
     open: true,
   });
   return (
-    <div aria-label="New message" ref={dialog.containerRef} role="dialog">
+    <div aria-label="New message" ref={containerRef} role="dialog">
       <button onClick={onSend} type="button">
         Send
       </button>
@@ -750,7 +818,7 @@ function SheetThatOpensAnother({
   const [sheet, setSheet] = useState(false);
   const [search, setSearch] = useState(false);
   const [inner, setInner] = useState(false);
-  const sheetDialog = useDialog<HTMLDivElement>({
+  const { containerRef: sheetRef } = useDialog<HTMLDivElement>({
     onClose: () => setSheet(false),
     open: sheet,
     restoreFocusTo,
@@ -770,7 +838,7 @@ function SheetThatOpensAnother({
         // biome-ignore lint/a11y/useAriaPropsSupportedByRole: named only while it is an open dialog, so a closed sheet is no dialog of that name; its role follows the open state, as the margin sheet's `aside`'s role and `aria-modal` do
         <div
           aria-label={sheet ? "Sheet" : undefined}
-          ref={sheetDialog.containerRef}
+          ref={sheetRef}
           role={sheet ? "dialog" : undefined}
         >
           <button
@@ -807,10 +875,7 @@ for (const staysMounted of [false, true]) {
       await user.click(view.getByRole("button", { name: "Menu" }));
       frames.run();
       await user.click(view.getByRole("button", { name: "Search" }));
-      expect(
-        view.queryByRole("dialog", { name: "Sheet" }),
-        "Search left the sheet open"
-      ).toBeNull();
+      expect(view.queryByLabelText("Sheet"), "Search left the sheet open").toBeNull();
       expect(document.activeElement, "the closing sheet took the focus from Search's dialog").toBe(
         view.getByRole("dialog", { name: "Search" })
       );
@@ -873,7 +938,10 @@ function NestedInAChild({
 }) {
   const [outer, setOuter] = useState(false);
   const [inner, setInner] = useState(false);
-  const outerDialog = useDialog<HTMLDivElement>({ onClose: () => setOuter(false), open: outer });
+  const { containerRef: outerRef } = useDialog<HTMLDivElement>({
+    onClose: () => setOuter(false),
+    open: outer,
+  });
   return (
     <>
       <button
@@ -886,7 +954,7 @@ function NestedInAChild({
         Opener
       </button>
       {outer ? (
-        <div aria-label="Outer" ref={outerDialog.containerRef} role="dialog">
+        <div aria-label="Outer" ref={outerRef} role="dialog">
           <p>Words of Outer</p>
           {outerControl ? <button type="button">First control of Outer</button> : null}
           <Dialog label="Inner" onClose={() => setInner(false)} open={inner}>
@@ -910,18 +978,21 @@ function NestedInOneComponent({
   const [outer, setOuter] = useState(false);
   const [middle, setMiddle] = useState(false);
   const [inner, setInner] = useState(false);
-  const outerDialog = useDialog<HTMLDivElement>({ onClose: () => setOuter(false), open: outer });
-  const middleDialog = useDialog<HTMLDivElement>({
+  const { containerRef: outerRef } = useDialog<HTMLDivElement>({
+    onClose: () => setOuter(false),
+    open: outer,
+  });
+  const { containerRef: middleRef } = useDialog<HTMLDivElement>({
     onClose: () => setMiddle(false),
     open: outer && middle,
   });
   const innerShown = inner && (middle || !withMiddle);
-  const innerDialog = useDialog<HTMLDivElement>({
+  const { containerRef: innerRef } = useDialog<HTMLDivElement>({
     onClose: () => setInner(false),
     open: outer && innerShown,
   });
   const innerElement = innerShown ? (
-    <div aria-label="Inner" ref={innerDialog.containerRef} role="dialog">
+    <div aria-label="Inner" ref={innerRef} role="dialog">
       <button type="button">First control of Inner</button>
       {children}
     </div>
@@ -939,16 +1010,11 @@ function NestedInOneComponent({
         Opener
       </button>
       {outer ? (
-        <div
-          aria-label="Outer"
-          ref={outerDialog.containerRef}
-          role="dialog"
-          tabIndex={outerTabIndex}
-        >
+        <div aria-label="Outer" ref={outerRef} role="dialog" tabIndex={outerTabIndex}>
           <p>Words of Outer</p>
           <button type="button">First control of Outer</button>
           {middle ? (
-            <div aria-label="Middle" ref={middleDialog.containerRef} role="dialog">
+            <div aria-label="Middle" ref={middleRef} role="dialog">
               <button type="button">First control of Middle</button>
               {innerElement}
             </div>
@@ -1096,9 +1162,15 @@ function SheetThatOpensASheetWithThread() {
   const [sheet, setSheet] = useState(false);
   const [pair, setPair] = useState(false);
   const [thread, setThread] = useState(false);
-  const sheetDialog = useDialog<HTMLDivElement>({ onClose: () => setSheet(false), open: sheet });
-  const pairDialog = useDialog<HTMLDivElement>({ onClose: () => setPair(false), open: pair });
-  const threadDialog = useDialog<HTMLDivElement>({
+  const { containerRef: sheetRef } = useDialog<HTMLDivElement>({
+    onClose: () => setSheet(false),
+    open: sheet,
+  });
+  const { containerRef: pairRef } = useDialog<HTMLDivElement>({
+    onClose: () => setPair(false),
+    open: pair,
+  });
+  const { containerRef: threadRef } = useDialog<HTMLDivElement>({
     onClose: () => setThread(false),
     open: pair && thread,
   });
@@ -1108,7 +1180,7 @@ function SheetThatOpensASheetWithThread() {
         Menu
       </button>
       {sheet ? (
-        <div aria-label="Sheet" ref={sheetDialog.containerRef} role="dialog">
+        <div aria-label="Sheet" ref={sheetRef} role="dialog">
           <button
             onClick={() => {
               setSheet(false);
@@ -1122,10 +1194,10 @@ function SheetThatOpensASheetWithThread() {
         </div>
       ) : null}
       {pair ? (
-        <div aria-label="Pair" ref={pairDialog.containerRef} role="dialog">
+        <div aria-label="Pair" ref={pairRef} role="dialog">
           <button type="button">First control of Pair</button>
           {thread ? (
-            <div aria-label="Thread" ref={threadDialog.containerRef} role="dialog">
+            <div aria-label="Thread" ref={threadRef} role="dialog">
               <button type="button">First control of Thread</button>
             </div>
           ) : null}
@@ -1198,9 +1270,9 @@ test("a dialog opened inside another in one commit gives the focus back into the
 function Palette({ onClose }: { onClose: () => void }) {
   const [filter, setFilter] = useState(false);
   const [status, setStatus] = useState(false);
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Palette" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Palette" ref={containerRef} role="dialog">
       <input aria-label="Palette words" />
       <PanelTrigger label="Filter" onOpenChange={setFilter} open={filter}>
         {() => (
@@ -1303,8 +1375,8 @@ for (const { control, list, where } of [
       await user.click(view.getByRole("button", { name: "More" }));
       await user.click(view.getByRole("button", { name: "Search" }));
       const palette = view.getByRole("dialog", { name: "Palette" });
-      if (list === "Labels") await user.click(view.getByRole("button", { name: "Labels" }));
-      const away = view.getByRole("button", { name: control });
+      if (list === "Labels") await user.click(view.getByText("Labels"));
+      const away = view.getByText(control);
       act(() => away.focus());
       expect(document.activeElement, `${control} took no focus`).toBe(away);
       expect(palette.contains(away), `${control} is inside the palette's element`).toBe(false);
@@ -1330,7 +1402,7 @@ test("a dialog's late frame takes the focus from a control of the page to its fi
   const frames = holdFrames();
   try {
     await user.click(view.getByRole("button", { name: "Search" }));
-    const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+    const elsewhere = view.getByText("Elsewhere");
     act(() => elsewhere.focus());
     expect(document.activeElement, "Elsewhere took no focus").toBe(elsewhere);
     frames.run();
@@ -1436,14 +1508,17 @@ function StatusListOfTheSameCommit() {
 
 function SheetWithAnAutofocusedList({ list = <AutofocusedStatusList /> }: { list?: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  const { containerRef: sheetRef } = useDialog<HTMLDivElement>({
+    onClose: () => setOpen(false),
+    open,
+  });
   return (
     <>
       <button onClick={() => setOpen(true)} type="button">
         Edit
       </button>
       {open ? (
-        <div aria-label="Sheet" ref={sheet.containerRef} role="dialog">
+        <div aria-label="Sheet" ref={sheetRef} role="dialog">
           <input aria-label="Sheet words" />
           {list}
         </div>
@@ -1595,10 +1670,7 @@ for (const staysMounted of [false, true]) {
       frames.run();
       document.addEventListener("focusin", recordFocus);
       await user.click(view.getByRole("button", { name: "Search" }));
-      expect(
-        view.queryByRole("dialog", { name: "Sheet" }),
-        "Search left the sheet open"
-      ).toBeNull();
+      expect(view.queryByLabelText("Sheet"), "Search left the sheet open").toBeNull();
       const search = view.getByRole("dialog", { name: "Search" });
       const list = view.getByRole("dialog", { name: "Status" });
       expect(
@@ -1803,11 +1875,14 @@ test("a dialog opened with its own autofocused panel inside a dialog whose first
   }
 });
 
-function SheetWithAMountedThread({ closeThread }: { closeThread: { current: () => void } }) {
+function SheetWithAMountedThread({ closeThread }: { closeThread: Ref<() => void> }) {
   const [thread, setThread] = useState(false);
   const [list, setList] = useState(false);
-  const threadDialog = useDialog<HTMLDivElement>({ onClose: () => setThread(false), open: thread });
-  closeThread.current = () => setThread(false);
+  const { containerRef: threadRef } = useDialog<HTMLDivElement>({
+    onClose: () => setThread(false),
+    open: thread,
+  });
+  useImperativeHandle(closeThread, () => () => setThread(false), []);
   return (
     <Dialog label="Sheet" onClose={() => {}} open>
       <button onClick={() => setThread(true)} type="button">
@@ -1816,7 +1891,7 @@ function SheetWithAMountedThread({ closeThread }: { closeThread: { current: () =
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: named only while it is an open dialog, so a closed thread is no dialog of that name; its role follows the open state, as the margin sheet's thread section's does */}
       <div
         aria-label={thread ? "Thread" : undefined}
-        ref={threadDialog.containerRef}
+        ref={threadRef}
         role={thread ? "dialog" : undefined}
       >
         <PanelTrigger label="Status" onOpenChange={setList} open={list}>
@@ -1995,13 +2070,13 @@ test("a vetoed hidden parent gives its surviving nested dialog no return target"
   const user = userEvent.setup();
   const frames = holdFrames();
   function Parent({ open, inner }: { open: boolean; inner: boolean }) {
-    const dialog = useDialog<HTMLDivElement>({
+    const { containerRef } = useDialog<HTMLDivElement>({
       onClose: () => {},
       open,
       restoreFocusTo: () => null,
     });
     return (
-      <div hidden={!open} ref={dialog.containerRef}>
+      <div hidden={!open} ref={containerRef}>
         <button type="button">Parent field</button>
         <Dialog label="Surviving child" onClose={() => {}} open={inner} />
       </div>
@@ -2032,6 +2107,60 @@ test("a vetoed hidden parent gives its surviving nested dialog no return target"
     );
   } finally {
     frames.restore();
+    view.unmount();
+  }
+});
+
+function Restoring({
+  onClose,
+  open,
+  target,
+}: {
+  onClose: () => void;
+  open: boolean;
+  target: string;
+}) {
+  const { containerRef } = useDialog<HTMLDivElement>({
+    onClose,
+    open,
+    restoreFocusTo: () => document.getElementById(target),
+  });
+  return (
+    <>
+      <button id="first" type="button">
+        first
+      </button>
+      <button id="second" type="button">
+        second
+      </button>
+      {open ? (
+        <div aria-label="Restoring" ref={containerRef} role="dialog">
+          <button type="button">Inside</button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+test("a dialog closes by the onClose, and gives the focus back by the restoreFocusTo, of its newest render", async () => {
+  const closed: string[] = [];
+  const user = userEvent.setup();
+  const page = (target: string, open: boolean) => (
+    <KeymapProvider>
+      <Restoring onClose={() => closed.push(target)} open={open} target={target} />
+    </KeymapProvider>
+  );
+  const view = render(page("first", false));
+  try {
+    view.rerender(page("first", true));
+    await act(afterFrameAndTasks);
+    view.rerender(page("second", true));
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["second"]);
+    view.rerender(page("second", false));
+    await act(afterFrameAndTasks);
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "second" }));
+  } finally {
     view.unmount();
   }
 });

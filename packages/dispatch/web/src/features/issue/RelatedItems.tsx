@@ -46,6 +46,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
   } else if (failed) {
     body = (
       <QueryError
+        error={query.error}
         message="Could not check for related items."
         onRetry={() => query.refetch()}
         retrying={query.isFetching}
@@ -161,6 +162,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
 }
 
 function relatedAskStanding(state: string | undefined): string {
+  if (state === undefined) return "Answer state not reported";
   switch (state) {
     case "open":
       return "Open";

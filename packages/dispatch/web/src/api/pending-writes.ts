@@ -10,7 +10,14 @@ import {
   replaceEqualDeep,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useInsertionEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useInsertionEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 export interface KeyedMutationFilters {
   readonly exact?: boolean;
@@ -225,28 +232,24 @@ export function anyPendingMutation(client: QueryClient, filters: PendingMutation
   return anyPendingIn(entries, filters.predicate);
 }
 
+type Read<T> = (entries: ReadonlySet<Mutation>) => T;
+
 interface Reading<T> {
   readonly index: MutationsByKey;
   readonly place: Place;
-  read: (entries: ReadonlySet<Mutation>) => T;
   readonly snapshot: () => T;
-  readonly subscribe: (onStoreChange: () => void) => () => void;
+  readonly subscribe: (onStoreChange: () => void, latest: RefObject<Read<T>>) => () => void;
 }
 
-function keyedReading<T>(
-  index: MutationsByKey,
-  place: Place,
-  read: (entries: ReadonlySet<Mutation>) => T
-): Reading<T> {
+function keyedReading<T>(index: MutationsByKey, place: Place, read: Read<T>): Reading<T> {
   let value = read(index.read(place));
-  const reading: Reading<T> = {
+  return {
     index,
     place,
-    read,
     snapshot: () => value,
-    subscribe: (onStoreChange) => {
+    subscribe: (onStoreChange, latest) => {
       const refresh = () => {
-        const next = replaceEqualDeep(value, reading.read(index.read(place)));
+        const next = replaceEqualDeep(value, latest.current(index.read(place)));
         if (next === value) return;
         value = next;
         notifyManager.schedule(onStoreChange);
@@ -256,26 +259,26 @@ function keyedReading<T>(
       return unsubscribe;
     },
   };
-  return reading;
 }
 
-function useKeyedRead<T>(filters: KeyFilters, read: (entries: ReadonlySet<Mutation>) => T): T {
+function useKeyedRead<T>(filters: KeyFilters, read: Read<T>): T {
   const index = mutationsByKeyOf(useQueryClient());
   const place = placeOf(filters);
-  const ref = useRef<Reading<T> | null>(null);
-  const committed = ref.current;
+  const [kept, keep] = useState(() => keyedReading(index, place, read));
   const reading =
-    committed !== null &&
-    committed.index === index &&
-    committed.place.hash === place.hash &&
-    committed.place.exact === place.exact
-      ? committed
+    kept.index === index && kept.place.hash === place.hash && kept.place.exact === place.exact
+      ? kept
       : keyedReading(index, place, read);
+  if (reading !== kept) keep(reading);
+  const latestRead = useRef(read);
   useInsertionEffect(() => {
-    ref.current = reading;
-    reading.read = read;
+    latestRead.current = read;
   });
-  return useSyncExternalStore(reading.subscribe, reading.snapshot, reading.snapshot);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => reading.subscribe(onStoreChange, latestRead),
+    [reading]
+  );
+  return useSyncExternalStore(subscribe, reading.snapshot, reading.snapshot);
 }
 
 export function useKeyedMutationState<TResult>({

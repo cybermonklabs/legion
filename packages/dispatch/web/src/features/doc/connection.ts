@@ -126,8 +126,10 @@ export function connectionLabel(
     case "failed":
       label = "The document could not load";
       break;
-    default:
+    case "connected":
+    case "offline":
       label = connection;
+      break;
   }
   return notice === undefined ? label : `${label} · ${notice}`;
 }

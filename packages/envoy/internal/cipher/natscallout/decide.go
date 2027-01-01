@@ -63,7 +63,7 @@ type Deps struct {
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
 	// the create and update of each stream of its table by name, since the topology Job makes those
-	// streams. It is for a hub whose every other program beside the auth service starts with
+	// streams, and the update of the log, to which it adds lanes. It is for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
 	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
 	// calls its start sends.
@@ -258,6 +258,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatch()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -289,12 +291,16 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.ProofFrontierOwner(entry.Projects)
 	case config.NATSOSSVFind:
 		return natsgrant.OSSVFindOwner()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatchOwner()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
 	case config.NATSFanout:
 		return natsgrant.FanoutOwner()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStoreOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -516,7 +522,7 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && !natsgrant.IsTopology(d.Grant) {
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {

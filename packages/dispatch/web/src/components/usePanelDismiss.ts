@@ -1,4 +1,11 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+} from "react";
 
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -29,13 +36,12 @@ export function usePanelDismiss({
     },
     [inner]
   );
-  const close = useRef(onOpenChange);
-  close.current = onOpenChange;
+  const close = useEffectEvent(() => onOpenChange(false));
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!open || panel === null) return;
     const scope = dialogScope === undefined ? null : panel.closest(dialogScope);
-    return closeUnderDialogs(panel, triggerRef, inner, () => close.current(false), scope);
+    return closeUnderDialogs(panel, triggerRef, inner, () => close(), scope);
   }, [dialogScope, inner, open, panelRef, triggerRef]);
   useEffect(() => {
     if (!open) return;

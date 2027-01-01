@@ -520,6 +520,32 @@ test("an agent card sends a plain message in the mode the session takes", async 
   }
 });
 
+test("an agent card of a session known by its record alone, with no capabilities, lists every delivery mode", async () => {
+  const user = userEvent.setup();
+  const recorded: Agent = {
+    ...agents[1],
+    capabilities: [],
+    from_record: true,
+    session_id: "recorded-session",
+    state: "unresponsive",
+    title: "Recorded",
+  };
+  const page = renderAgents({ listedAgents: [...agents, recorded] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const shown = card(region, "Recorded");
+    await expand(user, shown, "Recorded");
+    for (const mode of ["Aside", "BTW", "Send"]) {
+      expect(within(shown).getAllByText(mode).length).toBeGreaterThan(0);
+    }
+    expect(within(shown).queryByText("Takes no messages")).not.toBeInTheDocument();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("an agent card lists only the delivery modes the session takes", async () => {
   const user = userEvent.setup();
   const unknown = {
@@ -3617,6 +3643,28 @@ test("a restored send names a selected session it leaves out by the reason an ed
   expect(composedBroadcast(composition, currentList([planner, reviewer])).key).toBe("refused-key");
 });
 
+test("a selected session that the listener knows by its record alone is left out only for a mode that its record lists and lacks", () => {
+  const [, reviewer] = agents;
+  const plan = (session: Agent) =>
+    broadcastPlan(new Set([session.session_id]), currentList([session]), "btw");
+  const bare: Agent = { ...reviewer, capabilities: [], state: "unresponsive" };
+  const recorded: Agent = { ...bare, from_record: true };
+  const sent = { excluded: [], recipients: [reviewer.session_id], unchecked: [] };
+  const leftOut = (session: Agent) => ({
+    excluded: [
+      { agent: session, reason: "does not advertise BTW", sessionID: reviewer.session_id },
+    ],
+    recipients: [],
+    unchecked: [],
+  });
+
+  expect(plan(recorded)).toEqual(sent);
+  expect(plan({ ...recorded, capabilities: null })).toEqual(sent);
+  const asides: Agent = { ...recorded, capabilities: ["aside"] };
+  expect(plan(asides)).toEqual(leftOut(asides));
+  expect(plan(bare)).toEqual(leftOut(bare));
+});
+
 test("a selected session missing from an agent list that is not current is unknown and still sent to, never excluded as gone", () => {
   const [planner, reviewer] = agents;
   const selected = new Set([planner.session_id, reviewer.session_id]);
@@ -3902,6 +3950,76 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
   } finally {
     held.resolve();
     focusManager.setFocused(undefined);
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a broadcast answered over an empty composer opens its own page", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await type(
+      user,
+      within(region).getByRole("textbox", { name: "Broadcast message" }),
+      "Stand down."
+    );
+    await user.click(within(region).getByRole("button", { name: "Send to 1" }));
+    expect(await screen.findByRole("heading", { name: "Broadcast to 1 agent" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a broadcast answered while the next one is being written keeps the Agents page, also once that composer is emptied", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  const held = Promise.withResolvers<void>();
+  page.createBroadcast.mockImplementationOnce(async (input) => {
+    await held.promise;
+    return {
+      author: { id: "alice", kind: "user" },
+      body: input.body,
+      created_at: "2026-09-14T00:00:00Z",
+      delivery: input.delivery,
+      excluded: [],
+      id: "broadcast-held",
+      recipients: [],
+    };
+  });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = within(region).getByRole("checkbox", { name: "Select Planner for broadcast" });
+    await user.click(planner);
+    await type(user, within(region).getByRole("textbox", { name: "Broadcast message" }), "First.");
+    await user.click(within(region).getByRole("button", { name: "Send to 1" }));
+    await screen.findByTitle("First.");
+    await user.click(planner);
+    const field = within(region).getByRole("textbox", { name: "Broadcast message" });
+    await type(user, field, "Second.");
+
+    held.resolve();
+    const sends = screen.getByRole("region", { name: "Sends" });
+    expect(await within(sends).findByRole("link", { name: "Sent to 0 agents" })).toBeTruthy();
+    await afterFrameAndTasks();
+    expect(screen.getByRole("region", { name: "Agents" })).toBeTruthy();
+
+    await user.clear(field);
+    await user.click(planner);
+    expect(within(region).queryByRole("textbox", { name: "Broadcast message" })).toBeNull();
+    await afterFrameAndTasks();
+    expect(screen.getByRole("region", { name: "Agents" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /^Broadcast to/ })).toBeNull();
+  } finally {
+    held.resolve();
     page.view.unmount();
     page.restore();
   }

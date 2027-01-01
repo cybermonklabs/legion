@@ -80,6 +80,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
   await page.route(`**/api/v1/agents/${sessionId}/artifacts`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     held.resolve();
+    return undefined;
   });
   page.on("dialog", (dialog) => void dialog.accept());
   page.on("filechooser", () => {});

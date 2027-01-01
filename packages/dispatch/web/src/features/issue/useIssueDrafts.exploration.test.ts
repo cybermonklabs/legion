@@ -75,7 +75,16 @@ class Reader {
       case "otherOwed":
       case "otherOut":
         return this.ownTitles()[event] !== undefined;
-      default:
+      case "typeNew":
+      case "typeServer":
+      case "typeMore":
+      case "typeSpace":
+      case "saveNew":
+      case "end":
+      case "hide":
+      case "escape":
+      case "otherReader":
+      case "otherFieldLands":
         return true;
     }
   }

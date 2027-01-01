@@ -170,7 +170,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		if hidden {
 			return f.HiddenSession, true
 		}
-		return "session-of-nobody-0001", true
+		return "session-beside-the-walk", true
 	case "person":
 		return "alice", true
 	case "phase":
@@ -321,6 +321,9 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 		return []string{"q=" + sightProjectNames[of.Key]}
 	case "within=true":
 		return []string{"kind=prevented_by,part_of"}
+	case "include=asks,pod":
+		session, _ := f.driveValue("session", of)
+		return []string{"ids=" + session}
 	}
 	return nil
 }
