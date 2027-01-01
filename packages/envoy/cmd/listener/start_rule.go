@@ -381,7 +381,6 @@ func (c *stepConn) close() {
 
 type storeTry struct {
 	stepConn
-	before, after error
 }
 
 func startCredentialRefused(err error) bool {
@@ -407,10 +406,7 @@ func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, wh
 	try := &storeTry{}
 	return runStartStep(startStoreStep(logger, grant, what, buckets, replicas, try), func() (T, error) {
 		try.conn = client.Connection()
-		try.before = try.conn.LastError()
-		store, err := open(try.conn)
-		try.after = try.conn.LastError()
-		return store, err
+		return open(try.conn)
 	})
 }
 
@@ -423,7 +419,7 @@ func startStoreStep(logger *logging.Logger, grant, what string, buckets []string
 		clusterState: bus.ClusterStateAnswer,
 		copies:       replicasSetting(replicas),
 		grantRefusal: func(err error) (error, []slog.Attr) {
-			bucket, violation := bucketRefusal(buckets, err, try.before, try.after)
+			bucket, violation := bucketRefusal(buckets, err)
 			if violation == nil {
 				return nil, nil
 			}
@@ -673,16 +669,17 @@ func refusedSubject(err error) string {
 	return ""
 }
 
-func bucketRefusal(buckets []string, err, before, after error) (string, error) {
-	if errors.Is(err, bus.ErrPublishUncertain) {
+// bucketRefusal is the bucket of buckets whose refusal err is, and err, where err is a definite refusal
+// of a publish to one of the bucket's subjects (bus.ErrPublishDenied): a refusal that reaches the
+// connection beside the open, or one that another send could have drawn (bus.ErrPublishUncertain),
+// starts no grant backoff.
+func bucketRefusal(buckets []string, err error) (string, error) {
+	if !errors.Is(err, bus.ErrPublishDenied) {
 		return "", nil
 	}
 	for _, bucket := range buckets {
 		if refusesBucket(err, bucket) {
 			return bucket, err
-		}
-		if !bus.SameError(before, after) && refusesBucket(after, bucket) {
-			return bucket, after
 		}
 	}
 	return "", nil

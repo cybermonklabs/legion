@@ -9,10 +9,12 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"weak"
 
 	"github.com/nats-io/nats.go"
 
@@ -160,7 +162,9 @@ type openPublish struct {
 // openArmedOn opens one whose publish goes to nats.go at once. Open it before the publish, arm it as
 // the bus gives its publish to nats.go, and close it once the send has its answer. A send hears a
 // refusal only once it is armed: a refusal that came before its publish went to nats.go is not its
-// own, and stops nothing. A send with no connection hears nothing.
+// own, and stops nothing. A flush that proves the server took the publish settles the send (settle):
+// it hears nothing more until it arms again for its next publish, as a send that tries again does. A
+// send with no connection hears nothing.
 func openArmedOn(conn *nats.Conn, matches func(subject string) bool) *openPublish {
 	p := openPublishOn(conn, matches)
 	p.arm()
@@ -219,6 +223,17 @@ func (p *openPublish) arm() {
 	openPublishes.mu.Lock()
 	defer openPublishes.mu.Unlock()
 	p.armed = true
+}
+
+// settle stops the send's hearing until it arms again: a flush proved that the server took its
+// publish, so a later refusal of its subject is not that publish's.
+func (p *openPublish) settle() {
+	if p == nil {
+		return
+	}
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	p.armed = false
 }
 
 // armOpenPublish arms the send open in ctx (withOpenPublish), if any.
@@ -324,7 +339,7 @@ func openPublishIn(ctx context.Context) *openPublish {
 // flushRead tells the send open in ctx what its flush on conn showed. An answer to the flush with no
 // new error on the connection since before the publish shows that the server took the publish, since
 // the server answers one connection's commands in order and a refusal comes before the flush's answer:
-// the send stops hearing. A new refusal of its subject is heard. Any other new error can hide a
+// the send settles until its next publish. A new refusal of its subject is heard. Any other new error can hide a
 // refusal, so the send goes on hearing. nats.go sets some errors as the same value each time, and one
 // of those before the publish proves nothing when it is still there after.
 func flushRead(ctx context.Context, conn *nats.Conn, subject string, before, after connState, flushErr error) {
@@ -334,7 +349,7 @@ func flushRead(ctx context.Context, conn *nats.Conn, subject string, before, aft
 	}
 	if SameError(after.lastError, before.lastError) {
 		if !reusedError(before.lastError) {
-			p.close()
+			p.settle()
 		}
 		return
 	}
@@ -416,6 +431,30 @@ func clientOwning(conn *nats.Conn) *Client {
 	return nil
 }
 
+// dialedConns holds, for each connection that Dial opened, a Client of that dial's name, settings,
+// servers and dialer alone: what a definite answer of a send on the connection needs to open a
+// connection of its own (definiteCall). No client owns such a connection (clientOwning).
+var dialedConns sync.Map
+
+func markDialed(conn *nats.Conn, dial *Client) {
+	key := weak.Make(conn)
+	if _, kept := dialedConns.LoadOrStore(key, dial); !kept {
+		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { dialedConns.Delete(key) }, key)
+	}
+}
+
+// definiteOwner is the client whose settings give a send on conn its definite answer: owner, the
+// client that owns conn, or, for a connection that Dial opened, that dial's (markDialed).
+func definiteOwner(owner *Client, conn *nats.Conn) *Client {
+	if owner != nil || conn == nil {
+		return owner
+	}
+	if dial, ok := dialedConns.Load(weak.Make(conn)); ok {
+		return dial.(*Client)
+	}
+	return nil
+}
+
 func loggerOwning(conn *nats.Conn) *slog.Logger {
 	return clientOwning(conn).log()
 }
@@ -442,17 +481,18 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 // refusedByMatch is refusedBy for a call on conn whose subjects matches accepts. The call gives its
 // publishes to nats.go as it starts. release takes a value the call answers after the refusal ended it.
 func refusedByMatch[T any](owner *Client, conn *nats.Conn, matches func(string) bool, send func() (T, error), release func(T), cleared ...string) (T, error) {
-	return refusedWhenArmed(owner, conn, matches, func(arm func()) (T, error) {
-		arm()
+	return refusedWhenArmed(owner, conn, matches, func(sent *openPublish) (T, error) {
+		sent.arm()
 		return send()
 	}, release, cleared...)
 }
 
-// refusedWhenArmed is refusedByMatch for a call that calls arm as it gives its publish to nats.go: a
-// refusal before that is not the call's and stops nothing.
-func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string) bool, send func(arm func()) (T, error), release func(T), cleared ...string) (T, error) {
+// refusedWhenArmed is refusedByMatch for a call that arms sent as it gives its publish to nats.go, and
+// settles it after a try that sent nothing (RequestOnConnection): a refusal outside its publish is not
+// the call's and stops nothing. sent is nil where conn is.
+func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string) bool, send func(sent *openPublish) (T, error), release func(T), cleared ...string) (T, error) {
 	if conn == nil {
-		value, err := send(func() {})
+		value, err := send(nil)
 		return value, owner.afterAnswer(cleared, err, true)
 	}
 	p := openPublishOn(conn, matches)
@@ -463,7 +503,7 @@ func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		value, err := send(p.arm)
+		value, err := send(p)
 		answered <- answer{value: value, err: err}
 	}()
 	select {
@@ -605,8 +645,8 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err 
 	return answer, definite
 }
 
-// definiteCall runs call on a connection of its own, which carries call's one publish alone, so a
-// refusal of a publish on it is call's. A refusal is returned only after the answer to a PING behind the
+// definiteCall runs call on a connection of its own, which carries call's publishes alone (one, or the
+// pages of one list read, all to one subject), so a refusal of a publish on it is call's. A refusal is returned only after the answer to a PING behind the
 // publish (refusalOn), also where the error callback reported it first: the server answers one
 // connection's commands in order, writes a refusal's log line before it reads the connection's next
 // command, and nats.go keeps the refusal as the connection's last error before the flush returns. The
@@ -657,17 +697,28 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		// when nc closes; the caller does not wait for it.
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	case <-refused:
-		select {
-		case got := <-answered:
-			if got.err == nil {
-				return got.value, nil
+		// The call's own verdict, where it gives one (askDefinitely reads the refusal after its own
+		// flush), and the verdict of a flush of nc's own each stand; a reply that came first wins.
+		calls := (<-chan answer)(answered)
+		flushed := make(chan error, 1)
+		go func(verdict chan<- error) { verdict <- refusalOn(ctx, nc) }(flushed)
+		for calls != nil || flushed != nil {
+			select {
+			case got := <-calls:
+				calls = nil
+				if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
+					return got.value, got.err
+				}
+			case denial := <-flushed:
+				flushed = nil
+				if denial != nil {
+					return none, denial
+				}
+			case <-ctx.Done():
+				return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 			}
-		default:
 		}
-		if denial := refusalOn(ctx, nc); denial != nil {
-			return none, denial
-		}
-		return none, fmt.Errorf("%w: the server refused the publish, and the flush after it answered nothing within the caller's budget", errNoDefiniteAnswer)
+		return none, fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer)
 	}
 }
 
@@ -734,11 +785,19 @@ func (c *Client) definiteRequest(ctx context.Context, msg *nats.Msg, prefix repl
 	})
 }
 
-// askDefinitely subscribes a reply subject on nc, publishes msg to it and flushes. The server answers a
+// askDefinitely is askAdmitted with no admission.
+func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix) (*nats.Msg, error) {
+	return askAdmitted(ctx, nc, msg, prefix, nil)
+}
+
+// askAdmitted subscribes a reply subject on nc, publishes msg to it and flushes. The server answers a
 // connection's commands in order, and nc carries this publish alone, so a refusal of a publish before
 // the flush's answer is msg's own, and nats.go has kept it as nc's last error when the flush returns.
-// Otherwise it waits for the first reply; the no-responders answer is nats.ErrNoResponders.
-func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix) (*nats.Msg, error) {
+// Otherwise it waits for the first reply; the no-responders answer is nats.ErrNoResponders. It
+// publishes nothing once ctx has ended, or where admit, the admission of a window's write
+// (window.admit), refuses the write as the publish is about to go out; either ends it with no answer
+// (errNoDefiniteAnswer).
+func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error)) (*nats.Msg, error) {
 	reply := nc.NewInbox()
 	if prefix != nil {
 		reply = prefix(nc) + rand.Text()
@@ -748,7 +807,18 @@ func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix rep
 		return nil, err
 	}
 	defer func() { _ = replies.Unsubscribe() }()
-	if err := nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data}); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+	}
+	written := func() {}
+	if admit != nil {
+		if written, err = admit(); err != nil {
+			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+		}
+	}
+	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
+	written()
+	if err != nil {
 		return nil, err
 	}
 	if err := nc.FlushWithContext(ctx); err != nil {
@@ -790,24 +860,26 @@ func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats
 	return &answer.PubAck, nil
 }
 
-// consumerUpdate reports whether data, the body of a consumer create request, asks to update a consumer
-// that exists ("action": "update"), which a second copy could do over a newer configuration.
-func consumerUpdate(data []byte) bool {
+// consumerCreateOnly reports whether data, the body of a consumer create request, asks only to create
+// the consumer ("action": "create"). An update ("update") and a request with no action, which the
+// server reads as create or update, could apply a second copy over a newer configuration.
+func consumerCreateOnly(data []byte) bool {
 	var body struct {
 		Action string `json:"action"`
 	}
-	return json.Unmarshal(data, &body) == nil && body.Action == "update"
+	return json.Unmarshal(data, &body) == nil && body.Action == "create"
 }
 
 // sendsSafelyTwice reports whether msg has the outcome of one send when it goes out twice, so a
 // definite answer may send it again (answeredDefinitely): a JetStream read (account, stream and
-// consumer info, names and lists, message and direct gets), the create of a named consumer, whose
-// second copy carries the same name and configuration, and a publish outside $ that a stream stores
+// consumer info, names and lists, message and direct gets), the create of a named consumer under the
+// action "create", whose second copy carries the same name and configuration and updates nothing, and
+// a publish outside $ that a stream stores
 // under a message id with no expected last sequence, subject sequence or message id and outside a
 // batch, whose second copy the stream drops by that id. The rest are not: a publish with no message id,
-// a key-value write, a delete, a purge, a stream create or update and a consumer update, which can
-// overwrite a newer configuration, and the create of a consumer with no name, which can make a second
-// consumer.
+// a key-value write, a delete, a purge, a stream create or update and a consumer update or a create
+// with no action, which can overwrite a newer configuration, and the create of a consumer with no
+// name, which can make a second consumer.
 func sendsSafelyTwice(msg *nats.Msg) bool {
 	if rest, ok := strings.CutPrefix(msg.Subject, "$JS.API."); ok {
 		if rest == "INFO" || rest == "STREAM.NAMES" || rest == "STREAM.LIST" {
@@ -819,10 +891,10 @@ func sendsSafelyTwice(msg *nats.Msg) bool {
 			}
 		}
 		if strings.HasPrefix(rest, "CONSUMER.DURABLE.CREATE.") {
-			return !consumerUpdate(msg.Data)
+			return consumerCreateOnly(msg.Data)
 		}
 		named, ok := strings.CutPrefix(rest, "CONSUMER.CREATE.")
-		return ok && strings.Contains(named, ".") && !consumerUpdate(msg.Data)
+		return ok && strings.Contains(named, ".") && consumerCreateOnly(msg.Data)
 	}
 	if strings.HasPrefix(msg.Subject, "$") || msg.Header.Get(nats.MsgIdHdr) == "" {
 		return false

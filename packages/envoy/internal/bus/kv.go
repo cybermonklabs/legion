@@ -730,6 +730,9 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
 			return value, err
 		}
+		// Nothing of this try went out, so a refusal reported while the request waits for its next
+		// connection is not its own: the send open in ctx settles until its next publish.
+		openPublishIn(ctx).settle()
 	}
 }
 

@@ -64,14 +64,15 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 // call that is safe to send twice (sendsSafelyTwice) and that nats.go makes as one request passes
 // repeat, the same call on a JetStream context of the same options on another connection: where a
 // refusal left the call uncertain, the repeat on a connection that carries its one publish gives the
-// definite answer (answeredDefinitely). ctx bounds the repeat. A stream create or update, a delete, a
-// purge, and nats.go's AddConsumer, which reads the consumer before it creates it, pass none.
+// definite answer (answeredDefinitely), also on a connection that Dial opened (definiteOwner). ctx
+// bounds the repeat. A stream create or update, a delete, a purge, and nats.go's AddConsumer, which
+// reads the consumer before it creates it, pass none.
 func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func() (T, error), repeat func(servedJetStream) (T, error)) (T, error) {
 	value, err := refusedByMatch(r.owner, r.conn, subjectIn(subjects), send, nil, subjects...)
 	if repeat == nil {
 		return value, err
 	}
-	return answeredDefinitely(ctx, r.owner, value, err, func(_ context.Context, nc *nats.Conn) (T, error) {
+	return answeredDefinitely(ctx, definiteOwner(r.owner, r.conn), value, err, func(_ context.Context, nc *nats.Conn) (T, error) {
 		js, err := jetStreamLike(r.servedJetStream, nc)
 		if err != nil {
 			var none T
@@ -81,9 +82,10 @@ func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, s
 	})
 }
 
-var errNoJetStreamOptions = errors.New("bus: the JetStream context keeps no options to open a copy of it on another connection")
-
-// jetStreamLike opens a JetStream context on nc with the options js was opened with.
+// jetStreamLike opens a JetStream context on nc with the options js was opened with. A context that
+// keeps no options, one its caller opened, gets nats.go's defaults: the bus hears refusals of the
+// default API subjects ($JS.API) alone, so a call that heard one sent to them, and a wait of its own
+// ends no later than the definite call's context (definiteCall).
 func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, error) {
 	switch wrapped := js.(type) {
 	case namedRequests:
@@ -95,7 +97,7 @@ func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, er
 	case contextRequests:
 		return jetStreamLike(wrapped.servedJetStream, nc)
 	}
-	return nil, fmt.Errorf("JetStream context %T: %w", js, errNoJetStreamOptions)
+	return jetStreamOn(nc, 0)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

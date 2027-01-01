@@ -2,9 +2,11 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -247,14 +249,46 @@ func (kv KeyValue) StreamGone(ctx context.Context) bool {
 			}
 			found, err := refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) { return listed(readCtx, kv.streams) })
 			return readDefinitely(readCtx, kv, found, err, func(ctx context.Context, nc *nats.Conn) (bool, error) {
-				streams, err := jetstream.New(nc, kv.owner.jetStreamOptions()...)
-				if err != nil {
-					return false, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
-				}
-				return listed(ctx, streams)
+				return streamListedOnce(ctx, nc, stream, subject)
 			})
 		},
 	)
+}
+
+// streamListedOnce is the definite answer of StreamGone's list: one STREAM.NAMES request of the streams
+// that capture subject, the one publish of nc (askDefinitely), in place of nats.go's lister, which
+// sends a request for each page. A list whose first page does not name stream and that runs past that
+// page gives no definite answer.
+func streamListedOnce(ctx context.Context, nc *nats.Conn, stream, subject string) (bool, error) {
+	request, err := json.Marshal(struct {
+		Offset  int    `json:"offset"`
+		Subject string `json:"subject"`
+	}{Subject: subject})
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+	}
+	reply, err := askDefinitely(ctx, nc, &nats.Msg{Subject: jsAPI("STREAM.NAMES"), Data: request}, nil)
+	if err != nil {
+		return false, err
+	}
+	var page struct {
+		Total   int                 `json:"total"`
+		Streams []string            `json:"streams"`
+		Error   *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &page); err != nil {
+		return false, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+	}
+	switch {
+	case page.Error != nil:
+		eventline.APIError("KeyValue.StreamGone", "STREAM.NAMES", page.Error)
+		return false, page.Error
+	case slices.Contains(page.Streams, stream):
+		return true, nil
+	case page.Total > len(page.Streams):
+		return false, fmt.Errorf("%w: the names of the streams that capture %s run past one page", errNoDefiniteAnswer, subject)
+	}
+	return false, nil
 }
 
 func (kv KeyValue) keySubjects(key string) func() []string {

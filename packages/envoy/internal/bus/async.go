@@ -528,12 +528,13 @@ func (w *window) definitely(msg *nats.Msg, heard error, deadline time.Time) (*na
 		return nil, uncertain
 	}
 	// The second send is a write of the window like the first: a stopped, fenced or expired window
-	// makes none, and none runs past the window's deadline.
+	// dials no connection for it and publishes none (askAdmitted admits the write as its publish goes
+	// out), and none runs past the window's deadline.
 	written, err := w.admit()
 	if err != nil {
 		return nil, uncertain
 	}
-	defer written()
+	written()
 	if w.deadline != nil {
 		if until := w.deadline(); !until.IsZero() && until.Before(deadline) {
 			deadline = until
@@ -542,7 +543,7 @@ func (w *window) definitely(msg *nats.Msg, heard error, deadline time.Time) (*na
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	reply, err := answeredDefinitely(ctx, w.client, nil, heard, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
-		return askDefinitely(ctx, nc, msg, nil)
+		return askAdmitted(ctx, nc, msg, nil, w.admit)
 	})
 	switch {
 	case errors.Is(err, ErrPublishDenied):
@@ -876,9 +877,10 @@ func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *ope
 }
 
 // definiteAck is the stream's acknowledgement of msg, a window's JetStream send that heard a refusal
-// of its subject: the definite answer (definitely) read as acknowledged reads the future's.
+// of its subject: the definite answer (definitely) read as acknowledged reads the future's. The answer
+// is due when the first send's acknowledgement was due.
 func (w *window) definiteAck(msg *nats.Msg, heard error, sentAt time.Time) (StoredAck, error) {
-	reply, err := w.definitely(msg, heard, time.Now().Add(publishAcknowledgementTimeout))
+	reply, err := w.definitely(msg, heard, sentAt.Add(publishAcknowledgementTimeout))
 	if err != nil {
 		return StoredAck{}, err
 	}

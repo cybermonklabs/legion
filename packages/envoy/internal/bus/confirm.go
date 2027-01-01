@@ -55,6 +55,11 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	}
 	armOpenPublish(ctx)
 	if err := publish(msg); err != nil {
+		if _, behind := errors.AsType[flushFailed](err); !behind {
+			// nats.go took nothing, so no refusal after this is the publish's. A publish left behind
+			// on nats.go's lock (publishUnder) can still go out.
+			openPublishIn(ctx).settle()
+		}
 		if c == nil {
 			return (&Client{}).refused(err, msg)
 		}
@@ -185,7 +190,18 @@ func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, befo
 	after, answered := observeWithin(ctx, conn)
 	after.connected = after.connected && answered
 	flushRead(ctx, conn, subject, before, after, nil)
-	return confirmedAcross(subject, before, after)
+	err := confirmedAcross(subject, before, after)
+	if err == nil && reusedError(before.lastError) {
+		// nats.go sets this error as the same value each time, so it can stand over a refusal that came
+		// between the two reads: the flush proves nothing, and a refusal of the subject that the send
+		// heard makes it uncertain.
+		if p := openPublishIn(ctx); p != nil && p.conn == conn {
+			if heard := p.uncertain(); heard != nil {
+				return heard
+			}
+		}
+	}
+	return err
 }
 
 // confirmedAcross judges a publish to subject by conn's state before it and after the answer to a

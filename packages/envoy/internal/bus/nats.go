@@ -603,6 +603,9 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		if err == nil && operatorMade {
 			markOperatorMade(conn, ownStores{})
 		}
+		if err == nil {
+			markDialed(conn, &Client{name: name, urls: dialled, logger: opts.logger, connectionSettings: settings, dialer: dialer, dialClock: opts.dialClock, reconnectErrClock: opts.reconnectErrClock})
+		}
 		return conn, err
 	}
 	return func() (*nats.Conn, error) {
@@ -2571,8 +2574,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		c.mu.Unlock()
 		c.beforeStoredSendForTest(resent)
 		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
-		return refusedWhenArmed(c, handleConn, subjectIs(msg.Subject), func(arm func()) (*nats.PubAck, error) {
-			return RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
+		return refusedWhenArmed(c, handleConn, subjectIs(msg.Subject), func(sent *openPublish) (*nats.PubAck, error) {
+			return RequestOnConnection(withOpenPublish(ctx, sent), c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
@@ -2585,7 +2588,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 						return nil, err
 					}
 				}
-				arm()
+				sent.arm()
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
 		}, nil)
