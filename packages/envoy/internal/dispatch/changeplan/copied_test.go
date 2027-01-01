@@ -44,32 +44,41 @@ func TestAnAnswerToAnAskTakesItsRevisionFromTheAskAndItsOptionFromTheWords(t *te
 	edited := `{"id":"` + askID + `","question":"Is the column order saved for each person?","edited_at":"2026-11-19T10:00:00Z",` +
 		`"answer":{"at":"2026-11-20T09:00:00Z","selected":["The same for everyone"]},"options":[{"label":"For each person"},{"label":"The same for everyone"}]}`
 	free := `{"id":"` + askID + `","question":"Which night suits the restore drill?","edited_at":null,"answer":null,"options":[]}`
+	later := `{"id":"` + askID + `","question":"May the nightly backup start at 03:00?","edited_at":null,"answer":null,` +
+		`"options":[{"label":"Yes, start at 03:00"},{"label":"No, keep 02:00"}]}`
 	for _, tc := range []struct {
 		name   string
 		record string
 		option string
 		rest   bool
+		says   string
 		prose  string
 		want   string
 		wrote  int
 	}{
-		{"an option alone", askOpen, "option:1", false, `{"text":"for each person"}`,
+		{"an option alone", askOpen, "option:1", false, "", `{"text":"for each person"}`,
 			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"selected":["For each person"],"state":"answered"}`, 0},
-		{"an option and words of the answer's own", askOpen, "option:2", true, `{"text":"but only on weekdays"}`,
+		{"an option and words of the answer's own", askOpen, "option:2", true, copiedWhole + "2", `{"text":"but only on weekdays"}`,
 			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"selected":["The same for everyone"],"state":"answered","text":"but only on weekdays"}`, 1},
-		{"a change of an answer to an edited ask", edited, "option:1", false, "",
+		{"a change of an answer to an edited ask", edited, "option:1", false, "", "",
 			`PUT asks/` + askID + `/state {"expected_answer_at":"2026-11-20T09:00:00Z","expected_edited_at":"2026-11-19T10:00:00Z","selected":["For each person"],"state":"answered"}`, 0},
-		{"an ask with no options", free, "", false, `{"text":"Thursday night"}`,
+		{"an ask with no options", free, "", false, "", `{"text":"Thursday night"}`,
 			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"state":"answered","text":"Thursday night"}`, 1},
-		{"no option and no words of an answer", askOpen, none, false, `{}`, "", 1},
-		{"an option named by its place", askOpen, "option:2", false, `{"text":"the second one"}`,
+		{"no option and no words of an answer", askOpen, none, false, "", `{}`, "", 1},
+		{"an option named by its place", askOpen, "option:2", false, "", `{"text":"the second one"}`,
 			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"selected":["The same for everyone"],"state":"answered"}`, 0},
+		{"a yes alone", later, "option:1", false, "", `{"text":"yes"}`,
+			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"selected":["Yes, start at 03:00"],"state":"answered"}`, 0},
+		{"a yes that says the rest of its option and adds a limit", later, "option:1", true, copiedWhole + "1", `{"text":"but only on weekdays"}`,
+			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"selected":["Yes, start at 03:00"],"state":"answered","text":"but only on weekdays"}`, 1},
+		{"a yes whose own words take the place of the rest of its option", later, "option:1", true, "", `{"text":"Yes, but only on weekdays; keep 02:00 on weekends."}`,
+			`PUT asks/` + askID + `/state {"expected_answer_at":null,"expected_edited_at":null,"state":"answered","text":"Yes, but only on weekdays; keep 02:00 on weekends."}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(scripted{
 				choices: map[string]string{"route": answerAsk, "path:id": askID, copiedOption: tc.option},
-				yes:     map[string]bool{copiedRest: tc.rest},
+				yes:     map[string]bool{copiedRest: tc.rest, tc.says: tc.says != ""},
 				reads:   map[string]string{askPath: tc.record},
 				notes:   &[]string{},
 			}, tc.prose)
@@ -105,12 +114,27 @@ func TestAnAnswerToAnAskTakesItsRevisionFromTheAskAndItsOptionFromTheWords(t *te
 			placed := false
 			for _, asked := range *source.asked {
 				if question, held := asked[copiedOption]; held {
-					placed = strings.Contains(string(question.Criteria), "Option 2 of 2: “The same for everyone”.") &&
+					second := "The same for everyone"
+					if tc.record == later {
+						second = "No, keep 02:00"
+					}
+					placed = strings.Contains(string(question.Criteria), "Option 2 of 2: “"+second+"”.") &&
 						strings.Contains(question.Instructions, `"the second one"`) && strings.Contains(question.Instructions, `"yes"`)
 				}
 			}
 			if placed != (tc.record != free) {
 				t.Errorf("the choice of an option names each option's place and the loose words that choose it: %v, want %v", placed, tc.record != free)
+			}
+			if tc.record == later {
+				whole := ""
+				for _, asked := range *source.asked {
+					if question, held := asked[copiedWhole+"1"]; held {
+						whole = question.Instructions
+					}
+				}
+				if !strings.Contains(whole, "its first word “Yes”: does it also say “start at 03:00”?") {
+					t.Errorf("the question whether the words say all of option 1 reads %q, want its first word and its rest named", whole)
+				}
 			}
 		})
 	}
