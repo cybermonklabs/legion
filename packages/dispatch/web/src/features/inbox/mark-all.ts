@@ -2,6 +2,7 @@ import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
+import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
   inboxThreadsQuery,
   myInboxCountQuery,
@@ -16,7 +17,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";

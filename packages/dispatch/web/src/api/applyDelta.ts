@@ -3,7 +3,7 @@ import type {
   DeliveryLiveDelta,
   DeliveryLiveRevChanges,
   DeliveryLiveRevs,
-} from "../../../api/types";
+} from "./types";
 
 export function applyDelta<B extends DeliveryLiveBody>(body: B, delta: DeliveryLiveDelta): B {
   return { ...body, ...delta.set };

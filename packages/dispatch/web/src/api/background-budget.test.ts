@@ -22,7 +22,7 @@ import {
 import { ReadsTogether } from "../features/refs/reference-reads-together";
 import { comments, ISSUE, REFERENCE } from "../features/refs/referenced-by-list-fixture";
 import { referencedByPagesQuery, referencedByRead } from "../features/refs/referenced-by-pages";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
 import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
