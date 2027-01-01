@@ -530,6 +530,14 @@ change_base(
 )
 
 change_base(
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+    ],
+)
+
+change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [
