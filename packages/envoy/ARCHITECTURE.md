@@ -466,7 +466,13 @@ The four share one module, which pins their dependency versions, and one image; 
   That decides for the whole text because what the parser knows at the start of a top-level block comes from that block alone, and every block outside the read keeps its text to the byte.
   Footnotes, and a first rule that a reader would take for front matter, reach past their blocks, so an edit of a document with one reads the whole text, as does one after an install of another block schema and one whose changed blocks read back otherwise, which gives a refusal the words it always had.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
-  An operation that writes blocks, an `insert` or a `replace` whose text is blocks, and the move of a list item are also judged on their own, against the document before them, and that check still reads the whole text.
+  An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, and that check still reads the whole text.
+  One that refers to a footnote which a later operation of its batch defines is judged at the end of the batch instead, against the document that the batch started from.
+  The move of a list item reads the whole text too, to settle the spacing of the lists that it changes.
+
+- No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
+  `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
+  A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
 
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -874,6 +880,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
+  `internal/dispatch/api/testdata/v2-routes/` holds one empty file for each `/api/v2` route, so a pull request that adds a route shows it as a new file.
+  `internal/dispatch/api/testdata/v2-address-faults/` names in the same form the routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
@@ -1844,10 +1852,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/storeaudit` holds this invariant: it runs each listener and each half of Dispatch against a hub, and `docs/testing/the-store-audit.md` at the repository root says how to run it for a release.
   Correct new code needs no name added to that package, so a name that a change must add there, in the list of stores that may hold up a start, means that a release needs its store before it starts, which this invariant forbids.
 
-- No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes shares every block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
-  `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
-  A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
-
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
@@ -2001,7 +2005,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A child subject confers no subscription to siblings or to a parent that did not register it.
 
 - The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.
-  `NextKeptMessage` steps from one kept message of any role to the next, because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
+  `NextKeptMessage` steps from one kept message of any role to the next (`NextKeptOfAnyRole`), because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
+  The session listener sends one such search at a time (`WithKeptSearchesInTurn`), and its drains take what the walks of the process's one loop find, whether or not its sweep runs, since a listener that stands by for the lease serves claims too; Dispatch must not take turns, because the handovers of one role in a batch share a limit of five seconds.
 
 - The listener's drain of a kept lane takes the next copy that the listener's last sweep walk found on the lane (`nextKeptCopyOn`, `cmd/listener/role_keep_sweep.go`).
   A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.

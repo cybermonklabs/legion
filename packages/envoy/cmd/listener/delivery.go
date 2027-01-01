@@ -119,6 +119,8 @@ type listenerDeliveryHandlerConfig struct {
 	keptScanMax                int
 	placeAge                   time.Duration
 	keptDrainMax               int
+	keptSearchMax              uint64
+	sweeping                   bool
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -140,6 +142,10 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptSearchBound() uint64 {
+	return cmp.Or(cfg.keptSearchMax, keptSearchReach)
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
