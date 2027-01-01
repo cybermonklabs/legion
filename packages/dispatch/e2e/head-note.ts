@@ -12,6 +12,34 @@ export async function drawnBox(locator: Locator, what: string): Promise<Box> {
   await expect(locator, what).toBeVisible();
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} is not drawn`);
+  if (what === "in the drawer at 390 px the thread's first words") {
+    const state = await locator.evaluate((element) => {
+      const preview = element.closest("[data-markdown-preview]");
+      const chain = [];
+      let part: Element | null = element;
+      while (part !== null && chain.length < 5) {
+        const style = getComputedStyle(part);
+        chain.push({
+          tag: part.tagName,
+          className: part.className,
+          box: part.getBoundingClientRect().toJSON(),
+          display: style.display,
+          overflowX: style.overflowX,
+          font: [style.fontFamily, style.fontSize, style.fontWeight],
+        });
+        part = part.parentElement;
+      }
+      return {
+        viewport: [innerWidth, innerHeight],
+        fallback: preview?.hasAttribute("data-markdown-fallback") ?? null,
+        pending: preview?.hasAttribute("data-markdown-pending") ?? null,
+        fonts: Array.from(document.fonts, ({ family, status, weight }) => ({ family, status, weight })),
+        refusal: Boolean(element.closest("[data-inbox-row]")?.querySelector("[data-ask-head-refusal]")),
+        chain,
+      };
+    });
+    console.log(`DRAWER_TITLE_GEOMETRY ${JSON.stringify({ box, state })}`);
+  }
   return {
     bottom: box.y + box.height,
     height: box.height,
