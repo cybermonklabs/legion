@@ -273,3 +273,48 @@ func TestAQueuedRootStartsAloneWhereTheTreeOfItsNewParentLeftUnread(t *testing.T
 		}
 	}
 }
+
+func TestAnIssueFirstSeenAtARestartStartsWhereItsTodoIsNewerThanItsParentsStop(t *testing.T) {
+	t.Parallel()
+	leaves := map[string]func(*historyRig) intake.IssueHint{
+		"is parked": func(h *historyRig) intake.IssueHint {
+			return h.storeLiveParent("issue.updated", "backlog", true, map[string]any{"changed": []string{"status"}})
+		},
+		"is closed": func(h *historyRig) intake.IssueHint {
+			return h.storeLiveParent("issue.closed", record.DoneStatus, true, map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
+				"close": map[string]any{"disposition": "ordinary", "request_id": nil}})
+		},
+		"loses its label": func(h *historyRig) intake.IssueHint {
+			return h.storeLiveParent("issue.updated", "in_progress", false, map[string]any{"changed": []string{"labels"}, "legion_label_change": "removed"})
+		},
+	}
+	for state, leave := range leaves {
+		for _, before := range []string{"", liveParent} {
+			t.Run(fmt.Sprintf("the parent %s, the issue was under %q before", state, before), func(t *testing.T) {
+				t.Parallel()
+				h := historyRigOf(t, rootEdit{name: "a link", field: "parent", before: before, after: liveParent}, xpShape{unrecorded: true})
+				left := leave(h)
+				step := editRoot
+				if before != "" {
+					step = stopFromAbove
+				}
+				h.store(step)
+				h.store(todoRoot)
+				h.restart()
+				h.admit()
+				h.deliver(left)
+				for range 2 {
+					h.list(false)
+					h.admit()
+					h.deliver()
+				}
+				got, parent := h.issue(), readIssue(t, h.pool, liveParent)
+				t.Logf("END the issue %+v\nEND its parent %+v", got, parent)
+				if got.Tree != xpRoot || got.StoppedBy != "" || !h.slotted() || len(h.broken) != 0 || len(h.failing) != 0 {
+					t.Errorf("the issue is in the tree of %s, stopped by %q at %d, phase %s, status %s, with a slot %t, failed passes %q, failing %q; want a tree of its own with a slot and no stop",
+						got.Tree, got.StoppedBy, got.StopSeq, got.Phase, got.Status, h.slotted(), h.broken, h.failing)
+				}
+			})
+		}
+	}
+}
