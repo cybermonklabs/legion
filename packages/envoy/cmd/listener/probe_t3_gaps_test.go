@@ -5,6 +5,9 @@ package main
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -113,14 +117,59 @@ func TestProbeGapATermServesNoSessionWhoseMoveIsOpen(t *testing.T) {
 	t.Parallel()
 	const session = "ses_gap_open_before_the_term"
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	records := followMoves(t, rig.sessionConsumerRig)
+	looks := clocktest.New(time.Now())
+	records := followMovesOn(t, rig.sessionConsumerRig, looks)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	records.look(t)
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	records.put(t, session, moveOpen)
+
+	released := make(chan struct{})
+	records.reads.holdUntil(released)
 	rig.relays.setOwned(true)
+	waits := looks.Now().Add(2 * time.Second)
+	waitFor(t, "the relay to wait for the look, or to deliver without it", func() bool {
+		return len(standIn.frames) > 0 || slices.ContainsFunc(looks.Armed(), waits.Equal)
+	})
+	t.Logf("the relay began: %d frames before the look", len(standIn.frames))
+	close(released)
 	rig.requireNothingDelivered(t, standIn, session)
+}
+
+func TestProbeGapHeartbeatsOnTheNewPathPastTheLapse(t *testing.T) {
+	t.Parallel()
+	const session = "ses_gap_beats_past_the_lapse"
+	rig := newSweepRig(t)
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.subscribe(t, consumerRegistration(session, "e"))
+	rig.subscribe(t, consumerRegistration(session, "e"))
+	waits := rig.store(t, contracts.LegacyAgentSubject(session))
+	records.put(t, session, moveEnded(native.SideNative, false))
+	records.look(t)
+	const beats = 8
+	for i := range beats {
+		answer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(session, "e"))))
+		if answer.Code != http.StatusServiceUnavailable {
+			t.Errorf("WRONG heartbeat %d on the new path: %d, want 503", i, answer.Code)
+		}
+		rig.now.advance(sweepLapse / (beats - 2))
+	}
+	rig.sweep.pass(testwait.Context(t))
+	info, err := rig.consumers.Info(testwait.Context(t), session)
+	t.Logf("after the lapse and the sweep: a consumer stands %t (%v), noted %t", info != nil, err, rig.noted(t, session))
+	if !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Errorf("WRONG a consumer stands beside the new path after the lapse: %v", err)
+	}
+	if !rig.noted(t, session) {
+		t.Error("WRONG the place is lost after the lapse")
+	}
+	records.put(t, session, moveEnded(native.SideLegacy, true))
+	answer := rig.subscribe(t, consumerRegistration(session, "e-2"))
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart > waits || answer.Delivery.Gap != nil && *answer.Delivery.Gap {
+		t.Errorf("WRONG back on the old side: %s, want a start at %d or before it, and no gap", answer.raw, waits)
+	}
 }
 
 func TestProbeGapAHeartbeatPastTheTrustWhileTheSideIsNotKnown(t *testing.T) {
@@ -141,6 +190,9 @@ func TestProbeGapAHeartbeatPastTheTrustWhileTheSideIsNotKnown(t *testing.T) {
 		if records.reads.asked.Load() == asked {
 			t.Error("WRONG no heartbeat asked for the side")
 		}
+		standIn := startSessionStandIn(t, c.url, s.id, answerDone)
+		event, _ := c.a.storeEvent(t, "notifications.team.moves")
+		requireFrames(t, standIn.receive(t, 1), event)
 		c.a.requireSameConsumer(t, s.id, created)
 	})
 }
