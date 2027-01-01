@@ -3100,7 +3100,7 @@ function installPersonTurns(
       const closed = (): string | undefined =>
         vars.shuttingDown
           ? shellCommandShutdownReport(line)
-          : relayOpen(owner) || sessionStays(owner)
+          : relayOpen(owner)
             ? undefined
             : shellCommandMovedReport(line);
       const end = await runShellTurn({
@@ -9114,7 +9114,7 @@ function installMailHarness(
             closed: () =>
               vars.shuttingDown
                 ? shellCommandShutdownReport(body)
-                : isLeft()
+                : isLeft() || !isHeard()
                   ? shellCommandMovedReport(body)
                   : undefined,
             hasMoved: () => !isHeard(),
