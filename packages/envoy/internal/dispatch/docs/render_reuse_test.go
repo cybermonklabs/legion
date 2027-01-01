@@ -632,15 +632,22 @@ func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 
 func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
+	started := time.Now()
 	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
+	seeded := time.Now()
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
+	peerEdited := time.Now()
 	waitForLandedAppends(t, service, artifactID)
+	durable := time.Now()
 	live := service.srv.GetDoc(artifactID)
 	rendering := service.renderingOf(live)
 	if rendering == nil || rendering.position(live) != 1 {
 		t.Fatal("the warm-up edit left no rendering state at the room's first commit")
 	}
 	sh.check(t)
+	if strings.HasPrefix(t.Name(), "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") {
+		t.Logf("docs warm fixture seed=%v peer=%v durable=%v check=%v", seeded.Sub(started), peerEdited.Sub(seeded), durable.Sub(peerEdited), time.Since(durable))
+	}
 	return service, artifactID, sh
 }
 

@@ -398,8 +398,10 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									}
 									documentReady := time.Now()
 									seedServiceText(t, service, document, markdown)
+									seeded := time.Now()
 									settleCurrentGeneration(t, service, document)
 									settled := time.Now()
+									t.Logf("docs placement fixture seed=%v settle=%v", seeded.Sub(documentReady), settled.Sub(seeded))
 									prior := liveTree(t, service, document)
 									stored, err := service.storedTree(ctx, document)
 									if err != nil {
