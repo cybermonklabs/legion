@@ -226,7 +226,6 @@ func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text st
 		t.Errorf("the launcher's log carries what the agent was told:\n%s", said)
 	}
 	for _, line := range []string{"agent_start", "agent_end end_turn"} {
-		// A launcher that has several roles puts the role in front of each line.
 		said, lines := a.log.String(), 0
 		for written := range strings.Lines(said) {
 			if written == line+"\n" || written == role+": "+line+"\n" {

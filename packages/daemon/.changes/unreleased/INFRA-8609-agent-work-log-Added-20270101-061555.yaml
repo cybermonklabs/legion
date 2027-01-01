@@ -2,7 +2,7 @@ kind: Added
 body: |-
   The log of an agent's pod says when a turn of an agent that the launcher runs begins and ends, and
   which tools it calls, in the lines that the pod writes for every other agent: `<role>: agent_start`,
-  `<role>: tool_execution_start <kind> "<title>"` and `<role>: agent_end <reason>`.
+  `<role>: tool_execution_start <kind of tool>` and `<role>: agent_end <reason>`.
 time: 2027-01-01T06:15:55Z
 custom:
   Issue: INFRA-8609

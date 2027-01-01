@@ -2,25 +2,33 @@ package agentrun
 
 import (
 	"slices"
-	"strconv"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-const toolTitle = 80
+var loggedStopReasons = []acp.StopReason{
+	acp.StopReasonEndTurn, acp.StopReasonMaxTokens, acp.StopReasonMaxTurnRequests, acp.StopReasonRefusal,
+	acp.StopReasonCancelled, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted,
+}
 
-// works tells the host what the agent does, in the words that the worker shim uses for an agent of its own.
+const otherStopReason = "_other"
+
 func (r *runner) works(line string) {
 	if r.settings.Work != nil {
 		r.settings.Work(line)
 	}
 }
 
-// worksWith tells the host of a tool call that is new. What a program says while it opens an old conversation is no
-// work of now.
+func (r *runner) worksNoMore(reason acp.StopReason) {
+	if !slices.Contains(loggedStopReasons, reason) {
+		reason = otherStopReason
+	}
+	r.works(shimwire.TypeAgentEnd + " " + string(reason))
+}
+
 func (r *runner) worksWith(update acpclient.Update) {
 	if r.session == nil || update.Typed == nil || update.Typed.Update.ToolCall == nil {
 		return
@@ -33,5 +41,5 @@ func (r *runner) worksWith(update acpclient.Update) {
 	if kind == "" {
 		kind = acp.ToolKindOther
 	}
-	r.works(shimwire.TypeToolExecutionStart + " " + string(kind) + " " + strconv.Quote(redact.Runes(called.Title, toolTitle)))
+	r.works(shimwire.TypeToolExecutionStart + " " + string(kind))
 }

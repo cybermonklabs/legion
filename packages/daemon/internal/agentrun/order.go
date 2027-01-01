@@ -279,7 +279,7 @@ func (r *runner) saveNext() (more bool, err error) {
 	if over && !t.told {
 		t.told = true
 		r.hub.TurnEnded(t.id, t.messageID(), t.stopReason())
-		r.works(shimwire.TypeAgentEnd + " " + string(t.stopReason()))
+		r.worksNoMore(t.stopReason())
 	}
 	r.mu.Unlock()
 	if !over {
