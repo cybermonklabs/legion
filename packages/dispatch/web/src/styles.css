@@ -1080,6 +1080,10 @@ html[data-issue-page-drawn]
 }
 
 @media (width < 80rem) {
+  html .dispatch-action-bar[data-touch="true"] {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--margin-sheet-height, 0px)) + 12px);
+  }
+
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;

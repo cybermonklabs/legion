@@ -21,6 +21,7 @@ go_test(
         }],
         "command": "nats-server",
     }])},  # keep
+    shards = 1,  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
