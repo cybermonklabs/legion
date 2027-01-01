@@ -36,7 +36,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 		defer lostMu.Unlock()
 		lost = append(lost, detail)
 	}
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	sibling, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer,
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer,
 		State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)

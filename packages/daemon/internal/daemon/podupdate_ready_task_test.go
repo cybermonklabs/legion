@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -252,7 +253,25 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 		t.Fatalf("the update answer recorded completed phase work: %+v", c.CompletedPhase)
 	}
 
-	rig.roundEndsWithItsPod(worker)
+	// The worker began its task and has not finished it, so its pod stays between turns, and no time
+	// ends that hold.
+	for _, at := range []time.Duration{time.Minute, podUpdateGrace + time.Minute, 24 * time.Hour} {
+		rig.clockAt(podUpdateStart.Add(at))
+		rig.sweepSettled()
+		if n := len(rig.replacements()); n != 0 {
+			t.Fatalf("at %s the pod was replaced %d times while the worker's started task was unfinished", rig.clock.Now(), n)
+		}
+	}
+	held := loggedLines(t, rig.logs.String(), backgroundWaitLine)
+	if len(held) == 0 {
+		t.Fatal("the sweeps logged no hold of the pod, want each to name the worker's unfinished task")
+	}
+	wantField(t, held[len(held)-1], "unfinishedTask", worker)
+
+	// The pod goes another way; the new process gets the unfinished task once.
+	rig.podGone()
+	rig.awaitSwept(worker, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.reportsNothingRunning(worker)
 	rig.displacedFor(worker, podUpdateReplacementPod)
 	if l := rig.latest(); l.Launch != 1 || len(rig.rt.CallsOf("Resume")) != 0 {
 		t.Fatalf("the displacement left launch %d and %d resumed processes, want both left to the task workflow", l.Launch, len(rig.rt.CallsOf("Resume")))
