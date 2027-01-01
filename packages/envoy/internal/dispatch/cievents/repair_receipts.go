@@ -121,16 +121,21 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	return applied, err
 }
 
+// recordCopyFirstReceipt keeps the latest publish time of a receipt without the receipt_first mark
+// in copy_first_at of the receipts reader's ci_event_positions row, which the reader's position
+// watch writes before it applies a receipt (CIIntake.deliver). It writes the row only when the time
+// is later than the one it holds.
 func recordCopyFirstReceipt(ctx context.Context, tx pgx.Tx, publishedAt time.Time) error {
 	var tainted bool
-	if err := tx.QueryRow(ctx, `with prior as (select coalesce((select published_at from ci_lane_copy_first), '-infinity') as at),
-		stored as (insert into ci_lane_copy_first (one, published_at) values (true, $1)
-			on conflict (one) do update set published_at = greatest(ci_lane_copy_first.published_at, excluded.published_at)
-			returning published_at)
+	if err := tx.QueryRow(ctx, `with prior as (select coalesce((select copy_first_at from ci_event_positions
+				where durable = $2 and worker = 0), '-infinity') as at),
+		stored as (update ci_event_positions set copy_first_at = $1
+			where durable = $2 and worker = 0 and (copy_first_at is null or copy_first_at < $1)
+			returning copy_first_at)
 		select exists (select from ci_lane_controls c, prior, stored
 			where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
-				and prior.at < c.recorded_at - interval '5 minutes' and stored.published_at >= c.recorded_at - interval '5 minutes')`,
-		publishedAt).Scan(&tainted); err != nil || !tainted {
+				and prior.at < c.recorded_at - interval '5 minutes' and stored.copy_first_at >= c.recorded_at - interval '5 minutes')`,
+		publishedAt, cievidence.ReceiptsDurable).Scan(&tainted); err != nil || !tainted {
 		return err
 	}
 	slog.Warn("dispatch ci lane: a listener that stores copies before their receipts wrote under the latest activation; " +

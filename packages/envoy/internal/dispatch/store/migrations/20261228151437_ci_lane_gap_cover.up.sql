@@ -3,10 +3,11 @@
 -- The listener now stores each CI receipt before its copy, so a loss range whose receipt coverage
 -- is proved holds a receipt for every copy it lost, and the lane gap it holds stops marking statuses
 -- status_before_lane_gap (ci_lane_gap_to, read by the record and the window evidence stamp). A range
--- covers only under a lane activation made after this migration (ci_lane_receipt_first,
--- ci_lane_controls.published_at) and while no copy-first receipt was stored under it
--- (ci_lane_copy_first). Gap rows are of unknown extent unless the intake or the purge records it
--- (unmeasured); a gap the intake records for a copy left unworked past the stream's age limit names
+-- covers only under a lane activation published after this migration ran (the applied_at of its
+-- schema_migrations row, ci_lane_controls.published_at) and while no copy-first receipt was stored
+-- under it (copy_first_at of the receipts reader's ci_event_positions row). Gap rows are of unknown
+-- extent unless the intake or the purge records it (unmeasured); a gap the intake records for a copy
+-- left unworked past the stream's age limit names
 -- the first copy the copy durable had not acknowledged (unapplied_from), and a lost prefix measured
 -- later that holds that copy measures the row at it. The intake keeps a ledger of the receipts it
 -- commits (ci_receipt_commits, ledger_from, ack_unproved_at), a status records when GitHub's state of
@@ -19,9 +20,6 @@
 -- neither settle the row under the older rule nor keep it claimed from this release's loss scan
 -- (ci_receipt_version_rule). Tables are locked in the order live writers take them: what the CI
 -- intake writes before its position, then ci_event_positions, then ci_event_gaps.
-create table ci_lane_receipt_first (generation bigint primary key, migrated_at timestamptz not null default clock_timestamp());
-insert into ci_lane_receipt_first (generation) select coalesce(max(generation), 0) from ci_lane_controls;
-
 alter table ci_lane_controls add column published_at timestamptz;
 
 alter table ci_commit_statuses add column known_at timestamptz;
@@ -35,12 +33,11 @@ alter table ci_receipt_debts add column claim_versioned boolean not null default
 create table ci_receipt_commits (stream_epoch bigint not null, seq bigint not null, primary key (stream_epoch, seq));
 alter table ci_event_positions add column ack_unproved_at timestamptz;
 alter table ci_event_positions add column ledger_from bigint;
+alter table ci_event_positions add column copy_first_at timestamptz;
 
 alter table ci_event_gaps add column unmeasured boolean not null default true;
 update ci_event_gaps set unmeasured = false where operator_purge;
 alter table ci_event_gaps add column unapplied_from bigint;
-
-create table ci_lane_copy_first (one boolean primary key default true check (one), published_at timestamptz not null);
 
 create function ci_receipt_version_rule() returns trigger language plpgsql as $$
 begin
@@ -76,12 +73,13 @@ $$;
 create function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
     select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_covered_at >= l.observed_at
         and exists (
-            select from ci_lane_controls c, ci_lane_receipt_first f
+            select from ci_lane_controls c, public.schema_migrations m
             where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
-                and c.generation > f.generation and c.published_at > f.migrated_at + interval '5 minutes'
+                and m.version = 20261228151437 and c.published_at > m.applied_at + interval '5 minutes'
                 and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
                     > c.recorded_at + interval '5 minutes'
-                and not exists (select from ci_lane_copy_first s where s.published_at >= c.recorded_at - interval '5 minutes')), false)
+                and not exists (select from ci_event_positions s where s.durable = 'dispatch-ci-receipts' and s.worker = 0
+                    and s.copy_first_at >= c.recorded_at - interval '5 minutes')), false)
 $$;
 
 create function ci_lane_gap_to() returns timestamptz language sql stable as $$
@@ -133,13 +131,11 @@ begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         return;
     end if;
-    grant select (generation, migrated_at) on public.ci_lane_receipt_first to dispatch_reader;
     grant select (published_at) on public.ci_lane_controls to dispatch_reader;
     grant select (known_at, known_status_created_at, known_status_id) on public.ci_commit_statuses to dispatch_reader;
     grant select (claim_versioned, read_attempts, status_created_at, status_id) on public.ci_receipt_debts to dispatch_reader;
     grant select (seq, stream_epoch) on public.ci_receipt_commits to dispatch_reader;
-    grant select (ack_unproved_at, ledger_from) on public.ci_event_positions to dispatch_reader;
+    grant select (ack_unproved_at, copy_first_at, ledger_from) on public.ci_event_positions to dispatch_reader;
     grant select (unapplied_from, unmeasured) on public.ci_event_gaps to dispatch_reader;
-    grant select (one, published_at) on public.ci_lane_copy_first to dispatch_reader;
 end
 $$;

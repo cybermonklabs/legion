@@ -439,23 +439,23 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // still unanswered reads ci_copy_not_applied instead, as does a stored context GitHub matches to
 // the receipt's context without case. The window evidence stamp reads the same end.
 // A listener of an earlier release could store a copy with no receipt, so a range covers only under
-// the lane's latest activation, when that activation is above the generation this release migrated
-// at (ci_lane_receipt_first), was published after that migration, and came more than 5 minutes
+// the lane's latest activation, when that activation was published more than 5 minutes after this
+// release's migration ran (the applied_at of its schema_migrations row) and came more than 5 minutes
 // before the range's earliest copy, the margin the lane holds facts after an activation to.
 // A gap that no covered range holds whole keeps the mark: a waiting, unknown or legacy range,
 // coverage proved before the range was observed or with no receipt stream epoch, a range of another
 // stream epoch or that misses part of the gap, an older or a later gap with no range, a gap row that
 // records no extent, a gap of unknown extent (a consumer or stream re-created under it), an
-// activation no newer than the migration, published before it or with no publish time, after the
-// range's earliest copy or within 5 minutes before it, and a suspended lane.
+// activation published before the migration, within 5 minutes after it or with no publish time, after
+// the range's earliest copy or within 5 minutes before it, and a suspended lane.
 // Mutants: the covered range left out of the rule (ci/y stays marked; fails); the observed time not
 // compared (the early coverage clears it; fails); the gap read as covered by a range that holds
 // part of it (fails); the stamp left on every gap (its end stays; fails); the latest gap taken
 // before the covered ones are left out (the older gap's end is lost; fails); the activation not
-// compared with the migration's generation, the migration's time or the range's earliest copy
-// (fails); no margin after the activation (the copy 4 minutes after it clears the gap; fails); a gap
-// row with no recorded extent, or of unknown extent, read as covered (fails); a receipt's context
-// matched with case (CI/Y's receipt leaves ci/y's success served; fails).
+// compared with the migration's time or the range's earliest copy (fails); no margin after the
+// activation (the copy 4 minutes after it clears the gap; fails); a gap row with no recorded extent,
+// or of unknown extent, read as covered (fails); a receipt's context matched with case (CI/Y's
+// receipt leaves ci/y's success served; fails).
 func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -587,14 +587,10 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if marked("ci/y") || stamped() != nil {
 		t.Fatalf("control: ci/y is marked, or the stamp holds a gap end, under the covered gap and the activation after the migration")
 	}
-	exec(`update ci_lane_receipt_first set generation = 1`)
-	if !marked("ci/y") || stamped() == nil {
-		t.Errorf("a covered range under an activation no newer than this release's migration clears the gap")
-	}
 	laneControl := func(generation int64, op string, recordedAt time.Time) {
 		t.Helper()
 		exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
-			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select migrated_at from ci_lane_receipt_first) + interval '1 hour')`,
+			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select applied_at from schema_migrations where version = 20261228151437) + interval '1 hour')`,
 			generation, op, fmt.Sprintf("covered-gap-%d", generation), recordedAt, testEpoch, fmt.Sprintf("lane-control:%d:covered-gap", generation))
 	}
 	laneControl(2, "activate", at(150))
@@ -609,11 +605,11 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if marked("ci/y") || stamped() != nil {
 		t.Errorf("a covered range whose earliest copy is 6 minutes after an activation newer than this release's migration keeps the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select migrated_at from ci_lane_receipt_first) - interval '1 second' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20261228151437) - interval '1 second' where generation = 2`)
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation published before this release's migration, and applied after it, clears the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select migrated_at from ci_lane_receipt_first) + interval '1 minute' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20261228151437) + interval '1 minute' where generation = 2`)
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation published a minute after this release's migration, within the clocks' 5-minute margin, clears the gap")
 	}
@@ -621,7 +617,7 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation that records no publish time, as a build before this one writes it, clears the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select migrated_at from ci_lane_receipt_first) + interval '1 hour' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20261228151437) + interval '1 hour' where generation = 2`)
 	laneControl(3, "suspend", at(300))
 	if !marked("ci/y") {
 		t.Errorf("a covered range while the lane is suspended clears the gap")
@@ -649,7 +645,7 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 	}
 	activated := at(100)
 	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
-		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select migrated_at from ci_lane_receipt_first) + interval '1 hour')`, activated, testEpoch)
+		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select applied_at from schema_migrations where version = 20261228151437) + interval '1 hour')`, activated, testEpoch)
 	observed := activated.Add(10 * time.Minute)
 	for _, row := range []struct {
 		name    string
@@ -677,12 +673,15 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 // A dedicated receipt with no receipt_first mark was stored by a listener of an earlier release,
 // which stores a copy before its receipt and so can store a copy that no receipt names. Dispatch
 // records the latest such receipt of any kind, a merge queue's pull request or merge group included,
-// though the repair reads no object of those kinds, and one stored at or after five minutes before
-// the lane's latest activation keeps every loss range under that activation from covering; one
-// stored earlier, or a marked receipt, changes nothing.
+// though the repair reads no object of those kinds, in copy_first_at of the receipts reader's
+// ci_event_positions row, which the reader's position watch wrote before it applied any receipt; one
+// stored at or after five minutes before the lane's latest activation keeps every loss range under
+// that activation from covering; one stored earlier, or a marked receipt, changes nothing, and an
+// earlier receipt does not move the time back.
 // Mutants: the mark not read (fails); the mark read only for the kinds the repair reads (the late
 // pull request receipt leaves the gap clear; fails); the activation time not compared (the receipt
-// from before the activation marks the gap; fails).
+// from before the activation marks the gap; fails); the time kept from the last receipt, not the
+// latest (the early receipt applied last clears the gap; fails).
 func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -708,6 +707,8 @@ func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T)
 	if marked() {
 		t.Fatalf("control: the covered gap marks ci/y")
 	}
+	exec(`insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, 0, now(), now())`, cievidence.ReceiptsDurable)
 	var activated time.Time
 	if err := pool.QueryRow(ctx, `select recorded_at from ci_lane_controls order by generation desc limit 1`).Scan(&activated); err != nil {
 		t.Fatal(err)
@@ -743,6 +744,12 @@ func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T)
 	apply(late)
 	if !marked() {
 		t.Errorf("a copy-first pull request receipt stored after the activation leaves the covered gap clear")
+	}
+	again := splitReceipt(t, 92, "copy-first-before-again", 700, 8, 4, 900)
+	again.PublishedAt = activated.Add(-10 * time.Minute)
+	apply(again)
+	if !marked() {
+		t.Errorf("a copy-first receipt from before the activation, applied after a later one, clears the covered gap")
 	}
 }
 
