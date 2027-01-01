@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -149,7 +150,10 @@ func TestAFixThatACheckOfAStandingJoinsRecordedWorkNeedsStartsBeforeTheJoinMerge
 				}
 				f.SetPlan(t, append(plan("api"), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": defect.Receipt},
 					map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review", "x"}})...)
-				if passed := joinAcceptancePassed(t, f, "after the version"); passed == held {
+				// The default branch is protected here, so the gate's read asks GitHub for contents that the
+				// fixture does not serve. The gate's decision holds those reads as carried and applies the
+				// same acceptance rule.
+				if passed := joinMergeAccepted(t, f, "after the version"); passed == held {
 					t.Fatalf("after the version, the gate says that accept passed %t; want %t, since the join held runner's work %t and accept has not started",
 						passed, !held, held)
 				}
@@ -655,6 +659,33 @@ func (w nextChangeWork) merged(t *testing.T, f testserver.TaskSettlementFixture)
 		t.Fatal(err)
 	}
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, w.pull)
+}
+
+type carriedEverywhere struct{}
+
+func (carriedEverywhere) Carries(context.Context, string, string) (bool, error) { return true, nil }
+
+func (carriedEverywhere) JoinedContains(context.Context, string, string, string) (bool, error) {
+	return true, nil
+}
+
+func (carriedEverywhere) JoinedTree(context.Context, string, string, []workflowstore.JoinedContentScope) (string, error) {
+	return "", nil
+}
+
+func joinMergeAccepted(t *testing.T, f testserver.TaskSettlementFixture, when string) bool {
+	t.Helper()
+	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key)
+	if err != nil || snapshot.TaskWorkflow == nil {
+		t.Fatalf("%s: the gate's workflow read %+v, err=%v", when, snapshot.TaskWorkflow, err)
+	}
+	decided, err := snapshot.TaskWorkflow.MergeEvidence(t.Context(), carriedEverywhere{}, apitest.TaskWorkflowHead,
+		apitest.SettlementRepo, "", apitest.SettlementPull)
+	if err != nil || decided.Producer == nil {
+		t.Fatalf("%s: the gate's decision %+v, err=%v; want the join to bind the pull", when, decided, err)
+	}
+	return decided.Accepted
 }
 
 func nextChangeMergerOf(t *testing.T, w workflowstore.TaskWorkflow, task string) workflowstore.TaskSlot {
