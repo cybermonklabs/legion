@@ -366,28 +366,25 @@ func messageAddress(under string) (string, bool) {
 	return id, held && whole && under == "dispatch://"+link.IssueKey+"/message/"+id
 }
 
-var documentItemLink = regexp.MustCompile(`^dispatch://(` + keyshape.ProjectKeyShape + `)/artifact/([^/@]+)/(ask|comment)/([^/@#]+)(#b-.*)?$`)
+var documentItemLink = regexp.MustCompile(`^dispatch://(` + keyshape.ProjectKeyShape + `)/artifact/([^/@]+)/(ask|comment)/([^/@#]+)$`)
 
 func itemLink(value, kind string) (text.Ref, bool) {
-	part := documentItemLink.FindStringSubmatch(value)
+	item, fragment, ofBlock := strings.Cut(value, "#b-")
+	part := documentItemLink.FindStringSubmatch(item)
 	if part == nil {
 		link, held := dispatchLink(value)
 		if link.Kind == "block" {
-			link.Kind = link.Item
+			link.Kind, link.Item = link.Item, ""
 		}
 		return link, held && link.IssueKey != "" && link.Pin == 0 && link.Kind == kind
 	}
 	link := text.Ref{Kind: part[3], Project: part[1], Document: part[2], ID: part[4]}
-	if link.Kind != kind || strings.Contains(link.Document, "#b-") {
-		return text.Ref{}, false
-	}
-	fragment, ofBlock := strings.CutPrefix(part[5], "#b-")
 	if !ofBlock {
-		return link, true
+		return link, link.Kind == kind
 	}
 	block, held := text.DecodeBlockID(fragment)
 	link.Block = block
-	return link, held
+	return link, held && link.Kind == kind
 }
 
 var ErrCallNotMade = errors.New("the comment that the call answers is held by a row of another kind than the call's route takes")

@@ -209,11 +209,16 @@ test("a document's name can hold # before the block it names", () => {
   }
 });
 
-test("a document's name that holds #b- is cut there, also after another #", () => {
-  expect(parseDispatchRef("dispatch://CORE/artifact/C# notes#b-1.md")).toMatchObject({
+test("a comment on a document whose name holds #b- is read as a block of the shorter name", () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const holder = "dispatch://CORE/artifact/C# notes";
+  expect(parseDispatchRef(`${holder}#b-1.md/comment/${comment}`)).toEqual({
+    owner: { kind: "project", project: "CORE" },
     kind: "block",
+    id: "C# notes",
     artifact: "C# notes",
-    block: "1.md",
+    block: `1.md/comment/${comment}`,
+    holder,
   });
 });
 
