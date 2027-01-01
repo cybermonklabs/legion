@@ -25,7 +25,7 @@ import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
 import { knownSessionQuery } from "../refs/known-sessions";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueClaimControl, RELEASE_FAILED } from "./IssueClaimControl";
 import {
@@ -100,7 +100,7 @@ function claimRow(
 }
 
 test("a claimed issue names its holder and releases the claim from Details", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -133,7 +133,7 @@ test("a claimed issue names its holder and releases the claim from Details", asy
 });
 
 test("a holder omitted from the agent list has unknown liveness and is not marked free", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
   );
@@ -165,7 +165,7 @@ test("a holder omitted from the agent list has unknown liveness and is not marke
 });
 
 test("a release that fails says so and offers a retry", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -188,7 +188,7 @@ test("a release that fails says so and offers a retry", async () => {
 });
 
 test("a release Dispatch refuses says Dispatch's reason beside its words", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -213,7 +213,7 @@ test("a release Dispatch refuses says Dispatch's reason beside its words", async
 });
 
 test("a release the reader stopped says in Details that it may have been made, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -258,7 +258,7 @@ test("a release the reader stopped says in Details that it may have been made, n
 });
 
 test("a release the reader stopped still says that it may have been made when its Retries are refused before Dispatch read their key", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -298,7 +298,7 @@ test("a release the reader stopped still says that it may have been made when it
 });
 
 test("a release the reader stopped, read made after it, hands Release's focus to the row's None", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -341,7 +341,7 @@ test("a release the reader stopped, read made after it, hands Release's focus to
 });
 
 test("guard: a release the reader stopped, read made past the bound after it, leaves Release's focus on the page's body", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -385,7 +385,7 @@ test("guard: a release the reader stopped, read made past the bound after it, le
 });
 
 test("Release keeps the focus while its release is out, refuses a press, and a second press sends none", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -430,7 +430,7 @@ test("Release keeps the focus while its release is out, refuses a press, and a s
 });
 
 test("the failed release's Retry keeps the focus while the release is out and fails again, and hands it to None once the release lands", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -510,7 +510,7 @@ test("the failed release's Retry keeps the focus while the release is out and fa
 });
 
 test("a release that lands with no answer hands Retry's focus to Release, and Release's to None once the claim is read gone", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
@@ -559,7 +559,7 @@ function twoSessionClaimRow(): {
   restore: () => void;
   view: ClaimRowView;
 } {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
       runningAgent({ session_id: "session-one", title: "Implementer" }),
@@ -877,7 +877,7 @@ test("a claim read gone while the reader's release is out hands Release's focus 
 });
 
 test("the claim shows the holder's live title, not the one stamped on the claim", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Live registry title" })])
   );
@@ -893,7 +893,7 @@ test("the claim shows the holder's live title, not the one stamped on the claim"
 });
 
 test("an unclaimed issue reads None and offers nothing to release", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const view = claimRow(base);
   try {
@@ -908,7 +908,7 @@ test("an unclaimed issue reads None and offers nothing to release", async () => 
 });
 
 test("a holder that missed its heartbeats reads as unresponsive since its last heartbeat, not gone, and names when the claim comes free", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - 6 * 60_000;
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -963,7 +963,7 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
 });
 
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -997,7 +997,7 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
 });
 
 test("the moment the issue comes free is drawn as a date and a time, so the chip reads as a sentence", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 30_000;
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -1031,7 +1031,7 @@ test("the moment the issue comes free is drawn as a date and a time, so the chip
 });
 
 test("the issue read's own holder_state outranks an agent list that does not name the holder", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const lastSeen = new Date(Date.now() - 6 * 60_000).toISOString();
   const takeableAt = new Date(Date.now() + 14 * 60_000).toISOString();
@@ -1070,7 +1070,7 @@ test("the issue read's own holder_state outranks an agent list that does not nam
 });
 
 test("a claim whose registry could not be read says the running state is unknown", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("Envoy unavailable"));
   const view = claimRow({ ...base, claim });
   try {
@@ -1087,7 +1087,7 @@ test("a claim whose registry could not be read says the running state is unknown
 });
 
 test("a host that raises a tooltip keeps the unread registry in the title and draws no word", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("Envoy unavailable"));
   const view = claimRow({ ...base, claim }, {}, { tooltips: true });
   try {

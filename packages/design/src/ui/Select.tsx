@@ -1,6 +1,5 @@
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { createContext, useContext, useState } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -14,7 +13,7 @@ import {
   CHECK_PATH,
   LIST_MARK,
   LIST_ROW,
-  PICKER_FIELD,
+  PICKER_TRIGGER,
   POPUP_SURFACE,
   SCROLL_LIST,
 } from "./list-row";
@@ -85,7 +84,7 @@ export function SelectTrigger({
       className={
         render
           ? className
-          : `${CONTROL_FACE} ${CONTROL_TARGET} ${PICKER_FIELD} ${sizing === "fill" ? "w-full" : ""} inline-flex items-center justify-between gap-2 whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 ${className ?? ""}`
+          : `${PICKER_TRIGGER} ${sizing === "fill" ? "w-full" : ""} whitespace-nowrap ${className ?? ""}`
       }
     />
   );

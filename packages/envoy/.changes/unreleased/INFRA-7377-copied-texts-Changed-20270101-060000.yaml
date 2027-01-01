@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A search by meaning at a past time compares the parts of asks, the issues and the messages by the vectors
+  in the rows of `meaning_vectors`, and reads from `embeddings` only the vectors of the nearest texts. It
+  finds the same texts in the same order as before. It does so for each of these kinds once the first fill
+  of `meaning_vectors` has copied it, and compares every full vector until then.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-7377

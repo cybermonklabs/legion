@@ -49,20 +49,11 @@ import {
 } from "./keyed-write";
 import { useCardReadHold } from "./read-hold";
 import { useStableMutationOptions } from "./stable-mutation-options";
+import { useWriteSelection, useWrites } from "./useWrites";
+import { endingLeftOpen } from "./write-entry";
 import type { WritePick } from "./write-groups";
-import {
-  endingLeftOpen,
-  isLive,
-  isRefused,
-  lastMadeOf,
-  plainWrite,
-  type RefusedWrite,
-  useWriteSelection,
-  useWrites,
-  type Write,
-  type WriteKind,
-  type Writes,
-} from "./write-store";
+import { isLive, isRefused, lastMadeOf, type RefusedWrite, type Write } from "./write-rows";
+import { plainWrite, type WriteKind, type Writes } from "./write-store";
 
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,

@@ -38,6 +38,27 @@ func TestTaskEffectsRespectIssueStopAndLocalAdmission(t *testing.T) {
 	}
 }
 
+func TestSelectDefaultOnlyForAnAdmittedIssueWithoutAPlan(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		issue Issue
+		want  []Action
+	}{
+		{name: "no plan", issue: Issue{Runnable: true, Admitted: true}, want: []Action{{Kind: SelectDefault}}},
+		{name: "custom plan", issue: Issue{Runnable: true, Admitted: true, Selected: true,
+			Slots: []Slot{{Key: "build", Role: "implementer", Ready: true}, {Key: "check", Role: "checker"}}},
+			want: []Action{{Kind: Launch, Task: "build"}}},
+		{name: "admission pending", issue: Issue{Runnable: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := Decide(row.issue); !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("the task decisions are %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
 func TestDefaultGraphLeavesAcceptanceBehindBothChecks(t *testing.T) {
 	t.Parallel()
 	tasks := DefaultGraph([]Role{

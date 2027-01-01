@@ -165,7 +165,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		t.Fatalf("read seeded outbox row: %v", err)
 	}
 	rows := []recordRow{
-		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1), treeScan(recordTreeClaims)), func(ctx context.Context, tx pgx.Tx) error {
+		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1), treeScan(recordTreeClaims), issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.SessionClaimsTree(ctx, tx, "LEGION-5", "ses-30")
 			return err
 		}),
@@ -174,7 +174,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record Postgres.SessionOfTree 1",
-			scansOf(sessionScan(0), treeScan(recordTreeClaims), tokenScan,
+			scansOf(sessionScan(0), treeScan(recordTreeClaims), issueAloneScan(5), tokenScan,
 				pgplan.Scan{Index: "claim_sessions_pkey", Key: []string{"project"}, Rows: 1}),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.SessionOfTree(ctx, tx, "LEGION-5", "left-30")
@@ -822,6 +822,12 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values
 				('legion', 'session', 'left-30', 'legion-legion-legion-7-architect')`)
 			must(t, err)
+			_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+				launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ('moved', 'legion', 'LEGION-5', 'LEGION-55', 'implementer', 1, 'ses-moved', '', 'working', 0, 0, 0, 0)`)
+			must(t, err)
+			_, err = tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ('legion', 'session', 'left-moved', 'moved')`)
+			must(t, err)
 			for _, tc := range []struct {
 				name, tree, session string
 				inTree, ofTree      bool
@@ -830,6 +836,8 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 				{name: "a session a claim of the tree left behind", tree: "LEGION-5", session: "left-30", ofTree: true},
 				{name: "the current session of a retired claim of another tree", tree: "LEGION-5", session: "ses-r0"},
 				{name: "a session a claim of another tree left behind", tree: "LEGION-1", session: "left-30"},
+				{name: "the current session of a root's own claim still in the tree it left", tree: "LEGION-55", session: "ses-moved", inTree: true, ofTree: true},
+				{name: "a session that a root's own claim, still in the tree it left, left behind", tree: "LEGION-55", session: "left-moved", ofTree: true},
 			} {
 				inTree, err := s.SessionClaimsTree(ctx, tx, tc.tree, tc.session)
 				must(t, err)
