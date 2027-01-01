@@ -148,6 +148,7 @@ type claudeKeeper struct {
 	reopened              int
 	stale                 bool
 	saveFailed            error
+	saveLost              bool
 	listener              net.Listener
 	requests              chan keeperCall
 	ctx                   context.Context
@@ -834,7 +835,7 @@ func (k *claudeKeeper) save(ctx context.Context) {
 				k.stale = true
 				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
 			} else {
-				k.saveFailed = err
+				k.notSaved(err)
 				k.logf("could not read the claim of this generation: %v; its conversations are saved at the next save", err)
 			}
 			return
@@ -868,11 +869,13 @@ func (k *claudeKeeper) save(ctx context.Context) {
 	k.take(current)
 }
 
+var errNoLongerKeeps = errors.New("the keeper of this generation no longer holds its claim")
+
 // saveBrought saves at once the conversation that the start brought from another home of the program, before the
 // agent runs. The claim names the file that it came from until the agent registers, and only a running agent
 // registers: so the session database holds the conversation before the claim names no other copy of it. A database
-// that is away or has no room refuses as SessionStoreUnreachable, for which the start waits and costs the claim
-// nothing. What another try would not change, such as a line that no column takes, is a plain failure.
+// that is away, ends the connection or has no room refuses as SessionStoreUnreachable, for which the start waits and
+// costs the claim nothing. What another try would not change, such as a line that no column takes, is a plain failure.
 func (k *claudeKeeper) saveBrought(parent context.Context) error {
 	if k == nil {
 		return errors.New("no keeper saves this start's conversation")
@@ -884,14 +887,18 @@ func (k *claudeKeeper) saveBrought(parent context.Context) error {
 	}
 	k.save(ctx)
 	if k.stale {
-		return errors.New("the keeper of this generation no longer holds its claim")
+		return errNoLongerKeeps
 	}
 	err := k.holdsTranscript(ctx)
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, ompsessions.ErrStaleKeeper) {
+		return errNoLongerKeeps
+	}
+	lost := k.saveLost || k.disconnected()
 	err = cmp.Or(k.saveFailed, err)
-	if fault.Postgres(fault.ClaimWrite, err).RecognizedTransient() {
+	if lost || fault.Postgres(fault.ClaimWrite, err).RecognizedTransient() {
 		return fmt.Errorf("%w: %v", shimwire.SessionStoreUnreachable, err)
 	}
 	return err
@@ -961,12 +968,20 @@ func (k *claudeKeeper) keepFile(ctx context.Context, f *keptFile) {
 	}
 }
 
+// notSaved keeps why the last save of the transcript failed, and whether it lost its connection. ompsessions closes the
+// connection of a failure after which the server cannot be used, and gives the error's text without its SQLSTATE.
+func (k *claudeKeeper) notSaved(err error) {
+	k.saveFailed, k.saveLost = err, err != nil && k.disconnected()
+}
+
+func (k *claudeKeeper) disconnected() bool { return k.conn == nil || k.conn.IsClosed() }
+
 func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	var moved *ompsessions.MovedError
 	logged := f.changed
 	f.changed = errors.Is(err, errRecordChanged)
 	if f == k.transcript {
-		k.saveFailed = err
+		k.notSaved(err)
 	}
 	if errors.Is(err, ompsessions.ErrStaleKeeper) {
 		k.stale = true

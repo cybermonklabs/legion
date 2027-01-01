@@ -1763,6 +1763,14 @@ func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testin
 			k.appendRow, k.replaceRow = refuse, refuse
 		}
 	}
+	around := func(k *claudeKeeper, call func(write func() error) error) {
+		for _, write := range []*rowWrite{&k.appendRow, &k.replaceRow} {
+			inner := *write
+			*write = func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, at time.Time) error {
+				return call(func() error { return inner(ctx, conn, path, saved, content, at) })
+			}
+		}
+	}
 	for name, tc := range map[string]struct {
 		refuse func(*testing.T, *runKeeperRig, *claudeKeeper)
 		says   string
@@ -1790,6 +1798,26 @@ func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testin
 		"the database does not answer":       {answers(context.DeadlineExceeded), "deadline exceeded", true},
 		"no column takes a line of the file": {answers(&pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}), "invalid byte sequence", false},
 		"another writer has moved the row":   {answers(&ompsessions.MovedError{Path: "the row"}), "the row", false},
+		// The server takes connections again before the keeper reads the row, so only the save saw the outage.
+		"the server ends the connection of the write and refuses the next": {func(t *testing.T, r *runKeeperRig, k *claudeKeeper) {
+			around(k, func(write func() error) error {
+				defer r.refuseConnections()()
+				return write()
+			})
+		}, "open a new connection in place of the one that ended", true},
+		"the server goes away between the write and the check": {func(t *testing.T, r *runKeeperRig, k *claudeKeeper) {
+			around(k, func(write func() error) error {
+				err := write()
+				t.Cleanup(r.refuseConnections())
+				return err
+			})
+		}, "not currently accepting connections", true},
+		"a later generation takes the claim while the disk is full": {func(t *testing.T, r *runKeeperRig, k *claudeKeeper) {
+			around(k, func(func() error) error {
+				r.opens(r.codexKeeper(codexThread, 2))(codexThread)
+				return &pgconn.PgError{Code: "53100", Message: "could not extend file"}
+			})
+		}, "no longer holds its claim", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1802,6 +1830,41 @@ func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testin
 				t.Errorf("the save of the conversation that the start brought: %v, want an error that holds %q and is %q: %t", err, tc.says, shimwire.SessionStoreUnreachable, tc.waits)
 			}
 		})
+	}
+}
+
+// refuseConnections ends each connection to the rig's database and lets none open until the function that it returns
+// is called.
+func (r *runKeeperRig) refuseConnections() (again func()) {
+	r.t.Helper()
+	dsn, err := ompsessions.ReadDSN(r.dsnFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	name := config.Database
+	config.Database = "postgres" // No session closes the database that it is connected to.
+	admin, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	allow := func(connections bool) {
+		if _, err := admin.Exec(context.Background(), fmt.Sprintf("ALTER DATABASE %s ALLOW_CONNECTIONS %t", pgx.Identifier{name}.Sanitize(), connections)); err != nil {
+			r.t.Errorf("let connections to the test's database open: %t: %v", connections, err)
+		}
+	}
+	allow(false)
+	var ended bool
+	if err := admin.QueryRow(context.Background(), "SELECT coalesce(bool_and(pg_catalog.pg_terminate_backend(pid, 5000)), false) FROM pg_catalog.pg_stat_activity "+
+		"WHERE datname = $1 AND backend_type = 'client backend'", name).Scan(&ended); err != nil || !ended {
+		r.t.Errorf("end the connections to the test's database: %t, %v", ended, err)
+	}
+	return func() {
+		allow(true)
+		_ = admin.Close(context.Background())
 	}
 }
 
