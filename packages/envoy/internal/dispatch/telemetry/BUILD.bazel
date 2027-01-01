@@ -42,6 +42,12 @@ go_library(
 
 # keep
 CONTAINER_PARTS = {
+    "telemetry_containers_measure_size_test": [
+        "TestMeasureInsertBySize",
+    ],
+    "telemetry_containers_measure_drain_test": [
+        "TestMeasureDrain",
+    ],
     "telemetry_containers_acceptance_edges_test": [
         "TestAStackedPrerequisiteIsABlockedByEdge",
     ],
@@ -516,6 +522,8 @@ CONTAINER_PARTS = {
 
 # keep
 _PART_BUDGETS = {
+    "telemetry_containers_measure_size_test": ("large", 840),
+    "telemetry_containers_measure_drain_test": ("enormous", 3500),
     "telemetry_containers_1_test": ("small", 60),
     "telemetry_containers_2_test": ("small", 60),
     "telemetry_containers_2_lost_key_test": ("small", 60),
@@ -644,6 +652,7 @@ _TIMEOUT_FOR_SIZE = {
     "small": "short",
     "medium": "moderate",
     "large": "long",
+    "enormous": "eternal",
 }
 
 # keep
@@ -660,6 +669,8 @@ _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 _TIMELINE_HELD_CLICKHOUSE = ("clickhouse_volume_timeline_held", 2500)
 
 _CLICKHOUSE_SERVICE = {
+    "telemetry_containers_measure_size_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_measure_drain_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
@@ -857,6 +868,7 @@ go_test(
         "node_changed_audience_test.go",
         "one_snapshot_test.go",
         "prerequisite_edges_test.go",
+        "reader_batch_measure_test.go",
         "project_deploys_test.go",
         "project_window_reads_test.go",
         "projection_by_kind_time_test.go",
@@ -946,6 +958,8 @@ _PART_CASE_CAPS = {
     "telemetry_containers_%s_test" % part: "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_%s_test.tsv" % part
     for part in [
         "3",
+        "measure_size",
+        "measure_drain",
         "5",
         "7",
         "49",
@@ -968,6 +982,8 @@ _ONE_RECORD_AND_REFUSED_CASES = _ONE_RECORD_CASES + glob(["testdata/refused-mess
 _GITHUB_USE_HAND_COUNT = ["testdata/github-use/fixture.json"] + glob(["testdata/github-use/hand-count/*.tsv"])
 
 _PART_FIXTURES = {
+    "telemetry_containers_measure_size_test": _ONE_RECORD_CASES,
+    "telemetry_containers_measure_drain_test": _ONE_RECORD_CASES,
     "telemetry_containers_2_test": _DAEMON_STATE_CASE + glob(["testdata/one-record/ci-job/**"]),
     "telemetry_containers_3_test": _GITHUB_USE_HAND_COUNT,
     "telemetry_containers_6_test": _GITHUB_RATE_CASE,
