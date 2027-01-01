@@ -22,7 +22,7 @@ func handChain(first, n int) []mergewindow.PullRequest {
 		if i > 0 {
 			p.BaseRef = prs[i-1].HeadRef
 			setStagingGitHubInputs(&p, prs[i-1].Head)
-			p.GitHubReadiness.Rules.Ref = botBranch
+			underHandTrunk(&p, mergewindow.ReviewRules{})
 		}
 		prs[i] = p
 	}
@@ -57,7 +57,7 @@ func addHandLayer(r *stagingRig, g *landingGitHub, number, lower int, head strin
 	p := readyPull(number, 1)
 	p.Head, p.StackKnown, p.BaseRef = fmt.Sprintf("head-%d", number), true, base
 	setStagingGitHubInputs(&p, fmt.Sprintf("head-%d", lower))
-	p.GitHubReadiness.Rules.Ref = botBranch
+	underHandTrunk(&p, mergewindow.ReviewRules{})
 	r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, p)
 	g.pulls[number] = &landingPull{head: head, base: base}
 }

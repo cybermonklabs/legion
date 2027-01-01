@@ -661,6 +661,9 @@ func chainLandingRig(t *testing.T, r *stagingRig, native bool, layers ...int) (*
 			}
 			setStagingGitHubInputs(pr, base)
 			pr.GitHubReadiness.Rules.Ref = botBranch
+			if !native && i > 0 {
+				underHandTrunk(pr, mergewindow.ReviewRules{})
+			}
 			base = pr.Head
 		}
 		if native {

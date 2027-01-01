@@ -427,6 +427,13 @@ func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 	})
 }
 
+func underHandTrunk(p *mergewindow.PullRequest, reviews mergewindow.ReviewRules) {
+	rules := *p.GitHubReadiness.Rules
+	rules.Ref, rules.Reviews = botBranch, reviews
+	rules.Checks.Version = mergewindowtest.RulesVersion(rules)
+	p.GitHubReadiness.Rules = &rules
+}
+
 func (r *stagingRig) all(t *testing.T) []mergebot.Staging {
 	t.Helper()
 	var now time.Time
