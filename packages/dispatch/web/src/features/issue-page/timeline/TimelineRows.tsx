@@ -405,14 +405,18 @@ function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; u
         : []),
   ];
   if (used === 0 && words.length === 0) return null;
+  const finished = taskState(task) === "done";
   return (
     <span data-timeline-hours="" title={expectedDetail(task, frame.ratio)}>
+      {used > 0 && finished ? TIMELINE_WORDS.took : null}
       {used === 0 ? null : (
         <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{usedWords(used)}</b>
       )}
       {used === 0 || estimate === undefined
         ? null
-        : TIMELINE_WORDS.of_expected(hoursWords(estimate))}
+        : (finished ? TIMELINE_WORDS.took_expected : TIMELINE_WORDS.of_expected)(
+            hoursWords(estimate)
+          )}
       {used > 0 && words.length > 0 ? " · " : null}
       {words.join(" · ")}
     </span>
@@ -421,7 +425,7 @@ function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; u
 
 function Meter({ frame, task, used }: { frame: Frame; task: TimelineTask; used: number }) {
   const expected = expectedMinutes(task, frame.ratio);
-  if (used === 0 || expected === undefined) return null;
+  if (used === 0 || expected === undefined || taskState(task) === "done") return null;
   const estimate = expected * MINUTE;
   return (
     <span
@@ -783,7 +787,7 @@ export function TaskRow({
             {needNames.length === 0 ? null : (
               <>
                 <span className="block">{TIMELINE_WORDS.waits_for_all}</span>
-                <ul className="m-0 list-none p-0">
+                <ul className="m-0 mb-2 list-none p-0">
                   {needRows.map((need) => (
                     <li key={need.key}>{need.name}</li>
                   ))}
@@ -931,7 +935,10 @@ function OutputColumns({
       onKeyDown={move}
     >
       {columns.map((column, index) => {
-        const style = spanStyle(frame.axis, column);
+        const style = spanStyle(frame.axis, {
+          from: column.from,
+          to: column.from < frame.now ? Math.min(column.to, frame.now) : column.to,
+        });
         if (style === undefined) return null;
         const name = TIMELINE_WORDS.column(
           frame.when(column.from),

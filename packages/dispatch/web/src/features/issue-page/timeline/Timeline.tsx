@@ -16,7 +16,6 @@ import {
   type Frame,
   LATE_LOOK,
   Lines,
-  MERGED_LOOK,
   OutputsRow,
   PR_OPEN_LOOK,
   PR_WAITS_LOOK,
@@ -109,7 +108,7 @@ const LABEL_ROOM = 40;
 const DUE_ROOM = 84;
 const EDGE_ROOM = 112;
 const FINISH_ROOM = 92;
-const LINE_CLEARANCE = 4;
+const LINE_CLEARANCE = 8;
 
 interface Edges {
   readonly left: readonly string[];
@@ -256,18 +255,17 @@ function keyOf(
     },
     {
       look: `w-[7px]! rounded-full ${PR_OPEN_LOOK}`,
-      shown: pulls.some((marks) => marks.merged !== undefined),
+      shown:
+        pulls.some((marks) => marks.merged !== undefined) ||
+        columns?.some((column) => column.merged > 0) === true,
       words: TIMELINE_WORDS.merged_key,
     },
     {
       look: `w-[7px]! ${DOCUMENT_LOOK}`,
-      shown: every.some((output) => output.kind === "document"),
+      shown:
+        every.some((output) => output.kind === "document") ||
+        columns?.some((column) => column.merged === 0 && column.documents > 0) === true,
       words: TIMELINE_WORDS.document_key,
-    },
-    {
-      look: `h-3! w-1.5! ${MERGED_LOOK}`,
-      shown: columns?.some((column) => column.merged > 0) === true,
-      words: TIMELINE_WORDS.merged_columns_key,
     },
   ].filter((entry) => entry.shown);
 }
@@ -381,7 +379,6 @@ function TimelineChart({
     ...(ratio === null
       ? [TIMELINE_WORDS.finish_no_history]
       : [
-          TIMELINE_WORDS.finish_history(ratio.project),
           TIMELINE_WORDS.expected_history(
             ratio.project,
             ratio.median,
@@ -466,12 +463,19 @@ function TimelineChart({
     const marks = [due, finish?.at, now].filter(
       (at): at is number => at !== undefined && share(axis, at) >= 0 && share(axis, at) <= 100
     );
-    const clear = (toX: number, track: DOMRect) =>
-      marks.reduce((held, at) => {
-        const line = track.left - frameBox.left + (track.width * share(axis, at)) / 100;
-        if (Math.abs(held - line) >= LINE_CLEARANCE) return held;
-        return Math.round(held >= line ? line + LINE_CLEARANCE : line - LINE_CLEARANCE);
-      }, toX);
+    const clear = (toX: number, track: DOMRect) => {
+      const lines = marks.map(
+        (at) => track.left - frameBox.left + (track.width * share(axis, at)) / 100
+      );
+      const nearOf = (x: number) => lines.find((line) => Math.abs(x - line) < LINE_CLEARANCE);
+      let held = toX;
+      let near = nearOf(held);
+      while (near !== undefined) {
+        held = Math.ceil(near + LINE_CLEARANCE);
+        near = nearOf(held);
+      }
+      return held;
+    };
     const drawn = arrows.flatMap(({ at, from, start, to }) => {
       const one = trackOf(from);
       const other = trackOf(to);

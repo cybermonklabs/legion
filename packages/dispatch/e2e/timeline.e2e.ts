@@ -310,8 +310,8 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
       row(page, "t1").getByRole("img", { name: ran("Test 1h", -27, -26, "sent back") })
     ).toHaveClass(/border-page-failed/);
     await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
-    await expect(facts(page, "t1")).toHaveText(`${day(-21)} · 8h of 8h expected`);
-    await expect(hours(page, "t1")).toHaveText("8h of 8h expected");
+    await expect(facts(page, "t1")).toHaveText(`${day(-21)} · took 8h, 8h expected`);
+    await expect(hours(page, "t1")).toHaveText("took 8h, 8h expected");
     await expect(row(page, "t1").locator("[data-timeline-detail]")).toContainText(
       TIMELINE_WORDS.agent_count(3)
     );
@@ -597,7 +597,9 @@ test("a pull request with no known review is open, one with a review is reviewed
       1, 1,
     ]);
     await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
-    await expect(facts(page, "t1")).toHaveText(`${day(-4)} · ${await hours(page, "t1").innerText()}`);
+    await expect(facts(page, "t1")).toHaveText(
+      `${day(-4)} · ${await hours(page, "t1").innerText()}`
+    );
     await expect(row(page, "t1").locator("[data-timeline-detail]")).toContainText(
       TIMELINE_WORDS.agent_count(1)
     );

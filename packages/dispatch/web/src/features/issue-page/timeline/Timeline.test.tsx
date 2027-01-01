@@ -20,7 +20,7 @@ import { api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
 import { issueTimelineQuery } from "../../../api/queries";
 import type { IssueTimeline } from "../../../api/types";
-import { PAGE_COLORS, pageGanttLink } from "../../../theme/classes";
+import { PAGE_COLORS, pageGanttLink, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
@@ -160,7 +160,7 @@ test("each row says its state, its hours against its estimate, its agents and wh
         (key) => rowOf(view, key).querySelector("[data-timeline-hours]")?.textContent ?? null
       )
     ).toEqual([
-      "9h of 3h expected",
+      "took 9h, 3h expected",
       "4h of 10h expected",
       "2h expected",
       PLAN_WORDS.no_estimate,
@@ -174,11 +174,16 @@ test("each row says its state, its hours against its estimate, its agents and wh
           ?.classList.contains("text-page-failed")
       )
     ).toEqual([true, false]);
+    expect(
+      ["a", "b"].map(
+        (key) => rowOf(view, key).querySelectorAll(`.${pageTimelineMeter.split(" ")[0]}`).length
+      )
+    ).toEqual([0, 1]);
     const says = (key: string) => rowOf(view, key).textContent ?? "";
     const facts = (key: string) =>
       rowOf(view, key).querySelector("[data-timeline-facts]")?.textContent ?? null;
     expect(["a", "b", "c"].map(facts)).toEqual([
-      `${day(TIMELINE_NOW - 20 * HOUR)} · 9h of 3h expected`,
+      `${day(TIMELINE_NOW - 20 * HOUR)} · took 9h, 3h expected`,
       `by ${day(TIMELINE_NOW + 6 * HOUR)} · 4h of 10h expected`,
       `by ${day(TIMELINE_NOW + 8 * HOUR)} · 2h expected`,
     ]);
@@ -1436,8 +1441,11 @@ test("expected hours scale the written estimate by the project's history, and th
     }
   };
   expect(hoursOf(timelineRead(tasks, { estimate_ratio: RATIO }), "a")).toEqual({
-    detail: ["The agent wrote 10h. CORE tasks take 3.3 times as long as written.", "1 agent"],
-    title: "The agent wrote 10h. CORE tasks take 3.3 times as long as written.",
+    detail: [
+      "The agent wrote 10h. CORE tasks take 3.3 times as long as the agents estimate.",
+      "1 agent",
+    ],
+    title: "The agent wrote 10h. CORE tasks take 3.3 times as long as the agents estimate.",
     words: "14h of 33h expected",
   });
   expect(hoursOf(timelineRead(tasks, { estimate_ratio: null }), "a")).toMatchObject({
@@ -1474,7 +1482,7 @@ test("the finish line opens, by pointer or by keyboard, where its hours come fro
     after: ["true", false],
     before: ["false", true, true],
     words:
-      "Hours from the history of CORE. CORE tasks take 3.3 times as long as written (40 finished tasks; half of them took 2 to 5 times). At most 2 tasks at once, as so far.",
+      "CORE tasks take 3.3 times as long as the agents estimate (40 finished tasks; half of them took 2 to 5 times). At most 2 tasks at once, as so far.",
   });
   expect(await detailOf(timelineRead([timelineTask("a")]), true)).toEqual({
     after: ["true", false],
@@ -1625,6 +1633,7 @@ test("a waiting task names every need it waits for, one to a line, on hover and 
       "Waits for:",
       "The agent wrote 1h. No history yet.",
     ]);
+    expect(detail?.querySelector("ul")?.classList.contains("mb-2")).toBe(true);
     expect(rowOf(view, "d").querySelector("[data-timeline-waits]")?.textContent).toBe(
       `${TIMELINE_WORDS.waits_for("Check the input", 0)}${TIMELINE_WORDS.waits_for_more(1)}`
     );
@@ -1891,7 +1900,7 @@ test("the axis draws 5 to 8 dates across a wide screen and 3 or 4 across a phone
   ).toBe(true);
 });
 
-test("an arrow turns down at least 4 pixels clear of the due, finish and now lines", () => {
+test("an arrow that would turn down within 8 pixels of the due, finish or now line turns 8 pixels right of it", () => {
   const keys = ["a", "b"];
   const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -1925,9 +1934,9 @@ test("an arrow turns down at least 4 pixels clear of the due, finish and now lin
     );
     const start = planned?.style.left || planned?.parentElement?.style.left || "NaN";
     const startX = 300 + 10 * Number.parseFloat(start);
-    expect(Math.abs(startX + 4 - dueX), "the arrow would turn on the due line").toBeLessThan(4);
+    expect(Math.abs(startX + 4 - dueX), "the arrow would turn on the due line").toBeLessThan(8);
     expect(turns).toHaveLength(1);
-    expect(turns.every((turn) => Math.abs(turn - dueX) >= 4)).toBe(true);
+    expect(turns.every((turn) => turn - dueX >= 8)).toBe(true);
   } finally {
     view?.unmount();
     rects.mockRestore();
@@ -2186,9 +2195,24 @@ test("outputs with no task that would touch draw as columns of merged pull reque
                 column.classList.contains(MERGED_LOOK.split(" ")[0] ?? ""))
         )
       ).toBe(true);
-      expect(view.container.querySelector("[data-timeline-key]")?.textContent).toContain(
-        TIMELINE_WORDS.merged_columns_key
+      const keyWords = [...view.container.querySelectorAll("[data-timeline-key] li")].map(
+        (entry) => entry.textContent
       );
+      expect(keyWords.filter((words) => words === TIMELINE_WORDS.merged_key)).toHaveLength(1);
+      expect(keyWords).toContain(TIMELINE_WORDS.document_key);
+      const nowAt = Number.parseFloat(
+        view.container.querySelector<HTMLElement>("[data-timeline-now]")?.style.left ?? "NaN"
+      );
+      const ends = columns.map((column) => {
+        const stretch = column.parentElement?.style;
+        return (
+          Number.parseFloat(stretch?.left ?? "NaN") + Number.parseFloat(stretch?.width ?? "NaN")
+        );
+      });
+      expect(
+        ends.every((end) => end <= nowAt + 1e-9),
+        `ends ${ends.at(-1)}, now ${nowAt}`
+      ).toBe(true);
       expect(columns.map((column) => column.tabIndex).filter((index) => index === 0)).toHaveLength(
         1
       );
@@ -2211,7 +2235,7 @@ test("outputs with no task that would touch draw as columns of merged pull reque
     try {
       expect(view.container.querySelector("[data-timeline-column]")).toBeNull();
       expect(view.container.querySelector("[data-timeline-key]")?.textContent).not.toContain(
-        TIMELINE_WORDS.merged_columns_key
+        TIMELINE_WORDS.merged_key
       );
       expect(
         view.container.querySelectorAll(
