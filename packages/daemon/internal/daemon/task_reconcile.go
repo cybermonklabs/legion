@@ -811,24 +811,34 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 }
 
 func (q *taskIssueQueue) stopShownBeforeNotice(ctx context.Context, recipient *record.Issue, fact intake.StopReached) (context.Context, error) {
-	if recipient == nil || fact.Seq <= 0 || recipient.DispatchStatus == record.DoneStatus {
+	if recipient == nil || fact.Seq <= recipient.LastDispatchSeq || workflow.ClosedHere(*recipient) {
 		return ctx, nil
 	}
 	rows, err := store.ReadOnly(ctx, q.work.pool, "read the mirror of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
 		return q.work.records.DispatchIssuesOf(ctx, tx, []string{recipient.Key})
 	})
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return ctx, err
 	}
-	mirrored := rows[0]
-	if mirrored.Status != record.DoneStatus || mirrored.Seq <= recipient.LastDispatchSeq || mirrored.Seq >= fact.Seq {
+	var mirrored *record.DispatchIssueRow
+	if i := slices.IndexFunc(rows, func(row record.DispatchIssueRow) bool { return row.Key == recipient.Key }); i >= 0 {
+		mirrored = &rows[i]
+	}
+	if record.StopShownStatus(*recipient, mirrored) != record.DoneStatus {
 		return ctx, nil
 	}
-	change, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, mirrored.Seq, fact.Seq-1)
-	if err != nil || change == nil || change.Status == record.DoneStatus {
+	shown := cmp.Or(recipient.DispatchStatus, recipient.Status)
+	change, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, recipient.LastDispatchSeq, fact.Seq-1)
+	if err != nil {
 		return ctx, err
 	}
-	return intake.WithStopShown(ctx, recipient.Key, fact.Seq, *change), nil
+	if change != nil {
+		shown = change.Status
+	}
+	if shown == "" || shown == record.DoneStatus {
+		return ctx, nil
+	}
+	return intake.WithStopShown(ctx, recipient.Key, fact.Seq, shown), nil
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {

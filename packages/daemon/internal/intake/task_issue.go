@@ -80,19 +80,19 @@ type stopShownKey struct{}
 type stopShown struct {
 	issue  string
 	notice int64
-	change StatusChangeTo
+	status string
 }
 
-func WithStopShown(ctx context.Context, issue string, notice int64, change StatusChangeTo) context.Context {
-	return context.WithValue(ctx, stopShownKey{}, stopShown{issue: issue, notice: notice, change: change})
+func WithStopShown(ctx context.Context, issue string, notice int64, status string) context.Context {
+	return context.WithValue(ctx, stopShownKey{}, stopShown{issue: issue, notice: notice, status: status})
 }
 
-func StopShown(ctx context.Context, issue string, notice int64) (StatusChangeTo, bool) {
+func StopShown(ctx context.Context, issue string, notice int64) (string, bool) {
 	shown, ok := ctx.Value(stopShownKey{}).(stopShown)
 	if !ok || notice <= 0 || shown.issue != issue || shown.notice != notice {
-		return StatusChangeTo{}, false
+		return "", false
 	}
-	return shown.change, true
+	return shown.status, true
 }
 
 type TaskIssueLifecycle struct {
@@ -1001,14 +1001,30 @@ func TaskParentSuperseded(ctx context.Context, read func(context.Context, string
 }
 
 func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*StatusChangeTo, error) {
-	var events []json.RawMessage
-	if err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, _ dispatchEvent) error {
-		events = append(events, raw)
+	var newest *StatusChangeTo
+	if err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, event dispatchEvent) error {
+		change, err := StatusChangeOf(raw)
+		if err != nil {
+			return err
+		}
+		if !change.Changed && event.Type != "issue.reopened" {
+			return nil
+		}
+		var payload struct {
+			Status string `json:"status"`
+		}
+		if len(event.Payload) > 0 {
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				return fmt.Errorf("decode the issue payload of Dispatch event %d of %s: %w", event.Seq, issue, err)
+			}
+		}
+		change.Changed = true
+		newest = &StatusChangeTo{StatusChange: change, Status: payload.Status}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	return NewestStatusChangeUpTo(events, through)
+	return newest, nil
 }
 
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
