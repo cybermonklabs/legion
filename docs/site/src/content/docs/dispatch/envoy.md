@@ -1549,6 +1549,9 @@ With `scoped_nats_intake` the daemon opens four more consumers, each under its o
 `legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
 `-private-dispatch` and `-private-project` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
+Boot creates each of these new Dispatch consumers at the place that the daemon's database holds for it.
+Where the database holds none, the consumer begins at the old Dispatch consumer's (`legion-go-<project>-dispatch`) acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
+A daemon that has no old consumer starts them at the next message.
 
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
 role with no live holder,
