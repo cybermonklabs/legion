@@ -639,11 +639,13 @@ func goTestEvent(t *testing.T, pkg, name, action, output string) string {
 }
 
 // TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise compares replay runs whose record package fails
-// on both schemas, and wants each case's refusal, output and counts in full. Each run holds a store
-// logger record in the store package, the same on both schemas, so the cases compare the record
-// package's. In outcomes, replies is {C, U} on the untouched schema and then on the
-// candidate-migrated schema, and each side of lostDiffer is {C, U, the last number of its range}:
-// each case writes these out, so the helpers do not compute them with the check's formula.
+// on both schemas. It wants each case's refusal in full, and wants the output to hold the lines and
+// the counts that the case names. Each run holds a store logger record in the store package, the
+// same on both schemas, so most cases compare the record package's records; a case that gives the
+// store package records of its own compares those too. In outcomes, replies is {C, U} on the
+// untouched schema and then on the candidate-migrated schema, and each side of lostDiffer is {C, U,
+// the last number of its range}: each case writes these out, so the helpers do not compute them
+// with the check's formula.
 func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -2200,26 +2202,15 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 		}
 		return stream.String()
 	}
-	names := func(store, record, clones int) string {
-		var file strings.Builder
-		for i := range store {
-			fmt.Fprintf(&file, "legion_store_test_template_%016x\n", i)
-		}
-		for i := range record {
-			fmt.Fprintf(&file, "legion_record_test_template_%016x\n", i)
-		}
-		for i := range clones {
-			fmt.Fprintf(&file, "legion_store_test_%016x\n", i)
-		}
-		return file.String()
-	}
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name                string
 		templates           bool
 		untouched, migrated string
 	}{
-		{name: "an empty file", templates: true, untouched: "", migrated: names(1, 1, 5)},
+		{name: "an empty file", templates: true, untouched: "", migrated: "legion_store_test_template_0000000000000000\n" +
+			"legion_record_test_template_0000000000000000\nlegion_store_test_0000000000000000\nlegion_store_test_0000000000000001\n" +
+			"legion_store_test_0000000000000002\nlegion_store_test_0000000000000003\nlegion_store_test_0000000000000004\n"},
 		{name: "no migrated template and no name", untouched: "", migrated: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
