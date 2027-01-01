@@ -144,6 +144,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "going_agent_call_kinds_test.go",
+        "going_found_test.go",
         "going_line_answers_test.go",
         "going_plan_refusal_test.go",
     ],
