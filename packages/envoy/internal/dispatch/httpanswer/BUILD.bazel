@@ -19,9 +19,11 @@ go_test(
     srcs = [
         "httpanswer_test.go",
         "moments_test.go",
+        "read_deadline_test.go",
     ],
     embed = [":httpanswer"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",

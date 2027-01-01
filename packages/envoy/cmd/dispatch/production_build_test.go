@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,11 +23,8 @@ func runProductionBuild(t *testing.T, env map[string]string, args ...string) (in
 	command.Path = cmdtest.Build(t, "envoy-dispatch")
 	var out, errOut bytes.Buffer
 	command.Stdout, command.Stderr = &out, &errOut
-	var exit *exec.ExitError
-	if err := command.Run(); err != nil && !errors.As(err, &exit) {
-		t.Fatalf("run the production build with %q: %v", args, err)
-	}
-	return command.ProcessState.ExitCode(), out.String(), errOut.String()
+	err := command.Run()
+	return exitCode(t, command, err, out.String()+errOut.String()), out.String(), errOut.String()
 }
 
 func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
@@ -41,6 +37,14 @@ func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
 				t.Errorf("the production server started with %s=1 ended with %d, want 1 and %q:\n%s%s", name, code, want, out, errOut)
 			}
 		})
+	}
+}
+
+func TestTheProductionBuildRefusesTheTestReranker(t *testing.T) {
+	t.Parallel()
+	code, out, errOut := runProductionBuild(t, map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "1s"}, "config", "check")
+	if code != 1 || !strings.Contains("\n"+out+errOut, "\nDISPATCH_RERANKER: invalid\n") || strings.Contains(out+errOut, "DISPATCH_RERANK_TIMEOUT") {
+		t.Errorf("the production build's config check with DISPATCH_RERANKER=reverse ended with %d, want 1, naming DISPATCH_RERANKER invalid and DISPATCH_RERANK_TIMEOUT not at all:\n%s%s", code, out, errOut)
 	}
 }
 

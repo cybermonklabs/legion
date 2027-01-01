@@ -24,6 +24,7 @@ import (
 )
 
 func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		verdict, externalReview string
 		decision                report.TaskDecision
@@ -33,6 +34,7 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 		{verdict: "fail", externalReview: "approved", decision: report.TaskFail},
 	} {
 		t.Run(tc.verdict, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
 			join := f.Take(t, "join", f.Team)
 			joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
@@ -114,8 +116,10 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 }
 
 func TestTaskPlanReviewReportRequiresItsBoundCommit(t *testing.T) {
+	t.Parallel()
 	for _, roleType := range []string{"review", "reviewing"} {
 		t.Run(roleType, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "audit", "role": "auditor", "type": roleType})
 			attempt := f.Take(t, "audit", f.Team)
 			f.RequireLaunchReady(t, attempt, true)

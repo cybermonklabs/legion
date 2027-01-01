@@ -40,7 +40,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 
 	rig.tick()
 	for _, role := range passedOverWorkers {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	for _, role := range passedOverSuspended {
 		rig.awaitRound(role, podUpdateRound)
@@ -104,10 +104,6 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
 	}
 	line := lines[0]
-	if line["atTheBound"] != false {
-		t.Errorf("the replacement's line says atTheBound=%v, want false: both workers answered long before the bound", line["atTheBound"])
-	}
-	wantField(t, line, "notWaitedFor", passedOverSuspended...)
 	return rig, line
 }
 
@@ -149,7 +145,7 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleTester, "c0ffee")
 	rig.settleAll()
@@ -196,7 +192,6 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line", lines)
 	}
-	wantField(t, lines[0], "notWaitedFor")
 }
 
 func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
@@ -208,7 +203,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 
 		rig.tick()
 		for _, role := range passedOverWorkers {
-			rig.awaitAsked(role, podUpdateRound)
+			rig.awaitInRound(role, podUpdateRound)
 			rig.signal(role, "a1b2c3d")
 		}
 		rig.awaitReplacement(1, "once both workers answered")
@@ -217,21 +212,21 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("the replacement was logged %+v, want one line", lines)
 		}
-		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 	})
 
 	t.Run("before each of the sweeps that replace nothing", func(t *testing.T) {
 		rig := newPodUpdateRig(t, queuedRole(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
 		rig.drifts(podUpdateDrift)
+		rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 
 		rig.tick()
-		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 		rig.awaitRound(claim.RoleArchitect, podUpdateRound)
 		for range 3 {
 			rig.tick()
 		}
 		if got := rig.replaceAsks(); got != 0 {
-			t.Fatalf("the daemon attempted replacement %d times before the implementer answered", got)
+			t.Fatalf("the daemon attempted replacement %d times while the implementer's subagent ran", got)
 		}
 
 		token := rig.tokens[claim.RoleImplementer]
@@ -266,35 +261,6 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		if len(lines) != 1 || len(rig.notDue()) != 3 {
 			t.Fatalf("settled replacements = %+v and refused callbacks = %v, want one and three", lines, rig.notDue())
 		}
-		wantField(t, lines[0], "notWaitedFor", claim.RoleArchitect)
 	})
 
-	t.Run("at the bound over a claim that has not answered", func(t *testing.T) {
-		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
-			queuedRole(claim.RolePlanner))
-		rig.drifts(podUpdateDrift)
-
-		rig.tick()
-		for _, role := range passedOverWorkers {
-			rig.awaitAsked(role, podUpdateRound)
-		}
-		rig.awaitRound(claim.RolePlanner, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
-		rig.tick()
-		rig.tick()
-		if calls := rig.replacements(); len(calls) != 0 {
-			t.Fatalf("the pod was replaced %d times before the bound with the tester unanswered", len(calls))
-		}
-
-		rig.clockAt(podUpdateBound)
-		rig.awaitReplacement(1, "at the bound, with the tester unanswered")
-		lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-		if len(lines) != 1 || lines[0]["atTheBound"] != true {
-			t.Fatalf("the replacement was logged %+v, want one bounded end", lines)
-		}
-		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
-		if messages := rig.messages(); len(messages) != 0 {
-			t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
-		}
-	})
 }

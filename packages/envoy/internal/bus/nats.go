@@ -419,7 +419,7 @@ type Client struct {
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
 	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string)]
+	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
 	keptSearch                  chan struct{}
 	mu                          sync.Mutex
@@ -431,6 +431,7 @@ type Client struct {
 
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
+	readDenials                []publishViolation
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -2366,11 +2367,12 @@ func streamFull(err error) error {
 
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
-const jsStreamDuplicateMessageConflict = 10158
+// StreamDuplicateInProcess is the server's code for ErrDuplicateInProcess.
+const StreamDuplicateInProcess = 10158
 
 func duplicateInProcess(err error) error {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamDuplicateMessageConflict {
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == StreamDuplicateInProcess {
 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, err)
 	}
 	return err
@@ -2430,10 +2432,13 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
+// StoredAck is a stream's acknowledgement of a publish. Bytes is what the message adds to a file
+// stream's size, its subject and headers included; PublishStoredAck and its kin set it.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
+	Bytes           int
 	copiedFileBytes int
 }
 
@@ -2507,7 +2512,27 @@ func (c *Client) publishStoredEnvelopeAs(ctx context.Context, subject string, it
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg, room)
+	ack, err := c.sendStoredWithin(ctx, msg, room)
+	if err == nil {
+		ack.Bytes = storedBytes(msg)
+	}
+	return ack, err
+}
+
+func storedBytes(msg *nats.Msg) int { return 34 + len(msg.Subject) + MessageBytes(msg) }
+
+// StoredEnvelopeBytes is what item, stored on subject under msgID, adds to a file stream's size: the
+// Bytes of its StoredAck, for a caller that counts it before it is published.
+func (c *Client) StoredEnvelopeBytes(subject string, item contracts.Envelope, msgID string) (int, error) {
+	header, err := c.envelopeHeader(subject, item, msgID, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	return storedBytes(&nats.Msg{Subject: subject, Data: data, Header: header}), nil
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2543,7 +2568,7 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 	}
 	ack, err := c.sendStoredWithin(ctx, msg, 0)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
-		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+		ack.copiedFileBytes = storedBytes(msg)
 	}
 	return ack, err
 }
@@ -2955,7 +2980,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	defer stopHearing()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)
-		if err != nil {
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if refused := refusalThatEnded(replyCtx); refused != nil {
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
 			}

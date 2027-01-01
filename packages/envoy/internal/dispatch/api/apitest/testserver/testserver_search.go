@@ -17,7 +17,7 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
-	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted}
+	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
@@ -26,6 +26,7 @@ func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
 
 func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTest) {
 	(*api.ServerCutStatementBoundForTest(served)) = options.CutStatementBound
+	(*api.ServerSearchBesideWaitForTest(served)) = apitest.OnOneConnection
 	(*api.ServerSlotWaitForTest(served)) = options.SlotWait
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)

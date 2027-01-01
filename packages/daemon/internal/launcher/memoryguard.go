@@ -232,8 +232,14 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	processes := t.Processes()
 	for _, p := range processes {
-		if codegraphBuild(p) {
+		switch {
+		case !codegraphBuild(p):
+		case !protected[p.PID]:
 			warmUps = append(warmUps, p.PID)
+		default:
+			for _, build := range t.Children(p.PID) {
+				warmUps = append(warmUps, build.PID)
+			}
 		}
 	}
 
@@ -283,6 +289,9 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 		}
 		seen[pid] = true
 		protected[pid] = true
+		if p, ok := t.Get(pid); ok && codegraphBuild(p) {
+			continue
+		}
 		for _, child := range t.Children(pid) {
 			roots = append(roots, child.PID)
 		}
@@ -366,10 +375,20 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 	}
 }
 
+// codegraphLockHelper is the program that the worker image's codegraph (packages/daemon/docker/codegraph) execs with
+// python3 -I for init and index; it runs CodeGraph's CLI as its child under the pod's build lock. So a warm-up whose
+// process ran /opt/codegraph/bin/codegraph is that helper once its build starts or waits for the lock.
+const codegraphLockHelper = "codegraph-build-lock.py"
+
 func codegraphWarmUp(p *memoryguard.Process) bool {
-	node := filepath.Base(argument(p, 0)) == "node"
+	program := filepath.Base(argument(p, 0))
+	if strings.HasPrefix(program, "python") && argument(p, 1) == "-I" && filepath.Base(argument(p, 2)) == codegraphLockHelper {
+		return true
+	}
+	node := program == "node"
 	for i, arg := range p.Args {
-		if base := filepath.Base(arg); (base == "codegraph" && i <= 1) || (base == "codegraph.js" && node) {
+		switch base := filepath.Base(arg); {
+		case base == "codegraph" && i <= 1, base == "codegraph.js" && node:
 			return true
 		}
 	}

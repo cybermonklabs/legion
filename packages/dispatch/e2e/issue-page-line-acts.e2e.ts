@@ -221,7 +221,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     const outline = "[data-node-row], a, button";
-    const expectRowSquares = async (at: string, face: number) => {
+    const expectRowSquares = async (at: string) => {
       const row = await focusRow(page, thread);
       await expectSharedSquare(rowAct(row, "reply"), `a row's Reply ${at}`, outline);
       await expectSharedSquare(row.locator("[data-row-copy]"), `Copy reference ${at}`, outline);
@@ -242,7 +242,9 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
           outline
         );
       }
-      const picked = options.first();
+    };
+    const expectPickTint = async (at: string, face: number) => {
+      const picked = (await focusRow(page, open.id)).locator("[data-pick-option]").first();
       if ((await picked.getAttribute("aria-pressed")) !== "true") await picked.tap();
       await expect(picked, `a press on an option ${at} picks nothing`).toHaveAttribute(
         "aria-pressed",
@@ -266,7 +268,8 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expectOpeningLanded(page);
 
       const face = phone ? 36 : 28;
-      await expectRowSquares(at, face);
+      await expectRowSquares(at);
+      await expectPickTint(at, face);
 
       if (phone) await outlineControl(page).tap();
       const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
@@ -285,10 +288,13 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         ).toEqual([]);
         await assertPageFits(page);
         await page.keyboard.press("Escape");
-        await expectRowSquares(large, 72);
+        await expectRowSquares(large);
+        await expectPickTint(large, 72);
       }
       await setDefaultFont(page, 20);
-      await expectRowSquares(`${at} in a browser font of 20 px`, (face * 20) / 16);
+      const middling = `${at} in a browser font of 20 px`;
+      await expectRowSquares(middling);
+      await expectPickTint(middling, (face * 20) / 16);
       await setDefaultFont(page, 16);
 
       await focusRow(page, thread);

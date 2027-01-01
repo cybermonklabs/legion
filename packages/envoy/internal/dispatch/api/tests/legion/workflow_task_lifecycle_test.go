@@ -21,6 +21,7 @@ import (
 )
 
 func TestTaskTakenWithoutLaunchCanRetakeAfterInputsChange(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("held"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
@@ -231,6 +232,7 @@ func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testi
 }
 
 func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"),
 		map[string]any{"id": "notice", "role": "reviewer", "needs": []string{"join"}}, apitest.ReviewOfJoin("unconfirmed"))
 	join := f.Take(t, "join", f.Team)
@@ -262,6 +264,7 @@ func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 }
 
 func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	current := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -486,8 +489,10 @@ func TestFixedTaskPlanAcceptsEmptyAttestsLikeOmittedAttests(t *testing.T) {
 }
 
 func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"running", "closed"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			owed := map[string]any{"id": "owed", "role": "reviewer"}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), owed)
 			revision := f.Revision(t, "owed")
@@ -559,6 +564,7 @@ func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
 }
 
 func TestReaddedTaskWaitsForRoundThatStillOwesItsCancelledAttempt(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("owed"), apitest.ReviewOfJoin("last"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)

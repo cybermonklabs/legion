@@ -31,7 +31,8 @@ var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		core.RouteDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
 		"These Markdown size refusals return 413 CAP_EXCEEDED, put the reason in error and write nothing. " +
 		editDecodeCapDescription + " Other decode-cap refusals return 413 CAP_EXCEEDED and write nothing. " +
-		core.PlanDocumentWriteText("An edit of"),
+		core.PlanDocumentWriteText("An edit of") + " " +
+		core.PointerIndexOwedDescription,
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    core.ScopeProjectForAPI,

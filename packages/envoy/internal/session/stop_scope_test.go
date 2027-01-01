@@ -28,7 +28,7 @@ func newStopScopeRig(t *testing.T) stopScopeRig {
 func (s stopScopeRig) registersLive(t *testing.T, admission string, projects ...string) {
 	t.Helper()
 	entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: true, AdmissionToken: admission}
-	if _, _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry, nil); err != nil {
+	if _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry, nil); err != nil {
 		t.Fatalf("write the live entry of registration %s: %v", admission, err)
 	}
 }
@@ -256,7 +256,7 @@ func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
 						clears()
 					}
 					entry := SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, BrokerToken: true, AdmissionToken: "admission-b"}
-					if _, _, err := s.r.PutWithin(ctx, stopScopeSession, entry, nil); err != nil {
+					if _, err := s.r.PutWithin(ctx, stopScopeSession, entry, nil); err != nil {
 						return SessionEntry{}, false, err
 					}
 					if row.recorded {
@@ -534,7 +534,7 @@ func TestAStopOfALiveRegistrationWhoseRecordNamesAnotherDeletesIt(t *testing.T) 
 	claimA := s.claimsLive(t, "PUB")
 	s.claimsKnown(t, claimA, "PUB")
 	entryB := SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true, AdmissionToken: "admission-b"}
-	if _, _, err := s.r.PutWithin(ctx, stopScopeSession, entryB, nil); err != nil {
+	if _, err := s.r.PutWithin(ctx, stopScopeSession, entryB, nil); err != nil {
 		t.Fatalf("write registration B's live entry: %v", err)
 	}
 	copyScope := func(ctx context.Context, stopping Stopping) error {

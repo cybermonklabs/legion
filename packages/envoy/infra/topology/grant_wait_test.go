@@ -19,6 +19,7 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type grantFile string
@@ -47,6 +48,14 @@ func lacking(grant natsgrant.Permissions, stream string) natsgrant.Permissions {
 	names := func(subject string) bool { return slices.Contains(strings.Split(subject, "."), stream) }
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), names)
 	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), names)
+	return grant
+}
+
+// withoutOwnLogin is grant without the request for the login's own account, which the auth service gives
+// only in the exact lists of a grant that has it (natsgrant.IsTopology): it refuses the login under any
+// other list with that request.
+func withoutOwnLogin(grant natsgrant.Permissions) natsgrant.Permissions {
+	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == natsgrant.LoginSubject })
 	return grant
 }
 
@@ -114,14 +123,20 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	c := grantCase{last: "ENVOY_CI_RECEIPTS", full: natsgrant.Topology()}
-	c.short = lacking(c.full, c.last)
+	declared := topology.Declared()
+	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
+	c.short = withoutOwnLogin(lacking(c.full, c.last))
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
 	return c
 }
 
 func (c grantCase) namesRow(subject string) bool {
 	return slices.Contains(strings.Split(subject, "."), c.last)
+}
+
+func (c grantCase) madeBefore() []string {
+	made := madeLines()
+	return made[:slices.Index(made, "made stream "+c.last)]
 }
 
 func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
@@ -175,13 +190,13 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	full := natsgrant.Topology()
-	short := lacking(full, webhookHandledStream)
+	short := withoutOwnLogin(lacking(full, webhookHandledStream))
 	h, file := startGrantHub(t, calloutBinary(t), short)
 	previous := applyWithin(t, h.args("apply"), time.Minute, 0, nil, nil)
 	require.Equal(t, madeLines(), lines(previous.stdout))
 	require.Empty(t, previous.refused)
 	require.Empty(t, previous.waits)
-	h.settle(t, false)
+	h.settle(t, webhookHandledStream)
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -215,7 +230,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 	require.Equal(t, []time.Duration{grantRetry, grantRetry, 5 * time.Second}, r.waits)
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+r.refused[2].subject)
-	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	made := c.madeBefore()
 	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
 }
 
@@ -224,7 +239,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
 	c := newGrantCase(t)
-	elsewhere := c.full
+	elsewhere := withoutOwnLogin(c.full)
 	elsewhere.Subscribe = []string{natsgrant.ReplyRoot + "._other.>"}
 	h, file := startGrantHub(t, calloutBinary(t), elsewhere)
 	inbox := natsgrant.TopologyInbox + "."
@@ -304,6 +319,6 @@ func TestTopologyApplyKeepsItsLastGrantRefusalWhenAdmissionEnds(t *testing.T) {
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "connect: admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+subject)
-	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	made := c.madeBefore()
 	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
 }

@@ -49,7 +49,7 @@ func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) err
 	waiting.pause = pause
 	m.disarm(TimerWake)
 	m.arm(TimerPause, 0, "")
-	m.log.Info("supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause",
+	m.log.Info("supervise: the project is paused; its gate holds this claim's launch",
 		"pause", pause, "kind", waiting.kind, "state", m.claim.State)
 	return m.waitOnMachine(ctx, waiting)
 }
@@ -74,37 +74,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.letOutHeldLaunch(ctx)
 	}
 	waiting.pause = pause
-	m.log.Info("supervise: the project is paused and its gate held this claim's launch; ending the claim's session",
-		"pause", pause, "state", m.claim.State, "process", m.claim.Locator != nil)
-	if m.claim.State == StateWorking {
-		if err := m.interrupted(ctx, "the project's pause ended the claim's session, whose relaunch its gate held", ordinaryEnd); err != nil {
-			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
-			return fmt.Errorf("take back the task of %s before the pause's end of its session: %w", m.claim.Token, err)
-		}
-	}
-	owed := m.owePauseLaunch(ctx, pause)
-	if _, holds := m.pauseHolds(); !holds {
-		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
-			"pause", pause, "kind", waiting.kind)
-		return m.letOutHeldLaunch(ctx)
-	}
-	if errors.Is(owed, ErrPauseEnded) {
-		m.log.Info("supervise: the store's pause has ended, and the daemon's pause flag still holds it; the gate keeps this claim's launch until the flag follows the store",
-			"pause", pause, "kind", waiting.kind, "retry", m.deps.Timeouts.Probe)
-		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
-		return nil
-	}
-	if owed != nil {
-		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
-		return owed
-	}
-	m.askEnd(daemonAsked("pause", "the project is paused, and its gate held the claim's launch"))
-	if err := m.endNow(ctx, daemonEnd, false); err != nil {
-		if m.wake == waiting {
-			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
-		}
-		return err
-	}
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 	return nil
 }
 

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An architect that held a task launch, such as its plan task, and then exits with nothing open
+  on its issue is now launched again too, as a failed launch. Before, only a task's start could
+  launch such an architect, so its issue stayed open with nobody working on it. When the read of
+  its issue fails at the exit, the daemon reads it again at the probe interval instead of taking
+  the exit as an ordinary one. An architect task that is ready for a new take counts as open
+  work, since it starts the architect.
+time: 2026-12-31T08:44:46Z
+custom:
+  Issue: INFRA-3570

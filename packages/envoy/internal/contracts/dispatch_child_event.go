@@ -29,6 +29,16 @@ func IsDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
+// DispatchReceiptEventTypes names the events that tell what became of one delivery. The payload of each names the delivery's target and
+// the session that it reached.
+func DispatchReceiptEventTypes() []string {
+	return []string{"comment.delivery", "message.delivery", "message.accepted", "message.withdrawn"}
+}
+
+func IsDispatchReceiptEvent(kind string) bool {
+	return slices.Contains(DispatchReceiptEventTypes(), kind)
+}
+
 // UndeliveredProjectsField is the member of a role.undelivered payload that has the projects of the event which reached no
 // session: a reader must see each of them. An empty entry stands for a condition that no project's key tells. Dispatch stores it
 // while anything may be hidden from somebody, for the listener, which cannot look that event up.

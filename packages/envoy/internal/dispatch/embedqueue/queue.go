@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,15 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
+// WakeChannel is the LISTEN channel on which a transaction that queues a text wakes the embedding queue's holder.
 const WakeChannel = "dispatch_embeddings"
 
 const (
 	retryInterval = 5 * time.Second
-	HoldName      = "dispatch-embed-queue"
-	callBound     = 60 * time.Second
-	batchPause    = 200 * time.Millisecond
+	// HoldName names the hold (duty.Hold) under which one process at a time embeds the queued texts.
+	HoldName   = "dispatch-embed-queue"
+	callBound  = 60 * time.Second
+	batchPause = 200 * time.Millisecond
 )
 
+// Deps is what a process needs to embed the queued texts. A nil Embedder takes no hold.
 type Deps struct {
 	Store          *store.Store
 	Embedder       embed.Embedder
@@ -40,7 +43,7 @@ type Deps struct {
 	ReleaseTimeout time.Duration
 	Clock          clock.Clock
 	proven         *proof
-	ready          *readiness
+	unrecorded     *unrecordedFailures
 	enqueued       chan struct{}
 	pace           *embed.RateLimitedEmbedder
 	depsHooks
@@ -53,6 +56,7 @@ func (d Deps) clock() clock.Clock {
 	return d.Clock
 }
 
+// Paced gives d one rate limit for all of its model calls. Without it each call has only its own time bound.
 func (d Deps) Paced() Deps {
 	if d.Embedder != nil {
 		d.pace = embed.NewRateLimitedEmbedder(embed.Bounded(d.Embedder, callBound, d.clock()), d.clock())
@@ -125,6 +129,7 @@ func batchBackoff(draw func(n int64) int64) retry.Backoff {
 type pendingRow struct {
 	kind, id, text, contentHash string
 	attempts, confirmedFailures int
+	pendingSince                time.Time
 	nothing, stored             bool
 }
 
@@ -136,55 +141,34 @@ var errQueueGateOff = errors.New("the embedding queue gate is off")
 
 var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
 
-type readiness struct{ asked atomic.Pointer[time.Time] }
-
-func (r *readiness) keep(asked time.Time) {
-	if r != nil {
-		r.asked.Store(&asked)
+func (d Deps) askMayRun(ctx context.Context, db upkeep.Leases) error {
+	if err := d.checkActive(ctx, db); err != nil {
+		return err
 	}
+	return duty.CheckHolder(ctx, db, HoldName, d.Holder, false)
 }
 
-func (r *readiness) stands(now time.Time) bool {
-	if r == nil {
-		return false
-	}
-	asked := r.asked.Load()
-	return asked != nil && now.Sub(*asked) < gateInterval
+type dueBatch struct {
+	rows             []pendingRow
+	last             scanCursor
+	scanned, settled int
 }
 
-func (d Deps) askReady(ctx context.Context, db upkeep.Leases) error {
-	asked := d.clock().Now()
-	gate, err := upkeep.ReadGate(ctx, db)
+func nextBatch(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) (dueBatch, error) {
+	batch := dueBatch{last: after}
+	err := deps.unrecorded.forgetGone(ctx, deps.Store.Pool)
 	if err != nil {
-		return err
+		return batch, err
 	}
-	if !gate.On {
-		return errQueueGateOff
+	if batch.rows, batch.last, err = scanPending(ctx, deps, inFlight, after); err != nil {
+		return batch, err
 	}
-	if err := duty.CheckHolder(ctx, db, HoldName, d.Holder, false); err != nil {
-		return err
+	batch.scanned = len(batch.rows)
+	if batch.rows, err = withoutHeldOwners(ctx, deps, batch.rows); err != nil {
+		return batch, err
 	}
-	own := d.Embedder.Identity()
-	active, err := activeIdentity(ctx, db, own)
-	if err != nil {
-		return err
-	}
-	if active != own {
-		return errIdentityInactive
-	}
-	d.ready.keep(asked)
-	return nil
-}
-
-func (d Deps) batchReady(ctx context.Context) (bool, error) {
-	if d.ready.stands(d.clock().Now()) {
-		return true, nil
-	}
-	err := d.askReady(ctx, d.Store.Pool)
-	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
-		return false, nil
-	}
-	return err == nil, err
+	batch.rows, batch.settled, err = settleStored(ctx, deps, recordKeptFailures(ctx, deps, batch.rows))
+	return batch, err
 }
 
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {
@@ -206,9 +190,6 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 		rows = texts
 	}
 	result := embedRows(ctx, deps, rows)
-	if result.err != nil {
-		return 0, 0, false, false, result.err
-	}
 	if len(result.permanent) > 0 {
 		_, blocked = retryRows(ctx, deps, result.permanent, true)
 	}
@@ -221,7 +202,7 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 		}
 		blocked = unwritten || blocked
 	}
-	return settled + result.succeeded, len(rows) - result.succeeded, blocked, result.throttled, nil
+	return settled + result.succeeded, len(rows) - result.succeeded, blocked, result.throttled, result.err
 }
 
 type bisectResult struct {
@@ -252,24 +233,15 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
 		}
 		reserveTokens(ctx, deps, group.tokens, limits.BackgroundTokensPerMinute)
 		vectors, err := deps.embedDocuments(ctx, texts)
+		var groupResult bisectResult
 		if err != nil {
-			groupResult := handleGroupFailure(ctx, deps, group.rows, err)
-			if groupResult.err != nil {
-				return groupResult
-			}
-			result.succeeded += groupResult.succeeded
-			result.permanent = append(result.permanent, groupResult.permanent...)
-			result.retry = append(result.retry, groupResult.retry...)
-			result.throttled = result.throttled || groupResult.throttled
-			result.throttledGroups = append(result.throttledGroups, groupResult.throttledGroups...)
-			continue
+			groupResult = handleGroupFailure(ctx, deps, group.rows, err)
+		} else {
+			groupResult.succeeded, groupResult.permanent, groupResult.err = commitEmbeddings(ctx, deps, group.rows, vectors)
 		}
-		committed, permanent, cErr := commitEmbeddings(ctx, deps, group.rows, vectors)
-		if cErr != nil {
-			return bisectResult{err: cErr}
+		if result = mergeBisectResults(result, groupResult); result.err != nil {
+			return result
 		}
-		result.succeeded += committed
-		result.permanent = append(result.permanent, permanent...)
 	}
 	return result
 }
@@ -287,15 +259,14 @@ func handleGroupFailure(ctx context.Context, deps Deps, group []pendingRow, err 
 	return bisectSplit(ctx, deps, group)
 }
 
-func warnThrottledGroup(group throttledGroup, retried map[pendingKey]bool) {
-	rows := slices.DeleteFunc(slices.Clone(group.rows), func(row pendingRow) bool { return !retried[row.key()] })
+func warnThrottledGroup(group throttledGroup, retried map[pendingKey]int) {
+	rows := slices.DeleteFunc(slices.Clone(group.rows), func(row pendingRow) bool { return retried[row.key()] == 0 })
 	if len(rows) == 0 {
 		return
 	}
 	first := rows[0]
-	attempt, delay := nextAttempt(first)
 	slog.Warn("dispatch embedqueue: the model service throttled a group; it is retried whole, counted against no row",
-		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", attempt, "retryIn", delay, "error", group.err)
+		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", retried[first.key()], "retryIn", retryDelay(first), "error", group.err)
 }
 
 func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
@@ -304,11 +275,7 @@ func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult
 	if left.err != nil {
 		return left
 	}
-	right := embedRows(ctx, deps, rows[mid:])
-	if right.err != nil {
-		return right
-	}
-	return mergeBisectResults(left, right)
+	return mergeBisectResults(left, embedRows(ctx, deps, rows[mid:]))
 }
 
 func mergeRows(a, b []pendingRow) []pendingRow {
@@ -331,6 +298,7 @@ func mergeBisectResults(left, right bisectResult) bisectResult {
 		retry:           mergeRows(left.retry, right.retry),
 		throttled:       left.throttled || right.throttled,
 		throttledGroups: slices.Concat(left.throttledGroups, right.throttledGroups),
+		err:             errors.Join(left.err, right.err),
 	}
 }
 
@@ -379,8 +347,8 @@ var scanStart = scanCursor{due: pgtype.Timestamptz{InfinityModifier: pgtype.Nega
 
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) ([]pendingRow, scanCursor, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
-		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
+	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else left(q.text_snapshot, `+strconv.Itoa(embed.MaxInputRunes)+`) end,
+		q.content_hash, q.attempt_count, q.confirmed_failures, q.pending_since, `+nothingToEmbed("q.text_snapshot")+`, s.stored
 		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
 			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
 		where not q.dead and q.next_attempt_at <= now() and (q.next_attempt_at, q.kind, q.id) > ($3, $4, $5)
@@ -393,7 +361,7 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 	last := after
 	for len(pending) < limit && rows.Next() {
 		var row pendingRow
-		if err := rows.Scan(&last.due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
+		if err := rows.Scan(&last.due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.pendingSince, &row.nothing, &row.stored); err != nil {
 			return nil, after, err
 		}
 		last.kind, last.id = row.kind, row.id
@@ -469,7 +437,4 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
-func nextAttempt(row pendingRow) (attempt int, delay time.Duration) {
-	attempt = row.attempts + 1
-	return attempt, retry.Delay(attempt)
-}
+func retryDelay(row pendingRow) time.Duration { return retry.Delay(row.attempts + 1) }

@@ -94,10 +94,11 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 		return displaymodel.SearchResponse{}, false, err
 	}
 	defer rows.Close()
-	response, err = scanSearchRows(rows, parameters.Text, parameters.Limit, parameters.Offset, parameters.Trees)
+	page, err := scanSearchPage(rows, parameters.Text, parameters.Limit, parameters.Offset, parameters.Trees, parameters.rerank)
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
+	response = page.SearchResponse
 	response.Total, response.TotalCapped = response.Reachable, false
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, true, nil

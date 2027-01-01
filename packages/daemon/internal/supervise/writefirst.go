@@ -14,7 +14,8 @@ type afterRecord struct {
 	forgetProcess bool
 	lost          *lostSession
 	told          *providerErrorNotice
-	failing       *Claim
+	failures      []RoleFailure
+	architectExit bool
 }
 
 type lostSession struct {
@@ -34,15 +35,19 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	if b.told != nil {
 		a.told = b.told
 	}
-	if b.failing != nil {
-		a.failing = b.failing
-	}
+	a.failures = append(a.failures, b.failures...)
+	a.architectExit = a.architectExit || b.architectExit
 	return a
 }
 
 func (a afterRecord) empty() bool {
+	return a.emptyButFailures() && len(a.failures) == 0
+}
+
+// emptyButFailures holds nothing to do after the write but report its role failures, which change nothing.
+func (a afterRecord) emptyButFailures() bool {
 	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
-		a.failing == nil
+		!a.architectExit
 }
 
 type processStop struct {
@@ -75,6 +80,10 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 		m.holdAfterRecord(after)
 	case writeFailureOf(err) == WriteOwed:
 		m.actOnHeld(ctx)
+		if after.architectExit {
+			m.holdAfterRecord(afterRecord{architectExit: true})
+			after.architectExit = false
+		}
 		m.act(ctx, after)
 	}
 }
@@ -92,7 +101,8 @@ func (m *Machine) holdAfterRecord(after afterRecord) {
 func (m *Machine) actOnHeld(ctx context.Context) {
 	if w := m.owedWrite; w != nil {
 		held := w.after
-		w.after = afterRecord{}
+		w.after = afterRecord{architectExit: held.architectExit}
+		held.architectExit = false
 		m.act(ctx, held)
 	}
 }
@@ -120,8 +130,11 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	if n := a.told; n != nil {
 		m.tellProviderErrorRun(*n)
 	}
-	if c := a.failing; c != nil {
-		m.deps.ArchitectLaunchesFailing(*c)
+	if a.architectExit {
+		m.resumeArchitectExit()
+	}
+	for _, f := range a.failures {
+		m.deps.RoleFailed(f)
 	}
 }
 
