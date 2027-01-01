@@ -23,7 +23,7 @@ An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `r
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
-Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([Preparing the permanent search-upkeep switch](/legion/dispatch/server/search/#preparing-the-permanent-search-upkeep-switch)).
+Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
@@ -275,6 +275,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   An `/api/v1` route is the exception: it may go in the release that moves its last caller.
   A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  A page so old that it still calls an `/api/v2` route that went gets `410 API_ROUTE_ENDED`, and does the same.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
   Once only the new build serves, the next ask shows the notice of a newer build.

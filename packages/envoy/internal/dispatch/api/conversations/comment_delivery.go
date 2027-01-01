@@ -456,25 +456,35 @@ const untriedCommentAttemptSQL = `exists (
 func (s *Server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim AttemptClaim,
 ) (model.CommentDelivery, error) {
-	return settleDeliveryAttempt(ctx, s.Server, bound,
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
-			return conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-				update comment_deliveries set state = 'failed', claimed_at = null,
-				       error = case when `+untriedCommentAttemptSQL+` then $5 else $6 end
-				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
-				returning `+inboxsql.CommentDeliveryColumns,
-				comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText,
-			))
-		},
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
-			return loadCommentDelivery(ctx, tx, comment.ID, bound.Target, claim.attempt)
-		},
-		func(settled model.CommentDelivery) model.Event {
-			return commentDeliveryReceipt(comment, actor, settled)
-		},
-	)
+	var attempt model.CommentDelivery
+	var receipt *model.Event
+	err := s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, actor, bound), func(ctx context.Context, tx pgx.Tx) (err error) {
+		attempt, err = conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries set state = 'failed', claimed_at = null,
+			       error = case when `+untriedCommentAttemptSQL+` then $5 else $6 end
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
+			  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
+			  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText))
+		if errors.Is(err, pgx.ErrNoRows) {
+			attempt, err = loadCommentDelivery(ctx, tx, comment.ID, bound.Target, claim.attempt)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		written, err := s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, actor, attempt))
+		receipt = &written
+		return err
+	})
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	if receipt != nil {
+		s.Publish(ctx, *receipt)
+	}
+	return attempt, nil
 }
 
 func (s *Server) mentionResolutionFor(
