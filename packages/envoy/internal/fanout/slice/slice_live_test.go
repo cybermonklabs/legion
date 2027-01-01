@@ -236,32 +236,29 @@ func TestACopyNumberAboveTheMailboxesStopsTheSliceUntilTheyReachIt(t *testing.T)
 	}
 }
 
-func TestAnUnreadableNewestCopyHoldsItsSessionAlone(t *testing.T) {
+func TestASessionGoesOnBehindANewestCopyWhoseHeaderIsBroken(t *testing.T) {
 	rig := newRig(t)
-	damaged, other := rig.name(0), rig.name(1)
-	rig.list(damaged)
-	rig.list(other)
-	var marks <-chan marked
-	run := rig.runner(rig.start("first"), func(_ *Config, d *Dependencies) { marks = tellMarks(d) })
+	session := rig.name(0)
+	rig.list(session)
+	run := rig.runner(rig.start("first"), nil)
 	run.begin()
-	first := rig.mail(damaged, "first")
+	first := rig.mail(session, "first")
 	rig.passed(first)
-	unreadable := rig.send(&nats.Msg{Subject: rig.mailbox(damaged), Data: []byte("damaged")})
-	owed, passes := rig.mail(damaged, "owed"), rig.mail(other, "passes")
-	place := rig.passed(passes)
-	if got := sourcesOf(rig.copies(other)); place.Stopped != nil || !rig.hasMark(damaged) || !reflect.DeepEqual(got, []uint64{passes}) {
-		t.Fatalf("beside an unreadable copy the place says %+v, the session is marked %t and the other one has copies of %v, want no stop, a mark and %v", place.Stopped, rig.hasMark(damaged), got, []uint64{passes})
+	broken := rig.send(&nats.Msg{Subject: rig.mailbox(session), Data: []byte("damaged")})
+	owed := rig.mail(session, "owed")
+	if place := rig.passed(owed); place.Stopped != nil || rig.hasMark(session) {
+		t.Fatalf("behind a copy whose header is broken the place says %+v and the session is marked %t, want neither a stop nor a mark", place.Stopped, rig.hasMark(session))
 	}
-	if err := rig.raw.DeleteMsg(native.MailboxStream, unreadable, nats.Context(rig.ctx)); err != nil {
-		t.Fatal(err)
-	}
-	rig.giveOwed(run, testwait.Receive(t, "the mark", marks))
-	testwait.Until(t, "the mark to end", func() (int64, bool) {
-		ended := run.Counts().MarksEnded
-		return ended, ended == 1
+	rig.drop(native.MailboxStream, broken)
+	copies := testwait.Until(t, "the gap for the broken copy", func() ([]storedCopy, bool) {
+		copies := rig.copies(session)
+		return copies, len(copies) >= 3
 	})
-	if got := sourcesOf(rig.copies(damaged)); !reflect.DeepEqual(got, []uint64{first, owed}) {
-		t.Fatalf("the mailbox names messages %v, want %v once each in order", got, []uint64{first, owed})
+	if got := sourcesOf(copies); !reflect.DeepEqual(got, []uint64{first, owed, 0}) || copies[1].header.MailboxBefore != broken || rig.gapAt(copies[2].seq).Reason != native.FanoutGapRowLost {
+		t.Fatalf("the mailbox holds %+v, want messages %d and %d, the second behind copy %d, and then a gap for a lost row", copies, first, owed, broken)
+	}
+	if missing := run.Counts().MissingCopies; missing != 1 {
+		t.Fatalf("%d copies count as missing, want the broken one", missing)
 	}
 }
 

@@ -339,8 +339,8 @@ func TestLiveNearJoinsAndFarGetsItsOwnPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, want := pass.Values(), clock.Now().Sub(at); v.Late != want {
-		t.Fatalf("mail that waited changed the late-copy value: %s, want the %s of the copies in line", v.Late, want)
+	if v := pass.Values(); v.Late != at.UnixNano() {
+		t.Fatalf("mail that waited changed the late-copy value: %s, want the %s of the copies in line", time.Unix(0, v.Late), at)
 	}
 	for _, name := range names {
 		mail(name)

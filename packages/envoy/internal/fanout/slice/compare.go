@@ -103,6 +103,10 @@ func (s *Start) readCopies(ctx context.Context, slice int, d Takeover) error {
 		if name, ok := mailboxSession(raw.Subject); ok && topology.FanoutSliceOf(name) == slice {
 			if r, err := resultOf(raw); err == nil {
 				s.copies = append(s.copies, namedBy(r, raw.Data, s.Stores.Log.ID())...)
+				if s.stoodAt == nil {
+					s.stoodAt = make(map[string]uint64)
+				}
+				s.stoodAt[name] = max(s.stoodAt[name], raw.Sequence)
 			}
 		}
 	}
@@ -151,7 +155,7 @@ func (s *Start) readNewestCopies(ctx context.Context, slice int) error {
 
 func (s *Start) namedByNewest(ctx context.Context, session string) ([]readMessage, error) {
 	raw, err := s.entries.newest(ctx, session)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if notGiven(err) {
 		return nil, nil
 	}
 	if err != nil {

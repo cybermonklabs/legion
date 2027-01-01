@@ -20,6 +20,7 @@ type session struct {
 	noRights   bool
 	toldUnread bool
 	notBefore  time.Time
+	after      uint64
 
 	list      *list
 	handed    []*owed

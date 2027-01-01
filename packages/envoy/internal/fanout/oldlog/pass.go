@@ -65,7 +65,7 @@ func (p *Pass) waiting() []*session {
 		}
 	}
 	slices.SortFunc(waiting, func(a, b *session) int {
-		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.name, b.name))
+		return cmp.Or(cmp.Compare(a.after, b.after), cmp.Compare(a.from, b.from), cmp.Compare(a.name, b.name))
 	})
 	return waiting
 }
@@ -76,8 +76,8 @@ func (p *Pass) pass(ctx context.Context) error {
 	routes.Owns(func(name string) bool { return p.onPass(name) != nil })
 	var from uint64
 	for _, s := range p.waiting() {
-		if from != 0 && s.from > from+p.cfg.JoinDistance {
-			break
+		if from != 0 && (s.from < from || s.from > from+p.cfg.JoinDistance) {
+			continue
 		}
 		if p.board(ctx, routes, s) && from == 0 {
 			from = s.from
@@ -224,7 +224,7 @@ func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool 
 		s.notBefore = p.cfg.Clock.Now().Add(p.cfg.RetryEvery)
 		return false
 	}
-	s.on, s.noRights = true, false
+	s.on, s.noRights, s.after = true, false, p.passes+1
 	return true
 }
 
@@ -325,14 +325,17 @@ func (p *Pass) handBack(ctx context.Context, through uint64) (uint64, error) {
 
 func (p *Pass) lose(hole *logread.Hole) {
 	for _, s := range p.boarded() {
-		if s.from > hole.Last {
-			continue
+		if s.from <= hole.Last {
+			p.loseOf(s, &logread.Hole{First: max(hole.First, s.from), Last: hole.Last})
 		}
-		p.mu.Lock()
-		p.dropLocked(s)
-		p.mu.Unlock()
-		p.d.Lost(s.name, s.turn, &logread.Hole{First: max(hole.First, s.from), Last: hole.Last})
 	}
+}
+
+func (p *Pass) loseOf(s *session, hole *logread.Hole) {
+	p.mu.Lock()
+	p.dropLocked(s)
+	p.mu.Unlock()
+	p.d.Lost(s.name, s.turn, hole)
 }
 
 func (p *Pass) date(ctx context.Context) {

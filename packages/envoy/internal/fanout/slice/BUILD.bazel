@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:exclude behind_live_test.go
+# gazelle:exclude damaged_copy_live_test.go
 # gazelle:exclude ended_live_test.go
 # gazelle:exclude followers_live_test.go
 # gazelle:exclude frontier_test.go
@@ -17,6 +18,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude loss_live_test.go
 # gazelle:exclude loss_rig_live_test.go
 # gazelle:exclude lost_bucket_live_test.go
+# gazelle:exclude marks_moved_live_test.go
 # gazelle:exclude missing_copy_live_test.go
 # gazelle:exclude move_live_test.go
 # gazelle:exclude new_session_live_test.go
@@ -35,6 +37,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude subagent_live_test.go
 # gazelle:exclude takeover_live_test.go
 # gazelle:exclude takeover_loss_live_test.go
+# gazelle:exclude wake_order_test.go
 # gazelle:exclude wakes_live_test.go
 
 go_library(
@@ -46,8 +49,8 @@ go_library(
         "entries.go",
         "first.go",
         "followers.go",
+        "forged.go",
         "frontier.go",
-        "handover.go",
         "hold.go",
         "hold_natslive.go",
         "lists.go",
@@ -106,6 +109,7 @@ go_test(
         "row_test.go",
         "slice_live_test.go",
         "stretch_test.go",
+        "wake_order_test.go",
     ],
     deadline = 60,  # keep
     embed = [":slice"],
@@ -118,6 +122,7 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/notice",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/id",
@@ -351,6 +356,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/fanout/copywrite",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/logread",
@@ -397,6 +403,80 @@ go_test(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "damaged_copy_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "damaged_copy_live_test.go",
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "marks_moved_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "marks_moved_live_test.go",
+        "rig_live_test.go",
+        "rights_rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -1043,7 +1123,6 @@ _CONTROLS = [
     ("mailbox-name-from-newest", ":rights_live_test", "TestACopyThatWaitsKeepsTheListThatJudgedIt", "a copy that waited over a narrower list: the mailbox holds", ":slice"),
     ("mailbox-place-ahead", ":look_start_live_test", "TestTheStartFollowsTheLogPlaceOnlyAfterAGoodLook", "the mailbox place is at", ":slice"),
     ("mailbox-resume-kept", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "the recovered place is", ":slice"),
-    ("mark-before-place", ":handover_live_test", "TestAMarkThatComesBetweenTheTwoReadsLeavesTheSessionUnfinished", "a mark and a later place that came between the two reads gave waiting mail = false", ":slice"),
     ("mark-beyond-start", ":look_start_live_test", "TestAMarkAboveTheStartGoesBackToIt", "the pass goes on at message", ":slice"),
     ("mark-kept-above-through", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the resume point", ":slice"),
     ("mark-uncompared", ":takeover_loss_live_test", "TestANewOwnerComparesEachNumberThatItsStoresName/a_mark", "a_mark names message", ":slice"),
@@ -1053,7 +1132,6 @@ _CONTROLS = [
     ("move-mark-before-gap", ":move_live_test", "TestAMoveMissesOnlyMailThatEndedAfterItsStart", "the mark of a moved session is written over 0 entries", ":slice"),
     ("move-note-from-old-log", ":start_rows_live_test", "TestARowOfTheLogBeforeHidesNoneOfTheNewMessagesAtItsNumbers", "a row of the log before notes a start by list", ":slice"),
     ("move-start-by-own-number", ":move_live_test", "TestAMoveStartsAtItsRecordedNumberUnderEachIdentity/this_log", "holds [33", ":slice"),
-    ("name-without-a-handover-counts", ":handover_live_test", "TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled", "a name that has a list again: mail waits = true", ":slice"),
     ("named-entry-not-loaded", ":list_chain_live_test", "TestARowsListThatNobodyHoldsStopsTheTakeover", "a start went on without the list", ":slice"),
     ("new-mail-spares-look", ":place_rules_live_test", "TestAPlaceWaitsForALookWithinHalfAnHour/by_the_wall_clock", "a place was written after new mail", ":slice"),
     ("new-session-by-own-number", ":new_session_live_test", "TestAFirstListCountsFromTheFirstDirectMailThatWaited", "holds [before_first_copy", ":slice"),
@@ -1110,7 +1188,6 @@ _CONTROLS = [
     ("running-owner-restores-stale-revision", ":slice_live_test", "TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne", "the row was written back on revision", ":slice"),
     ("short-count-taken", ":reader_reset_live_test", "TestANewOwnerBeginsOnlyWithEveryRowAndMark/a_mark_and_a_server_that_has_just_started", "and the takeover ended with list the keys newest", "//packages/envoy/internal/bus"),
     ("sign-across-identities", ":move_live_test", "TestARowsListOfAnEarlierLogIsNoSign", "a row that names a list of an earlier log identity ended the takeover with", ":slice"),
-    ("sign-in-is-no-place", ":handover_live_test", "TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled", "a sign-in above the place: mail waits = false", ":slice"),
     ("sign-stops-own-slice", ":loss_live_test", "TestANoteOfAnotherSliceStopsThisOneUntilItIsGone", "while another slice's note stands the session has copies of", ":slice"),
     ("slack-passes-without-list", ":rights_unreadable_live_test", "TestOnlyMailThatNeedsTheListOfPrivateProjectsWaitsForIt", "for the session outside the project, 0 for the one whose event quotes and 1 of Slack, want none", "//packages/envoy/internal/visible"),
     ("start-from-own-place", ":look_start_live_test", "TestTheStartFollowsTheLogPlaceOnlyAfterAGoodLook", "under a lead of half a minute the place is", ":slice"),
@@ -1132,7 +1209,6 @@ _CONTROLS = [
     ("takeover-writes-unchecked", ":takeover_live_test", "TestATakeoverWaitsForAnAnswerAboutItsStart", "a slice is taken while nobody answers", ":slice"),
     ("through-at-clearing", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "and its stored time", ":slice"),
     ("unanswered-gap-forgotten", ":missing_copy_live_test", "TestARefusedGapForAMissingCopyIsJudgedAgain", "with room again the session has the gaps []", ":slice"),
-    ("unfinished-by-slice-place", ":handover_live_test", "TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled", "a behind mark below the handover: mail waits = false", ":slice"),
     ("unread-copy-passed", ":takeover_loss_live_test", "TestANewOwnerWaitsForACopyOnlyWhileItsReadHasNoAnswer", "a new owner went on while its read of copy", ":slice"),
     ("unreadable-as-public", ":rights_unreadable_live_test", "TestOnlyMailThatNeedsTheListOfPrivateProjectsWaitsForIt", "there are 2 copies for the session outside the project, 2 for the one whose event quotes and 0 of Slack, want none", "//packages/envoy/internal/visible"),
     ("untaken-known-forgotten-after-a-failure", ":slice_live_test", "TestANumberThatTheWriterDidNotTakeIsToldAgain/after_a_missing_answer", "the slice called the writer for", ":slice"),

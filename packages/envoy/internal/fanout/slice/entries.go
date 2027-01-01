@@ -3,6 +3,7 @@ package slice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"log/slog"
 	"slices"
@@ -24,19 +25,23 @@ const (
 	missingWait  = 100 * time.Millisecond
 )
 
+var errDamaged = fmt.Errorf("slice: an entry of a mailbox stands and nobody can read it: %w", nats.ErrMsgNotFound)
+
 type entries struct {
 	js    jetstream.JetStream
 	mail  copywrite.Mailboxes
 	slice int
+	step  time.Duration
 	found func()
 
 	mu      sync.Mutex
 	missing map[uint64]bool
+	stands  map[uint64]bool
 }
 
 func newEntries(js jetstream.JetStream, slice int) (*entries, error) {
 	mail, err := copywrite.NewMailboxes(js, native.MailboxStream, js.Options().DefaultTimeout)
-	return &entries{js: js, mail: mail, slice: slice, missing: make(map[uint64]bool)}, err
+	return &entries{js: js, mail: mail, slice: slice, step: requestTimeout, missing: make(map[uint64]bool), stands: make(map[uint64]bool)}, err
 }
 
 func notGiven(err error) bool {
@@ -59,29 +64,58 @@ func (e *entries) isMissing(seq uint64) bool {
 func (e *entries) goOnFrom(taken *entries, found func()) int {
 	e.found = found
 	if taken != nil {
-		e.missing = taken.missing
+		e.missing, e.stands = taken.missing, taken.stands
 	}
 	return len(e.missing)
 }
 
 func (e *entries) judgeMissing(ctx context.Context, seqs []uint64) error {
-	store, err := storeOf(ctx, e.js, native.MailboxStream)
+	store, err := e.store(ctx)
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	for _, seq := range seqs {
-		if seq < store.first || e.missing[seq] {
-			continue
-		}
-		e.missing[seq] = true
-		slog.ErrorContext(ctx, "fanout: the mailboxes' leader gives out no entry at a number between its first and its last, so a copy is missing", "slice", e.slice, "copy", seq)
-		if e.found != nil {
-			e.found()
+		if seq >= store.first {
+			e.judgedMissing(ctx, seq, nil)
 		}
 	}
 	return nil
+}
+
+func (e *entries) store(ctx context.Context) (storeInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.step)
+	defer cancel()
+	return storeOf(ctx, e.js, native.MailboxStream)
+}
+
+func (e *entries) judgedMissing(ctx context.Context, seq uint64, broken error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stands[seq] = e.stands[seq] || broken != nil
+	if e.missing[seq] {
+		return
+	}
+	e.missing[seq] = true
+	if broken != nil {
+		slog.ErrorContext(ctx, "fanout: a stored copy is not readable", "slice", e.slice, "copy", seq, "error", broken)
+	} else {
+		slog.ErrorContext(ctx, "fanout: the mailboxes' leader gives out no entry at a number between its first and its last, so a copy is missing", "slice", e.slice, "copy", seq)
+	}
+	if e.found != nil {
+		e.found()
+	}
+}
+
+func (e *entries) isDamaged(seq uint64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stands[seq]
+}
+
+func (e *entries) listed(seq uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stands[seq] = true
 }
 
 func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*nats.RawStreamMsg)) (missing []uint64, err error) {
@@ -96,9 +130,12 @@ func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*na
 			continue
 		}
 		gets.Go(func() error {
-			ctx, cancel := context.WithTimeout(at, requestTimeout)
+			ctx, cancel := context.WithTimeout(at, e.step)
 			defer cancel()
 			raw, err := e.mail.At(ctx, seq)
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				e.listed(seq)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -138,15 +175,20 @@ func (e *entries) at(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error
 	take := func(raw *nats.RawStreamMsg) { found = raw }
 	missing, err := e.once(ctx, numbers(seq, seq), take)
 	if err == nil && len(missing) > 0 {
-		store, stateErr := storeOf(ctx, e.js, native.MailboxStream)
+		store, stateErr := e.store(ctx)
 		if err = stateErr; err == nil && seq >= store.first {
 			err = e.again(ctx, missing, take)
 		}
 	}
-	if err == nil && found == nil {
-		err = nats.ErrMsgNotFound
+	switch {
+	case err != nil:
+		return nil, err
+	case found != nil && e.parses(ctx, found):
+		return found, nil
+	case e.isDamaged(seq):
+		return nil, errDamaged
 	}
-	return found, err
+	return nil, nats.ErrMsgNotFound
 }
 
 func (e *entries) floor(ctx context.Context, newest *nats.RawStreamMsg, read map[uint64]*nats.RawStreamMsg) (floor *copywrite.Result, gaps []copywrite.Result, err error) {
@@ -175,13 +217,39 @@ func (e *entries) newest(ctx context.Context, session string) (*nats.RawStreamMs
 			return raw, err
 		}
 		if try == missingTries {
-			slog.ErrorContext(ctx, "fanout: the mailboxes' leader does not give out a session's newest entry, so a copy is missing", "slice", e.slice, "session", session)
-			return nil, nats.ErrMsgNotFound
+			slog.ErrorContext(ctx, "fanout: the mailboxes' leader lists a session's newest entry and does not give it out, so it is damaged", "slice", e.slice, "session", session)
+			return nil, err
 		}
 		if err := pause(ctx, missingWait); err != nil {
 			return nil, err
 		}
 	}
+}
+
+func (e *entries) newestOf(ctx context.Context, session string, seqs []uint64) (*nats.RawStreamMsg, error) {
+	slices.Sort(seqs)
+	for _, seq := range slices.Backward(slices.Compact(seqs)) {
+		raw, err := e.at(ctx, seq)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if name, ok := mailboxSession(raw.Subject); !ok || name != session {
+			continue
+		}
+		return raw, nil
+	}
+	return nil, nats.ErrMsgNotFound
+}
+
+func (e *entries) parses(ctx context.Context, raw *nats.RawStreamMsg) bool {
+	_, err := resultOf(raw)
+	if err != nil {
+		e.judgedMissing(ctx, raw.Sequence, err)
+	}
+	return err == nil
 }
 
 func (e *entries) sessions(ctx context.Context) ([]string, error) {

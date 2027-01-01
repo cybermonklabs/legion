@@ -74,6 +74,7 @@ It keeps `Place.EmptyAt` on the leader's clock, and writes 0 there when mail is 
 - A handover leads nowhere by the same rule by which route leaves a message in the replaced session's own mailbox, and `TestHearsStoodStill` holds the two together.
 
 - A copy that is not found between the first number and the last damages its session alone, after twenty tries.
+  One that the leader lists and does not give out counts as not found.
   One above the last is `Above` at once, so that its caller can hold every mailbox write.
 
 - A search's lower number is never returned while the session's own copy stands.

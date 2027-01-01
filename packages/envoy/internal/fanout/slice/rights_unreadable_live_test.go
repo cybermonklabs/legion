@@ -71,10 +71,9 @@ func TestOnlyMailThatNeedsTheListOfPrivateProjectsWaitsForIt(t *testing.T) {
 				t.Fatalf("list state %d: %s is marked with %+v, want message %d for its rights", unreadable, session, mark, first[session])
 			}
 		}
-		testwait.Until(t, "the waits to count as late", func() (time.Duration, bool) {
-			least := time.Since(sent)
+		testwait.Until(t, "the waits to count as late", func() (time.Time, bool) {
 			values := run.pass.Values()
-			return values.Late, values.Behind == len(waiting) && values.Late >= least
+			return time.Unix(0, values.Late), values.Behind == len(waiting) && values.Late != 0 && values.Late <= sent.UnixNano()
 		})
 
 		private.Store(&visible.PrivateList{State: visible.ListWhole, Projects: []string{"BETA"}})

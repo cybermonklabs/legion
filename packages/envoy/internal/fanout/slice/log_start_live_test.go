@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
@@ -222,5 +224,44 @@ func TestANumberThatTheLeaderMissesForAWhileEndsNoReading(t *testing.T) {
 	}
 	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, mails) {
 		t.Fatalf("the session has copies of %v, want %v in order", got, mails)
+	}
+}
+
+func TestEachForgedMessageCountsInOneSliceAndIsLoggedOnceAMinute(t *testing.T) {
+	rig := newRig(t)
+	rig.carryNotices()
+	rig.begun()
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	run := rig.runner(rig.take("second"), nil)
+	var ahead atomic.Int64
+	run.core.clock = func() moment { return clockNow().ago(-time.Duration(ahead.Load())) }
+	run.begin()
+	forged := func(subject string) uint64 {
+		for {
+			seq := rig.send(&nats.Msg{Subject: subject, Header: nats.Header{"Test-Header": {"a secret header"}}, Data: []byte("a secret text")})
+			if seq%native.FanoutSlices == uint64(rig.slice) {
+				return seq
+			}
+		}
+	}
+	first := forged("notifications.team.build")
+	forged(native.NoticePrefix + "project.session")
+	last := forged("notifications.team.build")
+	rig.passed(last)
+	if got, want := run.Counts().Forged, map[string]int64{copyrules.ForgedTopic: 2, copyrules.LaneRefusedMessageID: 1}; !maps.Equal(got, want) {
+		t.Fatalf("slice %d counts %v as forged of messages up to %d, want those of its own numbers: %v", rig.slice, got, last, want)
+	}
+	lines := func() []string { return strings.Split(strings.TrimSpace(logged.Lines("refused as forged")), "\n") }
+	if got := lines(); len(got) != 1 || !strings.Contains(got[0], fmt.Sprintf(`"log_seq":%d,`, first)) || !strings.Contains(got[0], `"since_last_line":1`) {
+		t.Fatalf("within a minute the log says %q, want one line for message %d", got, first)
+	}
+	ahead.Store(int64(time.Minute))
+	got := testwait.Until(t, "the next line about forged messages", func() ([]string, bool) { return lines(), len(lines()) > 1 })
+	if len(got) != 2 || !strings.Contains(got[1], fmt.Sprintf(`"log_seq":%d,`, last)) || !strings.Contains(got[1], `"since_last_line":2`) {
+		t.Fatalf("after a minute the log says %q, want a second line for the two later messages, up to %d", got, last)
+	}
+	if strings.Contains(logged.String(), "a secret") {
+		t.Fatalf("the log tells what a forged message holds: %q", lines())
 	}
 }
