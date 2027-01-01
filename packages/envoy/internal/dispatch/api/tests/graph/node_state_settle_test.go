@@ -104,7 +104,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	if response := routes.WriteStateAs(t, rig.Handler, issue.Key, requirement("r-shared"), graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice marks r-shared proposed: status=%d body=%s", response.Code, response.Body.String())
 	}
-	lensWritten := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	lensWritten := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	if lensWritten.Code != http.StatusCreated {
@@ -306,7 +306,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	agentLens := func(body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"], body["kind"] = spec, graphstore.LensKindPreMortem
-		written := asFirst(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", body)
+		written := asFirst(http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", body)
 		if written.Code != http.StatusCreated {
 			t.Fatalf("the first agent's pre-mortem: status=%d body=%s", written.Code, written.Body.String())
 		}
@@ -393,7 +393,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	}
 	propose := func(by writer, visibility string, madeBy model.Actor) string {
 		t.Helper()
-		written := send(by, http.MethodPost, routes.Under(issue.Key, "/lenses"), map[string]any{"on": spec, "kind": "trade-off", "visibility": visibility})
+		written := send(by, http.MethodPost, routes.Lenses(issue.Key), map[string]any{"on": spec, "kind": "trade-off", "visibility": visibility})
 		if written.Code != http.StatusCreated {
 			t.Fatalf("%s's %s lens: status=%d body=%s", by.name, visibility, written.Code, written.Body.String())
 		}
@@ -457,7 +457,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	podsOwn := propose(workerA, graphstore.VisibilityAuthor, model.Actor{Service: &subject})
 	sharedProject := propose(shared, graphstore.VisibilityProject, model.Actor{Kind: "session", ID: shared.session})
 
-	claimed := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	claimed := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off",
 		"actor": map[string]any{"kind": "session", "id": workerA.session, "proven": true},
 	}, workerA.token)
@@ -549,7 +549,7 @@ func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.N
 		session("the workload's second broker session", "ses_workload_second", "the-workload's-second-token"),
 	}
 
-	written := pod.send(http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+	written := pod.send(http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 		"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 	})
 	if written.Code != http.StatusCreated {

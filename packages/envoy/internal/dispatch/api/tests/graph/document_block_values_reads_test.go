@@ -73,10 +73,10 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 			w.blocks = apitest.AsOfUpload(t, rig.Handler, "/api/v1/issues/"+issue.Key, "blocks.md", content).ID
 		}
 		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "See " + w.target + "."}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "trade-off", "findings": []string{"A finding for each reader."},
 		}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "botec", "findings": []string{"A finding its author keeps."}, "visibility": graphstore.VisibilityAuthor,
 		}, apitest.BrokerTestPerson)
 		return w

@@ -5,7 +5,7 @@
 +++ b/packages/envoy/natslayout/declared.go
 @@ -419,7 +419,10 @@
  			if account == JetStreamAccount {
- 				reads = append(reads, stepDowns...)
+ 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
  			}
 -			for _, read := range reads {
 +			for i, read := range reads {

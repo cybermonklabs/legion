@@ -25,7 +25,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	waitReadyz(t, previous)
 	t.Logf("the build of %s is ready", shortCommit(build.commit))
 	issue, document := seedThroughTheEarlierBuild(t, previous, b.databaseURL(t))
-	previous.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"prev","title":"Written by the previous release"}`, http.StatusCreated)
+	previous.call(t, http.MethodPost, "/api/v2/priorities", `{"id":"prev","title":"Written by the previous release"}`, http.StatusCreated)
 	for _, page := range []string{
 		"/",
 		"/api/v1/inbox",

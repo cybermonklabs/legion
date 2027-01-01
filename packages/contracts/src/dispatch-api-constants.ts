@@ -277,7 +277,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 /**
  * The longest priority id, in characters: an id is ASCII, so in bytes too. Two readers take it,
- * so they hold one number. `POST /api/v1/priorities` refuses an `id` the caller names that is
+ * so they hold one number. `POST /api/v2/priorities` refuses an `id` the caller names that is
  * longer, as `400 PRIORITY_INPUT` naming this bound. The same route cuts the id it derives from
  * the title, when the body names none, to fit it. The cut keeps a slug of at most this many
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
