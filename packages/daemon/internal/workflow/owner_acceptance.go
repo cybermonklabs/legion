@@ -205,9 +205,6 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 		}
 		at, restarted, queued = s.standsAt(), rootRestarted, rootStartQueued
 	}
-	if ranOut {
-		return ownerRanOut, nil
-	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
 		return ownerElsewhere, nil
