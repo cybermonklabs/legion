@@ -11,7 +11,7 @@ type WriteRecipient struct {
 	ID        string                  `json:"id"`
 	State     string                  `json:"state"`
 	SessionID *string                 `json:"session_id,omitempty"`
-	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty"`
+	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty" nullable:"false"`
 }
 
 type WriteRecipientAttempt struct {

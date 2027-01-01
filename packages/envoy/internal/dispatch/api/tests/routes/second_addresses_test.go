@@ -89,7 +89,7 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 		}
 	}
 	for _, address := range walk {
-		if public := address.public.method + " " + address.public.pattern; !answered[public] {
+		if public := address.public.Method + " " + address.public.Pattern; !answered[public] {
 			t.Errorf("the recorded answers hold none below 400 for %s, so no body of %s is compared", public, address.Name())
 		}
 	}

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -174,7 +175,7 @@ var sideBySideUnsettled = func() map[string]string {
 		"/api/v1/artifacts/{id}/_test/outside-schema": "its write leaves a document outside the Proof schema",
 	} {
 		why += ", which this build never settles, so no settle of its world after it would end"
-		unsettled[http.MethodPost+" "+pattern], unsettled[http.MethodPost+" "+core.TestHookV2PatternForTest(pattern)] = why, why
+		unsettled[http.MethodPost+" "+pattern], unsettled[http.MethodPost+" "+issues.TestHookV2PatternForTest(pattern)] = why, why
 	}
 	return unsettled
 }()
@@ -344,7 +345,7 @@ func (rec *sideBySideRecording) replayOutside(t *testing.T) {
 		t.Errorf("%s opened a socket that its sender did not report served, so the recording lacks the request", rec.opened.Target)
 		rec.opened = nil
 	}
-	rows, err := rec.logged.Next(context.WithoutCancel(t.Context()), rec.Database)
+	rows, err := rec.logged.Next(context.WithoutCancel(t.Context()), rec.database)
 	if err != nil {
 		t.Errorf("read the recorder's change log: %v", err)
 		return
@@ -358,7 +359,7 @@ func (rec *sideBySideRecording) replayOutside(t *testing.T) {
 		return
 	}
 	if rec.times == nil {
-		if rec.times, err = sidebyside.TimeColumns(context.WithoutCancel(t.Context()), rec.Database); err != nil {
+		if rec.times, err = sidebyside.TimeColumns(context.WithoutCancel(t.Context()), rec.database); err != nil {
 			t.Errorf("read which columns hold a time: %v", err)
 		}
 	}
@@ -435,7 +436,7 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 		}
 		request.Header = header
 		request.Names, request.Clock = rec.namer.Names(request), clockTimesOf(t, request)
-		if err := rec.search.Before(t.Context(), rec.Database, request.Target); err != nil {
+		if err := rec.search.Before(t.Context(), rec.database, request.Target); err != nil {
 			t.Errorf("ready the recorder's search: %v", err)
 		}
 		if upgrade {
@@ -449,7 +450,7 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 		if err != nil {
 			t.Errorf("%s %s: %v", r.Method, r.URL, err)
 		}
-		request.Answer = &sidebyside.Answer{Status: tee.Status, Header: w.Header().Clone(), Body: answered}
+		request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: answered}
 		if rec.tags != nil {
 			aad, err := rec.tags.Answer(w.Header())
 			if err != nil {
@@ -458,7 +459,7 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 			request.Answer.QuestionMapAAD = aad
 		}
 		rec.answered = *request.Answer
-		rec.Served(t, request)
+		rec.served(t, request)
 	})
 }
 
@@ -474,14 +475,14 @@ func (rec *sideBySideRecording) socketServed(t *testing.T) {
 	}
 	request := *rec.opened
 	rec.opened = nil
-	rec.Served(t, request)
+	rec.served(t, request)
 }
 
 // served writes the request once the server is idle. The rows that the server wrote are the
 // request's own: each side writes them itself, so the next Setup's replay must not hold them.
 func (rec *sideBySideRecording) served(t *testing.T, request sidebyside.Request) {
 	rec.settle(t)
-	rows, err := rec.logged.Next(t.Context(), rec.Database)
+	rows, err := rec.logged.Next(t.Context(), rec.database)
 	if err != nil {
 		t.Errorf("read the recorder's change log: %v", err)
 	}
@@ -513,7 +514,7 @@ func (rec *sideBySideRecording) holdTokenUses(t *testing.T, rows []sidebyside.Ch
 		if after.Used == nil || before.Used != nil && *before.Used == *after.Used {
 			continue
 		}
-		if _, err := rec.Database.Exec(t.Context(), `update `+row.Table+` set last_used_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+		if _, err := rec.database.Exec(t.Context(), `update `+row.Table+` set last_used_at = now() + make_interval(secs => $2) where id = $1::uuid`,
 			after.ID, apitest.PastTheRun.Seconds()); err != nil {
 			t.Errorf("hold the last use of the token %s: %v", after.ID, err)
 		}
@@ -529,7 +530,7 @@ type sideBySideTee struct {
 
 func (tee *sideBySideTee) WriteHeader(status int) {
 	if !tee.wrote {
-		tee.Status, tee.wrote = status, true
+		tee.status, tee.wrote = status, true
 	}
 	tee.ResponseWriter.WriteHeader(status)
 }

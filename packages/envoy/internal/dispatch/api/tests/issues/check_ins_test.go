@@ -31,10 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1004,14 +1006,14 @@ func TestRecordRefusals(t *testing.T) {
 
 func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
 	content := apitest.OpenAPIAt(document, "paths", checkInRemindersTarget("{key}"), "post", "responses", "409", "content")
 	var schemas []map[string]any
 	var collect func(node map[string]any)
 	collect = func(node map[string]any) {
 		if reference, named := node["$ref"].(string); named {
-			node = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix))
+			node = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, routing.SchemaPrefix))
 		}
 		arms, _ := node["anyOf"].([]any)
 		for _, arm := range arms {
@@ -1052,7 +1054,7 @@ func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 		body := apitest.OpenAPIAt(document, "paths", path, "post", "requestBody")
 		schema := apitest.OpenAPIAt(body, "content", "application/json", "schema")
 		ref, _ := schema["$ref"].(string)
-		offset := apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, api.SchemaPrefix), "properties", "offset_seconds")
+		offset := apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, routing.SchemaPrefix), "properties", "offset_seconds")
 		if body["required"] != true || offset["type"] != "integer" {
 			t.Errorf("%s declares requestBody %v and offset_seconds %v, want a required JSON body with an integer offset", path, body, offset)
 		}

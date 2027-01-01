@@ -3,16 +3,14 @@
 package routes_test
 
 import (
-	"maps"
-	"net/http"
-	"testing"
-
 	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
+	"maps"
+	"net/http"
+	"testing"
 )
 
 var (
@@ -310,7 +308,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
 				sent := g.built.Send
-				sent.Raw, sent.body = nil, apitest.WithFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
+				sent.Raw, sent.Body = nil, apitest.WithFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
 				g.caller(t, sent)
 			},
 		},

@@ -12,11 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type callerWrite func(t *testing.T, tour *testserver.RouteTour) CallerSend
@@ -371,7 +371,7 @@ func callerAsk(t *testing.T, tour *testserver.RouteTour) string { return tour.As
 func callerHook(mount string, write func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend) map[string]callerWrite {
 	writes := map[string]callerWrite{}
 	method, pattern, _ := strings.Cut(mount, " ")
-	for _, at := range []string{pattern, core.TestHookV2PatternForTest(pattern)} {
+	for _, at := range []string{pattern, routing.TestHookV2Pattern(pattern)} {
 		writes[method+" "+at] = func(t *testing.T, tour *testserver.RouteTour) CallerSend { return write(t, tour, at) }
 	}
 	return writes
