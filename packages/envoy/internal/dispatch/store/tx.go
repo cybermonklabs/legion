@@ -690,3 +690,125 @@ func ConnClosed(tx pgx.Tx) bool {
 	conn := pgxConnOf(tx)
 	return conn != nil && conn.IsClosed()
 }
+
+const literalReadPlansKey = "dispatch.store.literalReadPlans"
+const literalReadPlanLimit = 32
+
+type literalReadPlans struct {
+	cut         string
+	seenCut     string
+	seenRequest *byte
+	names       map[string]string
+	dirty       bool
+}
+
+// QueryWithLiteralReadPlan can retain a read-only statement after repeated use of its literal cut.
+// The connection keeps a separate, bounded set of names for these plans, so unique cuts cannot
+// evict the ordinary prepared statements. A request's two batches do not count as two requests.
+func QueryWithLiteralReadPlan(ctx context.Context, tx pgx.Tx, request *byte, cut, sql string, args ...any) (pgx.Rows, error) {
+	t, ok := tx.(*classedTx)
+	if !ok || !t.state.readOnly || request == nil || statementClasses.of(sql).class != Read || !literalBindArguments(args) {
+		return tx.Query(ctx, sql, args...)
+	}
+	sent, err := t.record(ctx, sql, args)
+	if err != nil {
+		return failedRows(err), err
+	}
+	defer sent()
+	conn := t.inner.Conn()
+	custom := conn.PgConn().CustomData()
+	plans, _ := custom[literalReadPlansKey].(*literalReadPlans)
+	if plans == nil {
+		plans = &literalReadPlans{}
+		custom[literalReadPlansKey] = plans
+	}
+	description, err := plans.keep(ctx, conn, request, cut, sql)
+	if err != nil {
+		return failedRows(err), err
+	}
+	if description == nil {
+		rows, err := t.inner.Query(ctx, sql, args...)
+		return refusingRows(rows), err
+	}
+	return readLiteralPlan(ctx, conn, description, sql, args)
+}
+
+// Only the binder's describe mode and ordinary bind values use the retained plans.
+func literalBindArguments(args []any) bool {
+	if len(args) == 0 || args[0] != pgx.QueryExecModeCacheDescribe {
+		return false
+	}
+	for _, arg := range args[1:] {
+		switch arg.(type) {
+		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID, pgx.QueryRewriter:
+			return false
+		}
+	}
+	return true
+}
+
+// A trace can replay this read from its bound SQL and arguments without the connection's plan name.
+func readLiteralPlan(ctx context.Context, conn *pgx.Conn, description *pgconn.StatementDescription, sql string, args []any) (pgx.Rows, error) {
+	tracer := conn.Config().Tracer
+	if tracer != nil {
+		ctx = tracer.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: sql, Args: args})
+	}
+	var query pgx.ExtendedQueryBuilder
+	if err := query.Build(conn.TypeMap(), description, args[1:]); err != nil {
+		if tracer != nil {
+			tracer.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{Err: err})
+		}
+		return failedRows(err), err
+	}
+	result := conn.PgConn().ExecStatement(ctx, description, query.ParamValues, query.ParamFormats, query.ResultFormats)
+	rows := pgx.RowsFromResultReader(conn.TypeMap(), result)
+	if tracer != nil {
+		rows = &tracedRows{Rows: rows, conn: conn, end: func(tag pgconn.CommandTag, err error) {
+			tracer.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: tag, Err: err})
+		}}
+	}
+	return refusingRows(rows), nil
+}
+
+func (p *literalReadPlans) keep(ctx context.Context, conn *pgx.Conn, request *byte, cut, sql string) (*pgconn.StatementDescription, error) {
+	if p.dirty || p.cut != cut {
+		repeated := p.seenCut == cut && p.seenRequest != request
+		p.seenCut, p.seenRequest = cut, request
+		if !repeated {
+			return nil, nil
+		}
+		for text, name := range p.names {
+			if err := conn.Deallocate(ctx, name); err != nil {
+				p.dirty = true
+				return nil, err
+			}
+			delete(p.names, text)
+		}
+		p.dirty, p.cut = false, cut
+		p.names = make(map[string]string)
+	}
+	name := p.names[sql]
+	if name == "" {
+		if len(p.names) >= literalReadPlanLimit {
+			return nil, nil
+		}
+		name = "dispatch_literal_read_" + strconv.Itoa(len(p.names))
+	}
+	description, err := conn.Prepare(ctx, name, sql)
+	if err != nil {
+		p.dirty = true
+		return nil, err
+	}
+	p.names[sql] = name
+	return description, nil
+}
+
+// InvalidateLiteralReadPlans leaves the next historical read cold after a failed batch.
+func InvalidateLiteralReadPlans(tx pgx.Tx) {
+	if t, ok := tx.(*classedTx); ok {
+		if p, ok := t.inner.Conn().PgConn().CustomData()[literalReadPlansKey].(*literalReadPlans); ok {
+			p.dirty = true
+			p.seenCut, p.seenRequest = "", nil
+		}
+	}
+}
