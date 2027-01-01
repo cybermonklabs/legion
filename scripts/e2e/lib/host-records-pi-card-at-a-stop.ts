@@ -13,6 +13,8 @@ const TOLD_MS = 30_000;
 const QUIET_MS = 10_000;
 const CARD_WAITS_MS = 3_000;
 const SENDS_AGAIN_MS = 30_000;
+/** Dispatch marks an attempt that a Stop took back and writes no sentence of its own. Any sentence beside the mark has to say the same. */
+const SAYS_TAKEN_BACK = /withdr[ae]wn?|t(?:ook|aken) back/i;
 
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (await read()) return true;
@@ -543,6 +545,132 @@ async function eachEscape(scenarios: PiScenarios, dir: string, clears: boolean):
 export const piEscapeMeetsACard = (scenarios: PiScenarios, dir: string): Promise<void> => eachEscape(scenarios, dir, false);
 /** Oh My Pi throws the waiting card away. */
 export const piClearDropsACard = (scenarios: PiScenarios, dir: string): Promise<void> => eachEscape(scenarios, dir, true);
+
+/**
+ * A person's message and another agent's message both wait as cards behind the agent's turn, and the person presses Stop. The Stop takes back the
+ * person's message alone: Dispatch says so, and the message never shows, also not after a restart or when it comes again. With `dies`, Oh My Pi is
+ * killed right after the Stop's answer. The agent's message still comes.
+ */
+async function stopTakesACardBack(scenarios: PiScenarios, dir: string, storage: "file" | "sql", dies: boolean): Promise<void> {
+  const { door, model, relay, rig, selection } = scenarios;
+  const at = join(dir, `${storage}-${dies ? "killed-right-after-the-stop" : "the-agent-goes-on"}`);
+  const gate: DispatchGate = await openDispatchGate(rig, selection.placement, at);
+  const host: PiHost = scenarios.pi(at, { storage });
+  host.reachDispatchBy(gate);
+  const unwatch = relay.watchTurns(host.id);
+  const words = piTag("of-a-person-taken-back");
+  const agents = piTag("of-an-agent-that-stays");
+  let held: string | undefined;
+  try {
+    await host.start();
+    const { busy, turnId } = await scenarios.busyTurn(host);
+    held = busy;
+    const ofTheAgent = await aCardWaits(scenarios, host, gate, "an-agent", agents);
+    const waits = await aCardWaits(scenarios, host, gate, "a-person", words);
+    const id = waits.personsId!;
+    const delivery = relay.deliveries.findLast(({ data }) => String(data).includes(words));
+    if (delivery === undefined) throw new Refusal("The row has no copy of the person's message");
+    const told = async (): Promise<{ isWithdrawn: boolean; all: string[] }> => {
+      const { attempts, replies } = await scenarios.told(host, id);
+      return {
+        isWithdrawn: attempts.some(({ withdrawn }) => withdrawn === true),
+        all: [...new Set([...replies, ...attempts.map(({ error }) => error)].filter((each): each is string => !!each))],
+      };
+    };
+    const now = async () => ({
+      ...(await told()),
+      rows: (await scenarios.rows(host, words)).length,
+      requests: door.requests(words).length,
+      rowsOfTheAgent: (await scenarios.rows(host, agents)).length,
+    });
+    const kinds = async (): Promise<string[]> =>
+      (await scenarios.records(host, "completion")).filter(({ payload }) => payload.identity.person?.id === id).map(({ payload }) => payload.outcome.kind);
+    const before = await now();
+    // The plugin saves this just before it gives the card to Oh My Pi. Until then only the plugin itself holds the message.
+    const isHanded = (await scenarios.records(host, "hand-over")).some(({ payload }) => payload.identity.person?.id === id);
+    const atTheKill: { kinds: string[] | null } = { kinds: null };
+    const pressedAt = Date.now();
+    const stopped = await relay.interrupt(host.id, turnId).catch((error: unknown): Json => ({ unanswered: String(error).slice(0, 300) }));
+    const answeredAfterMs = Date.now() - pressedAt;
+    if (dies)
+      await scenarios.restart(host, async () => {
+        atTheKill.kinds = await kinds();
+      });
+    model.release(busy);
+    held = undefined;
+    const isTold = await soon(async () => (await told()).isWithdrawn, TOLD_MS);
+    // After a kill Envoy sends the agent's message again. Its card can stand in the conversation already, and then no turn need follow.
+    const isTheAgentsShown = await soon(
+      async () => (await scenarios.rows(host, agents)).length > 0 && (dies || door.requests(agents).length > 0),
+      dies ? STEP_MS : TOLD_MS
+    );
+    await Bun.sleep(QUIET_MS);
+    await host.capture("after-the-stop");
+    const afterTheStop = await now();
+    await scenarios.restart(host);
+    const copy = await relay.deliverDirectly(host.id, delivery.data);
+    const isCopyDone = await soon(() => relay.answers(copy).some(({ data }) => data === "done"), STEP_MS);
+    await Bun.sleep(QUIET_MS);
+    const afterARestart = await now();
+    const seen = {
+      storage,
+      dies,
+      id,
+      ofTheAgent,
+      waits,
+      before,
+      isHanded,
+      atTheKill,
+      stopped,
+      answeredAfterMs,
+      isTold,
+      isTheAgentsShown,
+      afterTheStop,
+      isCopyDone,
+      afterARestart,
+      kinds: await kinds(),
+    };
+    record(join(dir, "stop-takes-a-card-back.jsonl"), { at: Date.now(), words, agents, ...seen });
+    await host.capture("final");
+    const said = JSON.stringify(seen);
+    if (waits.refusedTakes === 0) throw new Refusal(`Dispatch refused no take: ${said}`);
+    if (before.rows > 0 || before.requests > 0 || before.rowsOfTheAgent > 0 || before.isWithdrawn) throw new Refusal(`The Stop came too late: ${said}`);
+    if (!isHanded) throw new Refusal(`The person's card did not wait in Oh My Pi's queue: ${said}`);
+    const faults: string[] = [];
+    if (stopped.outcome !== "stopped" || answeredAfterMs > ANSWERED_WITHIN_MS) faults.push("The Stop has no answer in time");
+    if (stopped.withdrawn?.includes(id) !== true) faults.push("The Stop does not take the person's waiting card back");
+    else {
+      if (!isTold) faults.push("The person does not read that the message was taken back");
+      if (atTheKill.kinds !== null && !atTheKill.kinds.includes("withdrawn")) faults.push("The Stop named the message before its withdrawal was saved");
+      for (const [name, each] of Object.entries({ "after the Stop": afterTheStop, "after a restart": afterARestart })) {
+        if (each.rows > 0 || each.requests > 0) faults.push(`The message that was taken back shows ${name}`);
+        if (isTold && !each.isWithdrawn) faults.push(`Dispatch no longer says ${name} that it was taken back`);
+        if (each.all.some((text) => !SAYS_TAKEN_BACK.test(text))) faults.push(`The person reads something else ${name}`);
+      }
+    }
+    if (!isTheAgentsShown) faults.push("The other agent's message is lost at the Stop");
+    if (!isCopyDone) faults.push("The session gave the message's copy no answer");
+    assert(faults.length === 0, `${faults.join("; ")}: ${said}`);
+  } finally {
+    if (held !== undefined) model.release(held);
+    unwatch();
+    gate.close();
+  }
+}
+
+export async function piStopTakesACardBack(scenarios: PiScenarios, dir: string): Promise<void> {
+  const errors: unknown[] = [];
+  for (const storage of ["file", "sql"] as const)
+    for (const dies of [false, true])
+      try {
+        await stopTakesACardBack(scenarios, dir, storage, dies);
+      } catch (error) {
+        errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}, ${dies ? "killed right after" : "goes on"}: ${error instanceof Error ? error.message : String(error)}`));
+      }
+  const failures = errors.filter((error) => !(error instanceof Refusal));
+  if (failures.length > 0) assert.fail([...failures, ...errors.filter((each) => !failures.includes(each))].map(String).join("\n"));
+  if (errors.length > 0) throw new Refusal(errors.map(String).join("\n"));
+}
 
 /**
  * The agent starts a background job, and a Stop meets its next turn while the job still runs. The Stop is answered. Where the job's result
