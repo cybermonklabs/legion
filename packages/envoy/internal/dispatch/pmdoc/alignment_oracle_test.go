@@ -735,11 +735,28 @@ func oracleAgreed(readings []oracleReading, i int) (int, bool) {
 
 const oracleStandsLimit = 200_000
 
-func oracleStands(liveText, uploadText string, stands map[string]string, asked func(livePath, nextPath string) bool, exempt func(livePath string) bool) (failure string, fits bool) {
-	liveTree, nextTree, sets, fits := oracleReadTexts(liveText, uploadText)
+type uploadOracle struct {
+	live, next *oracleTree
+	sets       oracleSets
+}
+
+func readUploadOracle(liveText, uploadText string) *uploadOracle {
+	live, next, sets, fits := oracleReadTexts(liveText, uploadText)
 	if !fits {
+		return nil
+	}
+	return &uploadOracle{live: live, next: next, sets: sets}
+}
+
+func oracleStands(liveText, uploadText string, stands map[string]string, asked func(livePath, nextPath string) bool, exempt func(livePath string) bool) (failure string, fits bool) {
+	return readUploadOracle(liveText, uploadText).stands(stands, asked, exempt)
+}
+
+func (o *uploadOracle) stands(stands map[string]string, asked func(livePath, nextPath string) bool, exempt func(livePath string) bool) (failure string, fits bool) {
+	if o == nil {
 		return "", false
 	}
+	liveTree, nextTree, sets := o.live, o.next, o.sets
 	forced := map[int]bool{}
 	if exempt != nil {
 		for _, pair := range oracleForced(liveTree, nextTree) {
