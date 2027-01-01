@@ -155,3 +155,4 @@
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101082500_drop_search_queue_notifications.up.sql
 20270101082501_drop_event_notifications.up.sql
+20270101125500_insert_pass.up.sql

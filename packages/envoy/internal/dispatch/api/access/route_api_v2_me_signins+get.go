@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/signins", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/signins"),
+		Read:  core.ReadNoHistory,
 		Description: "The caller's own sign-ins on their machines (`agent-secrets login`), from the secrets broker, " +
 			"newest first: one per box key they have not revoked, " +
 			"naming the machine's account, the key's thumbprint, when the person signed in there and " +
