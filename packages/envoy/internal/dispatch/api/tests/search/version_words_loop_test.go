@@ -26,7 +26,7 @@ const versionsWithoutWords = `select count(*) from artifact_versions where searc
 type versionWordsRun struct {
 	*dutytest.Run
 	database *store.Store
-	clock    *clocktest.Clock
+	clock    *clocktest.Fake
 	wake     chan struct{}
 	records  *logtest.Recorder
 	upload   func(name, text string) string
@@ -53,7 +53,7 @@ func runVersionWords(t *testing.T) versionWordsRun {
 	return r
 }
 
-func (r versionWordsRun) requireWithoutWords(t *testing.T, want int, when string) {
+func (r versionWordsRun) requireWithoutWords(t *testing.T, want int64, when string) {
 	t.Helper()
 	if without := apitest.CountRows(t, r.database, versionsWithoutWords); without != want {
 		t.Errorf("%s, %d versions stand without their words, want %d", when, without, want)
@@ -150,7 +150,7 @@ func TestTheVersionWordsBuilderLooksAgainWhereAnotherOneHasEachVersion(t *testin
 	if wait := r.next(t, 2, "the builder's wait while the other one has each version"); wait != searchkit.SearchItemsWorkerRetry {
 		t.Errorf("while another builder has each version, this one looks again after %v, want %v", wait, searchkit.SearchItemsWorkerRetry)
 	}
-	r.requireWithoutWords(t, len(waiting), "while another builder has each version")
+	r.requireWithoutWords(t, int64(len(waiting)), "while another builder has each version")
 	if err := other.Rollback(ctx); err != nil {
 		t.Fatalf("end the other builder's transaction: %v", err)
 	}
