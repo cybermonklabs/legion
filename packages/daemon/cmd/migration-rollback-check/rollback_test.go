@@ -2080,7 +2080,7 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 	dir := t.TempDir()
 	run := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com",
+		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fileMode=false", "-c", "user.name=test", "-c", "user.email=test@example.com",
 			"-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = dir
 		output, err := cmd.CombinedOutput()
