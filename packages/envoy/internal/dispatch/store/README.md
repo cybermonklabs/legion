@@ -993,6 +993,12 @@ Three parts of the database keep such a column, and all three call the first:
   It refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
+`graph_nodes` and `graph_tuples` refuse `TRUNCATE`, because it runs no trigger for a row, so the guard would not see what it takes away.
+
+No guard stands on `artifacts.ref_key`, by which the derivation of a comment or a question finds a document.
+The server changes no stored address.
+A person who changes the slug, the issue or the project of a document by hand changes the derived document of its comments and questions too, and no check refuses that statement.
+
 To add such a column, in two migrations:
 
 1. Add it to the result columns of the derivation, to the assignments of the fill, and to the comparison and the message of the guard.
@@ -1014,6 +1020,8 @@ To add such a column, in two migrations:
 
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
+A comment, a question or a follower is easier: in a test database, a trigger of `storetest/facts/hand_written_rows.sql` gives each one that a test inserts its node and its facts, unless the statement names `node_kind`.
+`facts.LetRowsDiffer` takes that trigger and the guard away, for a test of a row that differs.
 
 ## Statement classes
 
