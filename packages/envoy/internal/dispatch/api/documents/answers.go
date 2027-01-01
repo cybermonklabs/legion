@@ -1,0 +1,434 @@
+package documents
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+// GivenAnswer is one act of one giver: an answer to an ask, a decline of it, or a review of one or
+// more artifacts. Artifacts names those that the act recorded a review of, and never what a request named besides.
+type GivenAnswer struct {
+	ID             string                     `json:"id"`
+	Kind           string                     `json:"kind"`
+	Outcome        string                     `json:"outcome"`
+	Actor          model.Actor                `json:"actor"`
+	ByPerson       bool                       `json:"by_person"`
+	Carried        bool                       `json:"carried"`
+	CreatedAt      time.Time                  `json:"created_at"`
+	Selected       []string                   `json:"selected"`
+	SelectedTrees  []displaymodel.DisplayTree `json:"selected_trees,omitempty"`
+	Text           *string                    `json:"text"`
+	TextTree       displaymodel.DisplayTree   `json:"text_tree,omitempty"`
+	AskID          *string                    `json:"ask_id"`
+	Ask            *AnsweredAsk               `json:"ask,omitempty"`
+	ParentIssueKey *string                    `json:"parent_issue_key,omitempty"`
+	Artifacts      []AnsweredArtifact         `json:"artifacts"`
+}
+
+// AnsweredAsk is the ask of an answer as it is now. Current says that it still holds that answer.
+type AnsweredAsk struct {
+	ID              string                   `json:"id"`
+	Question        string                   `json:"question"`
+	QuestionTree    displaymodel.DisplayTree `json:"question_tree,omitempty"`
+	Kind            string                   `json:"kind"`
+	State           string                   `json:"state" closedset:"ask_state"`
+	EditedAt        *string                  `json:"edited_at"`
+	Current         bool                     `json:"current"`
+	Ref             string                   `json:"ref"`
+	Owner           model.OpenAskOwner       `json:"owner"`
+	WaitingOnPerson string                   `json:"waiting_on_person,omitempty"`
+}
+
+// AnsweredArtifact is the review that an act recorded of one artifact. Stands says that the review
+// decides now whether the artifact is approved, with any open request for its approval left aside.
+type AnsweredArtifact struct {
+	ID                  string                   `json:"id"`
+	ReviewID            string                   `json:"review_id"`
+	Name                string                   `json:"name"`
+	Slug                string                   `json:"slug"`
+	Project             string                   `json:"project"`
+	Ref                 string                   `json:"ref"`
+	Version             int                      `json:"version"`
+	CarriesVersion      *int                     `json:"carries_version"`
+	ContentSHA256       *string                  `json:"content_sha256"`
+	ContentSHA256Source *string                  `json:"content_sha256_source"`
+	Reason              *string                  `json:"reason"`
+	ReasonTree          displaymodel.DisplayTree `json:"reason_tree,omitempty"`
+	Stands              bool                     `json:"stands"`
+}
+
+const (
+	outcomeAnswered = "answered"
+	outcomeDeclined = "declined"
+)
+
+// GivenAnswers are the first answers of a list. Total counts all of them.
+type GivenAnswers struct {
+	Items []GivenAnswer `json:"items"`
+	Total int           `json:"total"`
+}
+
+var answerList = core.ListBoundsForAPI{Default: 50, Max: 200, Counts: true}
+
+type answersV2Query struct {
+	Limit    int     `query:"limit"`
+	Artifact *string `query:"artifact"`
+}
+
+type artifactAnswersV2Query struct {
+	Limit int `query:"limit"`
+}
+
+func (s *Server) listArtifactAnswersV2(w http.ResponseWriter, r *http.Request) {
+	limit := core.V2Query[artifactAnswersV2Query](r).Limit
+	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
+		artifact, err := core.LoadArtifactRowByID(read.ctx, read.tx, r.PathValue("id"))
+		if err != nil {
+			return nil, 0, err
+		}
+		var total int
+		if err := read.tx.QueryRow(read.ctx, `select count(*) from artifact_reviews where artifact_id = $1`, artifact.ID).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count the reviews of an artifact: %w", err)
+		}
+		listed, err := read.reviews(`where artifact_id = $1 order by `+docs.ReviewOrder+` limit $2`, artifact.ID, limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		acts, err := read.actsOf(listed, artifact)
+		return acts, total, err
+	})
+}
+
+func (s *Server) writeAnswers(w http.ResponseWriter, r *http.Request, list func(read answerRead) ([]answerAct, int, error)) {
+	var answers []GivenAnswer
+	var total int
+	err := legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
+		if err != nil {
+			return err
+		}
+		read := answerRead{ctx: ctx, tx: tx, viewer: viewer, asks: s.AskReads().InRead(tx), artifacts: map[string]answeredDocument{}}
+		acts, all, err := list(read)
+		if err != nil {
+			return err
+		}
+		total = all
+		answers, err = read.answers(acts)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	for index := range answers {
+		answers[index].shape(reader)
+	}
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, GivenAnswers{Items: answers, Total: total})
+}
+
+func (answer *GivenAnswer) shape(reader *texttrees.Reader) {
+	reader.TextOf(&answer.TextTree, answer.Text)
+	texttrees.RegisterSelectedLabels(reader, answer.Selected, &answer.SelectedTrees)
+	if answer.Ask != nil {
+		reader.Text(&answer.Ask.QuestionTree, answer.Ask.Question)
+	}
+	for index := range answer.Artifacts {
+		artifact := &answer.Artifacts[index]
+		reader.TextOf(&artifact.ReasonTree, artifact.Reason)
+	}
+}
+
+type answerRead struct {
+	ctx       context.Context
+	tx        pgx.Tx
+	viewer    model.Viewer
+	asks      *asks.Reads
+	artifacts map[string]answeredDocument
+}
+
+type answeredDocument struct {
+	model.Artifact `dispatch:"private"`
+	seen           bool
+	latest         int
+	standing       string
+	standsAt       *int
+	changesAsked   bool
+}
+
+type answerAct struct {
+	decided *asks.Decided
+	reviews []placedReview
+	about   string
+}
+
+type placedReview struct {
+	model.ArtifactReview `dispatch:"private"`
+	place                string
+}
+
+type decidedKey struct {
+	ask string
+	at  int64
+}
+
+type actKey struct {
+	decidedKey
+	kind, giverKind, giver, parent, place string
+}
+
+const recordedOrder = `event_seq nulls first, created_at, artifact_reviews.id`
+
+func (read answerRead) reviews(which string, args ...any) ([]placedReview, error) {
+	rows, err := read.tx.Query(read.ctx, `select `+docs.ReviewColumns+`,
+		(select coalesce(placed.issue_key, placed.id::text) from artifacts placed where placed.id = artifact_reviews.artifact_id)
+		from artifact_reviews `+which, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the reviews of answers: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (placedReview, error) {
+		var review placedReview
+		var err error
+		review.ArtifactReview, err = docs.ScanReview(row, &review.place)
+		return review, err
+	})
+}
+
+func (read answerRead) actsOf(listed []placedReview, artifact model.Artifact) ([]answerAct, error) {
+	var asked []string
+	times := make([]time.Time, len(listed))
+	for index, review := range listed {
+		times[index] = review.CreatedAt
+		if review.AskID != nil && !slices.Contains(asked, *review.AskID) {
+			asked = append(asked, *review.AskID)
+		}
+	}
+	decided, err := read.asks.DecidedUnchecked(read.ctx, asked)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := read.recordedAt(times, []string{artifact.ID}, []string{core.Deref(artifact.IssueKey)})
+	if err != nil {
+		return nil, err
+	}
+	of := make(map[string]answerAct, len(recorded))
+	for _, act := range groupActs(recorded, decided) {
+		act.about = artifact.ID
+		for _, review := range act.reviews {
+			of[review.ID] = act
+		}
+	}
+	acts := make([]answerAct, len(listed))
+	for index, review := range listed {
+		acts[index] = of[review.ID]
+	}
+	return acts, nil
+}
+
+func (read answerRead) recordedAt(times []time.Time, artifacts, issues []string) ([]placedReview, error) {
+	if len(times) == 0 {
+		return nil, nil
+	}
+	return read.reviews(`where artifact_id in (
+			select unnest($1::uuid[]) union select placed.id from artifacts placed where placed.issue_key = any($2::text[])
+		) and created_at = any($3::timestamptz[])
+		order by `+recordedOrder, artifacts, issues, times)
+}
+
+func groupActs(recorded []placedReview, decided []asks.Decided) []answerAct {
+	acts := make([]answerAct, len(decided), len(decided)+len(recorded))
+	of := make(map[actKey]int, len(acts))
+	for index := range decided {
+		acts[index].decided = &decided[index]
+		of[actKey{decidedKey: decidedKey{ask: decided[index].AskID, at: decided[index].At.UnixMicro()}}] = index
+	}
+	for _, review := range recorded {
+		key := actKey{decidedKey: decidedKey{ask: core.Deref(review.AskID), at: review.CreatedAt.UnixMicro()}}
+		index, held := of[key]
+		if !held && review.CarriesVersion == nil {
+			key.kind, key.giverKind, key.giver = review.Kind, review.Actor.Kind, review.Actor.ID
+			key.parent, key.place = core.Deref(review.ParentIssueKey), review.place
+			index, held = of[key]
+		}
+		switch {
+		case held && !acts[index].reviewed(review.ArtifactID):
+			acts[index].reviews = append(acts[index].reviews, review)
+			continue
+		case !held && review.CarriesVersion == nil:
+			of[key] = len(acts)
+		}
+		acts = append(acts, answerAct{reviews: []placedReview{review}})
+	}
+	return acts
+}
+
+func (act answerAct) reviewed(artifactID string) bool {
+	return slices.ContainsFunc(act.reviews, func(review placedReview) bool { return review.ArtifactID == artifactID })
+}
+
+func (act answerAct) askID() *string {
+	if act.decided != nil {
+		return &act.decided.AskID
+	}
+	return act.reviews[0].AskID
+}
+
+func (act answerAct) id() string {
+	if act.decided != nil {
+		return strconv.FormatInt(act.decided.Event, 10)
+	}
+	return act.reviews[0].ID
+}
+
+func (read answerRead) loadArtifacts(acts []answerAct) error {
+	var ids []string
+	for _, act := range acts {
+		for _, review := range act.reviews {
+			if !slices.Contains(ids, review.ArtifactID) {
+				ids = append(ids, review.ArtifactID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	args, seen := []any{ids}, "true"
+	if !access.SeesEveryRow(read.viewer) {
+		args, seen = append(args, access.VisibilityArgument(read.viewer)), access.DocumentClause("artifacts", "$2")
+	}
+	rows, err := read.tx.Query(read.ctx, `select `+docs.ArtifactColumns+`, `+seen+`,
+			coalesce((select max(version.number) from artifact_versions version where version.artifact_id = artifacts.id), 0),
+			standing_review, standing_version, standing_state
+		from artifacts`+docs.ArtifactDeletionJoin+`
+		left join lateral (
+			select artifact_reviews.id::text as standing_review, version as standing_version, state as standing_state
+			from artifact_reviews
+			where artifact_id = artifacts.id and `+docs.CurrentReviewAuthoritySQL+`
+			order by `+docs.ReviewOrder+`
+			limit 1
+		) standing on true
+		where artifacts.id = any($1::uuid[])`, args...)
+	if err != nil {
+		return fmt.Errorf("read the artifacts of answers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var document answeredDocument
+		var standing, state *string
+		if document.Artifact, err = docs.ScanArtifact(rows, &document.seen, &document.latest, &standing, &document.standsAt, &state); err != nil {
+			return fmt.Errorf("scan an artifact of an answer: %w", err)
+		}
+		document.standing, document.changesAsked = core.Deref(standing), core.Deref(state) == "changes_requested"
+		read.artifacts[document.ID] = document
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the artifacts of answers: %w", err)
+	}
+	return nil
+}
+
+func (document answeredDocument) standsBy(review placedReview) bool {
+	return document.standing == review.ID && (document.changesAsked || *document.standsAt == document.latest && !document.Retired)
+}
+
+func (read answerRead) answers(acts []answerAct) ([]GivenAnswer, error) {
+	var askIDs []string
+	for _, act := range acts {
+		if id := act.askID(); id != nil && !slices.Contains(askIDs, *id) {
+			askIDs = append(askIDs, *id)
+		}
+	}
+	asked, err := read.asks.Asked(read.ctx, read.viewer, askIDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := read.loadArtifacts(acts); err != nil {
+		return nil, err
+	}
+	answers := make([]GivenAnswer, len(acts))
+	for index, act := range acts {
+		answers[index] = read.answer(act, asked)
+	}
+	return answers, nil
+}
+
+func (read answerRead) answer(act answerAct, asked map[string]asks.Asked) GivenAnswer {
+	answer := GivenAnswer{ID: act.id(), AskID: act.askID(), Kind: docs.ReviewKindPerson, Selected: []string{}, Artifacts: []AnsweredArtifact{}}
+	if given := act.decided; given != nil {
+		answer.Actor, answer.CreatedAt = given.By, given.At
+		if given.Declined != nil {
+			answer.Outcome, answer.Text = outcomeDeclined, notBlank(given.Declined.Reason)
+		} else {
+			answer.Outcome, answer.Selected, answer.Text = outcomeAnswered, given.Answer.Selected, given.Answer.Text
+		}
+	}
+	project := ""
+	if len(act.reviews) > 0 {
+		first := act.reviews[0]
+		answer.Kind, answer.Outcome, answer.Actor, answer.CreatedAt = first.Kind, first.State, first.Actor, first.CreatedAt
+		answer.Carried, answer.ParentIssueKey = first.CarriesVersion != nil, core.ShownIssueKey(read.ctx, first.ParentIssueKey)
+		project = read.artifacts[first.ArtifactID].Project
+	}
+	for _, review := range act.reviews {
+		if document := read.artifacts[review.ArtifactID]; document.ID == act.about || document.seen && document.DeletedAt == nil {
+			answer.Artifacts = append(answer.Artifacts, answeredArtifact(document, review))
+		}
+	}
+	answer.ByPerson = answer.Kind == docs.ReviewKindPerson && answer.Actor.Kind == "user" && answer.Actor.ID != ""
+	if answer.AskID != nil {
+		if ask, seen := asked[*answer.AskID]; seen {
+			answer.Ask = answeredAsk(ask, act.decided)
+		}
+	}
+	answer.Actor = core.VisibleActor(read.ctx, project, answer.Actor)
+	return answer
+}
+
+func notBlank(text string) *string {
+	if text == "" {
+		return nil
+	}
+	return &text
+}
+
+func answeredAsk(ask asks.Asked, given *asks.Decided) *AnsweredAsk {
+	read := &AnsweredAsk{
+		ID: ask.ID, Question: ask.Question, Kind: ask.Kind, State: ask.State, EditedAt: apiform.TimestampPtr(ask.EditedAt),
+		Current: given != nil && ask.Holds(*given), Ref: ask.Ref, WaitingOnPerson: ask.Person,
+	}
+	read.Owner.Document = ask.Document
+	if ask.Issue != nil {
+		read.Owner.Issue = &model.OpenAskIssue{Key: ask.Issue.Key, Title: ask.Issue.Title}
+	}
+	return read
+}
+
+func answeredArtifact(document answeredDocument, review placedReview) AnsweredArtifact {
+	owner := strings.TrimSuffix(document.RefKey, "/"+document.Slug)
+	return AnsweredArtifact{
+		ID: document.ID, ReviewID: review.ID, Name: document.Name, Slug: document.Slug, Project: document.Project,
+		Ref:     "dispatch://" + owner + "/artifact/" + url.PathEscape(document.Slug) + "@v" + strconv.Itoa(review.Version),
+		Version: review.Version, CarriesVersion: review.CarriesVersion,
+		ContentSHA256: review.ContentSHA256, ContentSHA256Source: review.ContentSHA256Source,
+		Reason: review.Reason, Stands: document.standsBy(review),
+	}
+}

@@ -99,11 +99,12 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // it selects from artifact_reviews under that name.
 const ReviewOrder = reviewbasis.ReviewOrder
 
-// ScanReview decodes one ReviewColumns row.
-func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
+// ScanReview decodes one ReviewColumns row; extra receives the columns a row carries after them.
+func ScanReview(row pgx.Row, extra ...any) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
+	targets := append([]any{&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey}, extra...)
+	if err := row.Scan(targets...); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
