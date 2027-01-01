@@ -2142,3 +2142,44 @@ func TestAFailedCommandOrCompactionIsNoTry(t *testing.T) {
 		})
 	}
 }
+
+// After a person's stop, a turn that the launcher cancels for an overdue call lifts the stop only when the turn asked the
+// model: a cancel is no request to the model. The agent reads of the call either way, once the stop is lifted.
+func TestACancelOfATurnThatAskedTheModelNothingLiftsNoStop(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		kind  Kind
+		asks  bool
+		lifts bool
+	}{
+		"the program's own turn asked nothing":   {kind: KindProgram},
+		"the program's own turn asked the model": {kind: KindProgram, asks: true, lifts: true},
+		"a command asked nothing":                {kind: KindWork},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			stopped := r.begin("message-1")
+			r.must(r.Stop(stopped))
+			r.end(stopped, launcherwire.EndReasonStopped)
+			cancelled, err := r.BeginTurn(tc.kind, "", "", 0, false, false)
+			r.must(err)
+			if tc.asks {
+				r.must(r.Asked(cancelled.ID))
+			}
+			r.must(r.Cancel(cancelled.ID, Overdue{Name: ModelCall, Since: start, Limit: time.Hour}))
+			end := r.end(cancelled.ID, launcherwire.EndReasonInterrupted)
+			r.reopen()
+			if end.Overdue == nil || len(r.Cancelled()) != 1 {
+				t.Fatalf("the end names the call %+v, and %d messages tell of it; want the call and one message", end.Overdue, len(r.Cancelled()))
+			}
+			if halted := r.Halted(); halted == tc.lifts {
+				t.Errorf("after the cancel the launcher halts: %t, want %t", halted, !tc.lifts)
+			}
+			if debt, owed := r.Owed(); owed {
+				t.Errorf("the launcher owes %+v, want nothing: the message about the call takes up the work", debt)
+			}
+			r.wantMessage("after the cancel", "message-1", Message{State: MessageStopped, Turn: stopped})
+		})
+	}
+}
