@@ -67,7 +67,7 @@ func (r *workerAloneRig) seedSearchNotes() {
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
-	r.exec(`drop index issue_task_progress_rules_rule`)
+	r.exec(`drop index graph_tuples_person_nodes_in`)
 }
 
 func (r *workerAloneRig) seedKeyFill() {

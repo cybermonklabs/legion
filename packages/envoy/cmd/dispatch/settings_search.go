@@ -31,7 +31,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: fmt.Sprintf("How many meaning slots a process has, a whole number of at least %d. A search by meaning holds one slot from its embedding until its page is read, and a related-item check holds one for each of its embedding and its meaning reads. "+
 				"A search that finds every slot held waits up to 2 s for one and then answers by its words alone, marked `degraded: \"embedder_unavailable\"`. "+
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
-				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`, less the %[3]d connections of the background index builds where they also include `worker`. "+
+				"Searches read on the system pool, the larger part of the shared pool (`DISPATCH_POOL_SIZE_SHARED`), and the holder of a slot can have %d of its connections at once. So a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED` less the request pool's connections (4, and fewer in a shared pool of less than 7), and less the %[3]d of the background index builds where they also include `worker`. "+
 				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.IndexBuildConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
@@ -91,23 +91,23 @@ func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 	if !boot.Roles.Has(roles.API) || problems.has(meaningSlotsSetting, poolSetting) {
 		return
 	}
-	pool, names := defaultSharedPoolSize, []string{meaningSlotsSetting}
-	if size := boot.PoolSizes.Shared; size != nil {
-		pool, names = *size, append(names, poolSetting)
+	names := []string{meaningSlotsSetting}
+	if boot.PoolSizes.Shared != nil {
+		names = append(names, poolSetting)
 	}
-	setting := "of " + poolSetting
+	requests, pool := store.SharedPartsFor(boot.Roles, boot.PoolSizes)
+	beside := fmt.Sprintf("the %d of the request pool", requests)
 	if boot.Roles.Has(roles.Worker) {
-		pool -= store.IndexBuildConnections
-		setting = fmt.Sprintf("that %s leaves the shared pool beside the %d of the background index builds", poolSetting, store.IndexBuildConnections)
+		beside += fmt.Sprintf(" and the %d of the background index builds", store.IndexBuildConnections)
 	}
 	slots := cmp.Or(boot.MeaningSlots, core.DefaultMeaningSlots)
 	switch {
 	case slots <= pool/searchkit.MeaningSlotConnections:
 	case boot.MeaningSlots == 0:
-		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the shared pool has",
-			"slots", slots, "connections_per_slot", searchkit.MeaningSlotConnections, "shared_pool", pool)
+		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the system pool has",
+			"slots", slots, "connections_per_slot", searchkit.MeaningSlotConnections, "system_pool", pool)
 	default:
-		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
-			meaningSlotsSetting, slots, searchkit.MeaningSlotConnections, pool, setting), names...)
+		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d that %[5]s leaves the system pool beside %[6]s: lower the slots, or give the system pool at least %[3]d connections for each",
+			meaningSlotsSetting, slots, searchkit.MeaningSlotConnections, pool, poolSetting, beside), names...)
 	}
 }
