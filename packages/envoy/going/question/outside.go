@@ -571,6 +571,9 @@ func (a *answer) readOutside(ctx context.Context) error {
 	}
 	found, err := a.decideRead(ctx, state, questions, doOutside)
 	if errors.Is(err, errNoCall) {
+		if !a.look.web && len(things) == 0 && len(pages) == 0 {
+			a.uncalled = slices.DeleteFunc(a.uncalled, func(step string) bool { return step == doOutside })
+		}
 		return nil
 	}
 	if err != nil {

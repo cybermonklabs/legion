@@ -898,7 +898,7 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 		return fmt.Errorf("question: the decision model answered no %s", missed)
 	}
 	look := readFirstLook(found)
-	look.general, look.records = a.look.general, a.look.records
+	look.general, look.records, look.web, look.search = a.look.general, a.look.records, a.look.web, a.look.search
 	look.readGroup = found[pickReadGroup]
 	a.look = look
 	return nil
