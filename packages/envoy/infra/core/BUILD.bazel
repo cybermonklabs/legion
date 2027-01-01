@@ -100,6 +100,7 @@ go_library(
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
         "//packages/envoy/natslevel",
+        "//packages/envoy/natsurl",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",

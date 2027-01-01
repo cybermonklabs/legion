@@ -167,6 +167,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
 	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
+	"DISPATCH_NATIVE_NATS_URLS":                  {"http://invalid-secret.example", nil},
 	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
@@ -442,6 +443,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+	"DISPATCH_NATIVE_NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
+		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, as in NATS_URLS"},
 }
 
 var configCheckSignInGoverning = []string{

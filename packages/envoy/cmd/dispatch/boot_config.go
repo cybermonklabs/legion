@@ -30,6 +30,7 @@ type bootConfig struct {
 	NATSCredential             natscred.Credential
 	NATSSeedRead               bool
 	NATSReplicas               int
+	NativeNATSURLs             []string
 	MachineID                  string
 	SettleDelay                time.Duration
 	SettlementResumePeriod     time.Duration

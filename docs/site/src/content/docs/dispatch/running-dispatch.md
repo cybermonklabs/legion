@@ -65,6 +65,11 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
+When some agents connect to a second set of NATS servers, name those servers in `DISPATCH_NATIVE_NATS_URLS`, in the form of `NATS_URLS`.
+Dispatch then also reads that set for the live view of an agent: its frames, its history, and a stop of its turn.
+Nothing else in Dispatch uses the second set, and the events of the bus stay on `NATS_URLS`.
+Dispatch logs in to the second set as it does to the first, through the same proxy, and the second set must grant Dispatch what the first grants it.
+A list that Dispatch cannot read stops it at startup, but servers that are down, or that refuse its login, do not: the live view of the agents on the other set goes on, and Dispatch keeps trying.
 Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database ([Running more than one copy](#running-more-than-one-copy)).
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
