@@ -106,7 +106,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
-  The shared schemas derive from it; the `dispatch_send_to_agent` spec, `native.DeliveryMode`, with which the listener and the role service read a payload, `listenerwire.IsDeliveryMode`, which the Dispatch server uses, and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
+  The shared schemas derive from it; the `dispatch_send_to_agent` spec, `native.DeliveryMode`, with which the listener and the role service read a payload, `listenerwire.IsDeliveryMode`, with which the listener judges a session's capabilities, the Dispatch server's `ValidDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.

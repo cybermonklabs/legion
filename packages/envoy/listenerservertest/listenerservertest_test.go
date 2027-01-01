@@ -115,7 +115,7 @@ func TestASessionThatEndSessionStoppedReadsStopped(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t)
 	ended := server.Register(t, "ses_server_ended", "Ended", "steer")
-	server.EndSession(t, ended)
+	server.EndSession(t, ended.ID)
 	lookup := func(query string) (int, string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/registry/"+ended.ID+query, nil)

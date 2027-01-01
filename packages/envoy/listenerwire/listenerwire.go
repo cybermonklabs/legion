@@ -61,9 +61,8 @@ import (
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
-// steer - which a frame's delivery.mode names and a session's capabilities declare. It is the one
-// definition the listener and Dispatch both read: the listener for a frame's mode and for a record
-// that declares none (DeclaresDeliveryMode), Dispatch for a message's delivery.
+// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
+// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {

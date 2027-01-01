@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,6 +144,9 @@ type Server struct {
 	client  *bus.Client
 	process *cmdtest.Process
 	http    *http.Client
+
+	standMu sync.Mutex
+	stands  map[string][]*Session
 }
 
 // Start provisions the operator-managed buckets on a NATS server of its own (or WithNATSURL's),
@@ -208,6 +212,7 @@ func Start(t *testing.T, options ...Option) *Server {
 		StartedAt: time.Now(),
 		process:   cmdtest.Start(t, "the listener", cmd),
 		http:      &http.Client{Transport: transport},
+		stands:    map[string][]*Session{},
 	}
 	s.awaitHealthy(t)
 	return s
@@ -389,15 +394,22 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession stops stand as its plugin does when the agent stops: its relay subscription goes with
-// its connection, and its registration leaves the session bucket, so nothing answers the listener's
-// probe of its relay subject and the listener reads the session stopped. It waits until the
-// listener's registry lookup no longer finds it among live or unresponsive sessions.
-func (s *Server) EndSession(t testing.TB, stand *Session) {
+// EndSession stops sessionID as its plugin does when the agent stops: the relay subscription of each
+// stand-in Register made for it goes with its connection, and its registration leaves the session
+// bucket, so nothing answers the listener's probe of its relay subject and the listener reads the
+// session stopped. It waits until the listener's registry lookup no longer finds it among live or
+// unresponsive sessions.
+func (s *Server) EndSession(t testing.TB, sessionID string) {
 	t.Helper()
-	stand.closed.Store(true)
-	stand.conn.Close()
-	s.RemoveRegistration(t, stand.ID)
+	s.standMu.Lock()
+	stands := s.stands[sessionID]
+	delete(s.stands, sessionID)
+	s.standMu.Unlock()
+	for _, stand := range stands {
+		stand.closed.Store(true)
+		stand.conn.Close()
+	}
+	s.RemoveRegistration(t, sessionID)
 }
 
 // RemoveRegistration removes sessionID's registration from the session bucket and waits until
@@ -548,6 +560,9 @@ func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 		stand.closed.Store(true)
 		stand.conn.Close()
 	})
+	s.standMu.Lock()
+	s.stands[sessionID] = append(s.stands[sessionID], stand)
+	s.standMu.Unlock()
 	if _, err := stand.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			stand.reply(t, msg.Reply, replyDone)
