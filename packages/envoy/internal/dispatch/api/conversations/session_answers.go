@@ -29,7 +29,7 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"An agent gets what a limited member wrote only if its credential names the project in which that stands or, where it stands in no project, one that its writer sees; this holds also while no project is private. " +
 	"The same holds for an answer, a decline or a comment on another session's question that a limited member asked. " +
-	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
+	"A session that its recorded projects, the projects it reached or the projects of a credential it used place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
 	"While a project is private, so does a session of which Dispatch has no record, to every caller but that session and a personal token. " +
 	"Every other session answers every caller, also where an agent reads its own with a personal token: an answer, a decline or a comment on a conversation's file " +

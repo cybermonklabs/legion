@@ -437,15 +437,17 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		defaults := store.DefaultPoolSizes(workerRole)
 		wantDemand := store.ConnectionsFor(workerRole, defaults) - (*defaults.Shared - size)
 		fields := roleLogFields(t, p, roleBootLog)
-		if fields["shared"] != strconv.Itoa(size) || fields["connections"] != strconv.Itoa(wantDemand) {
-			t.Errorf("worker %s logged %v, want shared=%d connections=%d", id, fields, size, wantDemand)
+		requests, system := store.SharedPartsFor(workerRole, store.PoolSizes{Shared: new(size)})
+		if fields["shared"] != strconv.Itoa(size) || fields["shared_requests"] != strconv.Itoa(requests) ||
+			fields["shared_system"] != strconv.Itoa(system) || fields["connections"] != strconv.Itoa(wantDemand) {
+			t.Errorf("worker %s logged %v, want shared=%d shared_requests=%d shared_system=%d connections=%d", id, fields, size, requests, system, wantDemand)
 		}
 		for _, row := range defaults.Settings() {
 			if row.Setting != "DISPATCH_POOL_SIZE_SHARED" && *row.Size != nil && fields[row.LogKey] != strconv.Itoa(**row.Size) {
 				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
-		requireWorkerPoolSizes(t, p, size-store.IndexBuildConnections)
+		requireWorkerPoolSizes(t, p, requests, system)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -514,7 +516,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 	}
 }
 
-func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
+func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system int) {
 	t.Helper()
 	want := make(map[string]int)
 	lanes := make(map[string]int)
@@ -525,7 +527,8 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		label, size := row.Field, row.DefaultFor(workerRole)
 		switch row.Field {
 		case "pool":
-			label, size = "requests", shared
+			want["request-role"] = requests
+			label, size = "requests", system
 		case "rooms", "documentChecks", "roomAppends":
 			continue
 		case "hnswFreeze", "":

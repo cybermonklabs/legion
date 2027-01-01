@@ -54,11 +54,13 @@ func postOwnerJoins(post, logins, viewer string, atCut bool) string {
 	return join + outOfSightJoin(project, session, viewer) + loginJoin(logins, project, viewer)
 }
 
+// outOfSightJoin asks whether the viewer sees every row before the function of a hidden agent: that function's declared cost is so
+// small that PostgreSQL would call it first in a plain condition.
 func outOfSightJoin(project, session, viewer string) string {
 	return `
 	left join lateral (
 		select true where ` + project + ` is null and case when ` + access.SeesEveryRowClause(viewer) + ` then false
-			else ` + access.HiddenSessionClause(session, viewer) + ` end offset 0
+			else ` + access.HiddenSessionOfRequestClause(session, viewer) + ` end offset 0
 	) out_of_sight (hides) on true`
 }
 

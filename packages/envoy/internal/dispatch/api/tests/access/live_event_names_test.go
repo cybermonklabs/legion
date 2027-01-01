@@ -45,6 +45,20 @@ func (socket eventSocket) next(t *testing.T, event namingEvent) string {
 	return string(frame.Event)
 }
 
+func (socket eventSocket) through(t *testing.T, last plantedEvent) map[int64]bool {
+	t.Helper()
+	given := map[int64]bool{}
+	for !given[last.id] {
+		frame := testserver.EventFeedEvent(t, socket.SocketClient, "events")
+		id, err := strconv.ParseInt(frame.ID, 10, 64)
+		if err != nil {
+			t.Fatalf("%s gives an event with the id %q: %v", socket.reader, frame.ID, err)
+		}
+		given[id] = true
+	}
+	return given
+}
+
 // TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
 // socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so does an agent whose
 // token names only another project, though its person is on the list. What the event says of the visible project stays, and so do its
