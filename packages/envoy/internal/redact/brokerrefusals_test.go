@@ -148,7 +148,7 @@ var brokerRefusals = []string{
 	"The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
 	"The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
 	"The requested scope is invalid, unknown, or malformed.",
-	"ada@example.test revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.",
+	"ada@example.test's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.",
 	"ada@example.test's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.",
 	"ada@example.test's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.",
 	"The token names a project its person cannot see: OPS.",

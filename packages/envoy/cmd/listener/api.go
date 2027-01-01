@@ -52,11 +52,11 @@ func optedOutOfHandoff(body listenerwire.MessageBody) bool {
 	return body.Handoff != nil && !*body.Handoff
 }
 
-func noLiveSession(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
+func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
 		Error:    contracts.NoLiveSession + " " + sessionID,
 		State:    state,
-		LastSeen: lastSeenOf(sessions, hold, sessionID, entry),
+		LastSeen: lastSeenOf(ctx, sessions, hold, sessionID, entry),
 	}
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
@@ -64,17 +64,11 @@ func noLiveSession(sessions *session.SessionRegistry, hold *privateHold, session
 	return refusal
 }
 
-func lastSeenOf(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
+func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
 	if !answersFromEntry(entry) {
-		entry = sessions.LastSeenEntry(sessionID)
+		entry = sessions.LastSeenEntry(ctx, sessionID)
 	}
-	if !answersFromEntry(entry) {
-		return 0
-	}
-	if hidden, err := hold.hidesSessionScope(sessionID, entryScope(entry)); hidden || err != nil {
-		return 0
-	}
-	return entry.UpdatedAt
+	return hold.shownHeartbeat(sessionID, entry)
 }
 
 type roleSetResponse struct {
@@ -422,26 +416,26 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 }
 
 func deliveryModeVerdict(sessionID string, entry session.SessionEntry, payload string) forwardVerdict {
-	return deliveryModeVerdictFor(sessionID, entry.Title, entry.Capabilities, true, payload)
+	return deliveryModeVerdictFor(sessionID, entry.Capabilities, true, payload)
 }
 
 func recordDeliveryModeVerdict(sessionID string, record session.KnownSession, payload string) forwardVerdict {
-	return deliveryModeVerdictFor(sessionID, record.Title, record.Capabilities, len(record.Capabilities) > 0, payload)
+	return deliveryModeVerdictFor(sessionID, record.Capabilities, len(record.Capabilities) > 0, payload)
 }
 
-func deliveryModeVerdictFor(sessionID, title string, capabilities []string, advertised bool, payload string) forwardVerdict {
+func deliveryModeVerdictFor(sessionID string, capabilities []string, advertised bool, payload string) forwardVerdict {
 	mode, err := native.DeliveryMode(payload)
 	switch {
 	case err != nil:
 		return forwardVerdict{
 			kind:    forwardModeUnreadable,
-			refusal: fmt.Sprintf("session %s (%s) sent a delivery mode that cannot be read unambiguously", sessionID, title),
+			refusal: fmt.Sprintf("session %s sent a delivery mode that cannot be read unambiguously", sessionID),
 		}
 	case advertised && mode != "" && !slices.Contains(capabilities, mode):
 		return forwardVerdict{
 			kind:    forwardModeUnadvertised,
 			mode:    mode,
-			refusal: fmt.Sprintf("session %s (%s) does not advertise %s", sessionID, title, mode),
+			refusal: fmt.Sprintf("session %s does not advertise %s", sessionID, mode),
 		}
 	}
 	return forwardVerdict{kind: forwardAllowed}
@@ -775,7 +769,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		case listenerwire.DispatchOutcomeUnknown:
 			wake()
-			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, target.refusal(d.sessions, targetSession, hold))
+			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, target.refusal(ctx, d.sessions, targetSession, hold))
 			return
 		case listenerwire.DispatchOutcomeRefused:
 			wake()
@@ -1569,7 +1563,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	case errors.Is(err, nats.ErrKeyNotFound) && needsList:
 		privateProjectsUnknownRefusal().write(w)
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, sought.refusal(d.sessions, sessionID, hold))
+		writeJSON(w, http.StatusNotFound, sought.refusal(ctx, d.sessions, sessionID, hold))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1603,8 +1597,8 @@ func missingMoveRead(text string) *moveReadMissing {
 	return &moveReadMissing{text: text, body: listenerwire.APIError{Error: text}}
 }
 
-func missingLiveSession(d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) *moveReadMissing {
-	refusal := noLiveSession(d.sessions, hold, sessionID, entry, state)
+func missingLiveSession(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) *moveReadMissing {
+	refusal := noLiveSession(ctx, d.sessions, hold, sessionID, entry, state)
 	return &moveReadMissing{text: refusal.Error, body: refusal}
 }
 
@@ -1628,12 +1622,12 @@ func liveMoveRegistration(ctx context.Context, d *listenerDeps, hold *privateHol
 	case errors.Is(err, bus.ErrRefused):
 		return none, nil, err
 	case errors.Is(err, nats.ErrKeyNotFound):
-		return none, missingLiveSession(d, hold, sessionID, entry, session.Gone), nil
+		return none, missingLiveSession(ctx, d, hold, sessionID, entry, session.Gone), nil
 	case err != nil:
 		return none, nil, err
 	}
 	if state := d.sessions.EntryState(entry); state != session.Live {
-		return none, missingLiveSession(d, hold, sessionID, entry, state), nil
+		return none, missingLiveSession(ctx, d, hold, sessionID, entry, state), nil
 	}
 	known, found, err := d.known.Read(ctx, sessionID)
 	if err != nil {
@@ -1848,7 +1842,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if scope == nil && asked && !recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, sought.entry, sought.known, sought.recorded, stopped) {
 				return
 			}
-			refusal := sought.refusal(d.sessions, sessionID, hold)
+			refusal := sought.refusal(ctx, d.sessions, sessionID, hold)
 			refusal.Handoff = handsOff
 			writeJSON(w, http.StatusNotFound, refusal)
 		case err != nil:
@@ -1883,10 +1877,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
-	row := listenerwire.InterestRow{Interest: item.Wire()}
+func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, item store.Interest) listenerwire.InterestRow {
+	row := listenerwire.InterestRow{Interest: hold.shownRow(item).Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(sessions, nil, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(ctx, sessions, hold, item.SessionID, entry)
 	return row
 }
 
@@ -1896,7 +1890,7 @@ func (e interestsUnshown) Error() string { return e.err.Error() }
 
 func (e interestsUnshown) Unwrap() error { return e.err }
 
-func listedInterests(registry *store.Registry, sessions *session.SessionRegistry, known *session.KnownSessions, hold *privateHold, subject string) ([]listenerwire.InterestRow, error) {
+func listedInterests(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, known *session.KnownSessions, hold *privateHold, subject string) ([]listenerwire.InterestRow, error) {
 	items, err := registry.ListMatching(subject)
 	if err != nil {
 		return nil, err
@@ -1919,7 +1913,7 @@ func listedInterests(registry *store.Registry, sessions *session.SessionRegistry
 				continue
 			}
 		}
-		rows = append(rows, interestRowFor(sessions, item))
+		rows = append(rows, interestRowFor(ctx, sessions, hold, item))
 	}
 	return rows, nil
 }
@@ -1941,7 +1935,9 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			rows, err := listedInterests(registry, sessions, known, private.holdOf(r), subject)
+			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			rows, err := listedInterests(ctx, registry, sessions, known, private.holdOf(r), subject)
 			var unshown interestsUnshown
 			switch {
 			case errors.Is(err, kvwatch.ErrRefilling):
@@ -1990,7 +1986,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, hold, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -2013,6 +2009,10 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+					return
+				}
 			}
 			mutation := &interestMutation{sent: sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")}
 			removal, err := registry.Remove(ctx, sessionID, nil, release, mutation)
@@ -2586,7 +2586,7 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 		}
 	}
 	claim.item.Topics = shownTopics
-	answer := roleSetResponse{Interest: claim.item, HolderEpoch: claim.epoch}
+	answer := roleSetResponse{Interest: hold.shownRow(claim.item), HolderEpoch: claim.epoch}
 	if claim.roleWarning != "" {
 		answer.Warnings = []string{claim.roleWarning}
 	}
@@ -2743,16 +2743,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeBusUnavailable(w, confErr)
 			return
 		}
-		result = confirmed
-		if result.State != roles.Unclaimed {
-			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
-			if err != nil {
-				writeHolderUnchecked(w, logger, role, result.Holder, err)
-				return
-			}
-			if hidden {
-				result = roles.Resolution{State: roles.Unclaimed}
-			}
+		result, err = d.privateProjects.holdOf(r).shownHolder(d.sessions, d.known, confirmed)
+		if err != nil {
+			writeHolderUnchecked(w, logger, role, confirmed.Holder, err)
+			return
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))
@@ -3050,8 +3044,8 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // of the consumer until the session's next heartbeat, and every message published on it in that
 // window undelivered.
 //
-// Nothing a pass answers carries into the next, save the gap: a pass that can give no consumer
-// answers none, and that answer stands (sessionDelivery.register). The loop keeps the gap because
+// A pass that can give no consumer answers none, and that answer stands
+// (sessionDelivery.register). The loop keeps the gap because
 // only the pass that creates the consumer is told its start fell below the stream's first sequence
 // or was clamped from past its end (bus.SessionConsumers.Ensure). A later pass finds the consumer
 // already made and reports neither. A resume point naming another stream, or one of this stream
@@ -3158,7 +3152,11 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
+	if err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked); err != nil {
+		return registeredSession{}, nil, err
+	}
 	replanned := false
+	asked.lastPass = &passPlace{}
 	for attempt := 1; attempt <= registrationPlanAttempts; {
 		plan := store.InterestPlan{}
 		var dropped []string
@@ -3281,6 +3279,7 @@ func (d *listenerDeps) registerPass(
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
 	}
+	asked.lastPass.take(outcome)
 	registered := registeredSession{plan: plan, delivery: outcome}
 	locked := bus.WithLockHeld(ctx)
 	row, revision, err := d.registry.UpsertPlanned(locked, store.Interest{
@@ -3309,6 +3308,9 @@ func (d *listenerDeps) registerPass(
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken, entry.NarrowedUntil = session.NewAdmissionToken(admissionPrincipal, admissionKey), narrowed
+	if outcome.relayed() && outcome.consumerCreatedAt.IsZero() {
+		entry.MarkConsumerUnconfirmed()
+	}
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written session.Written
 	if restore, recorded, ok := notice.toldToRestore(outcome.toldResume); ok {
@@ -3324,11 +3326,15 @@ func (d *listenerDeps) registerPass(
 	if d.consumers != nil {
 		d.consumers.looks.registered(body.SessionID, written.Replaced, outcome.look)
 	}
+	d.consumers.settleReturn(body.SessionID)
 	notice.recorded(outcome.toldResume, written.Revision)
 	move.recorded()
 	registered.entryRevision, registered.registeredAt = written.Revision, written.UpdatedAt
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written.Revision {
 		registered.entry = stored
+		if outcome.relayed() {
+			outcome.answer.ConsumerStart = stored.ConsumerStart
+		}
 	}
 	if outcome.relayed() {
 		d.consumers.failed.forgetOwed(body.SessionID)
@@ -4187,13 +4193,21 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	logRegistration(logger, *body, false)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
-	writeToldAnswer(w, r, answer, notice.answeredOK, told)
+	writeToldAnswer(w, r, answer, func(gap bool) {
+		if d.consumers != nil {
+			d.consumers.consumers.LossTold(record.SessionID)
+		}
+		notice.answeredOK(gap)
+	}, told)
 	d.records.testHooks().registrationAnswered()
 	return stored, landed
 }
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+		return store.InterestRemoval{}, nil, err
+	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
 	removal, err = d.registry.Remove(ctx, sessionID, topics, authority, mutation)
 	unrecorded = reconcileRemoval(ctx, d, sessionID, removal, err, mutation)

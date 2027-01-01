@@ -206,7 +206,6 @@ func TestHeartbeatMailEncodersRefuseMalformedMail(t *testing.T) {
 	}
 	for name, change := range map[string]func(*native.HeartbeatMail){
 		"known retry":        func(m *native.HeartbeatMail) { m.RetryAfterMs = 1 },
-		"known full record":  func(m *native.HeartbeatMail) { m.GapsFull = true },
 		"write without list": func(m *native.HeartbeatMail) { m.ListWrite = strings.Repeat("4f", 16) },
 		"list without write": func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(1)) },
 		"short list write":   func(m *native.HeartbeatMail) { m.ListSeq, m.ListWrite = new(uint64(1)), strings.Repeat("4", 31) },

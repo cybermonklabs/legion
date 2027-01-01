@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -240,7 +241,7 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      client,
+		http:      redirects.Refused(client),
 		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
@@ -294,7 +295,7 @@ func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
 
 // VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
 // step of its own between deciding the caller and admitting it, such as Dispatch's record of the
-// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// session the caller names (core.recordSessionToken), which can wait on a lock, and checks that
 // answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
 // answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {

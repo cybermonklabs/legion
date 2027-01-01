@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -65,6 +66,12 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 	}
 	return read, nil
 }
+
+// ErrNoMessage says that the stream's leader returned no message for the number or the filter that a read asked for.
+// It never proves the message absent: nats-server v2.15.4 gives the same answer for a load error and from a leader
+// that lost its quorum (server/jetstream_api.go). A caller proves absence only by a bound that it reads after the
+// miss and that a stale answer can only weaken, such as the stream's first sequence above the place searched.
+var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
 var ErrWrongSequence = fmt.Errorf("bus: the stream returned a different sequence: %w", ErrOtherAnswer)
@@ -148,7 +155,7 @@ func onSubject(asked string, stored StreamValue, err error) (StreamValue, error)
 	if err != nil && !errors.Is(err, ErrBrokenHeader) {
 		return StreamValue{}, err
 	}
-	if outside := refuseOutside(asked, stored.Subject); outside != nil {
+	if outside := RefuseOutside(asked, stored.Subject); outside != nil {
 		return StreamValue{}, outside
 	}
 	return stored, err
@@ -163,8 +170,10 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
 	stored, err = onSubject(filter, stored, err)
-	if stored.Seq != 0 && stored.Seq < seq {
-		stored, err = StreamValue{}, fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
+	if stored.Seq != 0 {
+		if before := refuseBefore(seq, stored.Seq); before != nil {
+			stored, err = StreamValue{}, before
+		}
 	}
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
@@ -234,18 +243,57 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 		return leaderAnswer{}, err
 	}
 	for subject := range info.State.Subjects {
-		if err := refuseOutside(filter, subject); err != nil {
+		if err := RefuseOutside(filter, subject); err != nil {
 			return leaderAnswer{}, err
 		}
 	}
 	return info, nil
 }
 
-func refuseOutside(asked, answered string) error {
-	if !SubjectContains(asked, answered) {
+// RefuseOutside ends with ErrOtherAnswer where the answer to a question about the subjects asked names a subject
+// outside them. A client can publish on a literal `>` (ConcreteSubject), and the server finds such a subject under
+// `*`, so a `>` in the answered subject is a word as any other.
+func RefuseOutside(asked, answered string) error {
+	words := strings.Split(answered, ".")
+	for i, word := range words {
+		if word == ">" {
+			words[i] = "*"
+		}
+	}
+	if !TokensContain(strings.Split(asked, "."), words) {
 		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
 	}
 	return nil
+}
+
+// refuseBefore ends with ErrOtherAnswer where the answer to a question for the first message from a number on
+// names an earlier one.
+func refuseBefore(from, answered uint64) error {
+	if answered < from {
+		return fmt.Errorf("%w: the stream's answer is message %d, before %d", ErrOtherAnswer, answered, from)
+	}
+	return nil
+}
+
+// RefuseOtherStream ends with ErrOtherAnswer where the answer to a question about the stream asked names another
+// one.
+func RefuseOtherStream(asked, answered string) error {
+	if answered != asked {
+		return fmt.Errorf("%w: the question for stream %s was answered with stream %q", ErrOtherAnswer, asked, answered)
+	}
+	return nil
+}
+
+// RefuseOtherStreamInfo is RefuseOtherStream for an answer whose error its caller has not looked at yet. An error
+// names no stream, so only the type of such an answer says that it answers a STREAM.INFO.
+func RefuseOtherStreamInfo(asked, answeredType, answered string, failed bool) error {
+	if answeredType != "io.nats.jetstream.api.v1.stream_info_response" {
+		return fmt.Errorf("%w: the question for stream %s was answered with %q", ErrOtherAnswer, asked, answeredType)
+	}
+	if failed {
+		return nil
+	}
+	return RefuseOtherStream(asked, answered)
 }
 
 // HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports

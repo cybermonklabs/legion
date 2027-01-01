@@ -138,8 +138,8 @@ func (s *Server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Reques
 	return held
 }
 
-func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
+func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
 }
 
 // listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables that the
@@ -541,7 +541,7 @@ func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 
 func credentialListsProjects(r *http.Request) bool {
 	caller, _, _ := core.AdmittedCallerOf(r)
-	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || caller.Credential.LostProjects)
+	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,

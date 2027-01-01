@@ -62,7 +62,7 @@ const agentLastActivityQuery = `
 		cross join lateral (
 			select created_at
 			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			where actor->>'kind' = 'session' and actor->>'id' = s.id and type <> 'check_in.reminded'
 			order by created_at desc
 			limit 1
 		) e
@@ -111,7 +111,7 @@ func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order core.Q
 		return roster, nil, ok
 	}
 	sessionIDs := roster.SessionIDsIn(order)
-	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, sessionIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return roster, nil, false
@@ -202,6 +202,7 @@ type agentStateRow struct {
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
 	State        string   `json:"state" enum:"live,unresponsive"`
+	FromRecord   bool     `json:"from_record,omitempty"`
 	LastSeen     *int64   `json:"last_seen"`
 }
 
@@ -244,7 +245,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), matchedIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -256,7 +257,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
 			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
-			Capabilities: session.Capabilities, State: session.State,
+			Capabilities: session.Capabilities, State: session.State, FromRecord: session.FromRecord,
 		}
 		if session.State != envoy.StateLive {
 			row.LastSeen = &session.LastSeen

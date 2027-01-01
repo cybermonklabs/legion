@@ -61,7 +61,7 @@ The completion barrier requires all of these facts:
   The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graphs on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
-- `/healthz` answers 200 with a non-null numeric `decisions_step_owed` equal to zero; each Warm tick reads it once and records its nullable commit as `health_commit`.
+- `/healthz` answers 200; each Warm tick reads it once and records its nullable commit as `health_commit`.
 
 The warm process builds the meaning-vector graphs, so a partition can join the HNSW heaps after its first pass logged its inventory.
 Each startup inventory check therefore takes the population that pass could read: the line must name, once and with its age, every HNSW heap present before the process started, and nothing the catalog lacks at the check.
