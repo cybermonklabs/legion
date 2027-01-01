@@ -694,7 +694,7 @@ type heldAgain struct{ hold.Verdict }
 
 func (h heldAgain) Error() string { return h.Words() }
 
-// recheckHold is the hold step of a release that waited (requests.ReleaseCall.Recheck): it asks
+// recheckHold is the hold step of a release that waited (requests.CallerCheck.Again): it asks
 // Dispatch, past the answer in memory that the first one may have gone by, and answers heldAgain for
 // a person whom the hold step would refuse.
 func (s *server) recheckHold(ctx context.Context, person string) error {

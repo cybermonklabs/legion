@@ -509,6 +509,8 @@ start another one: an ended one cuts nothing.
 and `service_ended` at the hub, which `broker_nats_callout_decisions_total` counts. An ended pod that
 still runs goes on getting tokens from Kubernetes, so delete it as well: the one that replaces it has another uid.
 There is no request that lets an ended pod in again.
+Where the ended one is Dispatch itself, its pages and routes for approvals, grants and sign-ins answer
+502 `SERVICE_ENDED`.
 
 **After the end of an account**, its machines log in again with a newer token. A machine login with a
 token that was made in the first `BROKER_PROOF_SKEW_SECONDS` after the end is refused too, 60 seconds

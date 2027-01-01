@@ -26,6 +26,7 @@ go_library(
         "intermediate.go",
         "leftover.go",
         "legion_full_suite_status.go",
+        "plain.go",
         "proxy.go",
         "proxy_caller.go",
         "record.go",
