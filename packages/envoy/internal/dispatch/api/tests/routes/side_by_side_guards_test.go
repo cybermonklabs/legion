@@ -103,17 +103,27 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerfixture.CallerWorld
 		as = sideBySideCaller(t, guard.caller)
 	}
 	rec.Setup(as.Id)
+	endBuild := probeSpan(t, "guard.build")
 	g := &guarding{w: w, mount: mount, as: as, built: build(t)}
+	endBuild()
 	if strings.HasPrefix(as.Id, "personal-") || as.Id == "shared" {
 		g.built.Send = g.built.Send.WithBearerActor(w.Session)
 	}
+	end := probeSpan(t, "guard.ready")
 	guard.ready(t, g)
+	end()
+	end = probeSpan(t, "guard.read")
 	members := guard.read(t, g)
+	end()
 	if stale {
+		end = probeSpan(t, "guard.later")
 		guard.later(t, g)
+		end()
 	}
 	if g.last != nil {
+		end = probeSpan(t, "guard.last")
 		g.last(t)
+		end()
 	}
 	g.changes(t, func(valid generate.Template) generate.Template {
 		if g.body != nil {
@@ -132,7 +142,9 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerfixture.CallerWorld
 	selected, bound := w.ForCaller(t, mount, as)
 	presented := as.Present(t, selected, callerSendRekeyed(g.built.Send), g.built.Target)
 	rec.sends(as.Id)
+	end = probeSpan(t, "guard.send")
 	selected.Send(t, bound, presented)
+	end()
 }
 
 // The two halves of a guard differ in one thing: whether another write came between the read and the write.
@@ -250,7 +262,9 @@ type standing struct{ member, value string }
 
 func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]string, standsAs map[string]standing) {
 	t.Helper()
+	endWorld := probeSpan(t, "test.world")
 	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	endWorld()
 	lines, unmade := recordMounts(t, w, mounts,
 		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			if mount.Name() == "PUT /api/v2/going-runs/{id}/plan-review" {
@@ -259,8 +273,15 @@ func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]stri
 					signIn.Handler = rec.Handler(signIn.Handler, name)
 				}
 			}
+			endRequest := probeSpan(t, "guards.request")
 			build := callerWorldBuilds(w, request(t, w, mount))
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
+			endRequest()
+			endTemplate := probeSpan(t, "guards.templateBuild")
+			template := sideBySideTemplate(t, build(t).Send)
+			endTemplate()
+			endGuarded := probeSpan(t, "guards.guarded")
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), template, build)
+			endGuarded()
 		})
 	got := map[string]int{}
 	codes := map[string]string{}

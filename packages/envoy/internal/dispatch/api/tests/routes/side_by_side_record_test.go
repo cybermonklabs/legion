@@ -401,7 +401,9 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 			next.ServeHTTP(w, r)
 			return
 		}
+		endReplay := probeSpan(t, "handler.replayOutside")
 		rec.replayOutside(t)
+		endReplay()
 		upgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 		var body []byte
 		if r.Body != nil && r.Body != http.NoBody {
@@ -435,16 +437,20 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 		}
 		request.Header = header
 		request.Names, request.Clock = rec.namer.Names(request), clockTimesOf(t, request)
+		endSearch := probeSpan(t, "handler.searchBefore")
 		if err := rec.search.Before(t.Context(), rec.database, request.Target); err != nil {
 			t.Errorf("ready the recorder's search: %v", err)
 		}
+		endSearch()
 		if upgrade {
 			rec.opened = &request
 			next.ServeHTTP(w, r)
 			return
 		}
 		tee := &sideBySideTee{ResponseWriter: w, status: http.StatusOK}
+		endServe := probeSpan(t, "handler.serve "+request.Method+" setup="+fmt.Sprint(request.Setup > 0))
 		next.ServeHTTP(tee, r)
+		endServe()
 		answered, err := sidebyside.PlainBody(w.Header(), tee.body.Bytes())
 		if err != nil {
 			t.Errorf("%s %s: %v", r.Method, r.URL, err)
@@ -458,7 +464,9 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 			request.Answer.QuestionMapAAD = aad
 		}
 		rec.answered = *request.Answer
+		endServed := probeSpan(t, "handler.served")
 		rec.served(t, request)
+		endServed()
 	})
 }
 
@@ -481,7 +489,9 @@ func (rec *sideBySideRecording) socketServed(t *testing.T) {
 // request's own: each side writes them itself, so the next Setup's replay must not hold them.
 func (rec *sideBySideRecording) served(t *testing.T, request sidebyside.Request) {
 	rec.settle(t)
+	endNext := probeSpan(t, "served.loggedNext")
 	rows, err := rec.logged.Next(t.Context(), rec.database)
+	endNext()
 	if err != nil {
 		t.Errorf("read the recorder's change log: %v", err)
 	}
@@ -491,7 +501,9 @@ func (rec *sideBySideRecording) served(t *testing.T, request sidebyside.Request)
 		_, own := sidebyside.ProcessTables[row.Table]
 		return !own
 	})
+	endHold := probeSpan(t, "served.holdTokenUses")
 	rec.holdTokenUses(t, rows)
+	endHold()
 	if err := rec.lines.Encode(request); err != nil {
 		t.Errorf("write a request: %v", err)
 	}
@@ -554,7 +566,9 @@ func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWrit
 func (rec *sideBySideRecording) Callers(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, request callerfixture.CallerRequest, kinds []callerfixture.CapturedCaller) map[string]sidebyside.Answer {
 	t.Helper()
 	answers := map[string]sidebyside.Answer{}
+	endRequest := probeSpan(t, "callers.request")
 	build := callerWorldBuilds(w, request(t, w, mount))
+	endRequest()
 	var built callerfixture.CallerBuilt
 	untouched := false
 	for _, kind := range kinds {
@@ -565,12 +579,16 @@ func (rec *sideBySideRecording) Callers(t *testing.T, w *callerfixture.CallerWor
 			built.Send = callerSendRekeyed(built.Send)
 		} else {
 			rec.Setup(kind.Id)
+			endBuild := probeSpan(t, "callers.build")
 			built = build(t)
+			endBuild()
 		}
 		selected, bound := w.ForCaller(t, mount, kind)
 		sending := kind.Present(t, selected, callerReleaseProof(t, mount, kind, built.Send), built.Target)
 		rec.sends(kind.Id)
+		endSend := probeSpan(t, "callers.send")
 		reply := selected.Send(t, bound, sending)
+		endSend()
 		untouched = !mount.Writes() || callerReplyLeavesItsTarget(reply)
 		if mount.Socket {
 			rec.answered = sidebyside.Answer{Status: reply.Status}

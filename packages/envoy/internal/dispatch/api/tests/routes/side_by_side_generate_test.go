@@ -400,10 +400,17 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 			Reason: cmp.Or(callerUnadmitted[mount.Name()], "the recorder answered no caller's valid request 2xx")})
 	}
 	valid := admittedCaller{kind: sideBySideCaller(t, id), answer: answers[id]}
-	build := callerWorldBuilds(w, request(t, w, mount))
+	endRequest := probeSpan(t, "generate.request")
+	built0 := callerWorldBuilds(w, request(t, w, mount))
+	endRequest()
+	build := func(t *testing.T) callerfixture.CallerBuilt {
+		defer probeSpan(t, "generate.build")()
+		return built0(t)
+	}
 	var built callerfixture.CallerBuilt
 	spent := true
 	send := func(variant generate.Variant) {
+		defer probeSpan(t, "generate.variant "+string(variant.Kind))()
 		if slices.Contains(rec.leaves, variant.Kind) {
 			return
 		}
@@ -477,13 +484,17 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 	}
 	if !slices.Contains(rec.leaves, sidebyside.KindRefusal) {
 		for _, state := range sideBySideStates {
+			endState := probeSpan(t, "generate.state")
 			if rec.inState(t, w, mount, valid.kind, state, target) {
 				spent = true
 			}
+			endState()
 		}
 	}
 	if !slices.Contains(rec.leaves, sidebyside.KindGuard) {
+		endGuard := probeSpan(t, "generate.guarded")
 		rec.guarded(t, w, mount, valid.kind, template, build)
+		endGuard()
 	}
 }
 
@@ -732,7 +743,9 @@ func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestADeleteAndARunDeclare(t *testing.T) {
 	t.Parallel()
 	const runs, deletes = "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
+	endWorld := probeSpan(t, "test.world")
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	endWorld()
 	requireRecordedAnswers(t, recordEachKind(t, world, runs, deletes), map[string]int{
 		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":            http.StatusNoContent,
 		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip": http.StatusNoContent,
@@ -939,7 +952,7 @@ func recordInMemory(t *testing.T, w *callerfixture.CallerWorld) (*sideBySideReco
 	t.Helper()
 	written := &bytes.Buffer{}
 	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(written), database: w.Database.Pool,
-		settle: func(t *testing.T) { sideBySideSettle(t, w.Served, w.Database) }}
+		settle: func(t *testing.T) { probeSettle(t, w.Served, w.Database) }}
 	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
@@ -955,18 +968,29 @@ func recordInMemory(t *testing.T, w *callerfixture.CallerWorld) (*sideBySideReco
 
 func recordMounts(t *testing.T, w *callerfixture.CallerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 	t.Helper()
+	end := probeSpan(t, "record.callerMounts")
 	mounts := callerfixture.CallerMounts(t)
+	end()
+	end = probeSpan(t, "record.callerRequests")
 	requests := callerfixture.CallerRequests(t, mounts)
+	end()
+	end = probeSpan(t, "record.inMemory")
 	rec, written := recordInMemory(t, w)
+	end()
 	for _, mount := range mounts {
 		if slices.Contains(names, mount.Name()) {
+			end = probeSpan(t, "record.mount "+mount.Name())
 			t.Run(mount.Name(), func(t *testing.T) {
 				rec.drive(t, mount.Name(), "", mount.Writes())
 				send(t, rec, mount, requests[mount.Name()])
 			})
+			end()
+			end = probeSpan(t, "record.end")
 			rec.End(t)
+			end()
 		}
 	}
+	defer probeDump(t)
 	return decodeLines(t, written), rec.unmade
 }
 

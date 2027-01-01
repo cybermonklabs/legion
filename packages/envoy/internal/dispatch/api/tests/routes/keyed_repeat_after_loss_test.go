@@ -32,7 +32,11 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 		limitedLeft  = "a limited member who left, at their own sign-in"
 		limitedToken = "a token that names the project, of a limited member who left"
 	)
+	defer probeDump(t)
+	endRig := probeSpan(t, "keyed.rig")
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	endRig()
+	endSetup := probeSpan(t, "keyed.seed")
 	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.PrivateTestProject)
 	signIns := map[string]string{member: apitest.BrokerTestPerson, left: apitest.ListedPerson, limitedLeft: limited}
 	for token, person := range map[string]string{membersToken: apitest.BrokerTestPerson, leftToken: apitest.ListedPerson, limitedToken: limited} {
@@ -41,6 +45,7 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 		rig.Broker.Says(token, names)
 	}
 	members, leavers := []string{member, membersToken}, []string{left, leftToken, limitedLeft, limitedToken}
+	endSetup()
 
 	later := func(statement string) func(t *testing.T, id string) {
 		return func(t *testing.T, id string) {
@@ -82,6 +87,8 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 	}
 
 	send := func(write write, caller, key string) *httptest.ResponseRecorder {
+		defer probeSpan(t, "keyed.send "+write.path[:7]+" "+write.name)()
+		defer probeSpan(t, "keyed.caller "+caller)()
 		t.Helper()
 		login, signedIn := signIns[caller]
 		var request *http.Request
@@ -107,6 +114,7 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 		lost                  bool
 	}
 	var all []sent
+	endFirsts := probeSpan(t, "keyed.phase.firsts")
 	for _, write := range writes {
 		for _, caller := range slices.Concat(members, leavers) {
 			for lost, answer := range map[bool]string{true: "its answer lost", false: "its answer kept"} {
@@ -127,15 +135,23 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 			}
 		}
 	}
+	endFirsts()
+	endAwait := probeSpan(t, "keyed.phase.await")
 	testserver.AwaitBackgroundWrites(t, rig.Served)
+	endAwait()
+	endRepeats := probeSpan(t, "keyed.phase.repeats")
+	defer endRepeats()
 	apitest.SeedExec(t, rig.Database, "both leave the project", `delete from project_access where project_key = $1 and principal = any($2)`,
 		apitest.PrivateTestProject, []string{apitest.ListedPerson, limited})
 
 	for _, one := range all {
+		endLater := probeSpan(t, "keyed.later")
 		one.later(t, one.id)
+		endLater()
 		var again *httptest.ResponseRecorder
 		if one.lost {
-			again = repeatAfterLostAnswer(t, rig.Database, one.key, func() *httptest.ResponseRecorder { return send(one.write, one.caller, one.key) })
+			endLost := probeSpan(t, "keyed.loseAnswer")
+			again = repeatAfterLostAnswer(t, rig.Database, one.key, func() *httptest.ResponseRecorder { endLost(); return send(one.write, one.caller, one.key) })
 		} else {
 			again = send(one.write, one.caller, one.key)
 		}
