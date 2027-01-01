@@ -226,7 +226,6 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		}
 		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
 		if fresh {
-			expiry.ToldWith(report.Key, streamID, ask.first)
 			told = report
 		}
 		return nil

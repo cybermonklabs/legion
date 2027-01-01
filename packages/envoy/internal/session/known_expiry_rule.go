@@ -820,10 +820,7 @@ func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 }
 
 func (e *KnownExpiry) frontOf(key ExpiryKey) ExpiryKey {
-	if key.StreamID != FrontKeyStream(e.StreamID) {
-		return ExpiryKey{}
-	}
-	return key
+	return ExpiryKey{}
 }
 
 func (e *KnownExpiry) frontTells(notice ExpiryKey, losses []ExpiryKey) bool {
