@@ -176,6 +176,41 @@ test("a part of an ask names the part and the ask it is in", () => {
   );
 });
 
+test("a document's name can hold # before the block it names", () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const owner = { kind: "project", project: "CORE" } as const;
+  for (const name of ["C# notes.md", "a#b#c.md"]) {
+    const document = `dispatch://CORE/artifact/${name}`;
+    expect(parseDispatchRef(`${document}#b-goal`)).toEqual({
+      owner,
+      kind: "block",
+      id: name,
+      artifact: name,
+      block: "goal",
+      document,
+    });
+    for (const kind of ["ask", "comment"] as const) {
+      expect(parseDispatchRef(`${document}/${kind}/${comment}#b-b2@v3`)).toEqual({
+        owner,
+        kind: "block",
+        id: comment,
+        artifact: name,
+        block: "b2",
+        pin: "3",
+        item: { kind, id: comment },
+      });
+    }
+  }
+});
+
+test("a block id that holds #b- as written is read whole", () => {
+  expect(parseDispatchRef("dispatch://CORE-1/spec#b-a#b-c")).toMatchObject({
+    kind: "block",
+    id: "spec",
+    block: "a#b-c",
+  });
+});
+
 test.each([
   ["CORE-1", { kind: "issue", issue: "CORE-1" }],
   ["CORE", { kind: "project", project: "CORE" }],

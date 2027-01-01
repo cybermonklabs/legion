@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 )
 
@@ -46,6 +47,13 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 			t.Parallel()
 			lastUUID := fmt.Sprintf("%032x", tt.admissions)
 			f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+				// A held fake reads the real time but fires a timer only when the test moves it,
+				// which this test never does. So the roster's 15-second read budget never ends,
+				// and a loaded machine cannot cut the 1,000 rows this test counts. No read waits
+				// on a timer either: the roster's four readers never meet the in-flight limit of
+				// four. TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext
+				// checks the budget.
+				sources.Clock = clocktest.Held()
 				sources.AllowsRead = func(a ordinarygrade.InstallAdmission) bool {
 					return !tt.excluded || a.Install.RunUUID != lastUUID
 				}

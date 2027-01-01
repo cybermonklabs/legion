@@ -11,8 +11,7 @@
 //
 // No request waits longer than the client's own limit, whatever deadline Next's caller has.
 // Next ends with its caller, with Close, and with the few errors that no further request
-// mends: the stream is gone, a right is missing, the connection is closed, or the log's own
-// content ends the reading, by a Hole or a stored header that nobody can read. After every
+// mends: the stream is gone, a right is missing, the connection is closed, or the log has a Hole. After every
 // other error it reads on at the next unreturned message, after a pause that grows from 10
 // to 250 ms, and an error that it does not know gives a note. The reader does not check the
 // log's identity again after Open.

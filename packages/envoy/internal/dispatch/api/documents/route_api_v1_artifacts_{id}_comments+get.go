@@ -17,8 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "List a document's comments. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included; If-None-Match answers 304." +
 		" The list includes suggestions. The document must not belong to an issue or to an agent " +
 		"conversation.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listArtifactComments(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listArtifactComments(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/comments"),
 	ID:           &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

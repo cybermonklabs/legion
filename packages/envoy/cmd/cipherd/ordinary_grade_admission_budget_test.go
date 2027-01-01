@@ -60,6 +60,9 @@ type admissionBudgetBroker struct {
 	grades *api.OrdinaryGrades
 	// outage is the outageKind in force, none until a test stores one.
 	outage atomic.Value
+	// google is the broker's Google Secret Manager store over a fake server, which a test sets
+	// before it stores outageGoogleAnswer.
+	google secretstore.Store
 }
 
 // outageKind is one way the broker's own sources fail.
@@ -82,6 +85,8 @@ type outageSecrets struct {
 
 func (s outageSecrets) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	switch s.b.outage.Load() {
+	case outageGoogleAnswer:
+		return s.b.google.Describe(ctx, id, opts)
 	case outageAWSAnswer:
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/x-amz-json-1.1")

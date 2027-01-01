@@ -11,10 +11,7 @@
     "act": {
       "token_id": "caf973c4-a28e-4330-ac63-56005f2c17c2",
       "token_name": "lorem ipsum dolor sit amet lor",
-      "scopes": [
-        "lorem ",
-        "lorem i"
-      ]
+      "scopes": ["lorem ", "lorem i"]
     }
   },
   "notify": true,
@@ -73,10 +70,7 @@
     "referenced_by_count": 0,
     "revision": 2,
     "state": "open",
-    "thread_logins": [
-      "alice@example.com",
-      "bob@example.com"
-    ],
+    "thread_logins": ["alice@example.com", "bob@example.com"],
     "urgency": "high"
   }
 }

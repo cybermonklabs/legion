@@ -1406,7 +1406,10 @@ test("Show more reads the next page of answers and draws it", async () => {
       list.dispatchEvent(new Event("scroll"));
     });
     await waitFor(() => expect(rowIds()).toContain("ask-last"));
-    expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
+    expect(listMyAnswers).toHaveBeenLastCalledWith(
+      { limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(shortRow("ask-last")).toHaveAttribute("aria-setsize", "51");
     expect(rowIds().length).toBeLessThan(51);
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
@@ -1880,7 +1883,10 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     expect(screen.queryByText("Nothing matches these filters")).toBeNull();
     await user.click(more);
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
+    expect(listMyAnswers).toHaveBeenLastCalledWith(
+      { limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
   } finally {
     unmount();

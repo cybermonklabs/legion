@@ -304,7 +304,7 @@ $(map_yaml "      " annotations "${annotations[@]}")
       runtimeClassName: gvisor               # the cause measured is gVisor's
       nodeSelector:
 ${selector_yaml}      securityContext:
-        # The worker container's own, as leak-guard-image-job.sh's Job on this image has it.
+        # The worker container's own.
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
