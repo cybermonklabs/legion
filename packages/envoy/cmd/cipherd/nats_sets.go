@@ -61,13 +61,13 @@ func (s *natsSets) close() {
 	closing.Wait()
 }
 
-// onNewServers is deps for the new servers: no session gets in there, each server names its layout step, and
+// onNewServers is deps for the new servers: sessions get in on native alone, each server names its layout step, and
 // no program but the topology Job makes a store. hold makes the view of these servers' own stop with their
 // metrics, and answers nil where nobody looks for a stop there.
 func onNewServers(deps natscallout.Deps, hold func(*natscallout.Metrics) *natscallout.HoldView) natscallout.Deps {
 	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
 	deps.Hold = hold(deps.Metrics)
-	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{}, true, true
+	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
 	return deps
 }
 

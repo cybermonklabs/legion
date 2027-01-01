@@ -7,8 +7,8 @@
  func onNewServers(deps natscallout.Deps, hold func(*natscallout.Metrics) *natscallout.HoldView) natscallout.Deps {
  	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
  	deps.Hold = hold(deps.Metrics)
--	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{}, true, true
-+	deps.LetsIn, deps.StreamsOperatorMade = []sessionpath.Path{}, true
+-	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
++	deps.LetsIn, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true
  	return deps
  }
  
