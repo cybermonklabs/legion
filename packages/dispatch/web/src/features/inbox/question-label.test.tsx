@@ -49,7 +49,7 @@ beforeEach(() => {
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
   });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
 });
 
 afterEach(() => {

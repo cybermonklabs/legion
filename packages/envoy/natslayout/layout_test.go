@@ -1389,11 +1389,20 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: ResponseStream},
 		{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
+		{Call: "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", Target: "ENVOY_CI_COPIES", Response: single},
 	}
 	for _, stream := range []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_private_projects", "KV_envoy_transfers", "KV_envoy_presence"} {
 		want = append(want,
 			CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single},
 			CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET." + stream, Target: stream, Response: single},
+		)
+	}
+	for topic := 1; topic <= 12; topic++ {
+		durable := fmt.Sprintf("ENVOY_NOTIFICATIONS.catchup-topic-%d", topic)
+		want = append(want,
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + durable, Target: "ENVOY_NOTIFICATIONS", Response: ResponseStream},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
 		)
 	}
 	require.ElementsMatch(t, want, in.CatchupStorageCalls)
@@ -1424,6 +1433,8 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		{"consumer-info", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 		{"consumer-reset", CatchupStorageCall{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 		{"consumer-step-down", CatchupStorageCall{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
+		{"reader-create", CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}, nil},
+		{"reader-delete", CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
