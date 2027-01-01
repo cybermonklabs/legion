@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -107,6 +108,7 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -252,6 +254,10 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		directory = envoy.New(envoyURL, options...)
 	}
+	agents := core.AgentsDeps(input.AgentsDepsInput)
+	if directory != nil && input.AgentRelay != nil {
+		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory), agents.AgentStream, cmp.Or(input.Clock, clock.Real()))
+	}
 	gitHub, err := apigithub.NewGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
 		return core.Deps{}, err
@@ -291,7 +297,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		ArchitectureDeps:         apichecks.NewArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		DeliveryDeps:             apidelivery2.NewDeliveryDeps(input.DeliveryDepsInput),
 		IdentityDeps:             identityPart,
-		AgentsDeps:               core.AgentsDeps(input.AgentsDepsInput),
+		AgentsDeps:               agents,
 		PostsDeps:                core.PostsDeps(input.PostsDepsInput),
 		DeploysDeps:              core.DeploysDeps(input.DeploysDepsInput),
 		Files:                    input.Files,

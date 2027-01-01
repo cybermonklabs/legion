@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -121,6 +122,15 @@ func TestEachServerConnectionPresentsTheCredentialItIsHanded(t *testing.T) {
 			t.Fatalf("overwrite the seed file: %v", err)
 		}
 		dialEach(t, env, credential, connects)
+
+		views, err := dispatchViews("dispatch-views", bootConfig{NATSCredential: credential}, urls, env, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatalf("views: %v", err)
+		}
+		t.Cleanup(views.Close)
+		if _, err := views.Dial(testnats.Context(t), "3b1f8b52-5a7e-4f0e-8f4f-0b6c5d1f2a90"); !errors.Is(err, acprelay.ErrNobody) {
+			t.Errorf("a view as user A of an agent that nobody serves answered %v, want %v", err, acprelay.ErrNobody)
+		}
 	})
 }
 

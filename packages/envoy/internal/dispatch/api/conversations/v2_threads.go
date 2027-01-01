@@ -668,7 +668,7 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := acceptTimingOf(body.EnvoyStoredAt, body.PluginReceiptToAcceptMS)
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling, s.answerRepeatedAcceptV2)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, acceptReceipt{saved: body.State == "saved", token: body.FirstHandling}, s.answerRepeatedAcceptV2)
 }
 
 func (s *Server) answerRepeatedAcceptV2(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int) {

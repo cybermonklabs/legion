@@ -38,6 +38,7 @@ import {
   type HistoryPageRead,
   type HistoryPress,
   historyTopControl,
+  isLauncherLog,
   type PageableGap,
   pageNeedsReplay,
   pauseHistory,
@@ -56,6 +57,7 @@ import { readRenderableFrame } from "./renderable-frame";
 
 export type AgentStreamStatus =
   | "connecting"
+  | "crowded"
   | "live"
   | "not-answering"
   | "reconnecting"
@@ -105,8 +107,10 @@ export interface AgentStreamState {
   readonly replays: number;
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
+  readonly crowded: boolean;
   readonly history: AgentHistoryView;
   readonly rowsSince: number | undefined;
+  readonly fromLauncherLog: boolean;
   readonly pictureReports: PictureReadReports;
 }
 
@@ -118,6 +122,7 @@ interface Heard {
   readonly replays: number;
   readonly replayedThrough: number | undefined;
   readonly responding: boolean | undefined;
+  readonly crowded: boolean;
   readonly answered: boolean;
   readonly refused: boolean;
   readonly history: AgentHistory;
@@ -127,6 +132,7 @@ const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
   conversationId: undefined,
+  crowded: false,
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
@@ -156,7 +162,7 @@ function restoredBy(
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {
   if (heard.refused) return "unavailable";
   if (connection === "reconnecting") return "reconnecting";
-  if (heard.responding === false) return "not-answering";
+  if (heard.responding === false) return heard.crowded ? "crowded" : "not-answering";
   if (heard.answered) return "live";
   return "connecting";
 }
@@ -168,6 +174,7 @@ function readHistoryCursor(value: unknown): string | null | undefined {
 export interface HistoryPageFrames {
   readonly earlier: string | null | undefined;
   readonly frames: readonly unknown[];
+  readonly supported?: boolean | undefined;
 }
 
 export interface HistoryPageAnswer {
@@ -175,6 +182,7 @@ export interface HistoryPageAnswer {
   readonly frames: readonly unknown[];
   readonly kind: string;
   readonly session_id: string;
+  readonly supported?: boolean | undefined;
   readonly v: number;
 }
 
@@ -190,7 +198,8 @@ export function readHistoryPage(
   ) {
     throw new Error("Invalid agent history page");
   }
-  return { earlier: readHistoryCursor(page.earlier), frames: page.frames };
+  const { frames, supported } = page;
+  return { earlier: readHistoryCursor(page.earlier), frames, supported };
 }
 
 function readConversation(value: unknown): AgentStreamConversationFrame | undefined {
@@ -266,18 +275,19 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       if (replaced) handledUnwatchedThrough = next.seq;
       return replaced;
     };
-    const pauseForReplay = (responding: boolean, newSubscription = false) => {
+    const pauseForReplay = (responding: boolean, newSubscription = false, crowded = false) => {
       stopRead();
       update((previous) => {
         const history = pauseHistory(previous, newSubscription);
         if (
           previous.answered &&
           previous.responding === responding &&
+          previous.crowded === crowded &&
           history === previous.history
         ) {
           return previous;
         }
-        return { ...previous, answered: true, history, responding };
+        return { ...previous, answered: true, crowded, history, responding };
       });
     };
     const pauseAsNewSubscription = (asked = false) => {
@@ -290,7 +300,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
-        onResponder: ({ responding }) => pauseForReplay(responding),
+        onResponder: ({ reason, responding }) =>
+          pauseForReplay(responding, false, reason === "too_many_views"),
         onEnded: () => pauseAsNewSubscription(),
         onReplay: (replay) => {
           if (
@@ -518,11 +529,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         );
         if (current.request !== request) return;
         const page = readHistoryPage(answer, scope.sessionID);
-        const { earlier } = page;
+        const { earlier, supported } = page;
         beforePrepend?.();
         update((previous) => ({
           ...previous,
-          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
+          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays, supported),
         }));
         if (pageNeedsReplay(begun, read, earlier)) current.restart(true);
       } catch (error) {
@@ -656,6 +667,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   return {
     conversation: heard.conversation,
+    crowded: heard.responding === false && heard.crowded,
+    fromLauncherLog: isLauncherLog(heard.conversationId),
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,

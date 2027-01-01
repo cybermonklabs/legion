@@ -1,4 +1,10 @@
-import type { AgentStreamCommand, AgentStreamFrame, AgentStreamPart } from "@legion/contracts";
+import type {
+  AgentStreamAuthor,
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamPart,
+  AgentStreamSendState,
+} from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -21,6 +27,35 @@ const PART_TYPES: Record<AgentStreamPart["type"], true> = {
   text: true,
   "tool-call": true,
 };
+
+const AUTHOR_KINDS: Record<AgentStreamAuthor["kind"], true> = {
+  session: true,
+  system: true,
+  user: true,
+};
+
+function isAuthor(author: unknown): author is AgentStreamAuthor {
+  return (
+    typeof author === "object" &&
+    author !== null &&
+    "id" in author &&
+    typeof author.id === "string" &&
+    "kind" in author &&
+    typeof author.kind === "string" &&
+    Object.hasOwn(AUTHOR_KINDS, author.kind)
+  );
+}
+
+function isSendState(state: unknown): state is AgentStreamSendState {
+  if (typeof state !== "object" || state === null || !("name" in state)) return false;
+  if (state.name !== "refused") return state.name === "waiting" || state.name === "dropped";
+  return (
+    "reason" in state &&
+    typeof state.reason === "string" &&
+    state.reason.length <=
+      AGENT_STREAM_LIMITS.stopReasonChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
 
 function isCommand(command: unknown): command is AgentStreamCommand {
   if (typeof command !== "object" || command === null) return false;
@@ -62,6 +97,7 @@ function isStringList(value: unknown): value is readonly string[] {
 function isSettings(frame: Record<string, unknown>): boolean {
   if (frame.reported === false) return true;
   if (frame.reported !== true) return false;
+  if (frame.settable !== undefined && frame.settable !== true) return false;
   if (frame.model !== undefined && typeof frame.model !== "string") return false;
   if (!isStringList(frame.models)) return false;
   const { thinking } = frame;
@@ -138,6 +174,8 @@ export function isRenderableFrame(
   ) {
     return false;
   }
+  if (message.author !== undefined && !isAuthor(message.author)) return false;
+  if (message.state !== undefined && !isSendState(message.state)) return false;
   if (!Array.isArray(message.parts)) return false;
   return message.parts.every((part) => {
     if (typeof part !== "object" || part === null) return false;

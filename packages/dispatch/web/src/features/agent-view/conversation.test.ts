@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type {
   AgentStreamCommand,
   AgentStreamFrame,
+  AgentStreamSendState,
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamSubagentState,
@@ -850,6 +851,48 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
+  test("the guard refuses a writer and a send state that it cannot draw", () => {
+    const row = (fields: object) => {
+      const frame = deliveredCard("u20", undefined, "Look at this");
+      return { ...frame, message: { ...(frame as { message: object }).message, ...fields } };
+    };
+    for (const fields of [
+      { author: { id: "ana", kind: "user" } },
+      { state: { at: 20, name: "waiting" } },
+      {
+        state: { at: 20, name: "refused", reason: "x".repeat(AGENT_STREAM_LIMITS.stopReasonChars) },
+      },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(true);
+    }
+    for (const fields of [
+      { author: "ana" },
+      { author: { id: "ana", kind: "robot" } },
+      { author: { kind: "user" } },
+      { state: "waiting" },
+      { state: { at: 20, name: "lost" } },
+      { state: { at: 20, name: "refused" } },
+      { state: { at: 20, name: "refused", reason: "x".repeat(300) } },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(false);
+    }
+  });
+
+  test("a row names its writer to everybody but the writer, also when both look at the same row", () => {
+    const frame = deliveredCard("u20", undefined, "Look at this");
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        ...frame,
+        message: { ...(frame as { message: object }).message, author: { id: "ana", kind: "user" } },
+      },
+    ]);
+    const [forBen] = toThreadMessages(state, "ben");
+    const [forAna] = toThreadMessages(state, "ana");
+    expect(forBen?.metadata).toBeDefined();
+    expect(forAna?.metadata).toBeUndefined();
+    expect(toThreadMessages(state, "ana")[0]).toBe(forAna);
+  });
+
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -1124,6 +1167,105 @@ describe("the model that produced an assistant turn", () => {
   });
 });
 
+describe("a row that was being written when the connection went", () => {
+  test("is whole once the rows of the gap are loaded", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
+    const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
+    const loaded = mergeHistory(joined, [
+      message(20, "a10", 10, "First words and the rest", false),
+      message(30, "a30", 30, "Between", false),
+    ]);
+    expect(loaded.messages).toEqual([
+      message(20, "a10", 10, "First words and the rest", false).message,
+      message(30, "a30", 30, "Between", false).message,
+      message(500, "a500", 500, "Newest", false).message,
+    ]);
+  });
+
+  test.each([
+    ["nothing", []],
+    ["only a row that the page has", [message(5, "a20", 20, "Known", false)]],
+  ])("is whole once it is loaded, when the replay brings %s", (_name, replay) => {
+    const held = applyFrames(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "First words", true),
+      message(5, "a20", 20, "Known", false),
+    ]);
+    const joined = mergeReplay(held, replay);
+    expect(mergeReplay(joined, replay)).toBe(joined);
+    const loaded = mergeHistory(joined, [message(4, "a10", 10, "First words and the rest", false)]);
+    expect(loaded.messages[0]).toEqual(
+      message(4, "a10", 10, "First words and the rest", false).message
+    );
+  });
+
+  test("is whole once it is loaded and keeps why its reply failed, whenever that was told", () => {
+    const failure = { title: "The reply failed", words: "Network error" };
+    const cut = message(5, "a10", 10, "First words", true);
+    const failed = { ...cut, message: { ...cut.message, failure, streaming: false } };
+    const whole = message(6, "a10", 10, "First words and the rest", false);
+    const held = applyFrames(EMPTY_CONVERSATION, [cut]);
+    const joined = mergeReplay(held, []);
+    for (const [told, state] of Object.entries({
+      "before the connection went": mergeReplay(applyFrames(held, [failed]), []),
+      "by a frame": applyFrames(joined, [failed]),
+      "by a replay": mergeReplay(joined, [failed]),
+      "by the first replay": mergeReplay(held, [failed]),
+    }))
+      expect([told, mergeHistory(state, [whole]).messages]).toEqual([
+        told,
+        [{ ...whole.message, failure }],
+      ]);
+  });
+
+  test("keeps what came since, also when the loaded copy is older", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
+    const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
+    const live = applyFrames(joined, [message(600, "a10", 10, "First words and the rest", true)]);
+    expect(mergeHistory(live, [message(20, "a10", 10, "First words and", true)])).toBe(live);
+  });
+
+  test.each(["a10", "a5"])("goes on when a replay with %s and the loaded copy are older", (id) => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(10, "a10", 10, "Newest", true)]);
+    const joined = mergeReplay(held, [message(5, id, 5, "New", false)]);
+    const loaded = mergeHistory(joined, [message(8, "a10", 10, "Newe", false)]);
+    expect(loaded).toBe(joined);
+    const next = message(11, "a10", 10, "Newest words", true);
+    expect(applyFrames(loaded, [next]).messages.at(-1)).toEqual(next.message);
+  });
+
+  test("stays as it is when it was complete", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
+    expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);
+  });
+});
+
+test("a loaded row says what became of its message since, and nothing older", () => {
+  const sent = (seq: number, state?: AgentStreamSendState) => {
+    const { message: row, ...frame } = message(seq, "u:1", 1, "Start.", false);
+    const told = { ...row, dispatchMessageId: "d1", role: "user" as const };
+    return { ...frame, message: state === undefined ? told : { ...told, state } };
+  };
+  const waiting = sent(5, { at: 5, name: "waiting" });
+  const dropped = sent(9, { at: 9, name: "dropped" });
+  const page = applyFrames(EMPTY_CONVERSATION, [waiting]);
+  const refused = (seq: number, reason: string) => sent(seq, { at: 5, name: "refused", reason });
+  for (const [held, later] of [
+    [waiting, dropped],
+    [waiting, sent(12)],
+    [sent(5), dropped],
+    [refused(5, "Busy."), refused(12, "Gone.")],
+  ] as const) {
+    const loaded = mergeHistory(applyFrames(EMPTY_CONVERSATION, [held]), [later]);
+    expect(loaded.messages).toEqual([later.message]);
+    for (const older of [sent(7), sent(7, { at: 7, name: "waiting" })]) {
+      expect(mergeHistory(loaded, [older])).toBe(loaded);
+      expect(applyFrames(loaded, [older])).toBe(loaded);
+      expect(mergeReplay(loaded, [older]).messages).toEqual([later.message]);
+    }
+  }
+  expect(mergeHistory(page, [waiting])).toBe(page);
+});
+
 function commandsFrame(seq: number, commands: readonly AgentStreamCommand[]): AgentStreamFrame {
   return { commands, kind: "commands", seq, v: 1 };
 }
@@ -1281,6 +1423,8 @@ describe("the session's settings", () => {
       settingsFrame(15, { thinking: ["auto"] }),
       settingsFrame(16, { seq: "16" }),
       settingsFrame(17, { v: 2 }),
+      settingsFrame(18, { settable: false }),
+      settingsFrame(19, { settable: "yes" }),
     ];
     const before = settingsFrame(1);
     const state = applyRenderableFrame(EMPTY_CONVERSATION, before);
@@ -1296,6 +1440,7 @@ describe("the session's settings", () => {
       settingsFrame(3, { thinking: { level: null, levels: ["low", "high"] } }),
       settingsFrame(4, { models: [] }),
       { kind: "settings", reported: false, seq: 5, v: 1 },
+      settingsFrame(6, { settable: true }),
     ];
     let state = EMPTY_CONVERSATION;
     for (const frame of allowed) {
@@ -2044,6 +2189,18 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
+  });
+
+  test("settings that Dispatch changes itself offer no picker yet and give no notice", () => {
+    const settings = settingsFrame(2, { settable: true });
+    const state = applyFrames(EMPTY_CONVERSATION, [settings, commandsFrame(3, SWITCHES)]);
+    expect(sessionSettingsView(state, true, 1)).toEqual({
+      modelPicker: false,
+      notice: undefined,
+      reported: true,
+      settings,
+      thinkingPicker: false,
+    });
   });
 });
 

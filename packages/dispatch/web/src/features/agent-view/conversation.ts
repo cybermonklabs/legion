@@ -4,6 +4,7 @@ import type {
   AgentStreamFrame,
   AgentStreamMessage,
   AgentStreamPlanFrame,
+  AgentStreamSendState,
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamSubagentsFrame,
@@ -49,8 +50,10 @@ import {
   pictureSyntax,
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
+import { isViewer } from "../refs/actor";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { readRenderableFrame } from "./renderable-frame";
+import { sendStateText } from "./send-status";
 import {
   type CallSubagents,
   rememberedAfter,
@@ -72,6 +75,7 @@ export function transcriptKey(frame: TranscriptFrame): string {
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
   readonly historyMessages?: ReadonlySet<string>;
+  readonly cutOff?: ReadonlySet<AgentStreamMessage>;
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
   readonly commands: readonly AgentStreamCommand[] | undefined;
   readonly settings?: AgentStreamSettings;
@@ -263,6 +267,7 @@ export function applyRenderableFrame(
     if (told === before) return state;
     return {
       ...state,
+      ...(state.cutOff?.has(before) ? { cutOff: new Set(state.cutOff).add(told) } : {}),
       messages: state.messages.map((message) => (message === before ? told : message)),
     };
   }
@@ -464,24 +469,29 @@ export function mergeReplay(
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
       : state.turn;
+  const messages =
+    messagesChanged && byID !== undefined
+      ? [...byID.values()].sort(compareMessages)
+      : state.messages;
+  const goingOn = new Set(replay.messages.filter(({ streaming }) => streaming).map(({ id }) => id));
+  const cutOff = messages.filter(({ id, streaming }) => streaming && !goingOn.has(id));
   if (
     applied === undefined &&
     !messagesChanged &&
     incomingResults.length === 0 &&
-    rememberedSubagents === state.rememberedSubagents
+    rememberedSubagents === state.rememberedSubagents &&
+    cutOff.every((message) => state.cutOff?.has(message))
   ) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
-  const { context: _context, ...previous } = state;
+  const { context: _context, cutOff: _cutOff, ...previous } = state;
   return {
     ...previous,
     applied: applied ?? state.applied,
     commands,
     rememberedSubagents,
-    messages:
-      messagesChanged && byID !== undefined
-        ? [...byID.values()].sort(compareMessages)
-        : state.messages,
+    messages,
+    ...(cutOff.length === 0 ? {} : { cutOff: new Set(cutOff) }),
     results:
       incomingResults.length === 0
         ? previous.results
@@ -503,6 +513,7 @@ export function mergeHistory(
 ): AgentConversation {
   const known = new Map(state.messages.map((message) => [message.id, message]));
   let updated: Map<string, AgentStreamMessage> | undefined;
+  let { applied } = state;
   let pictured: Record<string, AgentStreamToolResult> | undefined;
   const named: (readonly [string, CallSubagents | undefined])[] = [];
   let older = EMPTY_CONVERSATION;
@@ -515,9 +526,20 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      const completed = completesBackgroundNotice(previous, frame.message)
-        ? { ...previous, parts: frame.message.parts }
-        : previous;
+      const key = `m:${previous.id}`;
+      let completed = previous;
+      if (
+        (state.cutOff?.has(previous) ||
+          previous.state !== undefined ||
+          frame.message.state !== undefined) &&
+        frame.seq > (applied[key] ?? 0)
+      ) {
+        applied = { ...applied, [key]: frame.seq };
+        completed = withFailure(frame.message, previous);
+      }
+      if (completesBackgroundNotice(completed, frame.message)) {
+        completed = { ...completed, parts: frame.message.parts };
+      }
       const next = withNewImages(withFailure(completed, frame.message), frame.message);
       if (next !== previous) {
         updated ??= new Map();
@@ -558,6 +580,7 @@ export function mergeHistory(
   }
   return {
     ...state,
+    applied,
     ...(historyMessages === undefined ? {} : { historyMessages }),
     rememberedSubagents,
     messages:
@@ -831,9 +854,21 @@ function threadParts(
   return [...shown, { data, name: AGENT_FAILURE_PART, type: "data" }];
 }
 
+function userMetadata(
+  { author, state }: AgentStreamMessage,
+  viewer: string | undefined
+): Pick<StreamMessage, "metadata"> {
+  const other = author === undefined || isViewer(author, viewer) ? undefined : { actor: author };
+  if (other === undefined && state === undefined) return {};
+  return {
+    metadata: dispatchMetadata({ author: other, sendStatus: state && sendStateText(state) }),
+  };
+}
+
 function threadMessage(
   message: AgentStreamMessage,
-  results: AgentConversation["results"]
+  results: AgentConversation["results"],
+  viewer: string | undefined
 ): StreamMessage {
   return {
     content: eventParts(message) ?? threadParts(message, results),
@@ -851,27 +886,35 @@ function threadMessage(
     ...(message.role === "assistant" && message.model !== undefined
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
+    ...(message.role === "user" ? userMetadata(message, viewer) : {}),
   };
 }
 
 interface BuiltRow {
   readonly results: readonly (AgentStreamToolResult | undefined)[];
   readonly row: StreamMessage;
+  readonly viewer: string | undefined;
 }
 
 const builtRows = new WeakMap<AgentStreamMessage, BuiltRow>();
 
 export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results">
+  state: Pick<AgentConversation, "messages" | "results">,
+  viewer?: string
 ): StreamMessage[] {
   return state.messages.map((message) => {
     const results = message.parts.flatMap((part) =>
       part.type === "tool-call" ? [state.results[part.toolCallId]] : []
     );
     const built = builtRows.get(message);
-    if (built?.results.every((result, index) => result === results[index])) return built.row;
-    const row = threadMessage(message, state.results);
-    builtRows.set(message, { results, row });
+    if (
+      built?.viewer === viewer &&
+      built?.results.every((result, index) => result === results[index])
+    ) {
+      return built.row;
+    }
+    const row = threadMessage(message, state.results, viewer);
+    builtRows.set(message, { results, row, viewer });
     return row;
   });
 }
@@ -929,6 +972,15 @@ export function sessionSettingsView(
       model: lastTurn,
       notice: "This session's Oh My Pi does not tell Dispatch its model and thinking level.",
       reported: false,
+    };
+  }
+  if (settings.settable) {
+    return {
+      modelPicker: false,
+      notice: undefined,
+      reported: true,
+      settings,
+      thinkingPicker: false,
     };
   }
   const runnable = new Set(
@@ -1012,6 +1064,7 @@ export function dispatchTurns(
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
+    if (message.state !== undefined) continue;
     const { dispatchMessageId } = message;
     if (message.sender === undefined) {
       turns.set(message.id, {
@@ -1027,4 +1080,19 @@ export function dispatchTurns(
     }
   }
   return turns;
+}
+
+export interface UnreadSend {
+  readonly dispatchMessageId: string;
+  readonly state: AgentStreamSendState;
+}
+
+export function unreadSends(state: Pick<AgentConversation, "messages">): Map<string, UnreadSend> {
+  const unread = new Map<string, UnreadSend>();
+  for (const { dispatchMessageId, id, role, state: sendState } of state.messages) {
+    if (role === "user" && dispatchMessageId !== undefined && sendState !== undefined) {
+      unread.set(id, { dispatchMessageId, state: sendState });
+    }
+  }
+  return unread;
 }
