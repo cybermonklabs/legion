@@ -1513,7 +1513,7 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 }
 
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
-// else, in the caller's transaction: it is to an item what WriteDocumentWindows is to a
+// else, in the caller's transaction: it is to an item what DocumentWindows is to a
 // document. Two callers run it: the block-index tick's window arm, for an item whose text was
 // written, and the seed, which writes each item's windows with the item (cmd/dispatch-seed). It
 // takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
