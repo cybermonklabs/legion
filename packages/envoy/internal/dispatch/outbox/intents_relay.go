@@ -172,7 +172,10 @@ func (r *relayingIntents) release(id string) {
 // the publisher hold for share (lockPublisherHold) and refuses once this process lost it
 // (errIntentFenced). A nil holder - a batch a test runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
-	fence := model.Fence{Deadline: deps.holdDeadline}
+	fence := model.Fence{
+		Deadline:       deps.holdDeadline,
+		OnAcknowledged: func(roundTrip time.Duration) { deps.RoundTrips.observe(sendIntent, roundTrip) },
+	}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
 			switch destination {
