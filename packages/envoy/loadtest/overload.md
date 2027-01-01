@@ -30,6 +30,14 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
 | `listener` | Ends the listener without a warning two minutes into a steady rate of GitHub's deliveries, starts it again, and reports how long and how many deliveries were refused. `all` leaves it out: it belongs to the test at ten times. |
 
+## Whose Inbox the copies fill
+
+Every question and every thread of the made-up rows waits on one person, so each copy makes that person's Inbox longer.
+With 14 copies it held 3,500 questions and as many threads, and a read of it took 0.7 s at every load, while production's takes 0.2 s.
+`prepare` therefore shares the questions and the threads out among several people, so that one person has those of about four copies.
+The load reads the Inbox of each of them equally often.
+Four is the number at which a read takes about as long as production's; `OVERLOAD_INBOX_COPIES` sets another.
+
 ## The overload step against another installation
 
 The overload step needs no part of this script.

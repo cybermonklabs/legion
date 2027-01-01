@@ -20,6 +20,7 @@
 #   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
 #   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file and its UTC hour (default: 30 November, 22)
 #   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
+#   OVERLOAD_INBOX_COPIES  how many copies' questions and threads one person's Inbox holds (default 4)
 #   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
 #                          10 s of the peak hour of 24 to 31 December 2026)
 #   OVERLOAD_LIVE_PAGES    live pages that stand open in the live part (default 150)
@@ -255,6 +256,30 @@ prepare_processes() {
   write_server_env
 }
 
+prepare_people() {
+  local people=$(((${OVERLOAD_MULTIPLE:-14} + ${OVERLOAD_INBOX_COPIES:-4} - 1) / ${OVERLOAD_INBOX_COPIES:-4}))
+  note "sharing out the questions and threads of each person among $people"
+  pg dispatch --single-transaction -v people="$people" -f - <<'SQL'
+create function pg_temp.shared(login text, owner text, people int) returns text language sql immutable
+  return login || coalesce('-' || nullif(abs(hashtext(owner)::bigint) % people, 0), '');
+update asks a
+set asked_of = pg_temp.shared(w.person, w.owner, :people), asked_of_by = w.person, asked_of_at = a.created_at
+from (
+  select a.id, coalesce(a.issue_key, a.artifact_id::text) as owner, coalesce(a.asked_of, i.assignee, p.default_assignee) as person
+  from asks a
+  left join issues i on i.key = a.issue_key
+  left join artifacts ar on ar.id = a.artifact_id
+  left join projects p on p.key = coalesce(i.project_key, ar.project_key)
+  where a.state = 'open'
+) w
+where w.id = a.id and pg_temp.shared(w.person, w.owner, :people) <> w.person;
+update user_threads t
+set login = pg_temp.shared(t.login, coalesce(t.issue_key, t.artifact_id::text), :people)
+where pg_temp.shared(t.login, coalesce(t.issue_key, t.artifact_id::text), :people) <> t.login;
+SQL
+  pg dispatch -At -F ' ' -c "select login, count(*) filter (where replied_at is not null and dismissed_at is null), count(*) filter (where unread), count(*) from user_threads group by 1 order by 1" |
+    while read -r login inbox unread all; do note "$login has $inbox threads in the Inbox, $unread unread, $all in all"; done
+}
 prepare_schema() {
   stop_servers
   migrate head
@@ -289,7 +314,7 @@ prepare_record() {
 cmd_prepare() {
   [ -n "${OVERLOAD_BASE_SRC:-}" ] && [ -n "${OVERLOAD_HEAD_SRC:-}" ] || die "prepare needs OVERLOAD_BASE_SRC and OVERLOAD_HEAD_SRC"
   local started=$SECONDS name
-  for name in stack builds seed copy credentials processes schema template record; do
+  for name in stack builds seed copy credentials people processes schema template record; do
     stage "$name" "prepare_$name"
   done
   state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'

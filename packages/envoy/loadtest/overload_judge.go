@@ -922,7 +922,6 @@ func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, f
 type overloadFacts struct {
 	Slowest       []string `json:"slowest_answers"`
 	AfterGivingUp []string `json:"answers_after_the_client_gave_up"`
-	DatabaseTime  []string `json:"database_time_by_route"`
 	LongestWait   string   `json:"longest_wait_for_a_connection"`
 	Codes         []string `json:"failures_by_code"`
 	InUse         []string `json:"connection_time_by_application"`
@@ -933,8 +932,6 @@ func (d *overloadData) facts() overloadFacts {
 	var out overloadFacts
 	order := make([]int, 0, len(d.tries))
 	late, codes := map[string]int{}, map[string]int{}
-	database := map[string]float64{}
-	var total float64
 	waited := -1
 	from, to := d.steps[0].From, d.steps[len(d.steps)-1].To
 	for i, t := range d.tries {
@@ -944,8 +941,6 @@ func (d *overloadData) facts() overloadFacts {
 		name := d.entries[t.entry].name()
 		if t.serverMs >= 0 {
 			order = append(order, i)
-			database[name] += float64(t.dbMs)
-			total += float64(t.dbMs)
 			if waited < 0 || t.waitMs > d.tries[waited].waitMs {
 				waited = i
 			}
@@ -981,9 +976,6 @@ func (d *overloadData) facts() overloadFacts {
 	}
 	for _, name := range topKeys(inUse) {
 		out.InUse = append(out.InUse, fmt.Sprintf("%s: %.1f %%", name, 100*inUse[name]/max(held, 1)))
-	}
-	for _, name := range topKeys(database) {
-		out.DatabaseTime = append(out.DatabaseTime, fmt.Sprintf("%s: %.1f %%", name, 100*database[name]/max(total, 1)))
 	}
 	return out
 }
@@ -1088,23 +1080,24 @@ func topCounts(m map[string]int) []string {
 }
 
 type overloadVerdict struct {
-	Run     string           `json:"run"`
-	Pass    bool             `json:"pass"`
-	Void    []string         `json:"void"`
-	Steps   []overloadStep   `json:"steps"`
-	Stalls  []overloadStall  `json:"stalls,omitempty"`
-	Lines   []overloadLine   `json:"lines"`
-	Minutes []overloadMinute `json:"minutes"`
-	Facts   overloadFacts    `json:"facts"`
-	Waits   []overloadWait   `json:"waits"`
-	Pools   []overloadPool   `json:"pools,omitempty"`
-	NotRead []string         `json:"not_read,omitempty"`
-	TooFew  []string         `json:"too_few_cpus,omitempty"`
+	Run     string               `json:"run"`
+	Pass    bool                 `json:"pass"`
+	Void    []string             `json:"void"`
+	Steps   []overloadStep       `json:"steps"`
+	Stalls  []overloadStall      `json:"stalls,omitempty"`
+	Lines   []overloadLine       `json:"lines"`
+	Minutes []overloadMinute     `json:"minutes"`
+	Facts   overloadFacts        `json:"facts"`
+	Waits   []overloadWait       `json:"waits"`
+	Pools   []overloadPool       `json:"pools,omitempty"`
+	Routes  []overloadRouteTimes `json:"routes,omitempty"`
+	NotRead []string             `json:"not_read,omitempty"`
+	TooFew  []string             `json:"too_few_cpus,omitempty"`
 }
 
 func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	minutes := d.minutes()
-	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts(), Waits: d.waits()}
+	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts(), Waits: d.waits(), Routes: d.routeTimes()}
 	out.Pools = overloadPoolWaits(d.pools, d.steps[0].From, d.steps[len(d.steps)-1].To)
 	out.Lines = d.judge(minutes)
 	for _, l := range out.Lines {
@@ -1206,7 +1199,7 @@ func (v overloadVerdict) markdown() string {
 	list("The slowest answers", v.Facts.Slowest)
 	list("Failures", v.Facts.Codes)
 	list("Answers that came after their client had given up", v.Facts.AfterGivingUp)
-	list("Database time by route", v.Facts.DatabaseTime)
+	fmt.Fprint(&b, routeTimesMarkdown(v.Routes))
 	list("Connection time by application name, from the sessions in use", v.Facts.InUse)
 	fmt.Fprintf(&b, "\nThe longest wait for a connection: %s. Answers without a request line: %d.\n", v.Facts.LongestWait, v.Facts.WithoutALine)
 	return b.String()

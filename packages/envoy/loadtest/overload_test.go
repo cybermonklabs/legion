@@ -764,6 +764,34 @@ func TestARunThatFailedOnLessThanTheFullLoadSaysSo(t *testing.T) {
 	}
 }
 
+func TestTheRoutesOfARunStandWithTheirOwnTimes(t *testing.T) {
+	t.Parallel()
+	d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 100, ms: 40} })
+	inbox := d.entry(http.MethodGet, "/api/v1/inbox")
+	for i := range d.tries {
+		switch try := &d.tries[i]; {
+		case i%100 < 90:
+			try.dbMs = 1
+		case i%1000 == 99:
+			try.entry, try.serverMs, try.dbMs = inbox, -1, 9000
+		case i%100 == 90:
+			try.entry, try.serverMs, try.dbMs = inbox, 700, 90
+		default:
+			try.entry, try.serverMs, try.dbMs = inbox, 150, 20
+		}
+	}
+	outside := d.tries[90]
+	outside.sent, outside.serverMs = d.steps[len(d.steps)-1].To.UnixNano(), 9000
+	d.tries = append(d.tries, outside)
+	want := []overloadRouteTimes{
+		{Route: "GET /api/v1/inbox", Requests: 4158, Database: 112560.0 / (112560 + 37800), MedianMs: 150, P95Ms: 700, P99Ms: 700, LongestMs: 700},
+		{Route: "GET /api/v1/issues/{key}", Requests: 37800, Database: 37800.0 / (112560 + 37800), MedianMs: 40, P95Ms: 40, P99Ms: 40, LongestMs: 40},
+	}
+	if got := d.routeTimes(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the routes read\n%+v, want\n%+v", got, want)
+	}
+}
+
 func TestTheJudgeJoinsEachTryWithItsLine(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
