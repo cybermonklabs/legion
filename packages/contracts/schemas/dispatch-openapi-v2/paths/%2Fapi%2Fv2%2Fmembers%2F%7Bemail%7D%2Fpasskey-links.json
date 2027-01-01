@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Make an invited email's single-use passkey enrollment link as an administrator. A project must name the email directly, and a Workspace address signs in through Google alone. Enrollment links are not yet available in this release. The link uses the canonical address, lasts seven days and ends the email's unused links. Its token is stored only as a hash. The answer is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, with no link. Needs the person and approve scopes; a box sign-in cannot make a credential.",
+    "description": "Make an invited email's single-use passkey enrollment link as an administrator. The email must be invited: a project's access list names it, directly or through a group, or an admin registered it; owning a project invites nobody, and a Workspace address signs in through Google alone. Enrollment links are not yet available in this release. The link uses the canonical address, lasts seven days and ends the email's unused links. Its token is stored only as a hash. The answer is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, with no link. Needs the person and approve scopes; a box sign-in cannot make a credential.",
     "operationId": "postApiV2MembersByEmailPasskeyLinks",
     "parameters": [
       {

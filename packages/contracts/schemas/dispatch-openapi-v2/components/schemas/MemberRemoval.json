@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "email": {
+      "type": "string"
+    },
+    "logins_ended": {
+      "description": "Whether the removal ended every login of the person: true for an outside person's full registration, false otherwise.",
+      "type": "boolean"
+    },
+    "member_kind": {
+      "description": "The kind the person holds now; null when they went with the registration, since no sign-in ever stamped them.",
+      "enum": [
+        "full",
+        "restricted",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "email",
+    "member_kind",
+    "logins_ended"
+  ],
+  "type": "object"
+}
