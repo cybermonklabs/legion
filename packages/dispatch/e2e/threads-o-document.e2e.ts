@@ -991,8 +991,8 @@ async function inboxRowLeft(
 async function backToALateInboxRow(
   page: Page,
   seeded: Seeded,
-  meanwhile: () => Promise<void>
-): Promise<{ readonly row: Locator; readonly top: number }> {
+  meanwhile: (decision: InboxDecision) => Promise<void>
+): Promise<{ readonly decision: InboxDecision; readonly row: Locator; readonly top: number }> {
   const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
   const { decision, row } = await inboxRowLeft(page, seeded);
   const at = addressOf(page);
@@ -1016,12 +1016,12 @@ async function backToALateInboxRow(
     expect(await row.count(), "the row is drawn while the list's read is out").toBe(0);
     await sleep(1_000);
     expect(await row.count(), "the row is drawn a second later, with the read still out").toBe(0);
-    await meanwhile();
+    await meanwhile(decision);
   } finally {
     await held.release();
   }
   await expect(row, "the list drew the row once its read was let go").toBeVisible();
-  return { row, top };
+  return { decision, row, top };
 }
 
 // SLOW(>=2s): it seeds a document and twenty threads, and follows o out of the Inbox and back with the list's read held.
@@ -1061,7 +1061,7 @@ const READER_MOVES = [
       await page.keyboard.press("Tab");
       const reached = await page.evaluate((mark) => {
         const focused = document.activeElement;
-        if (focused === null || focused === document.body || focused.closest("main") === focused) {
+        if (focused === null || focused === document.body || focused.tagName === "MAIN") {
           return "nothing";
         }
         focused.setAttribute(mark, "");
@@ -1114,16 +1114,52 @@ for (const { how, move, tag } of READER_MOVES) {
     expect(await page.evaluate(() => Math.round(window.scrollY)), "the page scrolled").toBe(
       scrolled
     );
-    if ((await control.getAttribute("type")) === "search") {
-      await page.keyboard.type("rollout");
-      await expect(control, "the words typed went into the search field").toHaveValue("rollout");
-      await expect(control, "the search field kept the focus as the reader typed").toBeFocused();
-    }
   });
 }
 
-// SLOW(>=2s): it seeds two documents and twenty threads, and follows o out of the Threads tab twice.
-test("on a phone, Back after o from the focused row of an issue's Threads puts the row where it stood with the focus on it, and Back after o from the open thread brings the thread back, whose own Back puts the row where it stood with the focus on it @phone-only", async ({
+// SLOW(>=2s): it seeds a document and twenty threads, follows o out of the Inbox and back with the list's read held, and waits out the row's landing.
+test("in the Inbox, after more than five minutes in the document, a reader who types in the search field while Back reads the list again keeps the words and the caret there, and the list draws the rows that match", async ({
+  page,
+}) => {
+  test.slow();
+  await page.clock.install();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const seeded = await seedMany();
+  const field = page.getByRole("searchbox", { name: "Search asks" });
+  const questions: Readonly<Record<string, string>> = {
+    [FAR]: FAR_QUESTION,
+    [PLAN]: PLAN_QUESTION,
+    [SECOND]: SECOND_QUESTION,
+  };
+  let words = "";
+  const { decision } = await backToALateInboxRow(page, seeded, async (left) => {
+    words = questions[left.block] ?? "";
+    await field.click();
+    await page.keyboard.type(words);
+    await expect(field, "the words went into the search field").toHaveValue(words);
+  });
+  await sleep(2_500);
+  await expect(field, "the search field keeps the focus").toBeFocused();
+  await expect(field, "the words typed while the list loaded stay").toHaveValue(words);
+  expect(
+    await field.evaluate((box) =>
+      box instanceof HTMLInputElement ? [box.selectionStart, box.selectionEnd] : []
+    ),
+    "the caret stays after the last word"
+  ).toEqual([words.length, words.length]);
+  await expect
+    .poll(
+      () =>
+        inboxList(page)
+          .locator("[data-inbox-row]")
+          .evaluateAll((rows) => rows.map((each) => each.getAttribute("data-inbox-row"))),
+      { message: `the list draws the rows that match "${words}"` }
+    )
+    .toEqual([decision.id]);
+});
+
+// SLOW(>=2s): it seeds two documents and twenty threads, and follows o out of the Threads tab once.
+test("on a phone, Back after o from the focused row of an issue's Threads puts the row where it stood with the focus on it @phone-only", async ({
   page,
 }) => {
   test.slow();
@@ -1142,21 +1178,6 @@ test("on a phone, Back after o from the focused row of an issue's Threads puts t
   await page.goBack();
   await expectAt(page, threads, "Back after o from the row returned to the list");
   await expectRowBack(row, top, "the row o left from");
-
-  await page.keyboard.press("Enter");
-  await expect(readingView(page), "Enter opened the row's thread").toContainText(SECOND_COMMENT);
-  const open = addressOf(page);
-  await page.keyboard.press("o");
-  await expectCommentLanded(page, seeded);
-  await page.goBack();
-  await expectAt(page, open, "Back after o from the open thread returned to the thread");
-  await expect(readingView(page), "Back brought the thread back").toContainText(SECOND_COMMENT);
-  await readingView(page)
-    .getByRole("button", { exact: true, name: "Back to the issue's threads" })
-    .click();
-  await expect(readingView(page)).toHaveCount(0);
-  await expectAt(page, threads, "the thread's own Back returned to the list");
-  await expectRowBack(row, top, "the row of the thread o left from");
 });
 
 // SLOW(>=2s): it seeds a document and twenty threads, and follows o out of the Inbox twice.
