@@ -44,6 +44,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	if input != seen.evaluation.InputFingerprint {
 		return nil, false, false, false
 	}
+	mode := b.Modes.Of(s.Repo)
+	deferConflict := s.StartedMode == ModeLand && finishesLanding(mode)
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	wait := false
 	for _, member := range s.Members {
@@ -55,7 +57,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		}
 		index := slices.IndexFunc(seen.snapshot.PullRequests, func(candidate mergewindow.PullRequest) bool { return candidate.Number == member.Number })
 		if index < 0 {
-			if b.Modes.Of(s.Repo) == ModeStage {
+			if mode == ModeStage {
 				continue
 			}
 			leaves("absent from the merge window's read", []int{})
@@ -69,10 +71,10 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if pr.Head != member.Head {
 			continue
 		}
-		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
+		if mode == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], false)
+		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], deferConflict)
 		switch {
 		case err == errPeerReadPending:
 			wait = true
