@@ -101,13 +101,11 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     published by eight minutes (main publishes them at its 7m30s backoff step), and no settle
 //     in that time reads the branch head.
 //   - moved_to_another_base: while the return waits, the pull request moves to release, a branch
-//     one commit past the recorded base, with an own commit, which owes the issue. The settle of
-//     that owe judges the pull request on release and sends join's delivery back by three
-//     minutes, as on main: the mark that waits for the default branch's base does not hold a pull
-//     request on another base.
+//     one commit past the recorded base, with an own commit, which owes the issue. Join's delivery
+//     is sent back by three minutes, as on main.
 //   - moved_to_another_base_alone: the same move with no own commit, which owes the issue nothing.
-//     The change of the base branch (check_states_pull_base_moved) makes the waiting mark due at
-//     main's next backoff step, and join's delivery is sent back by twelve minutes, as on main.
+//     The change of the base branch wakes the waiting mark (check_states_pull_base_moved), and
+//     join's delivery is sent back by twelve minutes, as on main.
 //   - moved_while_the_wait_is_stored: the pull request moves to release, with no own commit, after
 //     the settle that holds the return read it and before it stored its wait
 //     (CheckStatesHooks.AfterCompute), so the change finds no mark that waits. It owes the issue
