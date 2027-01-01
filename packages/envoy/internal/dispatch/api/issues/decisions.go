@@ -165,31 +165,3 @@ func (s *Server) specOpenQuestions(
 	}
 	return questions, nil
 }
-
-func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, bool, error) {
-	documents, err := s.LoadDocumentReferences(ctx, s.Deps.Store.Pool, core.ArtifactTarget{IssueKey: &key})
-	if err != nil {
-		return model.Artifact{}, displaymodel.Decision{}, false, err
-	}
-	var deleted *model.Artifact
-	for index, document := range documents {
-		decision, onNode, err := s.KeptDecision(ctx, who, document, blockID)
-		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
-			continue
-		}
-		if err != nil {
-			return model.Artifact{}, displaymodel.Decision{}, false, err
-		}
-		if core.ArtifactDeletedError(document) != nil {
-			if deleted == nil {
-				deleted = &documents[index]
-			}
-			continue
-		}
-		return document, decision, onNode, nil
-	}
-	if deleted != nil {
-		return model.Artifact{}, displaymodel.Decision{}, false, core.ArtifactDeletedError(*deleted)
-	}
-	return model.Artifact{}, displaymodel.Decision{}, false, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
-}
