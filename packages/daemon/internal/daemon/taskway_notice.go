@@ -300,6 +300,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		key = fmt.Sprintf("%s/reached/%d", key, state.reached.UnixMilli())
 	}
 	n.mu.Unlock()
+	key = fmt.Sprintf("%s/%d", key, n.now().UnixNano())
 	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
 	if err != nil {
