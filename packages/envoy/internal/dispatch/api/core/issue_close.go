@@ -903,7 +903,7 @@ type VerifiedCloseCheckRead struct {
 	mainRefused  bool
 }
 
-func (s *Server) verifiedCloseChecksOf(ctx context.Context, pool *store.Pool, issueKey string) (closeCheckInputs, []displaymodel.CheckBlock, error) {
+func (s *Server) VerifiedCloseChecksOf(ctx context.Context, pool *store.Pool, issueKey string) (closeCheckInputs, []displaymodel.CheckBlock, error) {
 	inputs, artifact, err := s.ReadCloseCheckInputs(ctx, pool, issueKey, true)
 	if err != nil || artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
 		return inputs, nil, err
@@ -936,7 +936,7 @@ func (s *Server) verifiedCloseChecksOf(ctx context.Context, pool *store.Pool, is
 	return inputs, checks, nil
 }
 
-func (s *Server) verifiedCloseReader(ctx context.Context, issueKey string, inputs closeCheckInputs) (context.Context, *ComparisonReader, func(), error) {
+func (s *Server) VerifiedCloseReader(ctx context.Context, issueKey string, inputs closeCheckInputs) (context.Context, *ComparisonReader, func(), error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -990,12 +990,6 @@ func (s *Server) ReadVerifiedCloseState(ctx context.Context, issueKey string) (*
 	return read, nil
 }
 
-// ReadVerifiedCloseState reads the checks of an open issue live, as the verified close decides them
-// first, and stores nothing for a close.
-func (s *Server) ReadVerifiedCloseState(ctx context.Context, issueKey string) (*VerifiedCloseCheckRead, error) {
-	return s.readVerifiedCloseChecks(ctx, issueKey, nil, nil)
-}
-
 func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, authorize CloseAuthority, request *issueCloseRequest) (*VerifiedCloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -1005,7 +999,7 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
 		return nil, err
 	}
-	inputs, checks, err := s.verifiedCloseChecksOf(ctx, pool, issueKey)
+	inputs, checks, err := s.VerifiedCloseChecksOf(ctx, pool, issueKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,14 +1014,12 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	if err != nil {
 		return nil, err
 	}
-	if request != nil {
-		reader.Live().trace = &factTrace{blocks: cloneCheckBlocks(checks)}
-		if request.revision == nil {
-			request.revision = &delivery.IssueRevision{Issue: issueKey, At: request.Expected}
-		}
-		reader.Live().revision = request.revision
-		reader.asked = &closeKeySet{}
+	reader.Live().trace = &factTrace{blocks: cloneCheckBlocks(checks)}
+	if request.revision == nil {
+		request.revision = &delivery.IssueRevision{Issue: issueKey, At: request.Expected}
 	}
+	reader.Live().revision = request.revision
+	reader.asked = &closeKeySet{}
 	if _, err := DecideChecks(ctx, reader, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
@@ -1037,9 +1029,6 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	read.Close.Deploys = CheckedDeployReads(checks, reader.Deploys)
 	read.Close.Containing = reader.ContainingMerges
 	read.Close.Branches = maps.Clone(reader.Live().Observed)
-	if request == nil {
-		return read, nil
-	}
 	read.Close.Refusal = closeChecksRefusal(issueKey, IssueCheckResults{Checks: checks})
 	tx, err := pool.Begin(ctx)
 	if err != nil {
