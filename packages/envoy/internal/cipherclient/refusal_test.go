@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/redact"
+
+	"golang.org/x/oauth2"
 )
 
 var _ redact.Printable = (*RefusedError)(nil)
@@ -21,10 +24,11 @@ func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
 		base = "http://127.0.0.1:1"
 		id   = tradeID("trade-5d1e8b-demo-not-a-secret")
 	)
-	refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_request", refusalBody)
-	sentence := "the secrets broker refused this machine's identity: HTTP 400 invalid_request: " + refusalBody
-	if refused.Error() != sentence || refused.PrintableText() != sentence {
-		t.Fatalf("the refusal reads %q and %q, want %q", refused.Error(), refused.PrintableText(), sentence)
+	identity := refusedIdentity(projectedStub())
+	refused := newRefusedError(identity, 400, "invalid_request", refusalBody)
+	sentence := refused.Error()
+	if refused.PrintableText() != sentence || !strings.Contains(sentence, identity) || !strings.Contains(sentence, "400 invalid_request") || !strings.HasSuffix(sentence, ": "+refusalBody) || strings.ContainsAny(sentence, "\r\n") {
+		t.Fatalf("the refusal reads %q and %q, want one line naming %q, the status and code, and ending with the broker's words", sentence, refused.PrintableText(), identity)
 	}
 	inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
 	for name, row := range map[string]struct {
@@ -64,7 +68,11 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 		"no entry lists this account\x1b[2Kagent-secrets: FORGED",
 	} {
 		refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", description)
-		const want = "the secrets broker refused this machine's identity: HTTP 400 invalid_grant: (description not printed: it may hold a credential)"
+		withheld := redact.Description(description)
+		if withheld == description || strings.Contains(withheld, "FORGED") {
+			t.Fatalf("redact.Description(%q) = %q; want the description withheld", description, withheld)
+		}
+		want := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", "").Error() + ": " + withheld
 		inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
 		for what, got := range map[string]string{
 			"redact.Error":           redact.Error(refused, base).Error(),
@@ -114,8 +122,12 @@ func TestARefusalBesideABrokerURLThatCarriesACredentialNamesTheStatus(t *testing
 	})
 	const carriesACredential = "https://" + "machine:hunter2pw@secrets.example"
 	printed := redact.Error(err, carriesACredential).Error()
-	if printed != "the broker answered HTTP 403" {
-		t.Errorf("the redacted refusal is %q, want the status alone: no text of a URL this one may not print", printed)
+	statusAlone := redact.Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusForbidden}}, "").Error()
+	if !strings.Contains(statusAlone, "403") || strings.Contains(statusAlone, "access_denied") {
+		t.Fatalf("the class of a bare 403 from the broker is %q; want the status alone", statusAlone)
+	}
+	if printed != statusAlone {
+		t.Errorf("the redacted refusal is %q, want %q, the status alone: no text of a URL this one may not print", printed, statusAlone)
 	}
 	if strings.Contains(printed, "hunter2pw") || strings.Contains(printed, "projected.service.account.token") {
 		t.Errorf("the redacted refusal is %q, which carries a credential", printed)

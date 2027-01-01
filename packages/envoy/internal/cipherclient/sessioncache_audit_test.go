@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -196,31 +197,6 @@ func TestSessionCacheAuditReclaimsInterruptedAndDeadEntries(t *testing.T) {
 }
 
 //nolint:paralleltest // the cache fixture uses HTTPClient.
-func TestSessionCacheAuditReportsRenameFailureWithoutPaths(t *testing.T) {
-	requireSessionCacheOS(t)
-	broker, trades := cacheAuditBroker(t, nil)
-	cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
-	var logged bytes.Buffer
-	cfg.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	cacheAuditRequest(t, cfg)
-	path := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
-	if err := os.Remove(path); err != nil {
-		t.Fatal("remove the seeded cache entry")
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal("place a directory at the rename destination")
-	}
-	logged.Reset()
-	cacheAuditRequest(t, cfg)
-	if len(trades) != 2 || !strings.Contains(strings.ToLower(logged.String()), "rename") {
-		t.Error("a failed cache rename did not log its operation while letting the trade succeed")
-	}
-	if strings.Contains(logged.String(), cfg.Getenv("XDG_RUNTIME_DIR")) {
-		t.Error("cache failure log disclosed its runtime path")
-	}
-}
-
-//nolint:paralleltest // the cache fixture uses HTTPClient.
 func TestSessionCacheAuditFailedUnlinkCannotResurrectRefusedToken(t *testing.T) {
 	requireSessionCacheOS(t)
 	broker, trades := cacheAuditBroker(t, nil)
@@ -272,8 +248,8 @@ func TestSessionCacheAuditFailedUnlinkCannotResurrectRefusedToken(t *testing.T) 
 	if fresh := cacheAuditRequest(t, cfg); fresh == rejected || len(trades) != 2 {
 		t.Errorf("another credential made %d trades in total after unlink failed, want two and a fresh token", len(trades))
 	}
-	if !strings.Contains(strings.ToLower(logged.String()), "remove") || strings.Contains(logged.String(), dir) {
-		t.Error("the cache did not log its failed remove without exposing the path")
+	if !strings.Contains(logged.String(), " error_class="+strconv.Quote(syscall.EACCES.Error())) || strings.Contains(logged.String(), dir) {
+		t.Error("the cache did not log its failed remove, with the system's error class, without exposing the path")
 	}
 }
 

@@ -257,9 +257,9 @@ func TestSessionClientUsesTheRuntimeTokenFileForItsOwnSession(t *testing.T) {
 		})
 	}
 	env[BrokerURLVar] = broker.URL()
-	const refusal = "token file CIPHER_TOKEN_FILE cannot serve a different session"
-	if _, err := NewSessionClient(testwait.Context(t), getenvOf(env), sessionTradeName, nil, SessionClientOptions{}); err == nil || err.Error() != refusal {
-		t.Errorf("using a different session gave %v, want %q", err, refusal)
+	if _, err := NewSessionClient(testwait.Context(t), getenvOf(env), sessionTradeName, nil, SessionClientOptions{}); err == nil || !strings.Contains(err.Error(), TokenFileVar) ||
+		strings.Contains(err.Error(), sessionTradeName) || strings.Contains(err.Error(), sessionEnvName) || strings.Contains(err.Error(), dir) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Errorf("using a different session gave %v, want a one-line refusal naming %s and neither session", err, TokenFileVar)
 	}
 	if len(broker.Requests()) != 0 {
 		t.Fatal("the broker received a trade for a token-file identity")
@@ -278,8 +278,8 @@ func TestSessionClientRejectsAHolderKeyWithoutReadScope(t *testing.T) {
 		t.Fatalf("a read trade with a holder key was refused: %v", err)
 	}
 	cfg.Scope = ""
-	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "scope read") {
-		t.Fatalf("an ordinary trade with a holder key gave %v, want a refusal naming the read scope", err)
+	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "DPoP-Holder") || !strings.Contains(err.Error(), " "+oauthwire.ScopeRead) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("an ordinary trade with a holder key gave %v, want a refusal naming the DPoP-Holder proof and the scope %s", err, oauthwire.ScopeRead)
 	}
 	if len(broker.Requests()) != 0 {
 		t.Fatal("a holder-key configuration reached the broker during validation")

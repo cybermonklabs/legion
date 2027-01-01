@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func TestSessionClientDeviceLoginPersonTradeOff(t *testing.T) {
 	env := sessionDeviceEnv(t, broker.URL(), testKey(t))
 	env["PERSON_SIGNIN_TRADE"] = " off "
 	_, err := NewSessionClient(testwait.Context(t), getenvOf(env), sessionTradeName, nil, SessionClientOptions{HTTP: ownHTTPClient(t)})
-	if err == nil || !strings.Contains(err.Error(), "PERSON_SIGNIN_TRADE=off turns off every trade made as a person") || !strings.Contains(err.Error(), "AGENT_SECRETS_MACHINE_IDENTITY=device-login") {
+	if err == nil || !strings.HasPrefix(err.Error(), "PERSON_SIGNIN_TRADE=off ") || !strings.Contains(err.Error(), "AGENT_SECRETS_MACHINE_IDENTITY=device-login") || strings.ContainsAny(err.Error(), "\r\n") {
 		t.Fatalf("the device login with person trades off gave %v, want a refusal naming both settings", err)
 	}
 	if len(broker.Requests()) != 0 {
@@ -80,8 +81,16 @@ func TestSessionClientDeviceLoginRefusesAClientKeyOtherThanTheLogin(t *testing.T
 	if err == nil {
 		_, err = client.Token(testwait.Context(t))
 	}
-	if err == nil || !strings.Contains(err.Error(), "device login") || !strings.Contains(err.Error(), "key") || len(broker.Requests()) != 0 {
-		t.Fatalf("a wrong client key gave %v, want an explanation before a request reaches the broker", err)
+	var refused *RefusedError
+	if err == nil || errors.As(err, &refused) || !strings.Contains(err.Error(), "DPoP") || strings.ContainsAny(err.Error(), "\r\n") || len(broker.Requests()) != 0 {
+		t.Fatalf("a wrong client key gave %v, want a one-line refusal of the DPoP key before a request reaches the broker", err)
+	}
+	control, err := New(Config{BrokerURL: broker.Address(), Key: key, Subject: source, Session: sessionTradeName, HTTP: ownHTTPClient(t)})
+	if err == nil {
+		_, err = control.Token(testwait.Context(t))
+	}
+	if err != nil || len(broker.Requests()) != 1 {
+		t.Fatalf("control: the login's own key gave %v after %d trades; want one trade and a token", err, len(broker.Requests()))
 	}
 }
 

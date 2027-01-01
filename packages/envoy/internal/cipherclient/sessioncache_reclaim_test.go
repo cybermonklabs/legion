@@ -5,6 +5,7 @@ package cipherclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,7 +22,8 @@ import (
 
 // Not parallel: captures the process's standard error.
 func TestSessionCacheLogsRenameFailure(t *testing.T) {
-	for _, custom := range []bool{false, true} {
+	operation := ""
+	for _, custom := range []bool{true, false} {
 		t.Run(fmt.Sprintf("custom_logger=%t", custom), func(t *testing.T) {
 			broker, trades := cacheAuditBroker(t, nil)
 			cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
@@ -64,9 +66,20 @@ func TestSessionCacheLogsRenameFailure(t *testing.T) {
 			} else {
 				output = stderr()
 			}
-			if strings.Count(output, "\n") != 1 || !strings.Contains(output, "rename") ||
-				!strings.Contains(output, errno.Error()) && !strings.Contains(output, deviceLoginErrno(errno)) {
-				t.Error("the chosen output did not receive one line with the operation and the system's rename error class")
+			if strings.Count(output, "\n") != 1 {
+				t.Fatalf("the chosen output received %q; want one line", output)
+			}
+			if custom {
+				var line struct {
+					Operation string `json:"operation"`
+					Class     string `json:"error_class"`
+				}
+				if err := json.Unmarshal([]byte(output), &line); err != nil || line.Operation == "" || line.Class != errno.Error() {
+					t.Fatalf("the configured logger received %q; want the operation and the error class of the refused rename, %q", output, errno.Error())
+				}
+				operation = line.Operation
+			} else if operation == "" || !strings.Contains(output, operation) || !strings.HasSuffix(output, ": "+errno.Error()+"\n") {
+				t.Errorf("standard error received %q; want the operation %q the configured logger named, then the error class %q", output, operation, errno.Error())
 			}
 			for _, private := range []string{filepath.Dir(path), filepath.Base(path), strings.TrimPrefix(token, "DPoP ")} {
 				if strings.Contains(output, private) {
@@ -89,8 +102,8 @@ func TestSessionCacheLogsInvalidationLockTimeout(t *testing.T) {
 		t.Fatalf("invalidation waited %s while the other holder kept the cache lock", elapsed)
 	}
 	output := stderr()
-	if strings.Count(output, "\n") != 1 || !strings.Contains(output, "lock") || !strings.Contains(output, context.DeadlineExceeded.Error()) {
-		t.Error("invalidation did not report the cache lock deadline once")
+	if strings.Count(output, "\n") != 1 || !strings.HasSuffix(output, ": "+context.DeadlineExceeded.Error()+"\n") {
+		t.Errorf("invalidation reported %q; want one line that ends with the cache lock's deadline, %q", output, context.DeadlineExceeded)
 	}
 }
 

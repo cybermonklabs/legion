@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -26,8 +27,8 @@ import (
 
 func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 	t.Parallel()
-	const credentialRepeats = "the credentials file " + credentialsFileVar + " names repeats a key"
-	const configRepeats = "the certificate configuration its credential_source names repeats a key"
+	const credentialRepeats, configRepeats = "the credentials file repeats a key", "the certificate configuration repeats a key"
+	configRefusal := configRepeatRefusal(t, false)
 	for _, row := range []struct {
 		name string
 		edit func(t *testing.T, credential string, f x509Files) string
@@ -72,8 +73,10 @@ func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 			switch {
 			case row.want == "" && (err != nil || token != "robot-identity-token"):
 				t.Fatalf("control: Token = %q, %v; want the identity token", token, err)
-			case row.want != "" && (err == nil || !strings.Contains(err.Error(), row.want)):
-				t.Fatalf("Token = %q, %v; want %q", token, err, row.want)
+			case row.want == credentialRepeats && !errors.Is(err, errCredentialRepeatsKey):
+				t.Fatalf("Token = %q, %v; want the refusal of a credentials file that repeats a key", token, err)
+			case row.want == configRepeats && (err == nil || errors.Is(err, errCredentialRepeatsKey) || !strings.HasSuffix(err.Error(), configRefusal)):
+				t.Fatalf("Token = %q, %v; want it to end with %q, the refusal of a certificate configuration that repeats a key", token, err, configRefusal)
 			case row.want != "" && strings.Contains(err.Error(), files.config):
 				t.Fatalf("Token: %v names the configuration's path", err)
 			}
@@ -94,9 +97,54 @@ func TestACredentialSourceThatNamesBothConfigurationsIsRefused(t *testing.T) {
 	}
 	identity := &ExternalAccountIdentity{CredentialsJSON: []byte(data), ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: HTTPClient()}
 	_, _, err = identity.Token(context.Background())
-	if want := "its credential_source names a certificate configuration and asks for the default one too"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Token: %v; want %q", err, want)
+	control := &ExternalAccountIdentity{CredentialsJSON: original, ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: HTTPClient()}
+	_, _, controlErr := control.Token(context.Background())
+	if controlErr == nil || strings.Contains(controlErr.Error(), "credential_source") {
+		t.Fatalf("control: Token of the credential without use_default_certificate_config: %v; want a refusal that does not name its credential_source", controlErr)
 	}
+	if err == nil || !strings.Contains(err.Error(), "credential_source") || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("Token: %v; want a one-line refusal naming its credential_source", err)
+	}
+}
+
+func configRepeatRefusal(t *testing.T, byDefault bool) string {
+	t.Helper()
+	clause := func(config func(f x509Files) string) string {
+		t.Helper()
+		files := writeX509Credential(t, t.TempDir(), "http://127.0.0.1:9", "https://iamcredentials.invalid")
+		rewrite(t, files.config, config(files))
+		data, err := os.ReadFile(files.credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if byDefault {
+			t.Setenv(certificateConfigVar, files.config)
+			var credential map[string]any
+			if err := json.Unmarshal(data, &credential); err != nil {
+				t.Fatal(err)
+			}
+			certificate := credential["credential_source"].(map[string]any)["certificate"].(map[string]any)
+			delete(certificate, "certificate_config_location")
+			certificate["use_default_certificate_config"] = true
+			if data, err = json.Marshal(credential); err != nil {
+				t.Fatal(err)
+			}
+		}
+		identity := &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: HTTPClient()}
+		_, _, err = identity.Token(context.Background())
+		if err == nil || errors.Is(err, errCredentialRepeatsKey) {
+			t.Fatalf("Token of a certificate configuration fixture: %v; want the configuration refused", err)
+		}
+		return err.Error()[strings.LastIndex(err.Error(), ": ")+2:]
+	}
+	repeated := clause(func(f x509Files) string {
+		return `{"cert_configs":{"workload":{"cert_path":"` + f.cert + `","cert_path":"` + f.cert + `","key_path":"` + f.key + `"}}}`
+	})
+	empty := clause(func(x509Files) string { return `{"cert_configs":{}}` })
+	if !strings.Contains(repeated, "credential_source") || repeated == empty {
+		t.Fatalf("the refusal of a configuration that repeats a key ends %q, and of one with no workload %q; want each to name the credential_source, and the two to differ", repeated, empty)
+	}
+	return repeated
 }
 
 //nolint:paralleltest // t.Setenv through externalAccountFile and startDetectMetadata
@@ -110,7 +158,7 @@ func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
 	rewrite(t, path, strings.Replace(string(data), `{`, `{"Type":"external_account",`, 1))
 	metadata := startDetectMetadata(t)
 	source, _, err := DetectMachineIdentity(context.Background(), testAudience)
-	if err == nil || source != nil || !strings.Contains(err.Error(), credentialsFileVar+" names repeats a key") || strings.Contains(err.Error(), path) {
+	if source != nil || !errors.Is(err, errCredentialRepeatsKey) || !strings.Contains(err.Error(), credentialsFileVar) || strings.Contains(err.Error(), path) {
 		t.Fatalf("DetectMachineIdentity = %#v, %v; want an error that the file repeats a key, naming %s and not its path", source, err, credentialsFileVar)
 	}
 	if n := metadata.requests.Load(); n != 0 {
@@ -157,8 +205,9 @@ func TestARepeatedKeyIsFoundWhereTheLibraryDecodesOnePlace(t *testing.T) {
 			t.Errorf("repeatsKey(%q) answered no error; want one, as for data that is not one JSON value", data)
 		}
 	}
-	if _, err := repeatsKey([]byte(`{} {}`), file); err == nil || err.Error() != "more than one JSON value" {
-		t.Errorf("repeatsKey of two values: %v; want the error more than one JSON value", err)
+	var syntax *json.SyntaxError
+	if _, err := repeatsKey([]byte(`{} {}`), file); err == nil || errors.As(err, &syntax) || errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("repeatsKey of two values: %v; want its own error for data that holds a second value, not the decoder's syntax error", err)
 	}
 	if repeats, err := repeatsKey([]byte(`{"type":"a","type":"b"`), file); !repeats || err != nil {
 		t.Errorf("repeatsKey of a truncated object that repeats a key = %t, %v; want true and no error", repeats, err)
@@ -252,8 +301,14 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 		identity := &ExternalAccountIdentity{CredentialsJSON: []byte(credential), ServiceAccount: "robot@example.iam.gserviceaccount.com",
 			Audience: testAudience, HTTP: HTTPClient()}
 		_, _, err = identity.Token(context.Background())
-		if want := "holds no workload certificate and private key"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("Token: %v; want %q", err, want)
+		inRange := &ExternalAccountIdentity{CredentialsJSON: []byte(strings.Replace(credential, `"x":1e400,`, "", 1)), ServiceAccount: "robot@example.iam.gserviceaccount.com",
+			Audience: testAudience, HTTP: HTTPClient()}
+		_, _, want := inRange.Token(context.Background())
+		if want == nil || !strings.Contains(want.Error(), "credential_source") {
+			t.Fatalf("control: Token without the out-of-range number: %v; want the proxy's configuration refused", want)
+		}
+		if err == nil || err.Error() != want.Error() {
+			t.Fatalf("Token: %v; want %q, the refusal of the same credential without the out-of-range number", err, want)
 		}
 		if _, err := os.Stat(ran); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("the enterprise certificate proxy's signer ran (stat: %v)", err)
@@ -305,6 +360,7 @@ func TestNoCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	refusals := []string{configRepeatRefusal(t, false), configRepeatRefusal(t, true)}
 	t.Setenv(certificateConfigVar, surface.Proxy)
 	inputs, err := surface.Inputs("http://127.0.0.1:9/v1/token",
 		"https://iamcredentials.invalid/v1/projects/-/serviceAccounts/robot@example.iam.gserviceaccount.com:generateAccessToken")
@@ -333,7 +389,7 @@ func TestNoCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 		if ran() {
 			t.Errorf("SIGNER RAN: %s", input.Name)
 		}
-		if err == nil || !strings.Contains(err.Error(), "repeats a key") {
+		if !errors.Is(err, errCredentialRepeatsKey) && (err == nil || !strings.HasSuffix(err.Error(), refusals[0]) && !strings.HasSuffix(err.Error(), refusals[1])) {
 			t.Errorf("NOT REFUSED: %s: %v", input.Name, err)
 		}
 	}

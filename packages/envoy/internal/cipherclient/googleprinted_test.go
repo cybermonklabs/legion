@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
@@ -55,13 +57,17 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	if err == nil {
 		t.Fatal("the pool minted through a refusing security token service")
 	}
-	holds(t, "the security token service's refusal", err.Error(), "security token service", sts+"/refuse/v1/token", "HTTP 400", "invalid_grant")
+	holds(t, "the security token service's refusal", err.Error(), sts+"/refuse/v1/token", "HTTP 400", "invalid_grant")
+	exchange := err.Error()
 
 	_, _, err = pool(sts + "/v1/token").Token(context.Background())
 	if err == nil {
 		t.Fatal("the pool minted through a refusing IAM Credentials")
 	}
 	holds(t, "IAM Credentials' refusal", err.Error(), "generateIdToken", iam, "HTTP 403", "PERMISSION_DENIED")
+	if strings.Contains(exchange, "generateIdToken") || strings.Contains(exchange, iam) {
+		t.Errorf("the security token service's refusal = %q, which names IAM Credentials' call", exchange)
+	}
 
 	userinfo := "tokuser9f3" + ":" + "hunter2pw"
 	withCredential := strings.Replace(sts, "http://", "http://"+userinfo+"@", 1) + "/refuse/v1/token"
@@ -69,7 +75,10 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	if err == nil {
 		t.Fatal("the pool minted through a refusing security token service")
 	}
-	holds(t, "the refusal beside a URL that carries a credential", err.Error(), "security token service", "HTTP 400")
+	holds(t, "the refusal beside a URL that carries a credential", err.Error(), redact.NotPrinted, "HTTP 400")
+	if want := strings.Replace(exchange, sts+"/refuse/v1/token", redact.NotPrinted, 1); err.Error() != want {
+		t.Errorf("the refusal beside a URL that carries a credential = %q, want %q: the refusal of the same exchange with its URL withheld", err, want)
+	}
 }
 
 func TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {

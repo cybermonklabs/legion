@@ -21,20 +21,23 @@ import (
 func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
+	said := map[string]map[string]string{}
 	for _, row := range []struct {
 		name          string
 		env           map[string]string
-		gap           string
+		prefix        string
+		names, absent []string
+		group         string
 		notConfigured bool
 		selected      bool
 	}{
-		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "AGENT_SECRETS_URL names no secrets broker to trade it at", true, false},
-		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves", true, false},
-		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
-		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
-		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is an http URL of a host off this machine's loopback", false, true},
-		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " is required by " + IdentityVar + "=" + IdentityTokenFile, false, true},
-		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR is required by AGENT_SECRETS_MACHINE_IDENTITY=pane", false, false},
+		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "", []string{BrokerURLVar}, []string{IdentityVar}, "no broker", true, false},
+		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "", []string{IdentityVar}, []string{"broker.example"}, "no identity", true, false},
+		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, BrokerURLVar + " ", []string{"http", "https"}, []string{"file:", "127.0.0.1"}, "scheme", false, true},
+		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, BrokerURLVar + " ", []string{"http", "https"}, []string{"file:", "127.0.0.1"}, "scheme", false, true},
+		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, BrokerURLVar + " ", []string{"https", "127.0.0.1", "::1", "localhost"}, []string{"broker.example"}, "off loopback", false, true},
+		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " ", []string{IdentityVar + "=" + IdentityTokenFile}, nil, "required", false, true},
+		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR ", []string{IdentityVar + "=pane"}, nil, "required", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			getenv := getenvOf(row.env)
@@ -45,9 +48,36 @@ func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 					}
 					continue
 				}
-				if err == nil || !strings.Contains(err.Error(), row.gap) || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured {
-					t.Errorf("%s: %v, want %q and missing route=%t", where, err, row.gap, row.notConfigured)
+				if err == nil || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured || strings.ContainsAny(err.Error(), "\r\n") {
+					t.Errorf("%s: %v, want a one-line refusal, and missing route=%t", where, err, row.notConfigured)
+					continue
 				}
+				text := err.Error()
+				if row.notConfigured {
+					text = strings.TrimPrefix(text, ErrNoBrokerRoute.Error()+": ")
+				}
+				if !strings.HasPrefix(text, row.prefix) {
+					t.Errorf("%s: %q, want it to begin with %q", where, err, row.prefix)
+				}
+				for _, name := range row.names {
+					if !strings.Contains(text, name) {
+						t.Errorf("%s: %q, want it to name %q", where, err, name)
+					}
+				}
+				for _, value := range row.absent {
+					if strings.Contains(text, value) {
+						t.Errorf("%s: %q names %q", where, err, value)
+					}
+				}
+				if said[where] == nil {
+					said[where] = map[string]string{}
+				}
+				for group, before := range said[where] {
+					if group != row.group && before == err.Error() {
+						t.Errorf("%s: %q, both for %s and for %s; want one refusal per gap", where, err, row.group, group)
+					}
+				}
+				said[where][row.group] = err.Error()
 			}
 		})
 	}
@@ -68,7 +98,7 @@ func TestSessionClientPassesOverOnlyAnEndedSignInEnrollment(t *testing.T) {
 	rows := []passOver{
 		{"ended", http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live", ""},
 		{"older broker ended", http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live", ""},
-		{"live", http.StatusOK, "", "", "names no sign-in client"},
+		{"live", http.StatusOK, "", "", "no sign-in client"},
 		{"unregistered code", http.StatusBadRequest, unregisteredSelfCode, "fixture response", "HTTP 400"},
 	}
 	for _, refusal := range enrollmentSelfRefusals(t) {
@@ -148,7 +178,7 @@ func TestSessionClientPassesOverOnlyAnEndedSignInEnrollment(t *testing.T) {
 				if trades.Load() != 1 {
 					t.Fatal("an ended enrollment did not send one exchange")
 				}
-			} else if err == nil || !strings.Contains(err.Error(), row.failure) || trades.Load() != 0 {
+			} else if noClient := new(NoSignInClientError); row.failure == "no sign-in client" && !errors.As(err, &noClient) || row.failure != "no sign-in client" && (err == nil || !strings.Contains(err.Error(), row.failure)) || trades.Load() != 0 {
 				t.Fatalf("an enrollment without an ended answer gave %v and %d trades, want %q and no trade", err, trades.Load(), row.failure)
 			} else if strings.Contains(err.Error(), unregisteredSelfCode) {
 				t.Fatal("the failure printed a code the broker does not answer on this route")
@@ -199,8 +229,8 @@ func TestSessionClientWithPersonTradeOffUsesTheMachine(t *testing.T) {
 
 	env["PERSON_SIGNIN_TRADE"] = printedSecret
 	err := sessionClientSetupError(testwait.Context(t), getenvOf(env))
-	if err == nil || !strings.Contains(err.Error(), "PERSON_SIGNIN_TRADE holds a value other than off") {
-		t.Fatalf("an invalid person trade setting gave %v, want a refusal naming the setting", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "PERSON_SIGNIN_TRADE ") || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("an invalid person trade setting gave %v, want a one-line refusal that begins with the setting", err)
 	}
 	holdsNoSecret(t, "PERSON_SIGNIN_TRADE refusal", err.Error())
 }
@@ -221,20 +251,34 @@ func TestSessionClientRefusesAnUnsafeSignInSettingsFile(t *testing.T) {
 	if err := os.Chmod(configPath, 0o660); err != nil {
 		t.Fatal(err)
 	}
-	check := func(want string) {
+	check := func(names, absent []string) string {
 		t.Helper()
 		err := sessionClientSetupError(testwait.Context(t), getenvOf(env))
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("settings-file error = %v, want %q", err, want)
+		if err == nil || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Fatalf("settings-file error = %v, want a one-line refusal", err)
+		}
+		for _, name := range names {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("settings-file error = %q, want it to name %q", err, name)
+			}
+		}
+		for _, value := range absent {
+			if strings.Contains(err.Error(), value) {
+				t.Errorf("settings-file error = %q names %q", err, value)
+			}
 		}
 		holdsNoSecret(t, "settings-file refusal", err.Error())
+		return err.Error()
 	}
-	check("can be written by its group or by others")
+	shown := "~/.config/agent-secrets/config"
+	writable := check([]string{shown, "0660", "go-w"}, []string{env["HOME"]})
 	if err := os.Chmod(configPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	writeTradeFixture(t, configPath, []byte(printedSecret+"=fixture\n"))
-	check("sets a key this file does not take")
+	if unknown := check([]string{shown, BrokerURLVar, SignInClientIDVar}, []string{"0600", "go-w", env["HOME"]}); unknown == writable {
+		t.Fatalf("settings-file error = %q, for an unknown key and for a writable file alike", unknown)
+	}
 	if len(broker.Requests()) != 0 {
 		t.Fatal("a rejected settings file produced a broker exchange")
 	}
@@ -253,19 +297,31 @@ func TestSessionClientRequiresTheLauncherToFinishEnrolling(t *testing.T) {
 			BrokerURLVar: "https://broker.example", IdentityVar: "metadata", MachineAudienceVar: "https://broker.example",
 			KeyDirVar: dir, "AGENT_SECRETS_ENROLL_WAIT": "0", SignInDirVar: t.TempDir(),
 		}
-		err := sessionClientSetupError(t.Context(), getenvOf(env))
-		if err == nil || !strings.Contains(err.Error(), "no key.pem and enrollment within AGENT_SECRETS_ENROLL_WAIT") {
-			t.Errorf("the pending launch with a zero wait gave %v", err)
+		enrollment := func(err error, names, absent []string) {
+			t.Helper()
+			if err == nil || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("setup gave %v, want a one-line refusal", err)
+			}
+			for _, name := range names {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("setup gave %q, want it to name %q", err, name)
+				}
+			}
+			for _, name := range absent {
+				if strings.Contains(err.Error(), name) {
+					t.Errorf("setup gave %q, which names %q", err, name)
+				}
+			}
 		}
+		err := sessionClientSetupError(t.Context(), getenvOf(env))
+		enrollment(err, []string{KeyDirVar, pendingEnrollmentFile, RoleKeyFile, boxEnrollmentFile, EnrollWaitVar}, []string{dir})
 		key := testKey(t)
 		writeRoleKey(t, dir, key)
 		if err := os.Remove(marker); err != nil {
 			t.Fatal(err)
 		}
 		err = sessionClientSetupError(t.Context(), getenvOf(env))
-		if err == nil || !strings.Contains(err.Error(), "is not enrolled: the directory holds no enrollment") {
-			t.Errorf("a key with no enrollment gave %v", err)
-		}
+		enrollment(err, []string{KeyDirVar, boxEnrollmentFile}, []string{dir, pendingEnrollmentFile, RoleKeyFile, EnrollWaitVar})
 		writeTradeFixture(t, marker, []byte("pending\n"))
 		if err := os.Chtimes(marker, time.Now(), time.Now()); err != nil {
 			t.Fatal(err)

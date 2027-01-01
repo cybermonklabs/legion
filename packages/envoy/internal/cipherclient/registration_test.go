@@ -96,21 +96,17 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 func unregisteredLines(records []slog.Record) []slog.Record {
 	var lines []slog.Record
 	for _, record := range records {
-		session := ""
+		attrs := map[string]string{}
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "session" {
-				session = attr.Value.String()
-			}
+			attrs[attr.Key] = attr.Value.String()
 			return true
 		})
-		if session == registeredSession && record.Message == unregisteredLogLine {
+		if _, waited := attrs["waited"]; waited && attrs["session"] == registeredSession && attrs["in"] != "" && attrs["status"] != "" {
 			lines = append(lines, record)
 		}
 	}
 	return lines
 }
-
-const unregisteredLogLine = "the secrets broker has no registration for this pod's session yet; trading again until it lands"
 
 func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 	t.Parallel()

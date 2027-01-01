@@ -6,56 +6,125 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 func TestDispatchTokenFilesSettings(t *testing.T) {
-	const combined = "DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE go together, with DISPATCH_URL, as the dispatch command's only Dispatch credential: "
-	const pair = "DISPATCH_BROKER_TOKEN_FILE"
-	const key = "DISPATCH_BROKER_DPOP_KEY_FILE"
+	const pair, key = DispatchTokenFileVar, DispatchDPoPKeyFileVar
+	const public = "DISPATCH_PUBLIC_URL"
+	files := map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example"}
+	with := func(extra map[string]string) map[string]string {
+		env := maps.Clone(files)
+		for name, value := range extra {
+			if value == "" {
+				delete(env, name)
+			} else {
+				env[name] = value
+			}
+		}
+		return env
+	}
+	refusalPrefix := ""
+	refusals := map[string]string{}
 	for _, tc := range []struct {
-		name    string
-		env     map[string]string
-		want    TokenFiles
-		wantErr string
-		set     bool
+		name     string
+		env      map[string]string
+		want     TokenFiles
+		problems []string
+		names    []string
+		absent   []string
+		group    string
+		set      bool
 	}{
 		{name: "neither file", env: map[string]string{"DISPATCH_URL": "some other credential's setting"}},
-		{name: "missing key and URL", env: map[string]string{pair: "token.txt"}, wantErr: combined + key + " is not set; DISPATCH_URL is not set", set: true},
-		{name: "missing token", env: map[string]string{key: "key.pem", "DISPATCH_URL": "https://dispatch.example"}, wantErr: combined + pair + " is not set", set: true},
-		{name: "missing URL", env: map[string]string{pair: "token.txt", key: "key.pem"}, wantErr: combined + "DISPATCH_URL is not set", set: true},
-		{name: "files and URL", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example/api///"}, want: TokenFiles{"token.txt", "key.pem", "https://dispatch.example/api", ""}, set: true},
-		{name: "non HTTP URL", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "file:///example"}, wantErr: "DISPATCH_URL must be an http or https URL", set: true},
-		{name: "unparseable public URL", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example", "DISPATCH_PUBLIC_URL": "http://["}, wantErr: "DISPATCH_PUBLIC_URL must be an http or https URL", set: true},
-		{name: "public port zero", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example", "DISPATCH_PUBLIC_URL": "http://dispatch.example:0"}, wantErr: "DISPATCH_PUBLIC_URL must be an http or https URL", set: true},
-		{name: "same public origin", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example", "DISPATCH_PUBLIC_URL": "https://DISPATCH.example:443/some-path"}, want: TokenFiles{"token.txt", "key.pem", "https://dispatch.example", ""}, set: true},
-		{name: "public origin for Service", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "http://dispatch.namespace.svc.cluster.local:8766", "DISPATCH_PUBLIC_URL": "https://DISPATCH.example:443/some-path"}, want: TokenFiles{"token.txt", "key.pem", "http://dispatch.namespace.svc.cluster.local:8766", "https://dispatch.example"}, set: true},
-		{name: "different public origin at another host", env: map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "http://dispatch.namespace.svc.cluster.local.example", "DISPATCH_PUBLIC_URL": "https://dispatch.example"}, wantErr: "DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in .svc.cluster.local), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server", set: true},
+		{name: "missing key and URL", env: map[string]string{pair: "token.txt"}, problems: []string{key, "DISPATCH_URL"}, set: true},
+		{name: "missing token", env: with(map[string]string{pair: ""}), problems: []string{pair}, set: true},
+		{name: "missing URL", env: with(map[string]string{"DISPATCH_URL": ""}), problems: []string{"DISPATCH_URL"}, set: true},
+		{name: "files and URL", env: with(map[string]string{"DISPATCH_URL": "https://dispatch.example/api///"}), want: TokenFiles{"token.txt", "key.pem", "https://dispatch.example/api", ""}, set: true},
+		{name: "non HTTP URL", env: with(map[string]string{"DISPATCH_URL": "file:///example"}), names: []string{"DISPATCH_URL", "http", "https"}, absent: []string{public, "file:///example"}, group: "url", set: true},
+		{name: "unparseable public URL", env: with(map[string]string{public: "http://["}), names: []string{public, "http", "https"}, absent: []string{"http://["}, group: "public", set: true},
+		{name: "public port zero", env: with(map[string]string{public: "http://dispatch.example:0"}), names: []string{public, "http", "https"}, absent: []string{"dispatch.example:0"}, group: "public", set: true},
+		{name: "same public origin", env: with(map[string]string{public: "https://DISPATCH.example:443/some-path"}), want: TokenFiles{"token.txt", "key.pem", "https://dispatch.example", ""}, set: true},
+		{name: "public origin for Service", env: with(map[string]string{"DISPATCH_URL": "http://dispatch.namespace.svc.cluster.local:8766", public: "https://DISPATCH.example:443/some-path"}), want: TokenFiles{"token.txt", "key.pem", "http://dispatch.namespace.svc.cluster.local:8766", "https://dispatch.example"}, set: true},
+		{name: "different public origin at another host", env: with(map[string]string{"DISPATCH_URL": "http://dispatch.namespace.svc.cluster.local.example", public: "https://dispatch.example"}), names: []string{"DISPATCH_URL", public, ".svc.cluster.local"}, absent: []string{"dispatch.namespace.svc.cluster.local.example"}, group: "origin", set: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, selected, err := DispatchTokenFiles(func(name string) string { return tc.env[name] })
-			message := ""
-			if err != nil {
-				message = err.Error()
+			if got != tc.want || selected != tc.set || (err != nil) != (tc.problems != nil || tc.names != nil) {
+				t.Fatalf("DispatchTokenFiles = %#v, %t, %v; want %#v, %t", got, selected, err, tc.want, tc.set)
 			}
-			if got != tc.want || selected != tc.set || message != tc.wantErr {
-				t.Error("file credential resolution differed from the Dispatch rules")
+			if err == nil {
+				return
 			}
+			if strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("DispatchTokenFiles: %q; want one line", err)
+			}
+			if tc.problems != nil {
+				prefix, problems := dispatchFileProblems(t, err)
+				if refusalPrefix == "" {
+					refusalPrefix = prefix
+				}
+				if prefix != refusalPrefix {
+					t.Fatalf("DispatchTokenFiles: %q begins %q; want %q, as for every other incomplete pair", err, prefix, refusalPrefix)
+				}
+				if !slices.Equal(problems, tc.problems) {
+					t.Fatalf("DispatchTokenFiles: %q names the problems of %q; want %q", err, problems, tc.problems)
+				}
+				return
+			}
+			for _, name := range tc.names {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("DispatchTokenFiles: %q; want it to name %s", err, name)
+				}
+			}
+			for _, value := range tc.absent {
+				if strings.Contains(err.Error(), value) {
+					t.Errorf("DispatchTokenFiles: %q names %q; want only the settings named", err, value)
+				}
+			}
+			for group, said := range refusals {
+				if (group == tc.group) != (said == err.Error()) {
+					t.Errorf("DispatchTokenFiles: %q for %s, and %q for %s; want one refusal per setting problem", err, tc.group, said, group)
+				}
+			}
+			refusals[tc.group] = err.Error()
 		})
 	}
 	for _, setting := range []string{"DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF", "DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY"} {
 		t.Run(setting, func(t *testing.T) {
-			env := map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example", setting: " "}
-			_, selected, err := DispatchTokenFiles(func(name string) string { return env[name] })
-			if !selected || err == nil || err.Error() != combined+setting+" is set" {
-				t.Error("a setting beside the file pair was not refused")
+			_, selected, err := DispatchTokenFiles(func(name string) string { return with(map[string]string{setting: " "})[name] })
+			if !selected || err == nil {
+				t.Fatalf("DispatchTokenFiles with %s beside the file pair = %t, %v; want it refused", setting, selected, err)
+			}
+			prefix, problems := dispatchFileProblems(t, err)
+			if prefix != refusalPrefix || !slices.Equal(problems, []string{setting}) {
+				t.Fatalf("DispatchTokenFiles: %q; want %q and the one problem of %s", err, refusalPrefix, setting)
 			}
 		})
 	}
+}
+
+func dispatchFileProblems(t *testing.T, err error) (string, []string) {
+	t.Helper()
+	prefix, list, ok := strings.Cut(err.Error(), ": ")
+	if !ok || !strings.Contains(prefix, DispatchTokenFileVar) || !strings.Contains(prefix, DispatchDPoPKeyFileVar) || !strings.Contains(prefix, "DISPATCH_URL") {
+		t.Fatalf("DispatchTokenFiles: %q; want the two file settings and DISPATCH_URL named before the problems", err)
+	}
+	var names []string
+	for problem := range strings.SplitSeq(list, "; ") {
+		name, _, _ := strings.Cut(problem, " ")
+		names = append(names, name)
+	}
+	return prefix, names
 }
 
 func credentialFileWrite(t *testing.T, path string, data []byte) {
@@ -119,27 +188,46 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})
 	rt := NewTokenFilesTransport(files, base)
-	const keyFormat = "which does not hold one P-256 private key in PKCS#8 PEM"
+	said := map[string]string{}
 	for _, tc := range []struct {
 		name, token string
 		key         []byte
-		want        string
+		setting     string
+		group       string
 	}{
-		{"blank", " \r\n", validKey, "which holds no token: it is empty or blank"},
-		{"space", "example\u2003value", validKey, "which holds whitespace or a control character inside its token"},
-		{"control", "example\u0085value", validKey, "which holds whitespace or a control character inside its token"},
-		{"embedded junk", "example", append([]byte("junk\n"), validKey...), keyFormat},
-		{"two PEM blocks", "example", append(append([]byte{}, validKey...), validKey...), keyFormat},
-		{"invalid DER", "example", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("abc")}), "does not parse as a PKCS#8 PEM private key"},
-		{"other curve", "example", credentialPEM(t, p384), "is not a P-256 key (EC P-384), and a DPoP proof is signed ES256"},
+		{"blank", " \r\n", validKey, DispatchTokenFileVar, "no token"},
+		{"space", "example\u2003value", validKey, DispatchTokenFileVar, "space in the token"},
+		{"control", "example\u0085value", validKey, DispatchTokenFileVar, "space in the token"},
+		{"embedded junk", "example", append([]byte("junk\n"), validKey...), DispatchDPoPKeyFileVar, "not one PEM key"},
+		{"two PEM blocks", "example", append(append([]byte{}, validKey...), validKey...), DispatchDPoPKeyFileVar, "not one PEM key"},
+		{"invalid DER", "example", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("abc")}), DispatchDPoPKeyFileVar, "not PKCS#8"},
+		{"other curve", "example", credentialPEM(t, p384), DispatchDPoPKeyFileVar, "P-384"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			credentialFileWrite(t, files.TokenFile, []byte(tc.token))
 			credentialFileWrite(t, files.KeyFile, tc.key)
 			_, err := credentialCall(t.Context(), rt, files.URL)
-			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "example\u2003value") || strings.Contains(err.Error(), "example\u0085value") || strings.Contains(err.Error(), "YWJj") {
-				t.Error("file refusal was missing or did not use the safe form")
+			if err == nil || !strings.Contains(err.Error(), tc.setting) || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("request: %v; want a one-line refusal naming %s", err, tc.setting)
 			}
+			other := DispatchTokenFileVar
+			if tc.setting == other {
+				other = DispatchDPoPKeyFileVar
+			}
+			for _, leak := range []string{other, dir, "example\u2003value", "example\u0085value", "YWJj"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Fatalf("request: %q names %q", err, leak)
+				}
+			}
+			if tc.group == "P-384" && !strings.Contains(err.Error(), "P-384") {
+				t.Fatalf("request: %q; want the key's curve, P-384, named", err)
+			}
+			for group, before := range said {
+				if (group == tc.group) != (before == err.Error()) {
+					t.Errorf("request: %q for %s, and %q for %s; want one refusal per fault", err, tc.group, before, group)
+				}
+			}
+			said[tc.group] = err.Error()
 		})
 	}
 	for _, path := range []string{files.TokenFile, files.KeyFile} {
@@ -147,10 +235,13 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 			t.Fatal("could not remove fixture file")
 		}
 	}
-	if _, err := credentialCall(t.Context(), rt, "https://other.example"); err == nil || !strings.Contains(err.Error(), "goes to DISPATCH_URL's origin (https://dispatch.example) alone, and this request is for https://other.example") {
-		t.Error("foreign request was not refused before the files were read")
+	foreign, err := credentialCall(t.Context(), rt, "https://other.example")
+	if foreign != 0 || err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "DISPATCH_URL") ||
+		!strings.Contains(err.Error(), "(https://dispatch.example)") || !strings.Contains(err.Error(), "https://other.example") {
+		t.Errorf("request for another origin: %v; want it refused before the files were read, naming DISPATCH_URL's origin and the request's", err)
 	}
-	if _, err := credentialCall(t.Context(), rt, files.URL); err == nil || !strings.Contains(err.Error(), "which could not be read (ENOENT)") {
-		t.Error("missing file refusal did not carry the safe operating-system code")
+	_, err = credentialCall(t.Context(), rt, files.URL)
+	if !errors.Is(err, syscall.ENOENT) || !strings.Contains(err.Error(), "(ENOENT)") || !strings.Contains(err.Error(), DispatchTokenFileVar) || strings.Contains(err.Error(), dir) {
+		t.Errorf("request with no token file: %v; want ENOENT for %s, and not the path", err, DispatchTokenFileVar)
 	}
 }
