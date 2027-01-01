@@ -1,5 +1,8 @@
 export const FOLLOW_SAVE_WAIT_MS = 3_000;
 
+export const FOLLOW_NOT_SAVED =
+  "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
+
 const STOPPED_BEFORE_ITS_TURN =
   "the call was stopped while it waited for an earlier change of the same topics, so it changed nothing";
 
@@ -32,7 +35,7 @@ export class FollowSaves {
     }
   }
 
-  async settle(save: Promise<unknown> | undefined): Promise<void> {
+  async settle(save: Promise<void> | undefined): Promise<void> {
     if (save === undefined || this.#isLate) return;
     const began = Date.now();
     const ended = Promise.withResolvers<boolean>();
@@ -41,8 +44,7 @@ export class FollowSaves {
     this.#signal?.addEventListener("abort", end, { once: true });
     if (this.#signal?.aborted) end();
     try {
-      const landed = save.then((saved) => saved !== false);
-      this.#isLate = !(await Promise.race([landed, ended.promise]));
+      this.#isLate = !(await Promise.race([save.then(() => true), ended.promise]));
     } finally {
       clearTimeout(timer);
       this.#signal?.removeEventListener("abort", end);

@@ -37,7 +37,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 		default:
 		}
 	}
-	setChecked(t, tuningFor(t), &checked)
+	tuningFor(t).checked.Store(&checked)
 
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin

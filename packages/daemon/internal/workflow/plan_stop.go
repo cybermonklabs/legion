@@ -7,9 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -163,7 +161,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if experiment.TakesNoPlan(group) {
+	if takesNoPlan(group) {
 		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)

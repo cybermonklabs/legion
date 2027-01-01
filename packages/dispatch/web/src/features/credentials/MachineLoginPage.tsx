@@ -3,8 +3,8 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
-import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
-import type { DecisionResponse, RecordResponse } from "../../api/types";
+import { api, apiErrorMessage } from "../../api/client";
+import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -84,12 +84,9 @@ function BoxApproveDecision({ state }: { state: RecordResponse["state"] }): Reac
   return <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{message}</p>;
 }
 
-interface DecisionPress {
+interface ApprovalPress {
   readonly recordId: string;
   readonly code: string;
-}
-
-interface ApprovalPress extends DecisionPress {
   readonly scopes: readonly string[] | null;
 }
 
@@ -154,28 +151,21 @@ export function MachineLoginPage(): ReactNode {
             : ticked.filter((scope) => askedScopes.includes(scope)),
       }),
   };
-  const deny = useKeyedWrite<RecordResponse, DecisionPress>({
-    request: (press) => credentialDenialRequest(press.recordId, { code: press.code }),
-    target: () => undefined,
-    write: (press, bounds) =>
-      api.denyCredentialRecord(press.recordId, { code: press.code }, bounds),
+  const deny = useKeyedWrite<StateResponse>({
+    method: "POST",
+    write: (_variables, bounds) =>
+      api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
     inline: true,
     stored: false,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
-    onSuccess: (decided, press) => {
+    onSuccess: (decided) => {
       if (!boxApprove) {
         void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
       }
-      if (decided === null) lookup.mutate(press.code);
+      if (decided === null) lookup.mutate(lookedUpCode);
     },
   });
-  const denial = {
-    error: deny.error,
-    isError: deny.isError,
-    isPending: deny.isPending,
-    mutate: () => deny.mutate({ code: lookedUpCode, recordId: record?.record_id ?? "" }),
-  };
 
   useDocumentTitle("Machine login · Dispatch");
 
@@ -277,7 +267,7 @@ export function MachineLoginPage(): ReactNode {
           ) : view.record.state === "pending" ? (
             <CredentialDecisionButtons
               approve={view.record.service === null ? approval : undefined}
-              deny={denial}
+              deny={deny}
               submitGuard={submitGuard}
             />
           ) : null}

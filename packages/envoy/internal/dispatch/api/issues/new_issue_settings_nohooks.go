@@ -3,11 +3,9 @@
 package issues
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (*Server) aroundNewIssueSettings(read func(*http.Request) (core.NewIssueSettings, error)) func(*http.Request) (core.NewIssueSettings, error) {
-	return read
+func (s *Server) newIssueOverride() (core.NewIssueSettings, bool) {
+	return core.NewIssueSettings{}, false
 }

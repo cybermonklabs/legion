@@ -43,15 +43,25 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 			require.NoError(t, err)
 			encoded, err := native.EncodeTransfer(transfer)
 			require.NoError(t, err)
-			require.Equal(t, row.encoding(), string(encoded), "EncodeTransfer")
+			require.Equal(t, row.Value, string(encoded), "EncodeTransfer")
 			key, err := native.TransferKey(row.SID)
 			require.NoError(t, err)
 			require.Equal(t, row.Key, key)
 			entry := roundTrip(t, key, encoded)
-			require.Equal(t, encoded, entry.Value(), "the bytes read back")
+			require.Equal(t, row.Value, string(entry.Value()), "the bytes read back")
 			read, err := native.DecodeTransfer(entry.Value())
 			require.NoError(t, err)
 			require.Equal(t, transfer, read)
+			for i, followed := range row.Followed {
+				topic := transfer.Commit.Topics[i]
+				topicKey, err := native.TransferTopicKey(transfer.SessionID, transfer.TransferID, topic)
+				require.NoError(t, err)
+				require.Equal(t, followed.Key, topicKey)
+				entry := roundTrip(t, topicKey, []byte(followed.Subject))
+				subject, err := native.DecodeTransferTopic(entry.Value(), topic)
+				require.NoError(t, err)
+				require.Equal(t, followed.Subject, subject, "the subject read back under %s", topicKey)
+			}
 		})
 	}
 	for _, row := range vectors.Refused {
@@ -65,7 +75,8 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 		})
 	}
 	t.Run("a value of TransferMaxBytes", func(t *testing.T) {
-		largest := closedWith(topicsOf(native.ListedTopicsMaxBytes))
+		largest := largestTransfer(t)
+		largest.State, largest.RoleCut = native.TransferActivated, string(bytes.Repeat([]byte(`"`), native.TransferRoleCutMaxBytes))
 		encoded, err := native.EncodeTransfer(largest)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(encoded), native.TransferMaxBytes)

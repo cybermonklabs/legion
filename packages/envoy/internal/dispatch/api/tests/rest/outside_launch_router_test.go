@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -40,7 +39,7 @@ func TestOutsideLaunchRoutesAdmitOnlyTheRecordedExecutingDaemon(t *testing.T) {
 		TeamRun: held.Grant.TeamRun, Session: held.Worker.Token, BindingID: held.Binding,
 		ReadinessRevision: slot.ReadinessRevision, Repository: "acme/source",
 	}
-	unchanged := func(what string, before legionkit.IssueWorkflowSnapshotForTest) {
+	unchanged := func(what string, before core.IssueWorkflowSnapshotForTest) {
 		t.Helper()
 		after := testserver.ReadDependencyWorkflow(t, source)
 		if after.Revision != before.Revision || !reflect.DeepEqual(apitest.TaskAttemptIn(t, *after.TaskWorkflow, held.Grant.Attempt),

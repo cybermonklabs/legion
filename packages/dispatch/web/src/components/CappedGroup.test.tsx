@@ -64,20 +64,6 @@ test("a group of eleven draws ten and +1, which opens the rest in place and fold
   }
 });
 
-test("the +N control is the shared button and keeps the mark a layout reading looks for", () => {
-  const view = render(<Labels count={11} />);
-  try {
-    const more = screen.getByRole("button", { name: "+1, show all 11 labels" });
-    expect(more).toHaveAttribute("data-layout-more", "");
-    expect(more.firstElementChild).toBeNull();
-    expect(more.className).not.toContain("focus-visible:ring-2");
-    expect(more.className).toContain("min-h-11");
-    expect(more.className).toContain("sm:min-h-7");
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a cap below ten is the group's own, and the control's name starts with what it shows", () => {
   const view = render(<Labels count={5} max={3} />);
   try {

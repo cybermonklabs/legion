@@ -2144,12 +2144,11 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		t.Fatalf("two overlapping reads asked GitHub %d times, want once", got)
 	}
 
-	now = now.Add(installationListKept)
 	if _, err := tokens.InstalledOwners(context.Background(), Implement); err != nil {
-		t.Fatalf("the read once the held list is five minutes old: %v", err)
+		t.Fatalf("the read after the shared one: %v", err)
 	}
 	if got := reads.Load(); got != 2 {
-		t.Fatalf("the read once the held list is five minutes old left GitHub asked %d times, want it read again", got)
+		t.Fatalf("the read after the shared one left GitHub asked %d times, want it read again", got)
 	}
 }
 
@@ -2299,11 +2298,12 @@ func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
 func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		oneApp bool
+		name     string
+		oneApp   bool
+		listings int
 	}{
-		{name: "one App for both roles", oneApp: true},
-		{name: "two roles naming one App, the setting off"},
+		{name: "one App for both roles", oneApp: true, listings: 1},
+		{name: "two roles naming one App, the setting off", listings: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
@@ -2321,8 +2321,8 @@ func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testi
 					t.Fatalf("the %s lease on acme = installation %q, %v; want installation 101", role, lease.Installation, err)
 				}
 			}
-			if got := github.listed(); got != 1 {
-				t.Errorf("GitHub listed the App's installations %d times, want once for both roles", got)
+			if got := github.listed(); got != tc.listings {
+				t.Errorf("GitHub listed the App's installations %d times, want %d", got, tc.listings)
 			}
 			exchanges := github.exchanges()
 			if len(exchanges) != 2 || !maps.Equal(exchanges[0].Permissions, writePermissions[Review]) || !maps.Equal(exchanges[1].Permissions, writePermissions[Implement]) {

@@ -97,7 +97,10 @@ func (s *EntraTokenSource) Token(ctx context.Context) (string, error) {
 	}
 	select {
 	case result := <-exchanged:
-		return result.Val.(string), result.Err
+		if result.Err != nil {
+			return "", result.Err
+		}
+		return result.Val.(string), nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
@@ -110,11 +113,11 @@ func (s *EntraTokenSource) held() (string, time.Duration) {
 }
 
 func (s *EntraTokenSource) startExchange(ctx context.Context) <-chan singleflight.Result {
-	asked := s.now()
 	return s.exchanges.DoChan("", func() (any, error) {
 		if token, left := s.held(); left > entraRefreshMargin {
 			return token, nil
 		}
+		asked := s.now()
 		token, lifetime, err := s.exchange(context.WithoutCancel(ctx))
 		s.mu.Lock()
 		defer s.mu.Unlock()

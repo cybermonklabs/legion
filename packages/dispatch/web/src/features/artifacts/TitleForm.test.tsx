@@ -27,6 +27,7 @@ function Form({
       <TitleForm
         busyLabel="Creating…"
         formLabel="New document"
+        idle={null}
         onCancel={() => {}}
         onTitleSubmit={onSubmit}
         open

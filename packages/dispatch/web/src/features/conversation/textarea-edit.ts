@@ -283,12 +283,11 @@ const TEXT_LAYOUT = [
   "wordSpacing",
 ] as const;
 
-export function caretLine(
-  node: HTMLTextAreaElement
-): { readonly bottom: number; readonly top: number } | undefined {
+export function revealCaret(node: HTMLTextAreaElement): void {
+  if (node.scrollHeight <= node.clientHeight) return;
   const page = node.ownerDocument;
   const layout = page.defaultView?.getComputedStyle(node);
-  if (layout === undefined) return undefined;
+  if (layout === undefined) return;
   const caret = node.selectionDirection === "backward" ? node.selectionStart : node.selectionEnd;
   const mirror = page.createElement("div");
   for (const property of TEXT_LAYOUT) mirror.style[property] = layout[property];
@@ -310,14 +309,6 @@ export function caretLine(
   const top = mark.offsetTop;
   const bottom = top + mark.offsetHeight;
   mirror.remove();
-  return { bottom, top };
-}
-
-export function revealCaret(node: HTMLTextAreaElement): void {
-  if (node.scrollHeight <= node.clientHeight) return;
-  const line = caretLine(node);
-  if (line === undefined) return;
-  const { bottom, top } = line;
   const scroll = top < node.scrollTop ? top : Math.max(node.scrollTop, bottom - node.clientHeight);
   if (scroll !== node.scrollTop) node.scrollTop = scroll;
 }

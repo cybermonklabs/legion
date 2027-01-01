@@ -1,8 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-7332
-body: |-
-  A session keeps its role of a private project when a registration that the listener refuses and a
-  newer one that names the project arrive at almost the same moment. Before, the refused one freed the
-  role for a moment and then gave it back, and another session that claimed the role in between kept
-  it.

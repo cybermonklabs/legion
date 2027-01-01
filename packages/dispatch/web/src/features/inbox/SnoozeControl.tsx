@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import {
   ChevronDownIcon,
   ClockIcon,
-  dsGhostControlOn,
+  dsGhostControl,
   dsGhostTrigger,
   dsGhostTriggerFace,
 } from "../../components/design-controls";
@@ -207,7 +207,7 @@ export function SnoozeControl({
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
             look === "design"
-              ? `${dsGhostControlOn} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
+              ? `${dsGhostControl} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
           data-inbox-unsnooze=""

@@ -196,7 +196,6 @@ for (const probe of [
 
 test("RUM's four settings are omitted together without the intake override", async () => {
   const result = await launch(["DISPATCH_TEST_EMBEDDER_OFF"], {
-    DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008",
     DISPATCH_E2E_PROCESSES: "2",
     DISPATCH_E2E_PORT: "17000",
     DISPATCH_E2E_SERVER_PORT: "17001",
@@ -219,7 +218,6 @@ test("a supported local RUM fixture and generated models keep their complete gro
       "DISPATCH_TEST_DEFINE_BOUND",
     ],
     {
-      DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008",
       DISPATCH_E2E_PROCESSES: "2",
       DISPATCH_E2E_PORT: "17000",
       DISPATCH_E2E_SERVER_PORT: "17001",
@@ -273,23 +271,6 @@ test("dropping generated fake models preserves a complete caller-owned Rewrite m
   expect(result.environment.DISPATCH_TEST_MODEL_URL).toBeUndefined();
 });
 
-test("two processes on one database are refused without the bus between them", async () => {
-  const pair = {
-    DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: "fixture-key",
-    DISPATCH_E2E_PORT: "17000",
-    DISPATCH_E2E_PROCESSES: "2",
-    DISPATCH_E2E_SERVER_PORT: "17001",
-  };
-  const alone = await launch(hooks, pair);
-  expect(alone.code).not.toBe(0);
-  expect(alone.served).toBe(false);
-  expect(alone.stderr).toContain("DISPATCH_E2E_NATS_URLS");
-  const joined = await launch(hooks, { ...pair, DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008" });
-  expect(joined.code).toBe(0);
-  expect(joined.environment.NATS_URLS).toBe("nats://127.0.0.1:17008");
-  expect(joined.environment.DISPATCH_NATS_DISABLED).toBeUndefined();
-});
-
 test("a refused binary is not asked to migrate the database", async () => {
   const result = await launch([], { DISPATCH_E2E_MIGRATE_STEP: "1" });
   expect(result.code).toBe(2);
@@ -301,7 +282,6 @@ test("the IAP test executable is never asked for its settings", async () => {
     DISPATCH_E2E_IDENTITY: "iap",
     DISPATCH_E2E_IAP_AUDIENCE: "fixture-audience",
     DISPATCH_E2E_SIGNING_KEY: "fixture-key",
-    DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008",
     DISPATCH_E2E_PROCESSES: "2",
     DISPATCH_E2E_PORT: "17000",
     DISPATCH_E2E_SERVER_PORT: "17001",

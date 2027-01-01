@@ -799,8 +799,8 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-func documentConnectionCapReachesTheService(t *testing.T) {
-	const name = "DISPATCH_MAX_DOC_CONNECTIONS"
+func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
+	t.Helper()
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
 		boot := resolveWith(t, map[string]string{name: value})
 		documents, _ := newDocumentService(boot, "", docs.Deps{})
@@ -809,7 +809,7 @@ func documentConnectionCapReachesTheService(t *testing.T) {
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		requireDocumentCap(t, documents, name, value, want)
+		requireDocumentCap(t, documents, capOf, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))

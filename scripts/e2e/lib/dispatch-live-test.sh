@@ -4,6 +4,8 @@
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=nats-server.sh
@@ -19,7 +21,7 @@ finish() {
       rm -rf -- "$work" || status=1
       [ "$status" -ne 0 ] || work=''
     else
-      rm -rf -- "${work:?}/bin" "$work/tmp" || true
+      rm -rf -- "${work:?}/bin" "$work/base" "$work/tmp" || true
     fi
   fi
   run_verdict "$status" \
@@ -43,10 +45,12 @@ dispatch_live_test() {
   work=''
   trap 'finish "$?"' EXIT
 
-  local dsn dispatch_bin name db_host log missing tool
-  local -a inherited
+  local dsn dispatch_bin base_bin base_commit name db_host head base_sha log missing tool
+  local -a inherited tools
   dsn=${LEGION_TEST_PG_DSN:-}
   dispatch_bin=${DISPATCH_BIN:-}
+  base_bin=${BASE_BIN:-}
+  base_commit=${BASE_COMMIT:-}
 
   mapfile -t inherited < <(compgen -e)
   for name in "${inherited[@]}"; do
@@ -56,8 +60,11 @@ dispatch_live_test() {
   done
 
   require_executable DISPATCH_BIN "$dispatch_bin"
+  require_executable BASE_BIN "$base_bin"
   [ -n "$dsn" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL server with pgvector'
-  for tool in go python3; do
+  tools=(go python3)
+  [ -n "$base_bin" ] || tools+=(git tar)
+  for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   db_host=''
@@ -66,6 +73,22 @@ dispatch_live_test() {
   work=$(mktemp -d "${TMPDIR:-/tmp}/${run_label// /-}.XXXXXXXX")
   work=$(cd "$work" && pwd)
   mkdir -p "$work/bin" "$work/tmp"
+  if [ -z "$base_bin" ]; then
+    stage='merge base'
+    if [ -z "$base_commit" ]; then
+      head=$(git -C "$root" rev-parse HEAD) || fail 'could not read HEAD'
+      base_sha=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
+      [ "$base_sha" != "$head" ] || fail "$head is its own merge base with main; use a branch head or set BASE_COMMIT or BASE_BIN"
+      fetch_base_commit "$root" "$base_sha" || fail "could not fetch $base_sha from origin"
+    else
+      if ! base_sha=$(git -C "$root" rev-parse --verify --end-of-options "$base_commit^{commit}" 2>/dev/null); then
+        [[ $base_commit =~ ^[0-9a-f]{40}$ ]] || fail "BASE_COMMIT '$base_commit' does not name a local commit or a full SHA"
+        fetch_base_commit "$root" "$base_commit" || fail "could not fetch BASE_COMMIT $base_commit from origin"
+        base_sha=$base_commit
+      fi
+    fi
+    printf 'Base commit: %s\n' "$base_sha"
+  fi
 
   stage=build
   if [ -z "$dispatch_bin" ]; then
@@ -74,12 +97,21 @@ dispatch_live_test() {
   else
     dispatch_bin=$(absolute_bin "$dispatch_bin")
   fi
+  if [ -z "$base_bin" ]; then
+    mkdir -p "$work/base"
+    (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
+    base_bin=$work/bin/envoy-dispatch-base
+    go -C "$work/base/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  else
+    base_bin=$(absolute_bin "$base_bin")
+  fi
 
   stage=tests
   log=$work/go-test.log
   (set -o pipefail
     DISPATCH_TEST_DATABASE_URL="$dsn" \
       DISPATCH_TEST_HEAD_BIN="$dispatch_bin" \
+      DISPATCH_TEST_BASE_BIN="$base_bin" \
       TMPDIR="$work/tmp" \
       go -C "$root/packages/envoy" test $(nats_server_stamp "$root/packages/envoy") -tags e2e,testhooks -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || fail "go test or its log writer exited $?"

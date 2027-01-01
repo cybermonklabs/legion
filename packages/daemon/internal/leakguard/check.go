@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
@@ -120,8 +121,9 @@ func BrokenAt(err error) (string, bool) {
 }
 
 type sharedRun struct {
-	path string
-	dir  string
+	path    string
+	program []byte
+	dir     string
 }
 
 func (r sharedRun) remove() {
@@ -155,7 +157,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
 			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, value(g.base(), CheckerVar), err)}
 	}
-	return sharedRun{path: filepath.Join(dir, checkName), dir: dir}, nil
+	return sharedRun{path: filepath.Join(dir, checkName), program: held.files[checkProgram], dir: dir}, nil
 }
 
 func (g *Guard) verifiedCheck(what string) (string, *heldCheck, error) {
@@ -341,8 +343,22 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 		}
 		cmd.Stderr = through
 	}
+	if w := watchOf(ctx); w != nil {
+		stdout := w.writer(cmd.Stdout)
+		if c.stderr == nil && c.stdout == nil {
+			cmd.Stderr = stdout
+		}
+		cmd.Stdout = stdout
+	}
 	started := time.Now()
-	err := procgroup.Err(cmd.Run())
+	err := cmd.Start()
+	if err == nil {
+		left := joined(ctx, cmd.Process.Pid)
+		err = cmd.Wait()
+		left()
+	}
+	err = procgroup.Err(err)
+	progressed(ctx)
 	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
@@ -384,6 +400,12 @@ func stopped(ctx context.Context, c child, started time.Time) *stoppedError {
 	if deadline, ok := ctx.Deadline(); ok {
 		stop.bound = deadline.Sub(started)
 	}
+	if stop.stalled = stalledBy(ctx); stop.stalled > 0 && stop.program == "git" {
+		stop.program += " " + gitCommand(c.argv[1:])
+		if last := c.argv[len(c.argv)-1]; commitid.Valid(last) {
+			stop.program += " " + short(last)
+		}
+	}
 	return stop
 }
 
@@ -392,6 +414,7 @@ type stoppedError struct {
 	ran       time.Duration
 	bound     time.Duration
 	cancelled bool
+	stalled   time.Duration
 }
 
 func (s *stoppedError) Error() string {
@@ -399,7 +422,10 @@ func (s *stoppedError) Error() string {
 }
 
 func (s *stoppedError) said(name string) string {
-	if s.cancelled || s.bound == 0 {
+	switch {
+	case s.stalled > 0:
+		return fmt.Sprintf("%s ran %s and was stopped after %s with no answer", name, spoken(s.ran), spoken(s.stalled))
+	case s.cancelled || s.bound == 0:
 		return fmt.Sprintf("%s ran %s and was stopped by a cancel", name, spoken(s.ran))
 	}
 	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", name, spoken(s.ran), spoken(s.bound))

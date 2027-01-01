@@ -14,7 +14,6 @@ import (
 
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -292,34 +291,37 @@ func (r *seedRun) writeLegion(ctx context.Context) error {
 	return nil
 }
 
+var legionObservationColumns = []string{"project", "issue_key", "field", "value", "observed_at"}
+
 func (r *seedRun) writeLegionObservations(ctx context.Context, project string) error {
 	if err := r.inBatches(ctx, "legion observations", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			var rows []legionseed.Observation
+			var rows [][]any
 			for w := from; w < to; w++ {
-				rows = append(rows, r.legionObservationRows(w)...)
+				rows = append(rows, r.legionObservationRows(project, w)...)
 			}
-			return writeLegionBatch(ctx, tx, project, rows)
+			return copyLegionObservations(ctx, tx, rows)
 		}); err != nil {
 		return err
 	}
-	rows, err := r.legionProjectObservationRows()
+	rows, err := r.legionProjectObservationRows(project)
 	if err != nil {
 		return err
 	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return writeLegionBatch(ctx, tx, project, rows)
+		return copyLegionObservations(ctx, tx, rows)
 	})
 }
 
-func writeLegionBatch(ctx context.Context, tx pgx.Tx, project string, rows []legionseed.Observation) error {
+func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	batch := &pgx.Batch{}
 	var locks advisorystore.Batch
 	legion.QueueLockObservations(batch, &locks)
 	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return err
 	}
-	return legionseed.Write(ctx, tx, project, rows)
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
+	return err
 }
 
 func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
@@ -330,7 +332,7 @@ func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
 	return start, start.Add(seedSpan / 10)
 }
 
-func (r *seedRun) legionObservationRows(w int) []legionseed.Observation {
+func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	l := r.legion
 	key := r.plan.issues[l.first+w].Key
 	root := r.plan.issues[l.first+l.trees[l.issues[w].tree].root].Key
@@ -340,7 +342,7 @@ func (r *seedRun) legionObservationRows(w int) []legionseed.Observation {
 	claims := n * legionClaimShare / 100
 	others := n - claims
 	phases := others / 2
-	rows := make([]legionseed.Observation, 0, n)
+	rows := make([][]any, 0, n)
 	var other, phase, slot, wait, claim int
 	for j := range n {
 		at := start.Add(time.Duration(span*int64(j+1)/int64(n+1)) * time.Second)
@@ -378,7 +380,7 @@ func (r *seedRun) legionObservationRows(w int) []legionseed.Observation {
 			field, value = claimObservation(legionRoles[role], claim-first, last-first)
 			claim++
 		}
-		rows = append(rows, legionseed.Observation{Issue: key, Field: field, Value: value, At: at})
+		rows = append(rows, []any{project, key, field, value, at})
 	}
 	for j := legionLateEvery - 1; j < len(rows); j += legionLateEvery {
 		rows[j-1], rows[j] = rows[j], rows[j-1]
@@ -399,7 +401,7 @@ func claimObservation(role string, at, total int) (field, value string) {
 
 const legionAdmissionCap = 6
 
-func (r *seedRun) legionProjectObservationRows() ([]legionseed.Observation, error) {
+func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) {
 	l := r.legion
 	var roots, open []string
 	for _, tree := range l.trees {
@@ -413,9 +415,9 @@ func (r *seedRun) legionProjectObservationRows() ([]legionseed.Observation, erro
 	from := r.plan.issues[l.first].CreatedAt
 	span := int64(legionNow.Sub(from) / time.Second)
 	blocks := r.sizes.LegionAdmissionBlocks
-	rows := make([]legionseed.Observation, 0, blocks+legionSettingsObservations)
-	rows = append(rows, legionseed.Observation{Issue: legion.AdmissionKey, Field: legion.FieldSettings,
-		Value: fmt.Sprintf(`{"admission_cap":%d}`, legionAdmissionCap), At: from})
+	rows := make([][]any, 0, blocks+legionSettingsObservations)
+	rows = append(rows, []any{project, legion.AdmissionKey, legion.FieldSettings,
+		fmt.Sprintf(`{"admission_cap":%d}`, legionAdmissionCap), from})
 	window := func(keys []string, offset, size int) []string {
 		taken := make([]string, 0, min(size, len(keys)))
 		for at := range min(size, len(keys)) {
@@ -437,7 +439,7 @@ func (r *seedRun) legionProjectObservationRows() ([]legionseed.Observation, erro
 			return nil, fmt.Errorf("encode admission block %d: %w", k, err)
 		}
 		at := from.Add(time.Duration(span*int64(k+1)/int64(blocks+1)) * time.Second)
-		rows = append(rows, legionseed.Observation{Issue: legion.AdmissionKey, Field: legion.FieldAdmission, Value: string(value), At: at})
+		rows = append(rows, []any{project, legion.AdmissionKey, legion.FieldAdmission, string(value), at})
 	}
 	return rows, nil
 }

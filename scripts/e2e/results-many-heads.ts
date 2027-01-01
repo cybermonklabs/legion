@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { wholeNumber } from "./lib/dispatch-log-line";
-import { dispatchRequestLine } from "./lib/dispatch-request-line";
+import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -608,7 +607,7 @@ async function seed(stack: Stack): Promise<void> {
       throw new Error(`initial GitHub repo ${repo} has ID ${seeded.id}, want ${repositoryID}`);
     }
   }
-  await asPerson("POST", "/api/v2/projects", {
+  await asPerson("POST", "/api/v1/projects", {
     key: project,
     name: "Ten heads in three repositories",
   });
@@ -817,15 +816,15 @@ function accessLinesOf(log: string, from: number): AccessLine[] {
     if (typeof request?.route !== "string" || !results.test(request.route)) return [];
     return [
       {
-        bytes: wholeNumber(request.bytes) ?? null,
-        db_calls: wholeNumber(request.db_calls) ?? null,
+        bytes: requestNumber(request.bytes) ?? null,
+        db_calls: requestNumber(request.db_calls) ?? null,
         exchange:
           Number(
             /(?:^| )results-exchange\/(\d+)(?: |$)/.exec(String(request.user_agent ?? ""))?.[1]
           ) || null,
-        elapsed_ms: wholeNumber(request.elapsed_ms) ?? null,
+        elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
         line,
-        status: wholeNumber(request.status) ?? null,
+        status: requestNumber(request.status) ?? null,
       },
     ];
   });

@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package bus
 
 import (
@@ -17,26 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type toldDelete struct {
-	session string
-	owed    uint64
+type toldSessions struct {
+	mu       sync.Mutex
+	sessions []string
 }
 
-type toldDeletes struct {
-	mu      sync.Mutex
-	deletes []toldDelete
-}
-
-func (s *toldDeletes) finished(sessionID string, owed uint64) {
+func (s *toldSessions) finished(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.deletes = append(s.deletes, toldDelete{session: sessionID, owed: owed})
+	s.sessions = append(s.sessions, sessionID)
 }
 
-func (s *toldDeletes) told() []toldDelete {
+func (s *toldSessions) told() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.deletes)
+	return slices.Clone(s.sessions)
 }
 
 func openFreshDelete(t *testing.T, consumers *SessionConsumers, store *consumernames.KVStore, session string, filters []string) (string, *jetstream.ConsumerInfo) {
@@ -115,8 +108,8 @@ var finishingFreshCalls = []freshCall{
 }
 
 // Every fresh call but Delete whose selection step finishes a delete an earlier call left open, a
-// delete the server accepted, tells the hook SetDeleteFinished set of the session once, with the
-// messages its consumer still owed, whatever it answers after: Info and UpdateFilter, which then find no current, each restart, which finds none
+// delete the server accepted, tells the hook SetDeleteFinished set of the session once, whatever it
+// answers after: Info and UpdateFilter, which then find no current, each restart, which finds none
 // either, KeepListed, which keeps nothing, each create, which makes a fresh current, CleanRetired,
 // and the client's SessionReadFloor, whose handle the hook reaches through the client. The same
 // call again finishes nothing and tells nothing. Delete answers that delete as its own and tells the
@@ -130,32 +123,22 @@ func TestEveryFreshCallButDeleteTellsOfTheDeleteItsSelectionFinished(t *testing.
 			t.Parallel()
 			owner, consumers, store := freshSessionConsumersOnStream(t)
 			ctx := testwait.Context(t)
-			var told toldDeletes
+			var told toldSessions
 			consumers.SetDeleteFinished(told.finished)
 			name, info := openFreshDelete(t, consumers, store, session, filters)
-			for range 2 {
-				if _, err := owner.JS().Publish(filters[0], []byte("owed")); err != nil {
-					t.Fatal(err)
-				}
-			}
-			testwait.Eventually(t, "the session's consumer to owe both messages", func() bool {
-				held, err := owner.JS().ConsumerInfo(Stream, name)
-				return err == nil && held.NumPending == 2
-			})
-			want := []toldDelete{{session: session, owed: 2}}
 			call := func() error {
 				return madeAgainOnceBack(ctx, func() error { return c.call(ctx, consumers, session, filters, info) })
 			}
 			err := call()
-			if got := told.told(); !slices.Equal(got, want) {
-				t.Fatalf("after %s, which answered %v, the hook was told of %v; want %v", c.name, err, got, want)
+			if got := told.told(); !slices.Equal(got, []string{session}) {
+				t.Fatalf("after %s, which answered %v, the hook was told of %v; want %s once", c.name, err, got, session)
 			}
 			if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 				t.Fatalf("the consumer %s whose delete was left open: %v, want it deleted", name, err)
 			}
 			err = call()
-			if got := told.told(); !slices.Equal(got, want) {
-				t.Fatalf("after a second %s, which answered %v, the hook was told of %v; want %v", c.name, err, got, want)
+			if got := told.told(); !slices.Equal(got, []string{session}) {
+				t.Fatalf("after a second %s, which answered %v, the hook was told of %v; want %s once", c.name, err, got, session)
 			}
 		})
 	}
@@ -163,7 +146,7 @@ func TestEveryFreshCallButDeleteTellsOfTheDeleteItsSelectionFinished(t *testing.
 		t.Parallel()
 		_, consumers, store := freshSessionConsumersOnStream(t)
 		ctx := testwait.Context(t)
-		var told toldDeletes
+		var told toldSessions
 		consumers.SetDeleteFinished(told.finished)
 		openFreshDelete(t, consumers, store, session, filters)
 		var deleted SessionConsumerDelete
@@ -181,7 +164,7 @@ func TestEveryFreshCallButDeleteTellsOfTheDeleteItsSelectionFinished(t *testing.
 		t.Parallel()
 		owner, consumers, store := freshSessionConsumersOnStream(t)
 		ctx := testwait.Context(t)
-		var told toldDeletes
+		var told toldSessions
 		consumers.SetDeleteFinished(told.finished)
 		name, _ := openFreshDelete(t, consumers, store, session, filters)
 		if err := owner.JS().DeleteConsumer(Stream, name); err != nil {

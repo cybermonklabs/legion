@@ -18,10 +18,6 @@ var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
 
-type notSent struct{ error }
-
-func (e notSent) Unwrap() error { return e.error }
-
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
 type windowEndedBeforePublish struct{ err error }
@@ -64,23 +60,14 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 		}
 		return c.refused(err, msg)
 	}
-	return confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
-	_, err := c.publishConfirmedNoting(ctx, requestCtx, watch, msg)
-	return err
-}
-
-func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (wentOut bool, err error) {
 	c.beforeConfirmedPublishForTest(requestCtx)
-	err = c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
-		err := publishUnder(requestCtx, watch.conn, msg)
-		wentOut = err == nil || mayHaveGoneOut(err)
-		return err
-	})
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
 	if errors.Is(err, errHeldStateUnread) {
-		return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
@@ -90,21 +77,21 @@ func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch c
 	}
 	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
-		return wentOut, err
+		return err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if unsent || (flushed && errors.Is(err, nats.ErrConnectionClosed)) {
-			return wentOut, fmt.Errorf("%w: %w", ctxErr, err)
+			return fmt.Errorf("%w: %w", ctxErr, err)
 		}
-		return wentOut, err
+		return err
 	}
 	if unsent {
-		return wentOut, c.unsentAtLoss(ctx, watch.conn, msg.Subject)
+		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
 	if !lost && !watch.closedUnder(err) {
-		return wentOut, err
+		return err
 	}
-	return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {
@@ -117,15 +104,19 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-func confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return maybeSent{errWindowElapsed(subject)}
+		return errWindowElapsed(subject)
 	}
-	if err := flushWithin(ctx, timeouts, conn, remaining); err != nil {
+	if err := c.flushWithin(ctx, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
 	return confirmPublished(ctx, conn, subject, before)
+}
+
+func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
 }
 
 type flushFailed struct {
@@ -139,31 +130,22 @@ func (e flushFailed) Error() string {
 
 func (e flushFailed) Unwrap() error { return e.err }
 
-func flushWithin(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, timeout time.Duration) error {
-	flushing, cancel := clock.WithShownTimeout(timeouts, ctx, timeout)
+func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
+	var flushClock clock.Clock
+	if c != nil {
+		flushClock = c.windowClock
+	}
+	if flushClock == nil {
+		if ctx.Done() == nil {
+			return conn.FlushTimeout(timeout)
+		}
+		flushClock = c.ownClock()
+	}
+	flushing, cancel := clock.WithShownTimeout(flushClock, ctx, timeout)
 	defer cancel()
-	err := flushUnder(flushing, conn)
+	err := conn.FlushWithContext(flushing)
 	if errors.Is(err, context.DeadlineExceeded) && (ctx.Err() == nil || errors.Is(context.Cause(ctx), nats.ErrTimeout)) {
 		return nats.ErrTimeout
-	}
-	return err
-}
-
-func flushUnder(ctx context.Context, conn *nats.Conn) error {
-	// nats.go's flush waits for its connection lock once more after ctx has ended, and a reconnect
-	// holds that lock through its dial and its handshake.
-	err, answered := readWithin(ctx, func() error { return conn.FlushWithContext(ctx) })
-	if !answered {
-		return ctx.Err()
-	}
-	return err
-}
-
-func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
-	err, answered := readWithin(ctx, func() error { return conn.PublishMsg(msg) })
-	if !answered {
-		// The publish that is left behind can still go out once nats.go's connection lock is free.
-		return flushFailed{subject: msg.Subject, err: ctx.Err()}
 	}
 	return err
 }
@@ -173,17 +155,15 @@ func errWindowElapsed(subject string) error {
 }
 
 type connState struct {
-	at         time.Time
 	lastError  error
 	connected  bool
 	reconnects uint64
 }
 
 func observe(conn *nats.Conn) connState {
-	at := time.Now()
 	lastError := conn.LastError()
 	connected := conn.IsConnected()
-	return connState{at: at, lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
+	return connState{lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
 }
 
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
@@ -206,9 +186,8 @@ func confirmedAcross(subject string, before, after connState) error {
 	if denied := publishDenial(after.lastError, subject); denied != nil {
 		return denied
 	}
-	return undecidedPublish{subject: subject, before: before, after: after,
-		error: fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
-			ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))}
+	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))
 }
 
 func publishDenial(err error, subject string) error {

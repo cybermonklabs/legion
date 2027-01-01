@@ -151,7 +151,9 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 			t.Fatalf("seed %q: %v", statement, err)
 		}
 	}
-	execScript(t, ctx, store, "the way back", wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql"))
+	if _, err := store.Pool.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
+		t.Fatalf("the way back: %v", err)
+	}
 	var exists bool
 	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from information_schema.tables where table_name = 'issue_role_session_holders')`).Scan(&exists); err != nil || exists {
 		t.Fatalf("after the way back issue_role_session_holders still exists = %v, %v; want it dropped", exists, err)

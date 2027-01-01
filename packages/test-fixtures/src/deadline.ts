@@ -136,48 +136,43 @@ const atomics = Atomics as unknown as {
 class Alarm {
   private readonly cell = new Int32Array(new SharedArrayBuffer(4));
   private readonly done = Promise.withResolvers<void>();
-  private expired = false;
+  private generation = 0;
   readonly reached = this.done.promise;
+  passed = false;
 
   constructor(
-    private at: number,
-    private reason: string
+    public at: number,
+    public source: string
   ) {
     this.wait();
   }
 
-  get passed(): boolean {
-    return this.expired;
-  }
-
-  get source(): string {
-    return this.reason;
-  }
-
   move(at: number, source: string): void {
     this.at = at;
-    this.reason = source;
+    this.source = source;
     this.wait();
   }
 
   stop(): void {
     const pending = Atomics.notify(this.cell, 0) > 0;
+    this.generation++;
     if (!pending || monotonicNow() >= this.at) this.reach();
   }
 
   private reach(): void {
-    this.expired = true;
+    this.passed = true;
     this.done.resolve();
   }
 
   private wait(): void {
+    const generation = this.generation;
     const waited = atomics.waitAsync(this.cell, 0, 0, Math.max(0, this.at - monotonicNow()));
     if (!waited.async) {
       if (waited.value === "timed-out") this.reach();
       return;
     }
     void waited.value.then((outcome) => {
-      if (outcome === "timed-out") this.reach();
+      if (outcome === "timed-out" && generation === this.generation) this.reach();
     });
   }
 }

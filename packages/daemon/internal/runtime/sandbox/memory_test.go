@@ -56,7 +56,7 @@ func memorySpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-func TestAMemoryGroupRoleIsToldTheMemoryOverlaysAfterTheOperatorsAndItsOwn(t *testing.T) {
+func TestAMemoryGroupRoleIsToldTheMemoryOverlaysBeforeTheWorkerOverlay(t *testing.T) {
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
 	own := operatorPod().Env["PI_CONFIG_FILES"] + ":" + strings.Join(roleFiles[claim.RoleTester], ":")

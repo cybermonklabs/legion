@@ -13,7 +13,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -202,6 +201,13 @@ func attribute(line, key string) (string, bool) {
 	return value, true
 }
 
+func loggedMessage(line string) (string, bool) {
+	if message, ok := attribute(line, "msg"); ok || !strings.HasPrefix(line, "{") {
+		return message, ok
+	}
+	return attribute(line, "message")
+}
+
 func readOutput(out string, served, cut, answered int, p process) ([]naming, map[string]int) {
 	named, logged := map[string]naming{}, map[string]int{}
 	offset := 0
@@ -214,10 +220,8 @@ func readOutput(out string, served, cut, answered int, p process) ([]naming, map
 			}
 			named[store] = n
 		}
-		for _, read := range dispatchlog.ServerLinesEitherForm(line) {
-			if slices.Contains(p.success, read.Message) || slices.Contains(p.refused, read.Message) && (offset < cut || offset >= answered) {
-				logged[read.Message]++
-			}
+		if message, ok := loggedMessage(strings.TrimSpace(line)); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < cut || offset >= answered)) {
+			logged[message]++
 		}
 		offset += len(line)
 	}

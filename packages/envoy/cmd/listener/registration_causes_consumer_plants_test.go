@@ -213,7 +213,7 @@ func plantConsumerRecreated(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake, created ...func()) uint64 {
+func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var answering atomic.Bool
@@ -241,7 +241,10 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 	answering.Store(false)
 	missed, unanswered := c.a.storeEvent(t, agent)
 	standIn.receive(t, 1)
-	relayClock.Set(expireReceiptWaitIntoPause(t, relayClock, relayPauseFirst))
+	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
+	relayClock.Advance(relayReceiptWait)
+	relayClock.AwaitArmedAt(t, "the paused relay's probe deadline", relayClock.Now().Add(relayPauseFirst))
+	relayClock.Advance(relayPauseFirst)
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, missed)
 	answering.Store(true)
@@ -254,9 +257,6 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 		}
 		return fmt.Sprintf("start %d", info.Config.OptStartSeq), info.Config.OptStartSeq == unanswered
 	})
-	for _, then := range created {
-		then()
-	}
 	requireFrames(t, standIn.receive(t, 1), missed)
 	acked(unanswered)
 	return unanswered
@@ -302,7 +302,7 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 }
 
 func plantConsumerUnconfirmed(t *testing.T) {
-	sessions := &causeLeaderReadFault{}
+	sessions := &causeReadFault{}
 	c := newCauseCase(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(sessions.wrap)}})
 	s := newCauseSession(t, "unconfirmed", "notifications.team.causes")
 	c.keep(t, s)
@@ -324,7 +324,7 @@ func plantConsumerUnconfirmed(t *testing.T) {
 	requireCauseLogged(t, c.a, s, causeRepairReadFailed, failed)
 	c.fullThenUnchanged(t, s, "a registration whose consumer its repair left unconfirmed")
 
-	secondSessions := &causeLeaderReadFault{}
+	secondSessions := &causeReadFault{}
 	b := c.second(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(secondSessions.wrap)}})
 	var armed atomic.Bool
 	b.hooks.beforeRepairPlan.set(func(string) {
@@ -368,7 +368,7 @@ func plantDeleteRepairReadFailed(t *testing.T) {
 	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
-	sessions := &causeLeaderReadFault{}
+	sessions := &causeReadFault{}
 	b := c.second(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(sessions.wrap)}})
 	for _, plant := range []struct {
 		err   error

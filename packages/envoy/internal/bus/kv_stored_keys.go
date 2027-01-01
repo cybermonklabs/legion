@@ -29,7 +29,6 @@ var (
 )
 
 type subjectsPage struct {
-	Type    string                 `json:"type"`
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
@@ -64,10 +63,8 @@ func (e *UnreadKeysError) Error() string {
 func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
 
 // Held is what a bucket holds: the leader's state that the listing started from, and the live entries in the
-// list's order. A deletion that the NATS server wrote deletes nothing, so it is among them, with its operation.
-// Deleted is the revision of each listed key whose newest message is any other deletion. FromCopy names the
-// keys that the leader lists and did not give, and that another copy of the stream gave. Another copy gives no
-// headers, so there each deletion counts.
+// list's order. Deleted is the revision of each listed key whose newest message is a deletion. FromCopy names
+// the keys that the leader lists and did not give, and that another copy of the stream gave.
 type Held struct {
 	State    StreamState
 	Entries  []nats.KeyValueEntry
@@ -108,7 +105,7 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 		for _, entry := range entries {
 			switch {
 			case entry == nil:
-			case entry.Operation() == nats.KeyValuePut, isServerWritten(entry):
+			case entry.Operation() == nats.KeyValuePut:
 				answer.Entries = append(answer.Entries, entry)
 			default:
 				answer.Deleted[entry.Key()] = entry.Revision()
@@ -295,7 +292,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 		if err != nil {
 			return subjectsPage{}, err
 		}
-		page, err := decodeSubjectsPage(answer.Data, "KV_"+kv.Bucket())
+		page, err := decodeSubjectsPage(answer.Data)
 		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
 		return page, err
 	})
@@ -308,13 +305,10 @@ func (kv KeyValue) requestStream(ctx context.Context, subject string, request []
 	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
-func decodeSubjectsPage(data []byte, stream string) (subjectsPage, error) {
+func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 	var page subjectsPage
 	if err := json.Unmarshal(data, &page); err != nil {
 		return subjectsPage{}, fmt.Errorf("decode the stream's answer: %w", err)
-	}
-	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Error == nil && page.Config.Name != stream {
-		return subjectsPage{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
 	}
 	if page.Error != nil {
 		if page.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {

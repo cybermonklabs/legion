@@ -25,57 +25,29 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 }
 
 func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
-	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
-		return nil
-	}
-	var cuts []EventCut
+	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
+	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(planViewer)
 	var plans []recordedPlan
 	for i := range events {
-		event, reader := &events[i], viewer
-		isPlan := event.Type == model.PlanRecordedEventType
-		if isPlan {
-			reader = planViewer
-		}
-		if access.SeesEveryRow(reader) {
-			continue
-		}
-		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
-		hideWorkflowEventActor(event, reader)
-		switch {
-		case isPlan:
-			plan, err := decodeRecordedPlan(event)
+		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
+		case isPlan && hidesInPlans:
+			hideWorkflowEventActor(&events[i], planViewer)
+			plan, err := decodeRecordedPlan(&events[i])
 			if err != nil {
 				return err
 			}
 			plans = append(plans, plan)
-		case contracts.IsDispatchChildEvent(event.Type):
-			withheld, err := withholdHiddenChild(event, sees)
-			if err != nil {
+		case !isPlan && hides:
+			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return err
-			}
-			if !withheld {
-				projectChildEventParent(event, reader)
-			}
-		default:
-			cut, cuttable, err := EventCutOf(event)
-			if err != nil {
-				return err
-			}
-			if cuttable {
-				cuts = append(cuts, cut)
 			}
 		}
-	}
-	if err := s.cutEventPayloads(ctx, viewer, cuts); err != nil {
-		return err
 	}
 	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
-func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool,
-	names EventNames,
-) (bool, error) {
+func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
 	actorHidden := hideWorkflowEventActor(event, viewer)
 	if event.Type == model.PlanRecordedEventType {
 		payloadChanged, err := s.projectRecordedPlan(ctx, event, viewer)
@@ -84,16 +56,31 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
-	cut, cuttable, err := EventCutOf(event)
-	if err != nil || !cuttable {
-		return actorHidden, err
+	projection := contracts.ProjectableDispatchRelationships(event.Type)
+	if !projection.NeedsPayload() {
+		return actorHidden, nil
+	}
+	payload, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+		return actorHidden, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	if err := cut.apply(sees, seesUnknownReplySource, names); err != nil {
+	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
+	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
-	shown, _ := event.Payload.(json.RawMessage)
-	return actorHidden || !bytes.Equal(shown, cut.stored), nil
+	if projected == nil {
+		return actorHidden, nil
+	}
+	event.Payload = projected
+	return true, nil
 }
 
 func dropIssueEligibility(events []model.Event) error {
@@ -154,23 +141,10 @@ func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
 	}
 	plan, err := decodeStoredPlan(payload)
 	if err != nil {
-		return recordedPlan{}, &UndecodablePlanError{eventID: event.ID, err: err}
+		return recordedPlan{}, fmt.Errorf("decode plan event %d: %w", event.ID, err)
 	}
 	return recordedPlan{event: event, storedPlan: plan}, nil
 }
-
-// UndecodablePlanError is a stored plan.recorded that no read can decode, unlike a read that failed and may
-// succeed later.
-type UndecodablePlanError struct {
-	eventID int64
-	err     error
-}
-
-func (e *UndecodablePlanError) Error() string {
-	return fmt.Sprintf("decode plan event %d: %v", e.eventID, e.err)
-}
-
-func (e *UndecodablePlanError) Unwrap() error { return e.err }
 
 // storedPlan is a plan as an event or a kept answer holds it: projected leaves every member that it doesn't cut as it
 // was stored.
@@ -273,7 +247,7 @@ func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key st
 }
 
 func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
-	if !contracts.DispatchWorkflowActorScoped(event.Type) || !HidesDispatchActor(event.Actor, event.Project, func(project string) bool {
+	if !contracts.DispatchWorkflowActorScoped(event.Type) || !hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
 		return slices.Contains(viewer.Sees, project)
 	}) {
 		return false
@@ -282,32 +256,21 @@ func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
 	return true
 }
 
-func HidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
-	return workflowActorOf(&actor).HiddenFrom(source, sees)
-}
-
-func workflowActorOf(actor *model.Actor) contracts.DispatchWorkflowActor {
-	named := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
+func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
+	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
 	if actor.Project != nil {
-		named.Project = *actor.Project
+		attribution.Project = *actor.Project
 	}
 	if actor.Act != nil {
-		named.ActingSession = actor.Act.Session
+		attribution.ActingSession = actor.Act.Session
 	}
-	return named
-}
-
-// RunSeen answers by the maker of a historical run whether the caller of ctx sees it, by the rule of the issue lists: one
-// that an agent of a private project recorded is hidden from a caller who does not see that project.
-func RunSeen(ctx context.Context) func(maker model.Actor) bool {
-	hides, sees := ViewerHidesRows(ctx), ReferenceSeen(ctx)
-	return func(maker model.Actor) bool { return !hides || !HidesDispatchActor(maker, "", sees) }
+	return attribution.HiddenFrom(source, sees)
 }
 
 // VisibleActor is actor as the request's caller may see it in a row of the project source: an agent of a
 // private project that the caller does not see is shown as Dispatch itself.
 func VisibleActor(ctx context.Context, source string, actor model.Actor) model.Actor {
-	if ViewerHidesRows(ctx) && HidesDispatchActor(actor, source, ReferenceSeen(ctx)) {
+	if ViewerHidesRows(ctx) && hidesDispatchActor(actor, source, ReferenceSeen(ctx)) {
 		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 	}
 	return actor
@@ -318,7 +281,7 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 		return authors
 	}
 	sees := ReferenceSeen(ctx)
-	hidden := func(actor model.Actor) bool { return HidesDispatchActor(actor, source, sees) }
+	hidden := func(actor model.Actor) bool { return hidesDispatchActor(actor, source, sees) }
 	if !slices.ContainsFunc(authors, hidden) {
 		return authors
 	}
@@ -326,7 +289,7 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 	return slices.DeleteFunc(slices.Clone(authors), hidden)
 }
 
-func VisibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
+func visibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
 	version.Authors = VisibleVersionAuthors(ctx, project, version.Authors)
 	return version
 }
@@ -344,7 +307,7 @@ func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) mo
 	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
 	var copied bool
 	for i, version := range artifact.Versions {
-		visible := VisibleArtifactVersion(ctx, artifact.Project, version)
+		visible := visibleArtifactVersion(ctx, artifact.Project, version)
 		if len(visible.Authors) == len(version.Authors) {
 			continue
 		}
@@ -379,30 +342,6 @@ func visibleArtifactApproval(ctx context.Context, source string, stored *model.A
 		return stored
 	}
 	return &approval
-}
-
-// WithheldEventActor is the actor of every row that stands for an event its reader may not see.
-var WithheldEventActor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
-
-func withholdHiddenChild(event *model.Event, sees func(project string) bool) (bool, error) {
-	payload, ok := event.Payload.(json.RawMessage)
-	if !ok {
-		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
-	}
-	var child struct {
-		Key string `json:"child_key"`
-	}
-	if err := json.Unmarshal(payload, &child); err != nil {
-		return false, fmt.Errorf("decode the child of event %d: %w", event.ID, err)
-	}
-	if project, named := contracts.IssueProject(child.Key); named && sees(project) {
-		return false, nil
-	}
-	*event = model.Event{
-		ID: event.ID, IssueKey: event.IssueKey, Project: event.Project, Seq: event.Seq, Type: contracts.DispatchWithheldEvent,
-		Actor: WithheldEventActor, CreatedAt: event.CreatedAt, Payload: json.RawMessage(`{}`),
-	}
-	return true, nil
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

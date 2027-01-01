@@ -17,7 +17,7 @@ func newBusRooms(t *testing.T, url, name string) *envoybus.Rooms {
 	t.Helper()
 	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) {
 		return "", false
-	}, natscred.Credential{}, testSigningKey.Derive(roombus.KeysInfo))
+	}, natscred.Credential{}, testSigningKey.Derive("dispatch document rooms v1"))
 	if err != nil {
 		t.Fatalf("connect %s to the room bus: %v", name, err)
 	}

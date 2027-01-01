@@ -8,11 +8,11 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -29,32 +29,12 @@ type handoffBody struct {
 	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
-type handoffBodiesV2Query struct {
-	IDs string `query:"ids" required:"true"`
-}
-
 func (s *Server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeHandoffBodies(w, r, ids)
-}
-
-func (s *Server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
-	ids, err := parseHandoffBodyIDs([]string{core.V2Query[handoffBodiesV2Query](r).IDs})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.writeHandoffBodies(w, r, ids)
-}
-
-func (s *Server) writeHandoffBodies(w http.ResponseWriter, r *http.Request, ids []string) {
 	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -108,7 +88,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 }
 
 func (s *Server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +137,7 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 		sizes = append(sizes, size)
 	}
 	if trees {
-		reads := make([]documentkit.HandoffRead, len(entries))
+		reads := make([]core.HandoffRead, len(entries))
 		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index, entry := range entries {
 				if entry.Body != nil {

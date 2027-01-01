@@ -1,4 +1,3 @@
-import { SESSION_MAIL_PAGE_MAX_GAPS } from "@legion/contracts/envoy-native";
 import { bench, Program } from "./bench";
 import {
   askService,
@@ -193,9 +192,8 @@ export class Order {
     if (closed.length > 0 && answer.gives)
       find("closed-topic", `${closed.join(", ")} is said to be followed`);
     const isTakingOff = isBeat && closed.length > 0;
+    const isWaitingForList = answer.waits && !answer.isFull && !isTakingOff;
     const known = gapsIn(before, now);
-    const isFull = answer.isFull === true || (isBeat && known.size === SESSION_MAIL_PAGE_MAX_GAPS);
-    const isWaitingForList = answer.waits && !isFull && !isTakingOff;
     const told =
       event.kind === "restore" ? [] : [...gapsIn(after, now)].filter(([n]) => !known.has(n));
     if (

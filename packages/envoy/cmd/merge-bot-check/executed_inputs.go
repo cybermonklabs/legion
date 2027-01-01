@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 )
 
@@ -37,30 +36,24 @@ f"{ROOT}/scripts/a.sh"; it does not join a path that the program builds from par
 os.path.join(ROOT, "scripts", "a.sh") gives only a.sh. Files lists each entry and each script it
 reached. A script reached through relative links inside the checkout is listed with the file
 that the links name, resolved one path step at a time as the system does, and that file's
-relative paths are followed too, from the resolved directory of the name that reached it and from
-the directory as that name spells it; a file is scanned once for each resolved directory and
-extension (.py is read as Python, others as shell), so a second name for the same file and
-directory adds no name of its own.
-A script reached through a link that leaves the checkout, on the file or on a directory of its
+relative paths are followed too. The command looks up no path past a link it has not resolved,
+so a runtime that follows a link out of a rooted lookup reads nothing outside the checkout. A
+script reached through a link that leaves the checkout, on the file or on a directory of its
 path, is listed and not read, as is an absolute link inside the checkout and a chain of links
 that does not end. Data lists the other files under .github/ that a reached file names, leaving
 out .github/workflows/ and test files, and also such a name whose link leaves the checkout.
 Tools lists each label, with its repository, that a reached file passes to bazel run, read from
 one shell command (a Python list's strings are read together); failed-targets then needs
---tools, the query of their inputs. Comments and message lines are not read. Missing lists each
-script and .github file that a reached file names and the checkout does not hold, such as one a
-change deleted while another script still names it, and each such name below a regular file or
-through one, which the system cannot reach either: failed-targets names it as a file the job runs,
-and as no target's input. A missing entry, or one that leaves the checkout, is an error.
-The scan reads text, not a run, so it can list a script that a run skips; failed-targets reads the
-Bazel files of the checkout's root (MODULE.bazel, .bazelrc and the like) on its own.
+--tools, the query of their inputs. Comments and message lines are not read. A named file that
+is missing is left out; a missing entry, or one that leaves the checkout, is an error. The scan
+reads text, not a run, so it can list a script that a run skips; failed-targets reads the Bazel
+files of the checkout's root (MODULE.bazel, .bazelrc and the like) on its own.
 Exit status: 0 the file is written, 1 a file could not be read or written, 2 invalid arguments.`
 
 type executedInventory struct {
-	Files   []string
-	Data    []string
-	Tools   []string
-	Missing []string
+	Files []string
+	Data  []string
+	Tools []string
 }
 
 var (
@@ -124,7 +117,7 @@ type executedTree interface {
 	ReadFile(name string) ([]byte, error)
 }
 
-var errExecutedLinkOut = errors.New("it does not resolve inside the workspace")
+var errExecutedLinkOut = errors.New("a link on its path leads out of the workspace or never ends")
 
 func executedByCommand(workspace string, entries []string) (executedInventory, error) {
 	root, err := os.OpenRoot(workspace)
@@ -145,8 +138,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 			return executedInventory{}, fmt.Errorf("entry %s is not a regular file", entry)
 		}
 	}
-	files, data, tools, missing := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	scanned := map[[3]string]bool{}
+	files, data, tools := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	queue := slices.Clone(entries)
 	for len(queue) > 0 {
 		file := path.Clean(queue[len(queue)-1])
@@ -156,8 +148,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		}
 		real, info, err := executedResolve(root, file)
 		switch {
-		case executedMissing(err):
-			missing[file] = true
+		case errors.Is(err, fs.ErrNotExist):
 			continue
 		case errors.Is(err, errExecutedLinkOut):
 			files[file] = true
@@ -167,24 +158,15 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		case !info.Mode().IsRegular():
 			continue
 		}
-		here, _, err := executedResolve(root, path.Dir(file))
-		if err != nil {
-			return executedInventory{}, fmt.Errorf("stat %s: %w", path.Dir(file), err)
-		}
-		ext := path.Ext(file)
-		key := [3]string{real, here, ext}
-		files[file] = true
-		if scanned[key] {
-			continue
-		}
-		scanned[key] = true
 		text, err := root.ReadFile(real)
 		if err != nil {
 			return executedInventory{}, fmt.Errorf("read %s: %w", file, err)
 		}
+		files[file] = true
 		if real != file {
 			queue = append(queue, real)
 		}
+		here, ext := path.Dir(file), path.Ext(file)
 		lines := executedShellCode(string(text))
 		if ext == ".py" {
 			lines = executedPythonCode(string(text))
@@ -202,9 +184,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 					_, info, err := executedResolve(root, candidate)
 					if err == nil && info.Mode().IsRegular() || errors.Is(err, errExecutedLinkOut) {
 						data[candidate] = true
-					} else if executedMissing(err) {
-						missing[candidate] = true
-					} else if err != nil {
+					} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 						return executedInventory{}, fmt.Errorf("stat %s: %w", candidate, err)
 					}
 				}
@@ -218,8 +198,6 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 				candidates := []string{path.Join(here, relative), path.Clean(relative)}
 				if strings.HasPrefix(relative, "./") {
 					candidates = candidates[1:]
-				} else {
-					candidates = append(candidates, path.Join(path.Dir(file), relative))
 				}
 				for _, candidate := range candidates {
 					if executedScript(candidate) {
@@ -246,7 +224,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 	for file := range files {
 		delete(data, file)
 	}
-	return executedInventory{Files: executedSorted(files), Data: executedSorted(data), Tools: executedSorted(tools), Missing: executedSorted(missing)}, nil
+	return executedInventory{Files: executedSorted(files), Data: executedSorted(data), Tools: executedSorted(tools)}, nil
 }
 
 func executedSorted(set map[string]bool) []string {
@@ -321,7 +299,7 @@ func executedResolve(root executedTree, name string) (string, fs.FileInfo, error
 			continue
 		case "..":
 			if len(resolved) == 0 {
-				return "", nil, fmt.Errorf("%w: %s leads above its root", errExecutedLinkOut, name)
+				return "", nil, errExecutedLinkOut
 			}
 			resolved = resolved[:len(resolved)-1]
 			continue
@@ -332,31 +310,24 @@ func executedResolve(root executedTree, name string) (string, fs.FileInfo, error
 			return "", nil, err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
-			if !info.IsDir() && len(pending) > 0 {
-				return "", nil, &fs.PathError{Op: "lstat", Path: current, Err: syscall.ENOTDIR}
-			}
 			resolved = append(resolved, part)
 			continue
 		}
 		if hops++; hops > 40 {
-			return "", nil, fmt.Errorf("%w: %s takes more than 40 links", errExecutedLinkOut, name)
+			return "", nil, errExecutedLinkOut
 		}
 		link, err := root.Readlink(current)
 		if err != nil {
 			return "", nil, err
 		}
 		if path.IsAbs(link) {
-			return "", nil, fmt.Errorf("%w: %s is an absolute link to %q", errExecutedLinkOut, current, link)
+			return "", nil, errExecutedLinkOut
 		}
 		pending = slices.Concat(strings.Split(link, "/"), pending)
 	}
 	real := path.Join(append([]string{"."}, resolved...)...)
 	info, err := root.Lstat(real)
 	return real, info, err
-}
-
-func executedMissing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func executedShellCode(text string) []string {

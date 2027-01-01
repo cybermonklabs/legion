@@ -55,6 +55,7 @@ type Config struct {
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
+	AskWaitsOn                                    func(context.Context, store.Queryer, string, string, time.Time) (bool, error)
 	ConfirmMembership                             func(context.Context, string) error
 	Key                                           *ecdsa.PrivateKey
 	CanonicalOrigin                               string
@@ -183,8 +184,9 @@ func deliveryErrorClass(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "context deadline exceeded"
 	}
-	if refused := store.ReadSQLState(err).PgError(); refused != nil {
-		return "PostgreSQL SQLSTATE " + refused.Code
+	var dbErr *pgconn.PgError
+	if errors.As(err, &dbErr) {
+		return "PostgreSQL SQLSTATE " + dbErr.SQLState()
 	}
 	return "delivery error"
 }

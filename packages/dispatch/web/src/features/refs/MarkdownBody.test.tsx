@@ -18,7 +18,7 @@ import type {
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
-import { TextAskBlockCard } from "../doc/TextAskBlockCard";
+import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";

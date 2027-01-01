@@ -148,12 +148,13 @@ func isServerLine(raw string) bool {
 // line that does not parse whole. It looks where RawField looks, and where the line holds two
 // messages it is enough that one of them matches.
 func HasRawMessage(raw, message string) bool {
-	for value := range rawValues(raw, "msg", "message", "msg") {
-		if value == message {
-			return true
-		}
-	}
-	return false
+	return hasValue(rawValues(raw, "msg", "message", "msg"), message)
+}
+
+// HasRawField reports whether raw carries key with exactly value. It looks where RawField looks,
+// and where the line holds key twice it is enough that one of the values matches.
+func HasRawField(raw, key, value string) bool {
+	return hasValue(rawValues(raw, key, key), value)
 }
 
 // RawField is the value of key in what is left of a damaged line: that of a JSON member, a string
@@ -172,6 +173,15 @@ func RawField(raw, key string) (value string, found bool) {
 		value, found = each, true
 	}
 	return value, found
+}
+
+func hasValue(values iter.Seq[string], want string) bool {
+	for value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func rawValues(raw, field string, members ...string) iter.Seq[string] {
@@ -237,8 +247,7 @@ func insideQuotes(raw string, start int) bool {
 		case '\\':
 			i++
 		case '"':
-			ends := i+1 == len(raw) || strings.IndexByte(" ,}:", raw[i+1]) >= 0
-			opens := i > 0 && strings.IndexByte("=:{", raw[i-1]) >= 0 && !(inside && ends)
+			opens := i > 0 && strings.IndexByte("=:{", raw[i-1]) >= 0
 			if i >= start {
 				return !opens
 			}

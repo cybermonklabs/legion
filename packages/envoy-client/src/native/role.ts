@@ -50,7 +50,6 @@ import {
   giveUp,
   hasHeardHeld,
   heartbeat,
-  isClaimPaused,
   isGivenBack,
   isLeaving,
   isStaying,
@@ -76,19 +75,7 @@ import {
 } from "./lease";
 import { hostIsDone, hostSince, refusedSince } from "./row";
 import { type Standstill as Still, type Watched, watch } from "./standstill";
-import {
-  ask,
-  hurried,
-  isDue,
-  NO_STREAK,
-  pause,
-  recall,
-  type Streak,
-  startAgain,
-  streakAt,
-  streakPause,
-  type Wait,
-} from "./wait";
+import { ask, hurried, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export const END_MS = 10_000;
 
@@ -135,7 +122,7 @@ export type RoleEvent =
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "answer"; readonly call: number; readonly answer: RoleAnswer }
   | { readonly kind: "push"; readonly epoch: bigint }
-  | { readonly kind: "read-mail" | "beat" }
+  | { readonly kind: "beat" }
   | { readonly kind: "down" }
   | { readonly kind: "up" | "rights" }
   | { readonly kind: "no-rights" }
@@ -164,12 +151,8 @@ export type RoleAct =
       readonly moves: boolean;
     };
 
-interface PageWait extends Wait {
-  readonly isAnsweredInVain?: boolean;
-}
-
 interface Standstill extends Still {
-  readonly what: "host" | "refused-gap" | "answer" | "page" | "no-page" | "pause" | "claim";
+  readonly what: "host" | "refused-gap" | "answer" | "pause";
   readonly epoch: bigint | undefined;
 }
 
@@ -195,10 +178,9 @@ export interface Role {
   readonly lease: Lease;
   readonly mail: HandOver;
   readonly calls: number;
-  readonly readWait: PageWait | undefined;
+  readonly readWait: Wait | undefined;
   readonly lastRead: { readonly call: number; readonly epoch: bigint } | undefined;
   readonly after: bigint;
-  readonly drops: Streak;
   readonly endWaits: ReadonlyMap<string, Wait>;
   readonly letGoBy: number;
   readonly letsGo: number;
@@ -209,7 +191,6 @@ export interface Role {
   readonly silent: Standstill | undefined;
   readonly stuckHost: Standstill | undefined;
   readonly lastEpoch: bigint | undefined;
-  readonly untold: RoleNotice | undefined;
 }
 
 export interface RoleStep {
@@ -229,7 +210,6 @@ export function newRole(inputs: RoleInputs): Role {
     readWait: undefined,
     lastRead: undefined,
     after: 0n,
-    drops: NO_STREAK,
     endWaits: new Map(),
     letGoBy: 0,
     letsGo: 0,
@@ -240,7 +220,6 @@ export function newRole(inputs: RoleInputs): Role {
     silent: undefined,
     stuckHost: undefined,
     lastEpoch: undefined,
-    untold: undefined,
   };
 }
 
@@ -327,18 +306,16 @@ class Step {
     const { lease, mail } = this.#role;
     switch (event.kind) {
       case "want":
+        if (!isEnding) this.#set({ lease: want(lease, now, event.previous) });
+        break;
       case "take":
-        if (isEnding) break;
-        if (!isWanted(lease)) this.#standsAnew();
-        this.#set({ lease: this.#asked(event), untold: undefined });
+        if (!isEnding) this.#set({ lease: take(lease, now, event.seen) });
         break;
       case "let-go":
-        this.#endsStandstill();
         this.#set({
-          lease: giveUp(this.#role.lease, now, event.mode),
+          lease: giveUp(lease, now, event.mode),
           letGoBy: now + END_MS,
           letsGo: this.#role.letsGo + 1,
-          untold: undefined,
         });
         this.#stopReading();
         break;
@@ -365,9 +342,6 @@ class Step {
       case "push":
         if (event.epoch === epochOf(lease)) this.#set({ mail: pushed(mail) });
         break;
-      case "read-mail":
-        this.#set({ mail: pushed(mail) });
-        break;
       case "beat":
         this.#set({ lease: heartbeat(lease, now) });
         break;
@@ -393,30 +367,8 @@ class Step {
       case "time":
         this.#isTime = true;
         this.#isStarting = event.isStarting ?? false;
-        if (this.#role.untold !== undefined) this.#tell(this.#role.untold);
-        this.#set({ untold: undefined });
         return;
     }
-  }
-
-  #asked(event: Extract<RoleEvent, { kind: "want" | "take" }>): Lease {
-    const { lease } = this.#role;
-    if (event.kind === "want") return want(lease, this.#now, event.previous);
-    return take(lease, this.#now, event.seen);
-  }
-
-  #endsStandstill(): void {
-    const { silent } = this.#role;
-    if (silent === undefined) return;
-    this.#tell({ kind: "answers" });
-    this.#acts.push({ kind: "line", ...silent, moves: true });
-    this.#standsAnew();
-  }
-
-  #standsAnew(): void {
-    const { lease } = this.#role;
-    this.#set({ silent: undefined, offSince: undefined, lease: waitedFrom(lease, this.#now) });
-    this.#startWaitsAgain();
   }
 
   #closes(): void {
@@ -452,9 +404,11 @@ class Step {
   }
 
   #comesBack(): void {
-    const { barred, silent } = this.#role;
+    const { barred, silent, lease } = this.#role;
     this.#set({ up: true, barred: false, offSince: undefined });
-    if (barred && silent === undefined) this.#standsAnew();
+    if (!barred || silent !== undefined) return;
+    this.#set({ lease: waitedFrom(lease, this.#now) });
+    this.#startWaitsAgain();
   }
 
   #startWaitsAgain(): void {
@@ -468,12 +422,7 @@ class Step {
 
   #changeLease({ lease, tell, mail: change }: LeaseChange): void {
     this.#set({ lease });
-    const [notice, untold] = tell;
-    if (notice !== undefined) {
-      this.#tell(notice);
-      this.#set({ untold });
-      if (notice.kind === "lost" || notice.kind === "not-allowed") this.#endsStandstill();
-    }
+    for (const notice of tell) this.#tell(notice);
     const { mail, lastEpoch } = this.#role;
     const epoch = epochInUse(lease);
     if (epoch !== undefined) {
@@ -525,13 +474,7 @@ class Step {
         return;
       }
     }
-    if (lastRead?.call !== call) return;
-    if (answer.result === "unavailable") {
-      const wait = pause(answer.retry_after_ms, this.#now, inputs.random, readWait);
-      this.#set({ readWait: wait });
-      return;
-    }
-    if (lastRead.epoch !== epochOf(lease)) return;
+    if (lastRead?.call !== call || lastRead.epoch !== epochOf(lease)) return;
     if (answer.result === "not_allowed") {
       this.#changeLease(notAllowed(lease, call, this.#now, inputs.random));
     } else if (answer.result === "superseded" || answer.result === "claim_again") {
@@ -583,30 +526,18 @@ class Step {
     }
     if (answer.result === "page") {
       this.#set({ readWait: undefined });
-      const { state, newer, isDropped } = takePage(mail, after, answer, inputs.read);
+      const { state, newer, unreadable } = takePage(mail, after, answer, inputs.read);
       this.#set({ mail: state });
-      if (isDropped) this.#startsOver();
       for (const told of newer) this.#tell({ kind: "newer", ...told });
+      for (const told of unreadable) this.#tell({ kind: "unreadable", copy: told });
       return;
     }
-    const missingSince = NEVER_ENDS;
-    this.#set({ readWait: { ...recall(wait, now), missingSince, isAnsweredInVain: true } });
+    this.#set({ readWait: recall(wait, now) });
     if (answer.result === "not_allowed") {
       this.#changeLease(notAllowed(lease, call, now, inputs.random));
       return;
     }
     this.#epochEnded(call, answer.result);
-  }
-
-  #startsOver(): void {
-    const now = this.#now;
-    const { drops, inputs } = this.#role;
-    const streak = streakAt(drops, now);
-    const until = now + streakPause(streak, inputs.random);
-    this.#set({
-      drops: { length: streak.length + 1, at: until },
-      readWait: { since: now, missingSince: until, tries: 0, until },
-    });
   }
 
   #endAnswered(call: number, copy: string, wait: Wait, answer: RoleEndAnswer): void {
@@ -751,10 +682,7 @@ class Step {
     }
     const request = { ...this.#role.inputs.name, holder_epoch: epoch, after: this.#role.after };
     const sent = this.#send({ verb: "catchup", request }, readWait);
-    const { isAnsweredInVain = false } = readWait ?? {};
-    const missingSince = Math.min(sent.missingSince, this.#now);
-    const lastRead = { call: this.#role.calls, epoch };
-    this.#set({ readWait: { ...sent, missingSince, isAnsweredInVain }, lastRead });
+    this.#set({ readWait: sent, lastRead: { call: this.#role.calls, epoch } });
   }
 
   #callEndings(): void {
@@ -786,8 +714,7 @@ class Step {
     this.#set({ mail: state });
     if (at !== undefined) this.#due.push(at);
     if (give === undefined) return;
-    const { item } = give;
-    if (item.kind !== "copy" || item.mail.repeat || this.#role.inputs.shows(item.envelope))
+    if (give.item.kind === "gap" || this.#role.inputs.shows(give.item.envelope))
       this.#acts.push({ kind: "give", ...give });
     else this.#set({ mail: takeAnswer(state, give.call, "never", this.#now).state });
     this.#due.push(this.#now);
@@ -831,26 +758,15 @@ class Step {
       (wait) => wait !== undefined
     );
     const off = offSince === undefined ? [] : [offSince];
-    const missingSince = Math.min(...off, ...waits.map((wait) => wait.missingSince));
-    const isPage = mail.held && readWait?.missingSince === missingSince;
-    const isTold = silent?.what === "answer" || silent?.what === "page";
-    const isInVain = mail.held && readWait?.isAnsweredInVain;
-    const { stillSince = NEVER_ENDS } = lease;
-    const claim = stillSince === NEVER_ENDS ? undefined : lease.waits.claim;
-    const page = isInVain ? readWait : undefined;
-    const others = waits.filter((wait) => wait !== page && wait !== claim);
-    const stands = isClaimPaused(lease, this.#now) ? "pause" : "claim";
-    const isWarned = silent !== undefined && !isTold;
     return [
-      { what: isTold ? silent.what : isPage ? "page" : "answer", since: missingSince, epoch },
       {
-        what: isWarned ? silent.what : "pause",
-        since: Math.min(...off, ...others.map(({ since }) => since)),
+        what: "answer",
+        since: Math.min(...off, ...waits.map(({ missingSince }) => missingSince)),
         epoch,
       },
       {
-        what: isWarned ? silent.what : page === undefined ? stands : "no-page",
-        since: page?.since ?? stillSince,
+        what: silent?.what ?? "pause",
+        since: Math.min(...off, ...waits.map(({ since }) => since)),
         epoch,
       },
     ];

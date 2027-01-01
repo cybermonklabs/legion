@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The `/api/v2` document describes `GET /api/v2/issues/{key}/reference-summary`
-  (`ReferenceSummaryV2`) and the values `mentions_out` and `mentions_in` of `relation` on
-  `GET /api/v2/issues/{key}/references`. A row of `mentions_out` can carry `also_references`.
-time: 2026-12-31T10:00:00Z
-custom:
-    Issue: reference-summary

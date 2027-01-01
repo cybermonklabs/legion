@@ -184,9 +184,8 @@ func TestThePauseResumeAndListenerWakesOfAnotherProjectsClaimTouchNoOutboxRowOfT
 			}
 
 			pause := r.pauseProject()
-			r.runLegacyPauseStop(pause.ID, token)
-			r.runLegacyPauseStop(pause.ID, tasked)
-			if c := r.claim(tasked); c.Locator != nil ||
+			r.awaitState(token, supervise.StateQueued, "the pause ends the foreign spawn's session")
+			if c := r.awaitState(tasked, supervise.StateQueued, "the pause ends the launch of the foreign spawn with a task"); c.Locator != nil ||
 				c.Pending == nil || c.Pending.Task != task || !c.Pending.ConfirmedAt.IsZero() {
 				t.Fatalf("the foreign spawn with a task is stopped with process %+v and delivery %+v, want no process and its task still unconfirmed", c.Locator, c.Pending)
 			}
@@ -196,7 +195,7 @@ func TestThePauseResumeAndListenerWakesOfAnotherProjectsClaimTouchNoOutboxRowOfT
 			})
 			r.settled(token)
 			r.settled(tasked)
-			watch("the earlier daemon's stop of the foreign spawns")
+			watch("the pause's stop of the foreign spawns")
 			r.resumeProject()
 			r.settled(token)
 			r.settled(tasked)
@@ -328,8 +327,8 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 		t.Fatalf("queue the other project's daemon's role-holders row of %s: %v", issue, err)
 	}
 	before := r.outboxRows(issue)
-	paused := r.pauseProject()
-	r.runLegacyPauseStop(paused.ID, token)
+	r.pauseProject()
+	r.awaitState(token, supervise.StateQueued, "the pause stops the ready spawn")
 	r.settled(token)
 
 	touched := func() []string {

@@ -8,7 +8,6 @@ import { answerRowId, assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import { TreeView, type TreeViewName } from "./TreeView";
-import type { ViewStep } from "./view-parts";
 
 export const VIEW_IDS = {
   c1: "0d3e7a91-5b24-4c8f-9e16-7a2b4c9d0e51",
@@ -204,34 +203,9 @@ export function viewNodes(): ConversationNode[] {
 export interface DrawnView {
   readonly container: HTMLElement;
   readonly opened: readonly string[];
-  readonly openedSteps: readonly string[];
-  readonly redraw: (nodes: ConversationNode[]) => void;
   readonly unmount: () => void;
   readonly part: (attribute: string, id: string) => HTMLElement;
   readonly ids: (attribute: string, within?: HTMLElement) => readonly string[];
-}
-
-export const stepHref = (stepId: string): string => `/issues/${KEY}/plan#b-${stepId}`;
-
-export function stepBlock(id: string, words: string, serves: readonly string[]): string {
-  return `:::plan_task{#${id} serves="${serves.join(" ")}"}\n${words}\n:::`;
-}
-
-export function viewStep(
-  id: string,
-  words: string,
-  served: readonly string[],
-  runs?: ViewStep["runs"]
-): ViewStep {
-  const serves = served.map((requirement) => address("requirement", requirement));
-  return {
-    id,
-    runs,
-    serves,
-    source: undefined,
-    text: stepBlock(id, words, serves),
-    tree: undefined,
-  };
 }
 
 export function drawView(
@@ -240,35 +214,22 @@ export function drawView(
     maySettle = true,
     nodes = viewNodes(),
     hrefOf,
-    steps,
-  }: {
-    maySettle?: boolean;
-    nodes?: ConversationNode[];
-    hrefOf?: (rowId: string) => string;
-    steps?: readonly ViewStep[];
-  } = {}
+  }: { maySettle?: boolean; nodes?: ConversationNode[]; hrefOf?: (rowId: string) => string } = {}
 ): DrawnView {
   const opened: string[] = [];
-  const openedSteps: string[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const viewOf = (held: ConversationNode[]) => (
+  const drawn = render(
     <QueryClientProvider client={client}>
       <TreeView
         hrefOf={hrefOf}
         issueKey={KEY}
         maySettle={maySettle}
         onOpen={(id) => opened.push(id)}
-        plan={
-          steps === undefined
-            ? undefined
-            : { hrefOf: stepHref, onOpen: (id) => openedSteps.push(id), steps }
-        }
-        tree={assembleTree(held)}
+        tree={assembleTree(nodes)}
         view={view}
       />
     </QueryClientProvider>
   );
-  const drawn = render(viewOf(nodes));
   const part = (attribute: string, id: string): HTMLElement => {
     const found = drawn.container.querySelector<HTMLElement>(`[${attribute}="${id}"]`);
     if (found === null) throw new Error(`the ${view} view draws no ${attribute} for ${id}`);
@@ -278,15 +239,7 @@ export function drawView(
     [...within.querySelectorAll(`[${attribute}]`)].map(
       (each) => each.getAttribute(attribute) ?? ""
     );
-  return {
-    container: drawn.container,
-    ids,
-    opened,
-    openedSteps,
-    part,
-    redraw: (held) => drawn.rerender(viewOf(held)),
-    unmount: drawn.unmount,
-  };
+  return { container: drawn.container, ids, opened, part, unmount: drawn.unmount };
 }
 
 export function refuseReads(): () => void {

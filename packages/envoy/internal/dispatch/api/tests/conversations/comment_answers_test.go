@@ -106,7 +106,11 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 			t.Fatalf("the root's thread holds an unexpected reply %s", reply.ID)
 		}
 	}
-	for _, comment := range apitest.ListIssueComments(t, handler, issue.Key) {
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list the issue's comments: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	for _, comment := range apitest.DecodeBody[[]model.Comment](t, listed) {
 		switch comment.ID {
 		case root.ID:
 			requireAnswers(t, "the root in the issue's comment list", comment.Answers, nil)
@@ -229,7 +233,7 @@ func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 		t.Fatalf("the block reply's explicit answers = %#v, want its nested parent", edges)
 	}
 	apitest.RequireEdit(t, "remove the nested parent's block", apitest.DispatchRequest(t, handler, http.MethodPatch,
-		"/api/v2/comments/"+middle.ID, map[string]any{"body": "Alpha."}, "bob"))
+		"/api/v1/comments/"+middle.ID, map[string]any{"body": "Alpha."}, "bob"))
 	if edges := apitest.ReadGraph(t, handler, url.Values{"to": {parentRef}}).Edges; len(edges) != 1 ||
 		edges[0].Kind != "answers" || edges[0].Node.ID != onBlock.ID {
 		t.Fatalf("a reply to a removed nested block = %#v, want its whole-comment answer", edges)
@@ -313,7 +317,7 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 	testserver.AwaitIntentsSettled(t, database, mentioned.ID)
 	requireReplyTo(t, "the mentioned reply", mentioned.ReplyTo, root.ID)
 
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned.ID+"/replies", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it can ship.",
 	})
 	if answered.Code != http.StatusCreated {

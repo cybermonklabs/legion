@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  Three indexes for the read of which agents of a long list a person or an agent may see: `session_projects_session_bytes`, `agent_sessions_id_bytes` and `session_reached_projects_session_bytes`. A later release makes that read faster with them.
-  Before you deploy that later release, let `owed index build` finish for all three. Without `session_projects_session_bytes`, the new form of the read is very slow on a large table.
-time: 2026-12-31T14:40:00Z
-custom:
-  Issue: INFRA-7293

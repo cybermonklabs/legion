@@ -6,10 +6,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func RemoveDocument(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
@@ -87,4 +90,19 @@ func EmptyDocument(t *testing.T, handler http.Handler, issueKey, name string) mo
 		t.Fatalf("%q made = %#v, want one empty document of kind doc", name, made.Artifact)
 	}
 	return made.Artifact
+}
+
+func RoomSyncRemovals(t *testing.T, registry *metrics.Registry) int64 {
+	t.Helper()
+	const prefix = `envoy_dispatch_room_sync_sends_total{channel="dispatch_doc_removed"} `
+	for line := range strings.SplitSeq(Scrape(t, registry), "\n") {
+		if value, found := strings.CutPrefix(line, prefix); found {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("the sample %q: %v", line, err)
+			}
+			return count
+		}
+	}
+	return 0
 }

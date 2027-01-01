@@ -13,7 +13,6 @@ import {
   architectureTree,
   issueCollaborators,
   plannerAgent,
-  RELAY_OWNER,
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
@@ -207,7 +206,7 @@ test("a field whose doors leave out issues opens nothing at #, and its [[ still 
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: RELAY_OWNER,
+    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
     rank: 0.1,
     snippet: "The relay drops a reply",
   };

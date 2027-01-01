@@ -133,7 +133,6 @@ type rigConfig struct {
 	projectAccess       *projectaccess.Client
 
 	projectAccessNow func() time.Time
-	dispatchReads    clock.Clock
 
 	projects projectaccess.Access
 
@@ -193,8 +192,6 @@ type providerConfig struct {
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
-
-	dispatchReadLimit time.Duration
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -256,19 +253,8 @@ func WithObserver(observe func(*http.Request)) Option {
 }
 
 func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
-	return withDispatchReads(nil, baseURL, account, now)
-}
-
-// WithPatientDispatchAccess is WithDispatchAccess for a test that measures no limit of the broker's reads
-// of Dispatch: each read waits until t gives up, so that a slow machine is not a Dispatch out of order.
-func WithPatientDispatchAccess(t testing.TB, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
-	return withDispatchReads(clocktest.TimeoutsAtGiveUp(t, clock.Real()), baseURL, account, now)
-}
-
-func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
 	return func(c *rigConfig) {
-		c.dispatchReads = clk
-		c.projectAccess = projectaccess.NewOn(clk, baseURL, account, nil)
+		c.projectAccess = projectaccess.New(baseURL, account, nil)
 		if now != nil {
 			c.projectAccess.UseClock(now)
 		}
@@ -488,13 +474,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			now = config.accessClock.Now
 			config.projectAccess.UseClock(now)
 		}
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now, Clock: config.dispatchReads})
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate
-			if config.dispatchReads != nil {
-				c.dispatchReadLimit = 2 * time.Hour
-			}
 		})
 	}
 	if config.projects != nil {
@@ -742,8 +725,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
 		ActorPilot:  config.actorPilot,
-
-		DispatchReadLimit: config.dispatchReadLimit,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},

@@ -12,9 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,15 +26,9 @@ import (
 )
 
 type IssueWorkflowRead struct {
-	legionkit.IssueWorkflowSnapshot `dispatch:"private"`
-	Attempts                        []workflowAttemptRead  `json:"attempts" nullable:"false"`
-	People                          workflowPeopleRead     `json:"people"`
-	Asks                            []workflowIssueAskRead `json:"asks" nullable:"false"`
-}
-
-type workflowAttemptRead struct {
-	report.TaskAttempt
-	Report *apiMoveCore.RunReportRead `json:"report,omitempty"`
+	apiMoveCore.IssueWorkflowSnapshot `dispatch:"private"`
+	People                            workflowPeopleRead     `json:"people"`
+	Asks                              []workflowIssueAskRead `json:"asks" nullable:"false"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -49,24 +40,20 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tie, err := s.CallerProject(r)
+	project, _, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := legionkit.Of(s.Server).ReadIssueWorkflowFor(legionkit.TaskDependencyContext(r.Context(), tie), key, &caller)
+	answer, err := s.ReadIssueWorkflowFor(core.TaskDependencyContext(r.Context(), project), key, &caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.ViewerHidesRows(r.Context()) {
-		answer.TaskWorkflow.KeepStepsByWriter(core.RunSeen(r.Context()))
-	}
-	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
-	project := tie.Key()
+	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: project}
 	seen := core.ReferenceSeen(r.Context())
 	visibleTeam := func(teamProject string) bool {
-		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
+		return teamProject == answer.TaskWorkflow.Project || teamProject == project || seen(teamProject)
 	}
 	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -83,23 +70,13 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	s.holdProductionTasks(r.Context(), answer.TaskWorkflow)
-	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
+	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
 			IssueWorkflowSnapshot: answer,
-			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
-		}
-		for index, attempt := range answer.Attempts {
-			read.Attempts[index].TaskAttempt = attempt
-			if attempt.Report != nil {
-				shaped := &core.RunReportRead{Receipt: *attempt.Report}
-				documentkit.ShapeHandoffBody(trees, shaped.Body, &shaped.FieldTrees)
-				read.Attempts[index].Report = shaped
-			}
 		}
 		for index, ask := range answer.Asks {
 			if wait := ask.Wait; wait != nil {
@@ -122,11 +99,6 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 
 // A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
-
-type taskAnswerWithEvents struct {
-	answer any
-	Events []model.Event
-}
 
 var errTaskTeamIssue = core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
 
@@ -155,8 +127,8 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && !(personAllowed && writer.Credential.IsPerson()) {
-		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
+	if !writer.ProvesProjectDaemon(writer.CallerProject) && !(personAllowed && writer.Credential.IsPerson()) {
+		s.WriteHandlerError(w, r, core.ErrReportDaemon)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
@@ -165,7 +137,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	if lock != nil {
-		issuekit.MarkDependencyWrite(ctx)
+		core.MarkDependencyWrite(ctx)
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -173,9 +145,9 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	defer tx.Rollback(ctx)
-	owners := legionkit.TaskTakeOwners(key, team.issue)
+	owners := core.TaskTakeOwners(key, team.issue)
 	if team.issue != "" && team.issue != key {
-		if !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
+		if core.LegionProjectOf(team.issue) != writer.CallerProject {
 			s.WriteHandlerError(w, r, errTaskTeamIssue)
 			return
 		}
@@ -185,7 +157,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			return
 		}
 		if team.absentWhenLocked = project == ""; team.absentWhenLocked {
-			owners = legionkit.TaskTakeOwners(key, "")
+			owners = core.TaskTakeOwners(key, "")
 		}
 	}
 	project, _, err := core.IssueProject(ctx, tx, key)
@@ -212,7 +184,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
+	workflow, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -223,13 +195,10 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	taskKey := r.PathValue("task")
 	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
 	if err != nil {
-		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
+		s.WriteHandlerError(w, r, core.TaskWriteError(err))
 		return
 	}
 	var appending []model.Event
-	if withEvents, ok := answer.(taskAnswerWithEvents); ok {
-		answer, appending = withEvents.answer, withEvents.Events
-	}
 	if changed {
 		changedTask := taskKey
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {
@@ -292,32 +261,28 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if !workflow.Open && workflow.HeldRetro(held) && held.TeamIssue == workflow.Issue &&
 			(input.TeamIssue == "" || input.TeamIssue == workflow.Issue) && input.Capability == nil &&
 			writer.ProvesProjectDaemon(held.TeamProject) {
-			authority, err = held.Authority, legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
+			authority, err = held.Authority, core.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
 		} else {
 			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team.absentWhenLocked)
 		}
 		if err != nil {
 			return nil, false, err
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, func() error {
+		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject, input, authority, func() error {
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
 				if latest := held.LatestLaunch(); latest != nil {
 					target := core.RunReportTarget{Issue: workflow.Issue, Run: held.ID}
-					if err := legionkit.RequireUnstoppedTaskLaunch(ctx, tx, target, latest.Number, held.TeamIssue); err != nil {
+					if err := core.RequireUnstoppedTaskLaunch(ctx, tx, target, latest.Number, held.TeamIssue); err != nil {
 						return err
 					}
 				}
 			}
-			if err := legionkit.RequireTaskSourceApproval(ctx, tx, workflow, *definition); err != nil {
+			if err := core.RequireTaskSourceApproval(ctx, tx, workflow, *definition); err != nil {
 				return err
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
-		if err == nil && changed && workflowstore.IsGeneratedProductionTask(slot.Key) {
-			// A new grant needs a check to run. An exact retry (changed false) returns its saved grant.
-			err = s.confirmProductionTake(ctx, tx, workflow.Issue, slot.Key)
-		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale
@@ -336,20 +301,20 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWr
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
-	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, teamAbsentWhenLocked)
+	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	attempt := workflow.Attempt(slot.Attempt)
 	if plan == "" || !workflow.Open || slot.Ready || slot.ClosedAt != nil || slot.Cancelled || attempt == nil || !attempt.Current || attempt.ID != id ||
-		!writer.CallerProject.Is(attempt.TeamProject) || attempt.TeamIssue != input.TeamIssue || attempt.TeamRun != input.TeamRun ||
+		attempt.TeamProject != writer.CallerProject || attempt.TeamIssue != input.TeamIssue || attempt.TeamRun != input.TeamRun ||
 		attempt.Authority.TeamPlanAttempt != plan {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
 	if !workflow.OutsideGrantRecoverable(attempt) {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
-	if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
+	if err := core.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	return workflowstore.TaskGrant{Task: slot.Key, Attempt: attempt.ID, TeamRun: attempt.TeamRun}, nil
@@ -372,7 +337,7 @@ func heldTaskRelease(writer core.IssueWriter, workflow *workflowstore.TaskWorkfl
 
 func untakenTaskRelease(writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (*workflowstore.TaskSlot, error) {
 	if !writer.Credential.IsPerson() && !writer.ProvesProjectDaemon(workflow.Project) {
-		return nil, legionkit.ErrReportDaemon
+		return nil, core.ErrReportDaemon
 	}
 	slot := workflow.SelectedTaskSlot(task)
 	if slot == nil {
@@ -389,8 +354,8 @@ func (s *Server) closeTask(w http.ResponseWriter, r *http.Request) {
 		input := core.V2Body[report.TaskCloseInput](r)
 		var release string
 		if input.ReleaseID != "" {
-			if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
-				return nil, false, legionkit.ErrReportDaemon
+			if !writer.ProvesProjectDaemon(writer.CallerProject) {
+				return nil, false, core.ErrReportDaemon
 			}
 			var err error
 			release, err = core.RunReportUUID("release_id", input.ReleaseID)

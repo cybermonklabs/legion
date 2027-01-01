@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -37,7 +36,7 @@ func loadResultNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[
 	if err != nil {
 		return err
 	}
-	load := read.queue(ResultNodeKind, `
+	read.queue(ResultNodeKind, `
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       r.actor, r.created_at, `+storedColumns+`
 		from check_results r
@@ -69,11 +68,8 @@ func loadResultNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[
 			}
 			summary = strings.TrimSpace(verdict + " " + short)
 		}
-		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{
-			GraphNode: node, text: summary, piece: strings.TrimLeftFunc(observed, unicode.IsSpace) != observed,
-		}
+		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{GraphNode: node, text: summary}
 		return nil
 	})
-	load.identity = rowIs(ResultNodeKind, `node_id, _, node_project`)
 	return nil
 }

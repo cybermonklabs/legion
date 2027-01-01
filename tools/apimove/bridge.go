@@ -20,7 +20,7 @@ func (p *pkg) testBridgeUsesServer(d *decl) bool {
 			return false
 		}
 	}
-	server := p.types.Scope().Lookup(p.serverName())
+	server := p.types.Scope().Lookup("server")
 	if server == nil {
 		return false
 	}

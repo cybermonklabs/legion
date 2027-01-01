@@ -109,10 +109,15 @@ func TestTheCutPutsItsUpdatesBetweenTheIndexBuildersAndEveryOtherEntry(t *testin
 			repo := newScratchRepo(t)
 			commit := repo.commit(set)
 			repo.setMain(commit)
-			text, err := cutOf(t, server, repo.dir, commit, commit, 1, cutVersion)
+			out := filepath.Join(t.TempDir(), "baseline.sql")
+			if code, _, _ := runCommand(t, cutArgs(server, repo.dir, commit, commit, 1, cutVersion, out)...); code != exitDone {
+				t.Fatalf("cut exited %d; want %d", code, exitDone)
+			}
+			written, err := os.ReadFile(out)
 			if err != nil {
 				t.Fatal(err)
 			}
+			text := string(written)
 			post := strings.Split(text[strings.LastIndex(text, "\nINSERT INTO ")+1:], "\n")
 			var updates []int
 			for at, line := range post {

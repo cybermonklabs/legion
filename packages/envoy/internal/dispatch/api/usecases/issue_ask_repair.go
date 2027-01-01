@@ -11,12 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -29,7 +28,6 @@ const IssueAskRepairLease = "issue-ask-repair"
 func RunIssueAskRepair(ctx context.Context, deps core.Deps, leases duty.Leases, retry, interval time.Duration) {
 	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &Server{Server: &core.Server{Deps: deps}}
-	defer s.Detached.Close()
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {
@@ -63,24 +61,20 @@ func (s *Server) RepairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	return &since, unrepaired
 }
 
-// ClosedIssueHoldingOpenAsk is the condition on `issues i` for an issue whose open asks the repair
-// withdraws.
-var ClosedIssueHoldingOpenAsk = `i.closed_at is not null
+var closedIssueHoldingOpenAsk = `i.closed_at is not null
 	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a where a.issue_key = i.key and a.row_open)`
 
-// OpenIssueHoldingWithdrawnAsk is the condition on `issues i` for an issue whose withdrawn asks the
-// repair restores.
-var OpenIssueHoldingWithdrawnAsk = `i.closed_at is null
+var openIssueHoldingWithdrawnAsk = `i.closed_at is null
 	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.Restorable) + ` a where a.issue_key = i.key and a.restorable)`
 
 var issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
-			where ` + ClosedIssueHoldingOpenAsk + `
+			where ` + closedIssueHoldingOpenAsk + `
 			union all
 			select i.key, 0 from issues i
-			where ` + OpenIssueHoldingWithdrawnAsk + `
+			where ` + openIssueHoldingWithdrawnAsk + `
 			union all
 			select i.key, 1 from issues i
 			where i.closed_at is not null
@@ -96,13 +90,25 @@ var issueAskRepairCandidates = `
 	)
 `
 
-func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (issuekit.IssueAskRepair, time.Time, []string, error) {
-	var total issuekit.IssueAskRepair
+var issueAsksOwed = `
+	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
+	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
+`
+
+func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
+	if err = database.Pool.QueryRow(ctx, issueAsksOwed).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
+		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)
+	}
+	return closedWithOpen, openWithWithdrawn, nil
+}
+
+func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (core.IssueAskRepair, time.Time, []string, error) {
+	var total core.IssueAskRepair
 	var began time.Time
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
-	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
+	ctx = poolguard.WithTransactionTracking(ctx)
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)
@@ -115,7 +121,7 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issues[index:]...)
 			break
 		}
-		repair, err := issuekit.Of(s.Server).RepairIssueAsksOf(ctx, issueKey)
+		repair, err := s.RepairIssueAsksOf(ctx, issueKey, nil)
 		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
 			unrepaired = append(unrepaired, issueKey)
 			continue

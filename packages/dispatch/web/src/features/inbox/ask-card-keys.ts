@@ -1,9 +1,8 @@
-import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
-import { sendsFromFocus } from "./ask-card";
 import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export interface AskCardActions {
   rewrite?: () => void;
@@ -87,6 +86,14 @@ export function useAskCardKeys(
 ): void {
   const actions = () => askCardActions(card());
   const realOptions = () => allInOwnCard(card(), "[data-ask-option]");
+  const holdsSendFocus = () => {
+    const held = card();
+    const focus = document.activeElement;
+    if (held === null || focus === null || !held.contains(focus)) return false;
+    if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
+    const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
+    return outside === null || !held.contains(outside);
+  };
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -168,7 +175,7 @@ export function useAskCardKeys(
       label: "Send the answer, or the question back",
       palette: false,
       run: () => actions()?.send(),
-      when: () => actions() !== undefined && sendsFromFocus(card(), document.activeElement),
+      when: () => actions() !== undefined && holdsSendFocus(),
     },
     {
       effect: "moves nothing",

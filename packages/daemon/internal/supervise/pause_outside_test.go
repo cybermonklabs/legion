@@ -36,7 +36,7 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 			t.Fatalf("the gate holds the claim's launch for pause %d (held %v), want pause 7's", pause, held)
 		}
 		if !h.armed(TimerPause) {
-			t.Fatal("no check of the Pause hold is posted for its next decision")
+			t.Fatal("no end of the claim's session is posted for its next decision")
 		}
 		for _, retry := range []TimerKind{TimerWake, TimerRelaunch} {
 			if h.armed(retry) {
@@ -75,14 +75,14 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 			launchedOnceAfterThePause(t, h, ended)
 		})
 
-		t.Run("the desired state's start after a recorded legacy stop makes the launch/"+string(kind), func(t *testing.T) {
+		t.Run("the gate ends the session and the desired state's start after the resume makes the launch/"+string(kind), func(t *testing.T) {
 			h, flag, ended := endedWhilePaused(t, kind)
 
-			h.must(pauseEnd(h.token, 7))
+			h.advance(0)
 
 			h.wantSessionEnded(session)
 			h.wantStarts(h.token, 1)
-			h.wantNothingCharged("the legacy stop")
+			h.wantNothingCharged("the gate's end")
 
 			flag.set(0)
 			h.must(ResumePause{Claim: h.token, Pause: 7})

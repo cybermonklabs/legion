@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"errors"
-	"slices"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -26,7 +23,7 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		},
 		Clock:       supervise.RealClock{},
 		orphanSweep: time.Hour,
-	}, map[string]idleRigPlan{"older": {}}, "older")
+	}, nil, "older")
 	issue := rig.issue("older")
 	token := rig.token(issue)
 	defer func() {
@@ -36,20 +33,10 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	}()
 
 	var registered api.OperatorClaim
-	idleRigEventually(t, "the implementer of "+issue.key+" registered on this daemon's contract, its process handed the prompt of its task launch's delivery, which starts no turn", func() bool {
+	idleRigEventually(t, "the implementer of "+issue.key+" idle on this daemon's contract, holding nothing but the task launch it took", func() bool {
 		registered = rig.api.claim(token)
-		if registered.PluginContract != api.DaemonAPIVersion() || registered.Pending == nil {
-			return false
-		}
-		var launch bool
-		err := rig.pool.QueryRow(t.Context(), `select task_launch is not null from pending_task_deliveries where claim_token = $1 and delivery_id = $2`,
-			string(token), registered.Pending.ID).Scan(&launch)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read whether the pending delivery %s of %s is a task launch's: %v", registered.Pending.ID, token, err)
-		}
-		return launch && slices.ContainsFunc(rig.agents.prompts(issue.key, string(issue.role)), func(prompt idleRigMessage) bool {
-			return prompt.Delivery == registered.Pending.ID
-		})
+		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && rig.tookItsDelivery()(registered) &&
+			registered.PluginContract == api.DaemonAPIVersion()
 	})
 
 	older := api.DaemonAPIVersion() - 1
@@ -57,9 +44,9 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		t.Fatalf("the API holds no Sandbox %s with a pod to make an older release's", issue.pod)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{ImageContract: older})
-	if retired, now := rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(token)}), rig.api.claim(token); retired != 0 || now.Generation != registered.Generation {
-		t.Fatalf("%s had logged %d retirements and stood at generation %d (registered at %d) when its pod became an older release's: its relaunch may have read the pod as this release's",
-			token, retired, now.Generation, registered.Generation)
+	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: "Carry on with the plan."}, true); status != http.StatusOK {
+		t.Fatalf("the operator's deliver to %s answered %d %s, want 200", token, status, body)
 	}
 
 	var relaunched idleRigRegistration

@@ -251,7 +251,6 @@ export const HistoricalTreeGraphNodeSchema = /* @__PURE__ */ lazySchema(
         state: nodeState.optional(),
         visibility: z.enum(NODE_VISIBILITIES).optional(),
         text: z.string().optional(),
-        text_tree: DisplayTreeSchema.optional(),
         pin: HistoricalTreeBlockPinSchema.optional(),
       })
       .readonly()

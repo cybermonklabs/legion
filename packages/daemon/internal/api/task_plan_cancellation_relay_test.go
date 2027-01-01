@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -117,7 +116,7 @@ func TestPlanRegistrationCancellationRequestGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "plan-register-cancellations-request.json", PlanRegisterRequest{
 		GrantID: "grant-208", Issue: "LEGION-208", ArtifactID: planDoc, Version: 2,
-		Cancellations: []report.PlanTaskCancellation{
+		Cancellations: []dispatch.PlanTaskCancellation{
 			{Task: "drop", Reason: "Retire the duplicate check. Keep its previous report."},
 		},
 	})

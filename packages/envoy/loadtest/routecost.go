@@ -2,17 +2,14 @@ package main
 
 import (
 	"bufio"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,13 +19,13 @@ import (
 )
 
 var routeCostRoutes = []string{
-	"GET /api/v2/issues/{key}/events",
-	"GET /api/v2/me/inbox",
-	"GET /api/v2/references?to=",
-	"GET /api/v2/search-results",
-	"GET /api/v2/issues/{key}/comments",
-	conditionalMethod + " /api/v2/issues/{key}/events",
-	conditionalMethod + " /api/v2/issues/{key}/comments",
+	"GET /api/v1/issues/{key}/events",
+	"GET /api/v1/inbox",
+	"GET /api/v1/references?to=",
+	"GET /api/v1/search",
+	"GET /api/v1/issues/{key}/comments",
+	conditionalMethod + " /api/v1/issues/{key}/events",
+	conditionalMethod + " /api/v1/issues/{key}/comments",
 }
 
 const routeCostLog = "dispatch.log"
@@ -39,7 +36,7 @@ const (
 )
 
 func routeCostTagReferences(req *http.Request) {
-	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/references" {
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/references" {
 		return
 	}
 	for field := range strings.SplitSeq(req.URL.RawQuery, "&") {
@@ -84,7 +81,6 @@ type routeCostReport struct {
 	WindowStart    time.Time        `json:"window_start"`
 	WindowEnd      time.Time        `json:"window_end"`
 	Routes         []routeCostRoute `json:"routes"`
-	NotRead        map[string]int   `json:"not_read,omitempty"`
 }
 
 type routeCostRoute struct {
@@ -145,13 +141,9 @@ func routeCost(dir string) (routeCostReport, error) {
 		return routeCostReport{}, err
 	}
 	if len(missing) > 0 {
-		var notRead []string
-		for _, name := range slices.Sorted(maps.Keys(report.NotRead)) {
-			notRead = append(notRead, fmt.Sprintf("%s %d", name, report.NotRead[name]))
-		}
-		return routeCostReport{}, fmt.Errorf("%s has no request that started in the window %s to %s on %s: a missing measurement, not a pass; its request lines of routes this report does not read: %s",
+		return routeCostReport{}, fmt.Errorf("%s has no request that started in the window %s to %s on %s: a missing measurement, not a pass",
 			filepath.Join(dir, routeCostLog), report.WindowStart.UTC().Format(time.RFC3339Nano), report.WindowEnd.UTC().Format(time.RFC3339Nano),
-			strings.Join(missing, ", "), cmp.Or(strings.Join(notRead, ", "), "none"))
+			strings.Join(missing, ", "))
 	}
 	return report, nil
 }
@@ -179,7 +171,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		}
 		rows[name] = t
 	}
-	notRead := make(map[string]int)
 	r := bufio.NewReader(f)
 	for n := 1; ; n++ {
 		line, err := r.ReadString('\n')
@@ -211,14 +202,14 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		name := fields["method"] + " " + fields["route"]
 		unvalidated := false
 		switch agent := routeCostAgent(fields["user_agent"]); {
-		case name == "GET /api/v2/references":
+		case name == "GET /api/v1/references":
 			switch agent {
 			case routeCostReferencesTo:
 				name += "?to="
 			case routeCostReferencesFrom:
 				continue
 			default:
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d (GET /api/v2/references): missing or invalid references direction user_agent tag; use the same tagged loadgen driver for both commits", path, n)
+				return routeCostReport{}, nil, fmt.Errorf("%s line %d (GET /api/v1/references): missing or invalid references direction user_agent tag; use the same tagged loadgen driver for both commits", path, n)
 			}
 		case fields["method"] == http.MethodGet && (agent == conditionalAgent || agent == conditionalUnvalidatedAgent):
 			name = conditionalMethod + " " + fields["route"]
@@ -226,7 +217,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		}
 		row := rows[name]
 		if row == nil {
-			notRead[name]++
 			continue
 		}
 		if !isJSONLine(line) {
@@ -281,7 +271,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		BuildDirty:     meta.BuildDirty,
 		WindowStart:    meta.WindowStart,
 		WindowEnd:      meta.WindowEnd,
-		NotRead:        notRead,
 	}
 	var missing []string
 	for _, name := range routeCostRoutes {

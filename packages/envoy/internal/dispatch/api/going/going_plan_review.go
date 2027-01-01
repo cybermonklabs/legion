@@ -12,11 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,7 +48,7 @@ func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) b
 	return ok
 }
 
-func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *PlanBackend, bool) {
+func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *core.PlanBackend, bool) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
 		return "", nil, false
@@ -61,7 +59,7 @@ func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 	}
 	if signIn.Kind == core.GoingGrantSignIn {
 		if err := s.OwnGoingSignInStands(ctx, pool, signIn); err != nil {
-			var ended GoingGrantEnded
+			var ended core.GoingGrantEnded
 			if errors.As(err, &ended) {
 				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
 			} else {
@@ -128,8 +126,8 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var plan *goingplan.Plan
-	err := s.WithinReviewLimit(r.Context(), GoingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.KeepGoingReview(ctx, GoingCallTime, id, person, signIn, input)
+	err := s.WithinReviewLimit(r.Context(), core.GoingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.KeepGoingReview(ctx, core.GoingCallTime, id, person, signIn, input)
 		return err
 	})
 	var refused goingplan.Refusal
@@ -148,7 +146,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, review func(context.Context) error) error {
 	err := store.Within(ctx, s.Log(), limit, "the review of a command run's plan", review)
-	var commit *documentkit.CommitUnknownError
+	var commit *core.CommitUnknownError
 	unknown := errors.As(err, &commit)
 	if !errors.Is(err, store.ErrLimitReached) {
 		if unknown {
@@ -165,12 +163,12 @@ func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, rev
 }
 
 func (s *Server) KeepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput) (*goingplan.Plan, error) {
-	return WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]PlanHolder) (*goingplan.Plan, error) {
+	return core.WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
 		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, holders)
-	}, ErrPlanClaimContended)
+	}, core.ErrPlanClaimContended)
 }
 
-func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, holders map[string]PlanHolder) (*goingplan.Plan, error) {
+func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -195,7 +193,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	}
 	caller, err := s.GoingGrantCallerOn(ctx, tx, id, until, true)
 	if err != nil {
-		return nil, EndedSignInRefusal(err, "the run's original credential no longer permits approval")
+		return nil, core.EndedSignInRefusal(err, "the run's original credential no longer permits approval")
 	}
 	if !caller.Actor.SameAs(person) {
 		return nil, core.Errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
@@ -221,7 +219,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		next, refreshed, err = goingplan.Review(ctx, *plan, input.Rows, reader)
 	}
 	if len(reader.Unjudged) != 0 {
-		return nil, PlanClaimsUnjudged{Claims: reader.Unjudged}
+		return nil, core.PlanClaimsUnjudged{Claims: reader.Unjudged}
 	}
 	if err != nil {
 		return nil, err
@@ -258,7 +256,7 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	if _, err := s.GoingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		return nil, EndedSignInRefusal(err, "the run's original sign-in ended during review")
+		return nil, core.EndedSignInRefusal(err, "the run's original sign-in ended during review")
 	}
 	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
@@ -273,32 +271,8 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err := reader.TellForAPI(ctx, &next); err != nil {
 		return nil, err
 	}
-	if err := documentkit.CommitMarkingUnknown(ctx, tx); err != nil {
+	if err := core.CommitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err
 	}
 	return &next, nil
-}
-
-func (s *Server) OwnGoingSignInStands(ctx context.Context, q core.Queryer, signIn core.GoingGrant) error {
-	defer core.AuthTimeOf(ctx).Span()()
-	return s.GoingSignInStands(ctx, q, signIn, true, CurrentGoingMembership)
-}
-
-func (s *Server) ConfirmGoingSignInOn(ctx context.Context, q core.Queryer, grant core.GoingGrant) error {
-	if grant.Kind == core.GoingGrantSignIn {
-		if err := s.OwnGoingSignInStands(ctx, q, grant); err != nil {
-			return EndedSignInRefusal(err, "your sign-in ended")
-		}
-	}
-	return nil
-}
-
-// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
-// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
-// failed, which says nothing about the credential, so a retry has to run it again.
-func EndedSignInRefusal(err error, message string) error {
-	if goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
-		return core.Errorf(apicode.GoingPlanChanged, "%s", message)
-	}
-	return err
 }

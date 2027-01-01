@@ -4,14 +4,7 @@ import { join } from "node:path"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import {
-  bootToken,
-  codexRoleFixture,
-  entry,
-  nativeQueueStandIn,
-  registration,
-  threadId,
-} from "./codex-role-fixture"
+import { bootToken, codexRoleFixture, entry, registration, threadId } from "./codex-role-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -38,7 +31,18 @@ async function checkQueuedOutcome(
   await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
   const privateDir = join(home, "launch-private")
   await mkdir(privateDir, { mode: 0o700 })
-  const queue = nativeQueueStandIn(join(home, "queue.sock"), threadId)
+  const codex = join(home, "codex")
+  const queued = join(home, "queued")
+  await writeFile(
+    codex,
+    `#!/bin/sh
+[ -z "$LEGION_BOOT_TOKEN_FILE" ] && [ -z "$LEGION_CODEX_CLAIM_FILE" ] || exit 2
+[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = "unix://$CODEX_HOME/queue.sock" ] || exit 2
+[ "$4" = --thread ] && [ "$5" = '${threadId}' ] || exit 2
+printf '%s' "$6" > "$CODEX_HOME/queued"
+`,
+    { mode: 0o700 },
+  )
   let wakeAt: string | undefined
   const owed = { owes: true, work: "the implementation of LEGION-208" }
   const tasks: unknown[] = []
@@ -106,7 +110,7 @@ async function checkQueuedOutcome(
   try {
     const register = Bun.spawn([process.execPath, entry, "register"], child)
     expect(await register.exited).toBe(0)
-    const lifecycle = Bun.spawn([process.execPath, entry, "lifecycle", "/unused-codex"], {
+    const lifecycle = Bun.spawn([process.execPath, entry, "lifecycle", codex], {
       ...child,
       stdin: "pipe",
     })
@@ -119,12 +123,14 @@ async function checkQueuedOutcome(
       )
       await lifecycle.stdin.flush()
       await until("the lifecycle to read the declared wait", () => readWait)
-      const sent = await until("the native queue to take the owed task", () => queue.queued[0])
-      expect(sent.text).toContain("Check the implementation run.")
+      const sent = await until("the native queue to take the owed task", async () =>
+        (await Bun.file(queued).exists()) ? Bun.file(queued).text() : "",
+      )
+      expect(sent).toContain("Check the implementation run.")
       expect(prematureTask).toBe(false)
       lifecycle.stdin.write(
         `${JSON.stringify({ event: "turn-started" })}\n` +
-          `${JSON.stringify({ event: "turn-input", ...sent })}\n`,
+          `${JSON.stringify({ event: "turn-input", text: sent.slice("--message=".length) })}\n`,
       )
       await lifecycle.stdin.flush()
       await until("the daemon to receive the carried delivery", () =>
@@ -275,6 +281,6 @@ async function checkQueuedOutcome(
       await lifecycle.exited
     }
   } finally {
-    await Promise.all([daemon.stop(true), queue.stop()])
+    await daemon.stop(true)
   }
 }

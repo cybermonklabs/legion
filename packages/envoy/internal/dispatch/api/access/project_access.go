@@ -3,7 +3,6 @@ package access
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 
@@ -18,7 +17,7 @@ import (
 
 type projectAccessInput struct {
 	Owner      *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
-	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
+	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release."`
 }
 
 func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
@@ -26,28 +25,23 @@ func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, err := s.accessRecord(r, viewer)
+	if s.AdminReaches(r, viewer, r.PathValue("key")) {
+		viewer = *model.ServerViewer
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer, err := access.ReadProject(r.Context(), pool, r.PathValue("key"), access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
 	}
+	if viewer.Restricted {
+		answer = limitedAccessRecord(answer, viewer.Person)
+	}
 	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *Server) accessRecord(r *http.Request, viewer model.Viewer) (model.ProjectAccess, error) {
-	key, reads := r.PathValue("key"), viewer
-	if s.AdminReaches(r, viewer, key) {
-		reads = *model.ServerViewer
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return model.ProjectAccess{}, err
-	}
-	record, err := access.ReadProject(r.Context(), pool, key, access.VisibilityArgument(reads))
-	if err == nil && viewer.Restricted {
-		record = limitedAccessRecord(record, viewer.Person)
-	}
-	return record, err
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -80,12 +74,11 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
 	}
-	private := input.Visibility != nil && *input.Visibility == model.ProjectPrivate
-	if private && !slices.Contains(s.Deps.PrivateSwitch, r.PathValue("key")) {
-		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
+	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate {
+		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
 		return
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
@@ -110,46 +103,6 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		return answer, appended, nil
 	})
-	if !ok {
-		return
-	}
-	if private && s.Deps.AwaitPrivateListed != nil {
-		visibility, err := s.Deps.AwaitPrivateListed(r.Context(), answer.Project)
-		if err != nil {
-			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
-				"project", answer.Project, "error", err)
-			core.WriteError(w, r, apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
-				"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
-			return
-		}
-		answer = s.accessAfterWait(r, answer)
-		answer.Visibility = visibility
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
-	now, err := s.accessRecordNow(r)
-	switch {
-	case err == nil:
-		return now
-	case !errors.Is(err, access.ErrProjectNotFound):
-		slog.WarnContext(r.Context(), "dispatch: read a project's access record again after a switch to private; the answer is the record as the switch left it",
-			"project", written.Project, "error", err)
-	}
-	return written
-}
-
-func (s *Server) accessRecordNow(r *http.Request) (model.ProjectAccess, error) {
-	caller, _, ok := core.AdmittedCallerOf(r)
-	if !ok {
-		return model.ProjectAccess{}, core.ErrNoAdmittedCaller
-	}
-	viewer, err := s.ViewerOf(r.Context(), caller)
-	if err != nil {
-		return model.ProjectAccess{}, err
-	}
-	return s.accessRecord(r, viewer)
 }
 
 func (s *Server) putProjectAccessPerson(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +127,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	if remove {
 		removed = person
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
 			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 			if err != nil || event.ID == 0 {
@@ -197,9 +150,6 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 		}
 		return answer, []model.Event{event}, nil
 	})
-	if ok {
-		core.WriteJSON(w, http.StatusOK, answer)
-	}
 }
 
 func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
@@ -235,29 +185,29 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 }
 
 func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
-	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
+	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.ProjectAccess{}, false
+		return
 	}
 	defer tx.Rollback(ctx)
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
 	if !s.mayChangeAccess(w, r, by, owner, err) {
-		return model.ProjectAccess{}, false
+		return
 	}
 	answer, appended, err := write(ctx, tx, key)
 	if err != nil {
 		s.writeAccessError(w, r, err)
-		return model.ProjectAccess{}, false
+		return
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.ProjectAccess{}, false
+		return
 	}
 	s.Publish(ctx, appended...)
-	return answer, true
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {

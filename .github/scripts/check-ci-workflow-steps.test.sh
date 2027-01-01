@@ -281,32 +281,4 @@ check "a workflow env with it fails" "$(is "$status" 1)"
 check "names the workflow" "$(contains "$out" \
   "::error::.github/workflows/ci.yaml: the workflow names BUILD_SERVICE_TAILNET outside its jobs, which Bazel would publish")"
 
-echo "case: a step that reads BUILD_SERVICE passes with the comparison base's gate, and is refused without it"
-free_step="      - name: Free disk space
-        env:
-          LEGION_BUILD_SERVICE: \${{ secrets.BUILD_SERVICE != '' }}
-        run: echo free"
-gated_build_step="      - name: Build and test
-        env:
-          BUILD_SERVICE: \${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE || '' }}
-        run: echo test"
-ungated_build_step="      - name: Build and test
-        env:
-          BUILD_SERVICE: \${{ secrets.BUILD_SERVICE }}
-        run: echo test"
-ci_gated=$(steps "$base_step" "$free_step" "$checkout_step" \
-  "$(setup_step "$permitted_input" "$shared_input")" "$docker_step" "$read_step" "$gated_build_step")
-cache_gated=$(steps "$fetch_step" "$take_step" "$free_step" "$checkout_step" \
-  "$(setup_step "$shared_input")" "$docker_step" "$read_step" "$gated_build_step")
-run_check "$(pair base-gated "$ci_gated" "$cache_gated")"
-check "the gated step and Free disk space pass" "$(is "$status" 0)"
-run_check "$(pair base-ungated "${ci_gated/"$gated_build_step"/"$ungated_build_step"}" \
-  "${cache_gated/"$gated_build_step"/"$ungated_build_step"}")"
-check "the step without the gate fails" "$(is "$status" 1)"
-check "names ci.yaml's step" "$(contains "$out" \
-  "::error::.github/workflows/ci.yaml: job ci's step Build and test reads BUILD_SERVICE without env.LEGION_BASE_SIGNS_IN != 'false'")"
-check "names main-cache.yaml's step" "$(contains "$out" \
-  "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test reads BUILD_SERVICE without env.LEGION_BASE_SIGNS_IN != 'false'")"
-check "names no other step" "$(is "$(grep -c '^::error::' <<< "$out")" 2)"
-
 summary "check-ci-workflow-steps.sh"

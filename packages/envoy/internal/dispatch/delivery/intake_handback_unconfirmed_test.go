@@ -149,7 +149,7 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...envoybustest.Connect
 		})
 	}
 	delivery := subscribedDelivery(holder.intake)
-	setBeforeHandBackPublish(t, delivery, &hook)
+	delivery.beforeHandBackPublish.Store(&hook)
 	row.from = row.recorded.count()
 	stopped := make(chan struct{})
 	row.stopped = stopped
@@ -459,7 +459,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	setAfterHandBackAdmitted(t, earlier, &hook)
+	earlier.afterHandBackAdmitted.Store(&hook)
 
 	stopping, endStop := context.WithCancel(context.Background())
 	defer endStop()
@@ -566,7 +566,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	setAfterHandBackAdmitted(t, earlier, &hook)
+	earlier.afterHandBackAdmitted.Store(&hook)
 	go earlier.handBackOwn(msg, time.Hour)
 	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
 	durable.StopDelivering(cancelled())
@@ -609,7 +609,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 
 	answered := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(answered) })
-	setBeforeRelease(t, durable.tuning, &answer)
+	durable.tuning.beforeRelease.Store(&answer)
 	relay.Move()
 	testwait.Receive(t, "a flush of the stop's finalizer to answer once the link moves", answered)
 	waitFor(t, func() bool { return !holdLive(t, pool, durable.holder) }, func() string {

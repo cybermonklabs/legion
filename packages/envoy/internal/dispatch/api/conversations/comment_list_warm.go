@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 type CommentListWarmPlan struct {
@@ -53,9 +52,9 @@ func (s *Server) WarmCommentLists(ctx context.Context, plan CommentListWarmPlan)
 		}
 		built := clock.Now()
 		owner := core.IssueOwner(key)
-		basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(ctx, owner)
+		basis, err := s.ReadCommentListBasis(ctx, owner)
 		if err == nil {
-			_, err = conversationkit.Of(s.Server).CommentListAnswer(ctx, core.EveryReader, owner, "", key, true, basis)
+			_, err = s.CommentListAnswer(ctx, core.EveryReader, owner, "", key, true, basis)
 		}
 		if ctx.Err() != nil {
 			return

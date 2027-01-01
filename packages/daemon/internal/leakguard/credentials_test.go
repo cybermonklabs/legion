@@ -64,7 +64,12 @@ func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
 		},
 		{
 			name: "a machine of the invented tailnet",
-			text: "the runner answers at " + leakguardtest.InventedHost + " today\n",
+			text: "the runner answers at " + leakguardtest.RulesHost + " today\n",
+		},
+		{
+			name:  "the token under a rule set without gitleaks' default rules",
+			rules: fixtureRules,
+			text:  "a title of no interest\nthe token is " + plantedGitHubToken + " for now\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,7 +349,7 @@ var plantedDocumentDigits = func() string {
 
 func defaultRulesAlone(t *testing.T) *RuleSet {
 	t.Helper()
-	rules, err := loadRules([]byte(config.DefaultConfig))
+	rules, err := LoadRules([]byte(config.DefaultConfig))
 	if err != nil {
 		t.Fatalf("gitleaks' default rules did not compile: %v", err)
 	}

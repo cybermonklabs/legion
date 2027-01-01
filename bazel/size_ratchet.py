@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
-from ratchet_moves import consume_move, take_shard
+from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -48,7 +48,7 @@ def timeout_of(graph, name):
 
 
 def check_deadlines(graph, caps, problems):
-    checked = cut = wrapped = short = 0
+    checked = cut = wrapped = 0
     initial = len(problems)
     for name in sorted(graph.tests()):
         tags = [tag for tag in graph.values(name, "tags") if tag.startswith("deadline:")]
@@ -88,11 +88,6 @@ def check_deadlines(graph, caps, problems):
             problems.append(f"{name}: its deadline of {deadline} s is longer than the {runner} s deadline.sh runs it "
                             "under (its first arg), so deadline.sh ends it before its deadline: give deadline.sh the deadline "
                             "as its first arg, or a shorter deadline")
-        elif runner is not None and deadline < runner:
-            short += 1
-            problems.append(f"{name}: its deadline of {deadline} s is shorter than the {runner} s deadline.sh runs it "
-                            "under (its first arg), so it may run past the deadline its tag gives, the limit the ratchet "
-                            "compares: give deadline.sh the deadline as its first arg")
     skipped = f"; {cut} cut fixture(s) not read" if cut else ""
     if not checked:
         problems.append(f"UNKNOWN: no test of the {len(graph.rules)} rules in the answer "
@@ -101,12 +96,8 @@ def check_deadlines(graph, caps, problems):
     ran = f"; deadline.sh runs {wrapped} of the {checked}"
     faults = len(problems) - initial
     if faults:
-        counts = []
-        if faults > short:
-            counts.append(f"{faults - short} of the {checked} tests with a deadline run under a timeout shorter than it")
-        if short:
-            counts.append(f"{short} of the {checked} tests with a deadline carry one shorter than deadline.sh's first arg")
-        print(f"{'; '.join(counts)}{skipped}{ran}")
+        print(f"{faults} of the {checked} tests with a deadline run under a timeout "
+              f"shorter than it{skipped}{ran}")
         return 1
     print(f"each of the {checked} tests with a deadline runs under a timeout that holds "
           f"it{skipped}{ran}")
@@ -237,17 +228,6 @@ def shard_count(rule):
     return value
 
 
-def shard_counts(graph, labels, problems):
-    """The shard_count of each label, 0 where it sets none, and a finding for each it cannot read."""
-    counts = {}
-    for label in labels:
-        try:
-            counts[label] = shard_count(graph.rules[label])
-        except ValueError as error:
-            problems.append(f"{label}: {error}")
-    return counts
-
-
 def main_label(label):
     return re.fullmatch(r"//[^:\s]*:[^:\s]+", label)
 
@@ -366,18 +346,15 @@ def compare_budget(label, budget, old, caps, problems):
             )
 
 
-def compare(head, budgets, shards, before, caps, problems, earlier):
-    """A moved or changed row cannot exceed the base row or the source test's budget. A new test whose
-    row names a source that keeps its own row takes one shard that source gives up (take_shard), with
-    its size and timeout and no later deadline, and keeps its own shard_count."""
-    moved, moved_from, taken = {}, {}, {}
+def compare(head, budgets, before, caps, problems, earlier):
+    """A moved or changed row cannot exceed the base row or the source test's budget."""
+    moved, moved_from = {}, {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
         if label == NATIVE_REFILL or (row and native_refill_row_problem(label, row.moved_from)):
             continue
         old = before.get(label)
         source = label
-        shard = False
         if old is None:
             source = row.moved_from
             if source is None:
@@ -385,14 +362,18 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
                     f"{label}: exception added after the change base; make the test small/short/60 s"
                 )
                 continue
-            shard = source in head
+            if source in head:
+                problems.append(
+                    f"{label}: from {source}: source still has a head exception"
+                )
+                continue
             old = before.get(source)
             if old is None:
                 problems.append(
                     f"{label}: from {source}: source has no exception at the change base"
                 )
                 continue
-            previous = None if shard else consume_move(moved, source, label)
+            previous = consume_move(moved, source, label)
             if previous is not None:
                 problems.append(f"{label}: from {source}: source already moved to {previous}")
                 continue
@@ -402,7 +383,7 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
             )
         if label not in budgets:
             continue
-        if source not in earlier.budgets:
+        if source not in earlier:
             if row is not None and budgets[label].exceptional():
                 problems.append(
                     f"{label}: the change base has no runnable {source} whose budget this exception keeps; "
@@ -410,19 +391,11 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
                 )
             continue
         rises = []
-        compare_budget(label, budgets[label], earlier.budgets[source], caps, rises)
+        compare_budget(label, budgets[label], earlier[source], caps, rises)
         if row is not None and row != before.get(label):
             compare_budget(label, budgets[label], old.budget, caps, rises)
-        origin, budget = earlier.budgets[source], budgets[label]
-        if shard and not rises and (budget.size, budget.timeout) != (origin.size, origin.timeout):
-            rises.append(
-                f"{label}: from {source}: a test that takes a shard keeps the size and timeout of its source "
-                f"({origin.size}, {origin.timeout}), not ({budget.size}, {budget.timeout})"
-            )
-        if shard and not rises and (problem := take_shard(taken, source, label, shards, earlier.shards)):
-            rises.append(f"{label}: from {source}: source still has a head exception, and {problem}")
         problems.extend(dict.fromkeys(rises))
-        if source != label and label not in earlier.budgets and not rises and not shard:
+        if source != label and label not in earlier and not rises:
             moved_from[label] = source
     return moved_from
 
@@ -654,7 +627,7 @@ def native_refill_row_problem(label, source):
     return None
 
 
-def ledger(counts, budgets, rows, earlier, moved_from, problems, warnings, inherited):
+def ledger(graph, budgets, rows, earlier, moved_from, problems, warnings, inherited):
     prohibited = set()
     for label, row in rows.items():
         if problem := native_refill_row_problem(label, row.moved_from):
@@ -663,9 +636,13 @@ def ledger(counts, budgets, rows, earlier, moved_from, problems, warnings, inher
             prohibited.add(label)
     expected = set()
     for label, budget in budgets.items():
-        if label == NATIVE_REFILL or label in prohibited or label not in counts:
+        if label == NATIVE_REFILL or label in prohibited:
             continue
-        shards = counts[label]
+        try:
+            shards = shard_count(graph.rules[label])
+        except ValueError as error:
+            problems.append(f"{label}: {error}")
+            continue
         if not budget.exceptional() and shards <= 1:
             continue
         expected.add(label)
@@ -927,7 +904,12 @@ def compare_timeout_pins(rc, pins, old_rc, old_pins, problems):
 def earlier_state(earlier_graph, before, caps):
     unknown = []
     budgets = graph_budgets(earlier_graph, unknown)
-    shards = shard_counts(earlier_graph, budgets, unknown)
+    shards = {}
+    for label in budgets:
+        try:
+            shards[label] = shard_count(earlier_graph.rules[label])
+        except ValueError as error:
+            unknown.append(f"{label}: {error}")
     if unknown:
         raise ValueError("\n".join(unknown))
     return Earlier(before, budgets, shards, caps)
@@ -947,7 +929,6 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     problems = []
     check_native_refill(graph, problems)
     budgets = graph_budgets(graph, problems)
-    shards = shard_counts(graph, [label for label in budgets if label != NATIVE_REFILL], problems)
     head = caps = None
     summary = None
     try:
@@ -993,7 +974,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 if base_rules is not None:
                     raise ValueError(f"{base_rules}: {error}") from error
                 raise
-            moved_from = compare(head, budgets, shards, before, caps, relative, earlier)
+            moved_from = compare(head, budgets, before, caps, relative, earlier.budgets)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"
@@ -1008,7 +989,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     inherited = []
     warnings = []
     if head is not None:
-        ledger(shards, budgets, head, earlier, moved_from, problems, warnings, inherited)
+        ledger(graph, budgets, head, earlier, moved_from, problems, warnings, inherited)
     problems.extend(relative)
     if summary is not None:
         print(f"test size ratchet: {summary}")

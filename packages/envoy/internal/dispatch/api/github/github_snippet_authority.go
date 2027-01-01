@@ -8,7 +8,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
@@ -26,12 +25,8 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 		return reader, githubapp.Credential{}, err
 	}
 	if c.State == store.GitHubConnected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
-		endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
-		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth)
-		endWait()
-		if err != nil {
-			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
-				append([]any{"github_user_id", c.GitHubUserID, "state", c.State}, apirefusal.LogFields(err)...)...)
+		if c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth); err != nil {
+			slog.Warn("dispatch: a linked GitHub account's token was not refreshed", "github_user_id", c.GitHubUserID, "state", c.State, "error", err)
 		}
 	}
 	reader.Key, reader.TokenExpiresAt = c.ReaderKey, c.AccessExpiresAt
@@ -102,7 +97,6 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(key))
 				if err != nil {
-					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if !won {
@@ -113,11 +107,11 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				a, err = backing.Authority(ctx, repository, reader)
 				if err != nil {
-					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
+					_ = backing.Release(ctx, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if verdict, _ := githubauthority.Judge(a.State); verdict != want {
-					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
+					_ = backing.Release(ctx, claim)
 					return core.GitHubSnippetFile{}, nil
 				}
 				credential := as
@@ -126,7 +120,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					if tokenErr == nil {
 						credential = githubapp.InstallationCredential(token)
 					} else if !reader.Linked {
-						core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
+						_ = backing.Release(ctx, claim)
 						return core.GitHubSnippetFile{}, tokenErr
 					}
 				}
@@ -141,7 +135,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				published, err := backing.Publish(ctx, claim, publication)
 				if err != nil {
-					core.ReleaseGitHubSnippetClaim(ctx, backing, claim)
+					_ = backing.Release(ctx, claim)
 					return core.GitHubSnippetFile{}, err
 				}
 				if !published {

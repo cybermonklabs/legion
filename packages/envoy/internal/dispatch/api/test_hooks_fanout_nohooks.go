@@ -8,4 +8,4 @@ import (
 
 func (s *server) startTestHooks(context.Context) {}
 
-func (s *server) testHookKinds() []countedWork { return nil }
+func (s *server) waitTestHooks() {}

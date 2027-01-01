@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 )
 
@@ -47,7 +48,7 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
-	name := info.Name + "-probe"
+	name := consumernames.LogicalOf(info.Name) + "-probe"
 	slot := p.slot(name)
 	select {
 	case slot <- struct{}{}:
@@ -145,7 +146,7 @@ func (p *scopedReads) lastStoredOnFilters(ctx context.Context, js jetstream.JetS
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
-	name := info.Name + "-probe"
+	name := consumernames.LogicalOf(info.Name) + "-probe"
 	slot := p.slot(name)
 	select {
 	case slot <- struct{}{}:

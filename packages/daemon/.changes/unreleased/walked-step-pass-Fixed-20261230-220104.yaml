@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  After an upgrade, a step the release before finished is not run again: the import gives each step a running task
-  walked past the pass its completed phase row kept, at that row's handoff commit, so the next step starts from that work.
-time: 2026-12-30T22:01:04Z
-custom:
-  Issue: INFRA-9179

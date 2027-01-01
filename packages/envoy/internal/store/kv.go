@@ -125,7 +125,6 @@ type Registry struct {
 	serviceSince    func() time.Time
 	mu              sync.RWMutex
 	cache           kvwatch.Copy[storedRow]
-	unanswered      map[string]unansweredRemoval
 	chunks          *kvchunk.Chunks
 	index           *subjectIndex
 	watcher         *kvwatch.Watcher
@@ -134,8 +133,6 @@ type Registry struct {
 	roleHolders     kvwatch.Copy[string]
 	roleRepair      roleClaimRepair
 	renewalFailures renewalFailures
-	sharedFailures  *sharedRenewalFailures
-	removals        openRemovals
 	legacySubjects  LegacySubjectCounter
 	timers          clock.Clock
 	reaperCounters  ReaperCounters
@@ -159,7 +156,6 @@ type openOpts struct {
 	staleBound     time.Duration
 	unreadable     *metrics.Counter
 	scanIdle       time.Duration
-	sharedFailures string
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -297,9 +293,6 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	}
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
-	if opts.sharedFailures != "" {
-		r.sharedFailures = newSharedRenewalFailures(r, conn, opts.sharedFailures)
-	}
 	r.watcher.Start()
 	r.roleWatcher.Start()
 	return r, nil
@@ -361,7 +354,6 @@ func (r *Registry) ReadErr() error {
 func (r *Registry) StopWatch() {
 	r.watcher.Stop()
 	r.roleWatcher.Stop()
-	r.sharedFailures.close()
 }
 
 func (r *Registry) EndWatch(ctx context.Context) {

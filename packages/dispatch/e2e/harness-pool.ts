@@ -470,7 +470,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     }
     const givenBus = (env.DISPATCH_E2E_NATS_URLS ?? "").trim();
     const bus =
-      (options.bus === true || harnessProcessCount === 2) && !(count === 1 && givenBus !== "")
+      options.bus === true && !(count === 1 && givenBus !== "")
         ? stackBus({ dir: runDir, env })
         : undefined;
     const startStack = async (index: number): Promise<void> => {

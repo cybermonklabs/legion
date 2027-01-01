@@ -3,17 +3,15 @@ import type { ReactNode } from "react";
 
 import { CONTROL, type ControlSize } from "./control-names";
 
-export interface SegmentedControlProps<Value extends string = string> {
+export interface SegmentedControlProps {
   readonly label: string;
   readonly narrow?: boolean;
-  readonly onChange: (value: NoInfer<Value>) => void;
-  readonly parts: readonly [Segment<Value>, Segment<Value>, ...Segment<Value>[]];
+  readonly onChange: (value: string) => void;
+  readonly parts: readonly [Segment, Segment, ...Segment[]];
   readonly size?: ControlSize;
-  readonly value: NoInfer<Value>;
+  readonly value: string;
 }
 
-export function SegmentedControl<Value extends string>(
-  props: SegmentedControlProps<Value>
-): ReactNode {
+export function SegmentedControl(props: SegmentedControlProps): ReactNode {
   return <DesignSegmentedControl {...props} data-control={CONTROL.segmentedControl} />;
 }

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -48,10 +46,9 @@ type IssueStream struct {
 	keyed                  issueRun
 	read                   int
 	roster                 core.RouteRoster
-	now, deadline          time.Time
+	now                    time.Time
 	issues                 []displaymodel.IssueSummary
 	encoder                entryJSON
-	origins                *core.StreamOrigins
 	began, opened, flushed bool
 	written                int
 }
@@ -60,15 +57,19 @@ func (s *Server) IssueStreamBound() time.Duration {
 	return cmp.Or(s.Deps.IssueStreamBound, DefaultIssueStreamBound)
 }
 
-func BeginListingStream(w http.ResponseWriter, line accesslog.Stream, deadline time.Time) {
-	httpanswer.DeclareUntil(w, deadline)
+func SetListStreamDeadline(controller *http.ResponseController, line accesslog.Stream, deadline time.Time) {
 	line.Deadline(deadline)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	if err := controller.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's read deadline", "error", err)
+	}
+	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's write deadline", "error", err)
+	}
 }
 
 func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
 	line := accesslog.StartStream(r.Context())
+	SetListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
@@ -78,8 +79,7 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 		roster = &current
 	}
 	stream := &IssueStream{
-		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline,
-		origins: s.StreamOriginsFor(ctx, w),
+		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(),
 	}
 	if cause, err := stream.run(ctx, s.IssueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
@@ -114,13 +114,13 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 
 	shapingRequest := stream.r.WithContext(ctx)
 	for blocks := 1; ; blocks++ {
-		var issues []displaymodel.IssueSummary
-		var last bool
-		err := stream.S.Hooks.RunBeforeIssueStreamFetch(ctx, blocks, read.tx)
-		if err == nil {
-			issues, last, err = stream.next(ctx, read)
-			stream.line.Fetched()
+		if hook := stream.S.IssueStreamBeforeFetch; hook != nil {
+			if err := hook(ctx, blocks, read.tx); err != nil {
+				return accesslog.StreamEndDatabase, err
+			}
 		}
+		issues, last, err := stream.next(ctx, read)
+		stream.line.Fetched()
 		if err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
@@ -132,16 +132,10 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
-		if last && stream.origins == nil {
-			release()
-		}
-		if err := stream.encode(ctx, read.tx, issues, last); err != nil {
-			return accesslog.StreamEndWrite, err
-		}
 		if last {
 			release()
 		}
-		if err := stream.write(ctx, last); err != nil {
+		if err := stream.write(ctx, issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -171,7 +165,7 @@ func (stream *IssueStream) next(ctx context.Context, read *issueListRead) (issue
 	to := min(stream.read+cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
 	last = stream.ended && len(stream.keys) == 0 && to == len(stream.keyed.keys)
 	stream.Reader.queue(batch, &stream.keyed, stream.read, to, &stream.issues)
-	if err := read.send(ctx, batch, last && stream.origins == nil); err != nil {
+	if err := read.send(ctx, batch, last); err != nil {
 		return nil, false, err
 	}
 	stream.read = to
@@ -200,12 +194,7 @@ func (stream *IssueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (stream *IssueStream) encode(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary, last bool) error {
-	if stream.origins != nil {
-		if err := stream.hideOrigins(ctx, tx, issues); err != nil {
-			return fmt.Errorf("hide the origins of agents in a streamed listing: %w", err)
-		}
-	}
+func (stream *IssueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {
 	out := &stream.encoder
 	out.out = out.out[:0]
 	for index := range issues {
@@ -227,34 +216,15 @@ func (stream *IssueStream) encode(ctx context.Context, tx pgx.Tx, issues []displ
 	default:
 		out.out = append(out.out, "[]\n"...)
 	}
-	return nil
-}
-
-func (stream *IssueStream) hideOrigins(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary) error {
-	var trees []*[]byte
-	actors := make([]*model.Actor, 0, 3*len(issues))
-	for index := range issues {
-		issue := &issues[index]
-		if len(issue.ComponentsReasonTree) > 0 {
-			trees = append(trees, (*[]byte)(&issue.ComponentsReasonTree))
-		}
-		actors = append(actors, issue.MovedBy, issue.CreatedBy)
-		if issue.Claim != nil {
-			actors = append(actors, &issue.Claim.Actor)
-		}
-	}
-	return stream.origins.Hide(ctx, tx, trees, actors...)
-}
-
-func (stream *IssueStream) write(ctx context.Context, last bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !stream.began {
-		BeginListingStream(stream.w, stream.line, stream.deadline)
+		stream.w.Header().Set("Content-Type", "application/json")
+		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true
 	}
-	written, err := stream.w.Write(stream.encoder.out)
+	written, err := stream.w.Write(out.out)
 	stream.written += written
 	if err != nil {
 		return err

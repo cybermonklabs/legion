@@ -10,7 +10,6 @@ import { forgetEmbedCalls, queryEmbeddings, setEmbedMarkers } from "./fake-embed
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
 import { pauseClock } from "./page-clock";
-import { isMeaning } from "./ref-picker";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -42,7 +41,7 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
   await expect
     .poll(
       async () =>
-        ((await searchByApi(query)).items ?? []).map((hit) =>
+        ((await searchByApi(query)).results ?? []).map((hit) =>
           hit.owner.kind === "issue" ? hit.owner.key : ""
         ),
       { timeout: 60_000 }
@@ -94,12 +93,14 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const box = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
 
-    const meaning = await holdRequests(
-      page,
-      "GET",
-      /\/api\/v2\/search-results(?:\?|$)/,
-      (request) => isMeaning(request.url(), query)
-    );
+    const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
+      const asked = new URL(request.url());
+      return (
+        asked.pathname === "/api/v1/search" &&
+        asked.searchParams.get("q") === query &&
+        asked.searchParams.get("keywords_only") !== "true"
+      );
+    });
     let highlighted: string | null;
     try {
       await typeOnHeldClock(page, box, query, meaning.count);
@@ -152,12 +153,14 @@ test("a query typed faster than the pause embeds once however many letters it ha
       (typed.length - SHORTEST_SEARCH) * LETTER_MS,
       "typing the query must take longer than the pause"
     ).toBeGreaterThan(MEANING_PAUSE_MS);
-    const meaning = await holdRequests(
-      page,
-      "GET",
-      /\/api\/v2\/search-results(?:\?|$)/,
-      (request) => isMeaning(request.url(), typed)
-    );
+    const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
+      const asked = new URL(request.url());
+      return (
+        asked.pathname === "/api/v1/search" &&
+        asked.searchParams.get("q") === typed &&
+        asked.searchParams.get("keywords_only") !== "true"
+      );
+    });
     try {
       await typeOnHeldClock(page, box, typed, meaning.count);
       await expect.poll(meaning.count).toBe(1);

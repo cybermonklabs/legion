@@ -1,4 +1,4 @@
-//go:build drawn40 && testhooks
+//go:build drawn40
 
 package pmdoc
 

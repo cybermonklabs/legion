@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -150,10 +151,10 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
 		rig.requireEndedByTheServer(t, records, taskProgressIdleTimeout, pgerrcode.IdleInTransactionSessionTimeout)
 	})
-	t.Run("the begin of each publish sets the four bounds the product names", func(t *testing.T) {
+	t.Run("the begin query of each publish sets the four bounds the product names", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		got := readAttemptBounds(t, database, taskProgressLimits)
+		got := readBeginQueryBounds(t, database, taskProgressLimits)
 		want := taskProgressBounds{
 			transaction: taskProgressTransactionTimeout,
 			statement:   taskProgressStatementTimeout,
@@ -161,8 +162,8 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 			idle:        taskProgressIdleTimeout,
 		}
 		if got != want || got.transaction >= taskTransactionBound {
-			t.Errorf("the settings %q set transaction %s, statement %s, lock %s and idle %s; want transaction %s under %s, statement %s, lock %s and idle %s",
-				taskProgressLimits.settings(), got.transaction, got.statement, got.lock, got.idle,
+			t.Errorf("the begin query %q sets transaction %s, statement %s, lock %s and idle %s; want transaction %s under %s, statement %s, lock %s and idle %s",
+				taskProgressLimits.beginQuery(), got.transaction, got.statement, got.lock, got.idle,
 				want.transaction, taskTransactionBound, want.statement, want.lock, want.idle)
 		}
 	})
@@ -227,7 +228,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		rig.requireEndedByTheServer(t, records, 0, store.TransactionTimeout)
+		rig.requireEndedByTheServer(t, records, 0, sqlstate.TransactionTimeout)
 	})
 }
 
@@ -293,26 +294,33 @@ func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what str
 	})
 }
 
-func readAttemptBounds(t *testing.T, database *store.Store, bounds taskProgressBounds) taskProgressBounds {
+func readBeginQueryBounds(t *testing.T, database *store.Store, bounds taskProgressBounds) taskProgressBounds {
 	t.Helper()
-	tx, err := database.Pool.BeginSet(t.Context(), pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
+	conn, err := database.Pool.Acquire(t.Context())
 	if err != nil {
-		t.Fatalf("begin under the bounds: %v", err)
+		t.Fatalf("take a connection to read the bounds the begin query sets: %v", err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	rows, err := tx.Query(t.Context(), `select name, setting::bigint from pg_settings
-		where name in ('transaction_timeout', 'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout')`)
+	defer conn.Release()
+	results, err := conn.Conn().PgConn().Exec(t.Context(), bounds.beginQuery()+`;
+		select name, setting from pg_settings
+		where name in ('transaction_timeout', 'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout');
+		rollback`).ReadAll()
 	if err != nil {
-		t.Fatalf("read the bounds: %v", err)
+		t.Fatalf("read the bounds the begin query sets: %v", err)
+	}
+	if len(results) < 2 {
+		t.Fatalf("the begin query and the read of its bounds answered %d results, want the read's before the rollback's", len(results))
 	}
 	settings := map[string]time.Duration{}
-	var name string
-	var millis int64
-	if _, err := pgx.ForEachRow(rows, []any{&name, &millis}, func() error {
-		settings[name] = time.Duration(millis) * time.Millisecond
-		return nil
-	}); err != nil || len(settings) != 4 {
-		t.Fatalf("the read of the bounds answered %v, %v; want the four", settings, err)
+	for _, row := range results[len(results)-2].Rows {
+		millis, err := strconv.ParseInt(string(row[1]), 10, 64)
+		if err != nil {
+			t.Fatalf("read %s of the bounds the begin query sets: %v", row[0], err)
+		}
+		settings[string(row[0])] = time.Duration(millis) * time.Millisecond
+	}
+	if len(settings) != 4 {
+		t.Fatalf("the read of the bounds the begin query sets answered %v, want the four", settings)
 	}
 	return taskProgressBounds{
 		transaction: settings["transaction_timeout"],
@@ -426,7 +434,7 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		if publish.taken.Load() {
 			return
 		}
-		conn := store.ConnForTest(tx).PgConn()
+		conn := tx.Conn().PgConn()
 		parked := &parkedTaskProgressPublish{pid: conn.PID()}
 		var transaction, idle int64
 		err := tx.QueryRow(ctx, `
@@ -479,11 +487,11 @@ func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Cl
 	t.Helper()
 	rig := &lifetimeRig{facts: requirePostgres18(t, database), database: database, server: openServerLog(t)}
 	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
-	rig.test = &taskProgressTest{taskProgressSeams: taskProgressSeams{afterTransaction: func(record taskProgressTransaction) {
+	rig.test = &taskProgressTest{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		rig.records = append(rig.records, &record)
-	}}}
+	}}
 	rig.service.taskProgressTest = rig.test
 	rig.stop = sampleWorkerTransactions(t, database)
 	return rig

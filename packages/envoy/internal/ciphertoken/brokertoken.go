@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
-	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -95,21 +94,20 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil      time.Time
-	ApproveOnly       bool
-	Delegated         bool
-	PriorRegistration *oauthwire.PriorRegistration
-	ActingSession     string
-	DeploysOnly       bool
-	Approve           bool
-	Cut               time.Time
-	LegionStatus      bool
-	IssueCreate       bool
-	StoredPath        string
-	StoredPathPlace   *int64
-	PathProblem       string
-	PathInstall       string
-	ListDiffers       string
+	NotHeldUntil    time.Time
+	ApproveOnly     bool
+	Delegated       bool
+	ActingSession   string
+	DeploysOnly     bool
+	Approve         bool
+	Cut             time.Time
+	LegionStatus    bool
+	IssueCreate     bool
+	StoredPath      string
+	StoredPathPlace *int64
+	PathProblem     string
+	PathInstall     string
+	ListDiffers     string
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
@@ -230,7 +228,7 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      redirects.Refused(client),
+		http:      client,
 		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
@@ -379,7 +377,6 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 

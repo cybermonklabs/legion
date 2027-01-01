@@ -425,18 +425,11 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 }
 
 func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
-	var blockIDs []string
-	for _, ask := range document.asks {
-		if ask.BlockID != nil {
-			blockIDs = append(blockIDs, *ask.BlockID)
-		}
-	}
-	if len(blockIDs) == 0 {
+	query, args, blocks := copiesStatement(document)
+	if !blocks {
 		return nil, nil
 	}
-	ids, patterns := copyOpenerArgs(blockIDs...)
-	query, ownerKey := owedCopiesQuery(document.owner)
-	rows, err := tx.Query(ctx, query, ids, document.artifactID, ownerKey, patterns)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}
@@ -445,6 +438,21 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
+}
+
+func copiesStatement(document documentAsks) (string, []any, bool) {
+	var blockIDs []string
+	for _, ask := range document.asks {
+		if ask.BlockID != nil {
+			blockIDs = append(blockIDs, *ask.BlockID)
+		}
+	}
+	if len(blockIDs) == 0 {
+		return "", nil, false
+	}
+	ids, patterns := copyOpenerArgs(blockIDs...)
+	query, ownerKey := owedCopiesQuery(document.owner)
+	return query, []any{ids, document.artifactID, ownerKey, patterns}, true
 }
 
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {

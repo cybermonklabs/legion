@@ -432,12 +432,11 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 			pacer := h.deps.WakePace.Pacer
 			joined := releasedKeptPlace(t, h, func() { tc.restore(h) })
 
-			endedBefore := len(h.logs.lines(sessionEndedLine, "claim="+string(h.token)))
 			flag.set(7)
 			h.must(tc.ask)
 
 			h.wantStarts(h.token, 0)
-			const heldLine = "supervise: the project is paused; its gate holds this claim's launch"
+			const heldLine = "supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause"
 			if lines := h.logs.lines(heldLine, "claim="+string(h.token), "pause=7"); len(lines) != 1 {
 				t.Fatalf("held lines = %v, want the pause's gate to have held the request's launch once", lines)
 			}
@@ -446,15 +445,12 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 			placeless := held != nil && held.pause == 7 && held.place == nil
 			h.m.mu.Unlock()
 			if !placeless || !h.armed(TimerPause) {
-				t.Fatalf("after the request the machine holds wake %+v, its Pause check posted %t; want a held launch with no place",
+				t.Fatalf("after the request the machine holds wake %+v, its stop posted %t; want a launch the pause's gate holds with no place",
 					held, h.armed(TimerPause))
 			}
 
 			h.advance(0)
-			h.wantState(StateLaunching)
-			if ended := len(h.logs.lines(sessionEndedLine, "claim="+string(h.token))); ended != endedBefore {
-				t.Fatalf("Pause added %d session ends, want zero", ended-endedBefore)
-			}
+			h.wantSessionEnded("")
 			h.m.mu.Lock()
 			keptAfter := !h.m.keptPlace.IsZero()
 			h.m.mu.Unlock()
@@ -465,8 +461,9 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 			}
 			flag.set(0)
 			h.must(ResumePause{Claim: h.token, Pause: 7})
+			h.must(RequestSpawn{Claim: h.token})
 
-			wantFreshPlaceBehind(t, h, younger, joined, "the pause and resume", keptAfter)
+			wantFreshPlaceBehind(t, h, younger, joined, "the pause's end and resume", keptAfter)
 		})
 	}
 }

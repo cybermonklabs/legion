@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 func ActiveTaskTeam(t *testing.T, tour *RouteTour) (TaskWorkflowRig, string) {
@@ -41,7 +40,7 @@ func ActivateTaskTeamIssue(t *testing.T, rig TaskWorkflowRig) {
 func ActivateTaskTeamRun(t *testing.T, rig TaskWorkflowRig, team string) {
 	t.Helper()
 	ActivateTaskTeamIssue(t, rig)
-	state := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the owning team's plan task",
+	state := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the owning team's plan task",
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
 	if state.PlanCustody == nil || !state.PlanCustody.Ready {
 		t.Fatalf("the active team's plan is missing or unready: %+v", state.PlanCustody)

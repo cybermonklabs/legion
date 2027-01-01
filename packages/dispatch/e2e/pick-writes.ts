@@ -8,8 +8,6 @@ import type { IssueField } from "../web/src/features/issue/issue-field-writes";
 import { getIssueEvents } from "./api";
 import { listTrigger } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { issueDetailsButton } from "./issue-details";
-import { detailsControl } from "./issue-page";
 import { keptWrites, pendingWrites } from "./keyed-writes";
 import { settledState } from "./settled";
 
@@ -201,7 +199,9 @@ export function pagePicker(page: Page, name: string): Locator {
 
 export async function revealPagePicker(page: Page, name: string): Promise<void> {
   const picker = pagePicker(page, name);
-  const details = detailsControl(page).or(issueDetailsButton(page));
+  const details = page
+    .locator("header[data-issue-header]")
+    .getByRole("button", { exact: true, name: "Details" });
   const shown = await settledState(`the picker ${name}`, [
     ["picker", picker],
     ["Details", details],
@@ -222,11 +222,6 @@ export async function openInboxDrawer(page: Page): Promise<void> {
   if (shown === "Open navigation") await openNavigation.click();
   await peek.click();
   await expect(drawer(page)).toBeVisible();
-}
-
-export async function closeInboxDrawer(page: Page): Promise<void> {
-  await drawer(page).getByRole("button", { exact: true, name: "Close" }).click();
-  await expect(drawer(page)).toHaveCount(0);
 }
 
 export async function lastEventSeq(issueKey: string): Promise<number> {

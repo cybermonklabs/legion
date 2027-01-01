@@ -5,7 +5,6 @@ package main
 import (
 	"archive/tar"
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -13,9 +12,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
-	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -104,26 +100,15 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var indexes []indexCheck
 	var problems []error
 	var accepted strings.Builder
-	var lasting string
-	var checked map[column]string
-	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
+	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
+		if filename == "" {
+			continue
+		}
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked)
-		if lasting == "" && part.lasting != "" {
-			lasting = part.lasting + " in " + filename
-		}
-		if part.checked != nil {
-			checked = make(map[column]string, len(part.checked))
-			for c, origin := range part.checked {
-				if origin == "" {
-					origin = filename
-				}
-				checked[c] = origin
-			}
-		}
+		part, err := classifyMigration(string(sql))
 		part.path = filename
 		part.record = recordFor(&accepted, filename, sql, previous)
 		if err != nil {
@@ -158,32 +143,12 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	return errors.Join(problems...)
 }
 
-// migrationOrder sorts migration paths by the number their file name starts with, the version in
-// whose order Migrate applies them, whatever order git listed them in.
-func migrationOrder(paths []string) []string {
-	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p == "" })
-	version := func(p string) int {
-		digits, _, _ := strings.Cut(path.Base(p), "_")
-		number, _ := strconv.Atoi(digits)
-		return number
-	}
-	slices.SortStableFunc(paths, func(a, b string) int { return cmp.Or(cmp.Compare(version(a), version(b)), strings.Compare(a, b)) })
-	return paths
-}
-
 type migration struct {
 	path     string
 	record   *recordMatch
 	changes  []columnChange
 	indexes  []indexCheck
 	refusals []statementRefusal
-	// lasting names the first refused statement, other than a CREATE TRIGGER or a SET, whose effect
-	// can last into later migrations.
-	lasting string
-	// checked maps each column that the candidate's new migrations through this one add with a
-	// CHECK, under its name after this one, to the path of the migration that adds it, or to "" for
-	// this one.
-	checked map[column]string
 }
 
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
@@ -198,16 +163,12 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	var problems []error
 	for _, m := range loaded {
 		for _, change := range m.changes {
-			problem := change.description()
-			if source := reads[change.column]; source != "" {
-				problem += fmt.Sprintf(" (previous release uses it at %s)", source)
-			} else if change.risk == "" {
-				continue
+			source := reads[change.column]
+			if source != "" {
+				problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source)))
+			} else if change.risk != "" {
+				problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s", m.path, change.description())))
 			}
-			if change.finding != "" {
-				problem += "\nrecord finding: " + change.finding
-			}
-			problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s", m.path, problem)))
 		}
 	}
 	return errors.Join(problems...)

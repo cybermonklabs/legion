@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +34,8 @@ func StatusCommentAuthorSQL(author string) string {
 // ViewerHidesProjectsSQL is true of viewer, a bound access.VisibilityArgument, where it does not see
 // every project (access.SeesEveryRow).
 func ViewerHidesProjectsSQL(viewer string) string {
-	return `(not ` + access.EveryRowSeen(viewer) + `)`
+	return `(not (` + access.ViewerFlag(viewer, "all") + ` or (` +
+		access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `)))`
 }
 
 // StatusCommentBodySQL is body as viewer reads it: a status comment's text by
@@ -49,7 +49,7 @@ func StatusCommentBodySQL(body, author, viewer string) string {
 // status comment or of one block of it, and the projects viewer sees.
 func StatusCommentProjectedSQL(body, viewer string) string {
 	literal := store.QuoteLiteral
-	keyPattern := keyshape.ProjectNumberShape
+	keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + `-[0-9]+`
 	introKeyPattern := literal(`^(` + keyPattern + `)(?:[` + contracts.DispatchStatusCommentIntroDelimiters + `]|$)`)
 	starts := func(value, prefix string) string {
 		return `starts_with(` + value + `, ` + literal(prefix) + `)`

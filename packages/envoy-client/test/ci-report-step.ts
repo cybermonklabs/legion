@@ -99,7 +99,7 @@ export async function runStep(stack: CIResultsStack, step: StepRun): Promise<Rep
         HOME: step.cliState,
         DISPATCH_STATE_DIR: step.cliState,
         GITHUB_SHA: step.run.sha,
-        ...(await stack.jobEnv(step.run)),
+        ...stack.jobEnv(step.run),
         ...step.env,
         ...bunCacheOff,
       },

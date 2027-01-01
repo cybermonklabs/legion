@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,7 +57,7 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	go func() { migrated <- database.migrate(ctx, through) }()
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "server_processes", migrated)
 
-	heartbeatPID := BackendPID(heartbeat)
+	heartbeatPID := heartbeat.Conn().PgConn().PID()
 	updated, heartbeatErr := heartbeat.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, instance)
 	if heartbeatErr == nil {
 		if updated.RowsAffected() != 1 {
@@ -79,8 +81,9 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 			t.Logf("%s SQLSTATE=%s", result.name, pgerrcode.SuccessfulCompletion)
 			continue
 		}
-		if refused := ReadSQLState(result.err).PgError(); refused != nil {
-			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, refused.Code, refused.Detail, refused.Where)
+		var pgErr *pgconn.PgError
+		if errors.As(result.err, &pgErr) {
+			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, pgErr.Code, pgErr.Detail, pgErr.Where)
 		}
 		t.Errorf("%s failed: %v", result.name, result.err)
 	}

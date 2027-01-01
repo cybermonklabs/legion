@@ -32,7 +32,7 @@ var beforeProjectAccess = &storetest.Built{
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, before)
+		return database.MigrateThrough(ctx, before)
 	},
 }
 

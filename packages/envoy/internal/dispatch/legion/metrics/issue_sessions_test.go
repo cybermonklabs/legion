@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -578,7 +577,7 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 	}
 	found := recomputeCases(t, ctx, db)
 	requireControlFails(t, "an update function that recomputes both sides whatever each names", found, "case (i)")
-	if !sqlstatetest.InText(found.String(), pgerrcode.NotNullViolation) {
+	if !store.TextNamesSQLState(found.String(), pgerrcode.NotNullViolation) {
 		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE %s)", found, pgerrcode.NotNullViolation)
 	}
 }

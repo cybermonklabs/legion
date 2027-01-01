@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -411,7 +412,7 @@ type outstandingWindow struct {
 
 // The backlog's gate counts sends outstanding one at a time, so this rig keeps each lane's sends one
 // at a time.
-func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	return (publishOnly{}).PublishBatchAsync(ctx, items)
 }
 
@@ -419,8 +420,8 @@ func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.count(s.Sender.PublishAsync(item))
 }
 
-func (s outstandingWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
-	return s.count(s.Sender.PublishStoredAsync(subject, item, msgID, identity))
+func (s outstandingWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	return s.count(s.Sender.PublishStoredAsync(subject, item, msgID))
 }
 
 func (s outstandingWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {

@@ -1,4 +1,4 @@
-//go:build e2e && testhooks
+//go:build e2e
 
 package main
 
@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
-	"reflect"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,26 +19,29 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 const unreadableOuterSightEnv = "UNREADABLE_ROWS_OUTER_SIGHT"
 
 const unreadableOuterSightOutEnv = "UNREADABLE_ROWS_OUTER_SIGHT_OUT"
 
-var unreadableDeployedRoutes = sync.OnceValues(func() (map[string]core.ApiRoute, error) {
-	composed, faults := app.Compose(app.Modules(), core.Deps{})
-	if len(faults) > 0 {
-		return nil, fmt.Errorf("the composed routes cannot be served: %s", strings.Join(faults, "; "))
-	}
-	routes := make(map[string]core.ApiRoute, len(composed))
-	for _, route := range composed {
-		routes[route.Key()] = route.Route.Route
-	}
-	return routes, nil
-})
+const unreadableRouteSource = "../../internal/dispatch/api"
+
+type unreadableDeclaration struct {
+	method, pattern                  string
+	caller, sight, scope, idKind     string
+	adminsReach, accessAccountsReach bool
+	successor, bodyKind, source      string
+	bodyArms                         []string
+	row, testHook                    bool
+	inventoryErr                     error
+}
+
+var (
+	unreadableDeclarationsOnce sync.Once
+	unreadableDeclarations     map[string]unreadableDeclaration
+	unreadableDeclarationsErr  error
+)
 
 func unreadableOuterSight(t *testing.T, route unreadableRoute, caller unreadableCaller) bool {
 	t.Helper()
@@ -49,38 +54,38 @@ func unreadableOuterSightOf(t *testing.T, route unreadableRoute, caller unreadab
 	if unreadableOuterSightBypassed(t) {
 		return false, "this build's writes skip the outer sight hold"
 	}
-	deployed := unreadableDeployedRoute(t, route)
-	held := unreadableHiddenTarget(deployed)
+	declaration := unreadableDeclarationOf(t, route)
+	held := unreadableHiddenTarget(declaration)
 	switch {
-	case deployed.Method == http.MethodGet:
+	case declaration.method == http.MethodGet:
 		return false, "a read"
 	case caller.approveOnly && !route.approve:
 		return false, "the limited-token gate answers an approve-only token off the routes it may call, before the hold"
 	case caller.delegated && !route.delegation:
 		return false, "the limited-token gate answers a delegation off the routes the delegation policy admits, before the hold"
-	case deployed.Sight != core.SightPath:
-		return false, "classed " + deployed.Sight.String() + ", not " + core.SightPath.String()
-	case slices.Contains([]core.CallerKind{core.CallerAccessAccount, core.CallerReportSession, core.CallerReportDaemon}, deployed.Caller.Kind):
+	case declaration.sight != "sightPath":
+		return false, "classed " + declaration.sight + ", not sightPath"
+	case slices.Contains([]string{"callerAccessAccount", "callerReportSession", "callerReportDaemon"}, declaration.caller):
 		t.Fatalf("%s refuses a browser sign-in late: the hold hands one on there, and the proof names no caller a sign-in", route.name())
 	case held != "":
 		return false, "the hidden-target check holds " + held
-	case (caller.scoped || caller.delegated) && deployed.Scope == core.ScopeProject:
-		return false, "a token naming one project is handed on to the project gate (scope " + string(deployed.Scope) + ")"
+	case (caller.scoped || caller.delegated) && declaration.scope == "scopeProject":
+		return false, "a token naming one project is handed on to the project gate (scope " + declaration.scope + ")"
 	}
-	why := "sightPath, scope " + string(deployed.Scope) + ", no hidden-target check, and no gate before the hold answers this caller"
-	if deployed.AdminsReach || deployed.AccessAccountsReach {
+	why := "sightPath, scope " + declaration.scope + ", no hidden-target check, and no gate before the hold answers this caller"
+	if declaration.adminsReach || declaration.accessAccountsReach {
 		why += "; the hold hands on administrators and access accounts, and the caller is neither"
 	}
 	return true, why
 }
 
-func unreadableHiddenTarget(route core.ApiRoute) string {
+func unreadableHiddenTarget(declaration unreadableDeclaration) string {
 	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	case declaration.method == http.MethodPost && strings.HasSuffix(declaration.pattern, "/issues/{key}/comments"):
 		return "an issue's comment create"
-	case route.IDs != nil && route.IDs.Kind == "ask", strings.Contains(route.Pattern, "/me/threads/{id}"):
+	case declaration.idKind == "ask", strings.Contains(declaration.pattern, "/me/threads/{id}"):
 		return "an ask's route"
-	case strings.Contains(route.Pattern, "/marks/{kind}/{id}"):
+	case strings.Contains(declaration.pattern, "/marks/{kind}/{id}"):
 		return "a marked ask's route"
 	}
 	return ""
@@ -99,17 +104,19 @@ func unreadableOuterSightBypassed(t *testing.T) bool {
 	}
 }
 
-func unreadableDeployedRoute(t *testing.T, route unreadableRoute) core.ApiRoute {
+func unreadableDeclarationOf(t *testing.T, route unreadableRoute) unreadableDeclaration {
 	t.Helper()
-	routes, err := unreadableDeployedRoutes()
-	if err != nil {
-		t.Fatal(err)
+	unreadableDeclarationsOnce.Do(func() {
+		unreadableDeclarations, unreadableDeclarationsErr = unreadableReadDeclarations(unreadableRouteSource)
+	})
+	if unreadableDeclarationsErr != nil {
+		t.Fatalf("read the route declarations of %s: %v", unreadableRouteSource, unreadableDeclarationsErr)
 	}
-	deployed, ok := routes[route.method+" "+route.pattern]
+	declaration, ok := unreadableDeclarations[route.method+" "+route.pattern]
 	if !ok {
-		t.Fatalf("a deployed server serves no %s %s", route.method, route.pattern)
+		t.Fatalf("no route file of %s declares %s %s", unreadableRouteSource, route.method, route.pattern)
 	}
-	return deployed
+	return declaration
 }
 
 type unreadableRouteVariant struct {
@@ -117,9 +124,9 @@ type unreadableRouteVariant struct {
 }
 
 func unreadableRequiredRouteInventory(askKinds []string) (map[string][]unreadableRouteVariant, error) {
-	routes, err := unreadableDeployedRoutes()
+	declarations, err := unreadableReadDeclarations(unreadableRouteSource)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read unreadable-row route declarations: %w", err)
 	}
 	design := []string{
 		"PATCH /api/v1/comments/{id}",
@@ -141,45 +148,53 @@ func unreadableRequiredRouteInventory(askKinds []string) (map[string][]unreadabl
 		"PUT /api/v2/comments/{id}/body": nil,
 	}
 	for _, name := range design {
-		route, ok := routes[name]
+		declaration, ok := declarations[name]
 		if !ok {
-			return nil, fmt.Errorf("Design route %s is not served", name)
+			return nil, fmt.Errorf("Design route %s has no mounted declaration", name)
 		}
-		successor, err := unreadableSuccessor(route)
-		if err != nil {
-			return nil, fmt.Errorf("Design route %s: %w", name, err)
+		if declaration.successor == "" {
+			return nil, fmt.Errorf("Design route %s has no supported declared successor: %v", name, declaration.inventoryErr)
 		}
 		required[name] = nil
-		required[successor] = nil
+		required[declaration.successor] = nil
 	}
 	inventory := make(map[string][]unreadableRouteVariant, len(required))
 	for name := range required {
-		route, ok := routes[name]
+		declaration, ok := declarations[name]
 		if !ok {
-			return nil, fmt.Errorf("required unreadable-row route %s is not served", name)
+			return nil, fmt.Errorf("required unreadable-row route %s has no mounted declaration", name)
+		}
+		if declaration.inventoryErr != nil {
+			return nil, fmt.Errorf("required unreadable-row route %s at %s: %w", name, declaration.source, declaration.inventoryErr)
+		}
+		if declaration.testHook {
+			return nil, fmt.Errorf("required unreadable-row route %s is a test hook", name)
 		}
 		switch {
 		case name == "POST /api/v1/asks/{id}/resolve":
 			required[name] = []string{"resolved", "retracted"}
-		case route.Version == core.ApiV1:
+		case strings.HasPrefix(declaration.pattern, "/api/v1/"):
 			required[name] = []string{""}
+		case !declaration.row:
+			return nil, fmt.Errorf("required unreadable-row successor %s is not a mounted routeRow", name)
+		case declaration.bodyKind == "bodyStateUnion":
+			required[name] = declaration.bodyArms
+		case declaration.bodyKind != "bodyJSON":
+			return nil, fmt.Errorf("required unreadable-row route %s has unsupported body kind %q", name, declaration.bodyKind)
+		case name == "PATCH /api/v2/asks/{id}":
+			required[name] = []string{"question", "asked_of"}
 		default:
-			if required[name], err = unreadableBodyArms(route.Body); err != nil {
-				return nil, fmt.Errorf("required unreadable-row route %s: %w", name, err)
-			}
-			if name == "PATCH /api/v2/asks/{id}" && route.Body.Kind == core.BodyJSON {
-				required[name] = []string{"question", "asked_of"}
-			}
+			required[name] = []string{""}
 		}
 		var kinds []string
 		switch {
-		case strings.Contains(route.Pattern, "/comments/"):
+		case strings.Contains(declaration.pattern, "/comments/"):
 			kinds = []string{"comment"}
-		case strings.Contains(route.Pattern, "/messages/"):
+		case strings.Contains(declaration.pattern, "/messages/"):
 			kinds = []string{"message"}
-		case strings.Contains(route.Pattern, "/results/"):
+		case strings.Contains(declaration.pattern, "/results/"):
 			kinds = []string{"result"}
-		case strings.Contains(route.Pattern, "/asks/"):
+		case strings.Contains(declaration.pattern, "/asks/"):
 			kinds = askKinds
 		default:
 			return nil, fmt.Errorf("required unreadable-row route %s has no row kind", name)
@@ -232,24 +247,274 @@ func unreadableCheckRouteInventory(actual, required map[string][]unreadableRoute
 	return nil
 }
 
-func unreadableSuccessor(route core.ApiRoute) (string, error) {
-	next := route.Successor
-	if !reflect.DeepEqual(next, core.Successor{Method: next.Method, Pattern: next.Pattern}) || !strings.HasPrefix(next.Pattern, "/") ||
-		!slices.Contains([]string{http.MethodPatch, http.MethodDelete, http.MethodPost, http.MethodPut}, next.Method) {
-		return "", fmt.Errorf("its successor is %+v, want one write route with no binding", next)
+// unreadableRouteFolders are the folders under api whose route files api's routes are declared in
+// beside api's own.
+var unreadableRouteFolders = []string{"github", "platform", "access", "search", "graph", "inbox", "issues",
+	"conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+
+func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, error) {
+	files := token.NewFileSet()
+	var names []string
+	for _, folder := range append([]string{""}, unreadableRouteFolders...) {
+		matches, err := filepath.Glob(filepath.Join(dir, folder, "*.go"))
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, matches...)
 	}
-	return next.Method + " " + core.VersionPrefix(core.ApiV2) + next.Pattern, nil
+	var routeFiles []*ast.File
+	var unparsed []error
+	idKinds := map[string]string{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			unparsed = append(unparsed, err)
+			continue
+		}
+		if strings.HasPrefix(filepath.Base(name), "route_api_") {
+			routeFiles = append(routeFiles, file)
+		}
+		for _, decl := range file.Decls {
+			if function, ok := decl.(*ast.FuncDecl); ok && function.Recv == nil && function.Body != nil {
+				if kind, found := unreadableIDKind(function.Body); found {
+					idKinds[function.Name.Name] = kind
+				}
+			}
+		}
+	}
+	declarations := map[string]unreadableDeclaration{}
+	for _, file := range routeFiles {
+		ast.Inspect(file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			typeName := unreadableIdent(literal.Type)
+			if typeName != "routeDecl" && typeName != "routeRow" {
+				return true
+			}
+			declaration := unreadableDeclaration{
+				row: typeName == "routeRow", source: files.Position(literal.Pos()).String(),
+			}
+			onlyV2 := false
+			for _, element := range literal.Elts {
+				field, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := field.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				switch key.Name {
+				case "Method":
+					declaration.method = unreadableHTTPMethod(field.Value)
+				case "Pattern":
+					declaration.pattern = unreadableString(field.Value)
+				case "Successor":
+					var err error
+					declaration.successor, err = unreadableSuccessor(field.Value)
+					declaration.inventoryErr = errors.Join(declaration.inventoryErr, err)
+				case "Body":
+					var err error
+					declaration.bodyKind, declaration.bodyArms, err = unreadableBodyArms(field.Value)
+					declaration.inventoryErr = errors.Join(declaration.inventoryErr, err)
+				case "TestHook":
+					declaration.testHook = unreadableIdent(field.Value) == "true"
+				case "Caller":
+					declaration.caller = unreadableCallerKind(field.Value)
+				case "Sight":
+					declaration.sight = unreadableIdent(field.Value)
+				case "Scope", "WriteClass":
+					declaration.scope = unreadableIdent(field.Value)
+				case "Versions":
+					version := unreadableIdent(field.Value)
+					onlyV2 = version == "onlyV2"
+					if version != "onlyV2" {
+						declaration.inventoryErr = errors.Join(declaration.inventoryErr, errors.New("unsupported Versions declaration"))
+					}
+				case "AdminsReach":
+					declaration.adminsReach = unreadableIdent(field.Value) == "true"
+				case "AccessAccountsReach":
+					declaration.accessAccountsReach = unreadableIdent(field.Value) == "true"
+				case "ID", "IDs":
+					if kind, found := unreadableIDKind(field.Value); found {
+						declaration.idKind = kind
+					} else if call, ok := field.Value.(*ast.CallExpr); ok {
+						declaration.idKind = idKinds[unreadableIdent(call.Fun)]
+					}
+				}
+			}
+			if declaration.method == "" || declaration.pattern == "" {
+				return true
+			}
+			patterns := []string{declaration.pattern}
+			if typeName == "routeRow" {
+				patterns = []string{"/api/v2" + declaration.pattern}
+				if !onlyV2 {
+					patterns = append(patterns, "/api/v1"+declaration.pattern)
+				}
+			}
+			for _, pattern := range patterns {
+				mounted := declaration
+				mounted.pattern = pattern
+				if declaration.row && strings.HasPrefix(pattern, "/api/v1/") {
+					mounted.successor = declaration.method + " /api/v2" + declaration.pattern
+				}
+				name := mounted.method + " " + mounted.pattern
+				if previous, ok := declarations[name]; ok {
+					mounted.inventoryErr = errors.Join(previous.inventoryErr, mounted.inventoryErr,
+						fmt.Errorf("ambiguous mounted declaration, also declared at %s", previous.source))
+				}
+				declarations[name] = mounted
+			}
+			return false
+		})
+	}
+	if len(declarations) == 0 {
+		unparsed = append(unparsed, fmt.Errorf("no route declaration found in %s", dir))
+	}
+	return declarations, errors.Join(unparsed...)
 }
 
-func unreadableBodyArms(body core.RequestBody) ([]string, error) {
-	arms := slices.Sorted(maps.Keys(body.Arms))
-	switch {
-	case body.Kind == core.BodyJSON && len(arms) == 0:
-		return []string{""}, nil
-	case body.Kind == core.BodyStateUnion && len(arms) > 0 && arms[0] != "":
-		return arms, nil
+func unreadableSuccessor(node ast.Expr) (string, error) {
+	call, ok := node.(*ast.CallExpr)
+	if !ok || unreadableIdent(call.Fun) != "successorIs" || len(call.Args) != 2 || call.Ellipsis.IsValid() {
+		return "", errors.New("unsupported Successor declaration")
 	}
-	return nil, fmt.Errorf("its body is of kind %d with the arms %q, want a JSON body with none or a state union with named ones", body.Kind, arms)
+	method, pattern := unreadableHTTPMethod(call.Args[0]), unreadableString(call.Args[1])
+	switch method {
+	case http.MethodPatch, http.MethodDelete, http.MethodPost, http.MethodPut:
+	default:
+		return "", fmt.Errorf("unsupported successor method %q", method)
+	}
+	if !strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "/api/") || strings.ContainsAny(pattern, "?#") {
+		return "", fmt.Errorf("unsupported successor pattern %q", pattern)
+	}
+	return method + " /api/v2" + pattern, nil
+}
+
+func unreadableBodyArms(node ast.Expr) (string, []string, error) {
+	body, ok := node.(*ast.CompositeLit)
+	if !ok || unreadableIdent(body.Type) != "requestBody" {
+		return "", nil, errors.New("unsupported Body declaration")
+	}
+	var kind string
+	var arms ast.Expr
+	for _, element := range body.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return "", nil, errors.New("unsupported unkeyed Body declaration")
+		}
+		switch unreadableIdent(field.Key) {
+		case "Kind":
+			kind = unreadableIdent(field.Value)
+		case "Arms":
+			arms = field.Value
+		}
+	}
+	switch kind {
+	case "bodyJSON":
+		if arms != nil {
+			return "", nil, errors.New("bodyJSON unexpectedly declares Arms")
+		}
+		return kind, nil, nil
+	case "bodyStateUnion":
+	default:
+		return "", nil, fmt.Errorf("unsupported Body.Kind %q", kind)
+	}
+	union, ok := arms.(*ast.CompositeLit)
+	if !ok {
+		return "", nil, errors.New("Body.Arms is not a literal map")
+	}
+	mapType, ok := union.Type.(*ast.MapType)
+	if !ok || unreadableIdent(mapType.Key) != "string" || len(union.Elts) == 0 {
+		return "", nil, errors.New("Body.Arms is not a nonempty string-keyed map")
+	}
+	names := make([]string, 0, len(union.Elts))
+	for _, element := range union.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return "", nil, errors.New("Body.Arms contains an unsupported entry")
+		}
+		name := unreadableString(field.Key)
+		if name == "" || slices.Contains(names, name) {
+			return "", nil, fmt.Errorf("Body.Arms contains an empty or duplicate arm %q", name)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return kind, names, nil
+}
+
+func unreadableIDKind(node ast.Node) (kind string, found bool) {
+	ast.Inspect(node, func(each ast.Node) bool {
+		literal, ok := each.(*ast.CompositeLit)
+		if found || !ok {
+			return !found
+		}
+		if unreadableIdent(literal.Type) != "idRoute" {
+			return true
+		}
+		found = true
+		for _, element := range literal.Elts {
+			if field, ok := element.(*ast.KeyValueExpr); ok {
+				if key, ok := field.Key.(*ast.Ident); ok && key.Name == "Kind" {
+					kind = unreadableString(field.Value)
+				}
+			}
+		}
+		return false
+	})
+	return kind, found
+}
+
+func unreadableHTTPMethod(node ast.Expr) string {
+	selector, ok := node.(*ast.SelectorExpr)
+	if !ok {
+		return unreadableString(node)
+	}
+	return strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method"))
+}
+
+func unreadableCallerKind(node ast.Expr) string {
+	rule, ok := node.(*ast.CompositeLit)
+	if !ok {
+		return ""
+	}
+	for _, element := range rule.Elts {
+		if field, ok := element.(*ast.KeyValueExpr); ok && unreadableIdent(field.Key) == "Kind" {
+			return unreadableIdent(field.Value)
+		}
+	}
+	return ""
+}
+
+func unreadableIdent(node ast.Expr) string {
+	switch name := node.(type) {
+	case *ast.Ident:
+		return name.Name
+	case *ast.SelectorExpr:
+		if exported := strings.TrimSuffix(name.Sel.Name, "ForAPI"); unreadableIdent(name.X) == "core" && exported != "" {
+			return strings.ToLower(exported[:1]) + exported[1:]
+		}
+	}
+	return ""
+}
+
+func unreadableString(node ast.Expr) string {
+	literal, ok := node.(*ast.BasicLit)
+	if !ok || literal.Kind != token.STRING {
+		return ""
+	}
+	value, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		return ""
+	}
+	return value
 }
 
 func (p *unreadableProof) unreadableKeyRows(t *testing.T, keys ...string) string {
@@ -313,10 +578,10 @@ func unreadableOuterSightList(t *testing.T, routes []unreadableRoute, callers ..
 		name := route.method + " " + route.pattern
 		if !declared[name] {
 			declared[name] = true
-			d := unreadableDeployedRoute(t, route)
-			lines = append(lines, "declaration\t"+name+"\tsight="+d.Sight.String()+"\tscope="+string(d.Scope)+"\tcaller="+core.CallerKindFactsOf(d.Caller.Kind).Name+
+			d := unreadableDeclarationOf(t, route)
+			lines = append(lines, "declaration\t"+name+"\tsight="+d.sight+"\tscope="+d.scope+"\tcaller="+d.caller+
 				"\thidden-target="+strconv.FormatBool(unreadableHiddenTarget(d) != "")+
-				"\tadmins-reach="+strconv.FormatBool(d.AdminsReach)+"\taccess-accounts-reach="+strconv.FormatBool(d.AccessAccountsReach))
+				"\tadmins-reach="+strconv.FormatBool(d.adminsReach)+"\taccess-accounts-reach="+strconv.FormatBool(d.accessAccountsReach))
 		}
 		for _, caller := range callers {
 			outer, why := unreadableOuterSightOf(t, route, caller)

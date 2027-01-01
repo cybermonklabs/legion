@@ -23,7 +23,6 @@ type NATSServiceKind string
 
 const (
 	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
-	NATSDispatchListener  NATSServiceKind = natsgrant.KindDispatchListener
 	NATSListener          NATSServiceKind = natsgrant.KindListener
 	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
 	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
@@ -54,7 +53,7 @@ const (
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
-	NATSDispatch: true, NATSDispatchListener: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
+	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSCatchupStore: false, NATSCatchupAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,

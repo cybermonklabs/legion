@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,6 +109,10 @@ const recordRunWords = 100
 type NotApplied struct {
 	Rule   Keep
 	Reason string
+}
+
+func (n *NotApplied) Error() string {
+	return "the rewrite is not applied: " + n.Reason
 }
 
 func (n *NotApplied) Told() string {
@@ -401,16 +404,20 @@ func keepLines(was, now string, first Keep) *NotApplied {
 			return &NotApplied{KeepPictureLines, "the rewrite drops or changes the picture line " + strconv.Quote(line)}
 		}
 	}
-	if link, dropped := droppedLink(was, now); dropped {
-		return &NotApplied{KeepLinks, "the rewrite drops the link " + strconv.Quote(link)}
+	for _, link := range links(was) {
+		if !strings.Contains(now, link) {
+			return &NotApplied{KeepLinks, "the rewrite drops the link " + strconv.Quote(link)}
+		}
 	}
 	return nil
 }
 
 func keepOptionLinks(was, now []model.AskOption) *NotApplied {
 	for i, option := range was {
-		if link, dropped := droppedLink(option.Description, now[i].Description); dropped {
-			return &NotApplied{KeepLinks, fmt.Sprintf("the rewrite drops the link %s of option %d's description", strconv.Quote(link), i+1)}
+		for _, link := range links(option.Description) {
+			if !strings.Contains(now[i].Description, link) {
+				return &NotApplied{KeepLinks, fmt.Sprintf("the rewrite drops the link %s of option %d's description", strconv.Quote(link), i+1)}
+			}
 		}
 	}
 	return nil
@@ -465,47 +472,18 @@ var (
 	bareLink    = regexp.MustCompile(`(?:https?|dispatch)://[^\s<>()\[\]"'` + "`" + `]+`)
 )
 
-const sentenceEnds = ".,;:!?"
-
 func links(text string) []string {
 	var found []string
 	add := func(link string) {
-		if link != "" && !slices.Contains(found, link) {
+		if link = strings.TrimRight(link, ".,;:!?"); link != "" && !slices.Contains(found, link) {
 			found = append(found, link)
 		}
 	}
 	for _, match := range linkTarget.FindAllStringSubmatch(text, -1) {
-		add(strings.TrimRight(match[1], sentenceEnds))
+		add(match[1])
 	}
 	for _, match := range bareLink.FindAllString(text, -1) {
-		add(strings.TrimRight(match, sentenceEnds+"*"))
+		add(match)
 	}
 	return found
-}
-
-func droppedLink(was, now string) (link string, dropped bool) {
-	for _, held := range links(was) {
-		if !holdsWholeAddress(now, held) {
-			return held, true
-		}
-	}
-	return "", false
-}
-
-func holdsWholeAddress(text, address string) bool {
-	for {
-		_, rest, found := strings.Cut(text, address)
-		if !found {
-			return false
-		}
-		if !addressGoesOn(rest) {
-			return true
-		}
-		text = rest
-	}
-}
-
-func addressGoesOn(rest string) bool {
-	next, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, sentenceEnds+"_~*/"))
-	return unicode.IsLetter(next) || unicode.IsDigit(next) || strings.ContainsRune("-#&=%+@", next)
 }

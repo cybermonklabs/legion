@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -534,7 +533,7 @@ func alwaysWrittenFields(value any) []string {
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
-		edgeFields, nodeFields := alwaysWrittenFields(graph.GraphEdgeReadForTest{}), alwaysWrittenFields(model.GraphNode{})
+		edgeFields, nodeFields := alwaysWrittenFields(core.GraphEdgeReadForTest{}), alwaysWrittenFields(model.GraphNode{})
 		object, _ := answer.(map[string]any)
 		items, _ := object[list].([]any)
 		for index, item := range items {
@@ -738,7 +737,7 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			Optional string `json:"optional,omitzero"`
 		}
 		for name, zero := range map[string]any{
-			"an edge": graph.GraphEdgeReadForTest{},
+			"an edge": core.GraphEdgeReadForTest{},
 			"a node":  model.GraphNode{},
 			"a struct that embeds a required and an optional field": struct {
 				promoted

@@ -116,12 +116,9 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	changedDir := filepath.Join(workRoot, "changed")
 	unchangedDir := filepath.Join(workRoot, "unchanged")
 
-	changed := conflicts.NewHandler(changedDir, origin.url, effectiveParallel)
-	unchanged := conflicts.NewUnchangedHandler(unchangedDir, origin.url, effectiveParallel)
-	defer endMaintenanceWith(ctx, changed, unchanged)()
-	changedSrv := httptest.NewServer(changed)
+	changedSrv := httptest.NewServer(conflicts.NewHandler(changedDir, origin.url, effectiveParallel))
 	defer changedSrv.Close()
-	unchangedSrv := httptest.NewServer(unchanged)
+	unchangedSrv := httptest.NewServer(conflicts.NewUnchangedHandler(unchangedDir, origin.url, effectiveParallel))
 	defer unchangedSrv.Close()
 
 	transport := &http.Transport{

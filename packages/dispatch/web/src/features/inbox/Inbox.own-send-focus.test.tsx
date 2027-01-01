@@ -1,8 +1,7 @@
-import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -18,7 +17,6 @@ import {
 } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { watchMoves } from "../../__tests__/laid-out-rows";
-import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   type AskSnoozeMark,
@@ -29,16 +27,14 @@ import {
   answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries";
+import { askThreadQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   installInboxApiMocks,
   issueAsk,
@@ -63,8 +59,6 @@ import {
   soon,
   widenToReadingPane,
 } from "./inbox-page-fixture";
-
-pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -564,8 +558,6 @@ test.each([
   }
 );
 
-const THREAD_NOT_REFRESHED = "Could not refresh this thread. Showing what was last loaded.";
-
 function heldThreadSend() {
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
   const root: Comment = {
@@ -735,12 +727,13 @@ test("a thread's own Send from the reading column keeps the thread and the focus
     expect(send).toHaveFocus();
 
     await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    const pane = screen.getByRole("region", { name: "Question body" });
-    await waitFor(() => expect(pane).toHaveTextContent(THREAD_NOT_REFRESHED));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["comment", "comment-1"])?.status).toBe("error")
+    );
     await afterFrameAndTasks();
+    const pane = screen.getByRole("region", { name: "Question body" });
     expect(pane).not.toHaveTextContent("Could not load this thread.");
     expect(pane).toHaveTextContent("The retry budget is too small.");
-    expect(screen.getByRole("textbox", { name: "Reply" })).toBeVisible();
     expect(send).toHaveFocus();
 
     getComment.mockResolvedValue({
@@ -757,7 +750,6 @@ test("a thread's own Send from the reading column keeps the thread and the focus
     });
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
     await waitFor(() => expect(pane).toHaveTextContent("Agreed, raising it."));
-    expect(pane).not.toHaveTextContent(THREAD_NOT_REFRESHED);
     await afterFrameAndTasks();
     expect(send).toHaveFocus();
   } finally {
@@ -1320,7 +1312,6 @@ async function livePressThenTakenElsewhere(
   const { queryClient, unmount } = renderInbox(live.route, { main: true });
   const scrolls: WatchedScroll[] = [];
   let stopWatching = () => {};
-  let clockHeld = false;
   const readsSettled = () =>
     expect(
       queryClient.isFetching({ queryKey: ["inbox"] }) +
@@ -1346,23 +1337,14 @@ async function livePressThenTakenElsewhere(
       await waitFor(() => expect(selectedIds()).toEqual([live.x]));
     }
     const pane = await screen.findByTestId("inbox-pane");
-    const waitsForSnoozeHold = kind === "an Un-snooze out in the head";
-    if (waitsForSnoozeHold) {
-      jest.useFakeTimers();
-      clockHeld = true;
-      await live.press(userOnFakeClock(), pane, layout);
-      await tick(50, 10);
-    } else {
-      await live.press(user, pane, layout);
-      await afterFrameAndTasks();
-    }
+    await live.press(user, pane, layout);
+    await afterFrameAndTasks();
 
     stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
     asks = ys;
     threads = [];
     const focused = document.activeElement;
-    const inboxReads = getInbox.mock.calls.length;
-    const reads = inboxReads + listMyReplies.mock.calls.length;
+    const reads = getInbox.mock.calls.length + listMyReplies.mock.calls.length;
     let letFramesGo: (() => Promise<void>) | undefined;
     try {
       if (live.refuse !== undefined) {
@@ -1372,28 +1354,7 @@ async function livePressThenTakenElsewhere(
       await act(async () => {
         await live.refuseWithRead?.();
         expect(pressMadeIn(live.pressedIn?.() ?? pane)).toBe(true);
-        const beforeHeldRead = getInbox.mock.calls.length;
-        const read = queryClient.invalidateQueries({ queryKey: ["inbox"] });
-        if (waitsForSnoozeHold) {
-          await jump(0);
-          expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
-          await jump(SEND_DEADLINE_MS);
-          expect(
-            getInbox.mock.calls.length,
-            "the held Inbox read starts when the send deadline passes"
-          ).toBeGreaterThan(beforeHeldRead);
-        }
-        await read;
-        if (waitsForSnoozeHold) {
-          const inbox = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-          expect(inbox?.map(({ id }) => id)).toEqual(ys.map(({ id }) => id));
-          try {
-            realClock();
-          } finally {
-            jest.useRealTimers();
-            clockHeld = false;
-          }
-        }
+        await queryClient.invalidateQueries({ queryKey: ["inbox"] });
         await queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
       });
     } finally {
@@ -1428,7 +1389,6 @@ async function livePressThenTakenElsewhere(
       scrolls,
     }).toEqual({ drawn: false, onBody: true, rows: ys.map((row) => row.id), scrolls: [] });
   } finally {
-    if (clockHeld) jest.useRealTimers();
     unmount();
     stopWatching();
     narrow();

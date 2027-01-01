@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,21 +38,15 @@ func loggedLines(process *cmdtest.Process, message string) int {
 
 func TestCloudRunPlatformVariablesAreNotSettings(t *testing.T) {
 	t.Parallel()
-	fixture := queuetest.NewPubSub(t, nil)
-	env := append(queueEnvironment(t, fixture),
-		"K_SERVICE=receiver",
-		"K_REVISION=revision",
-		"K_CONFIGURATION=configuration",
-		"CLOUD_RUN_TIMEOUT_SECONDS=10",
-	)
-	process, public, _ := receiverProcessOf(t, cmdtest.Build(t, name), true, env...)
+	rig := intaketest.NewRig(t)
+	process, public, _ := receiverProcessWithPort(t, rig.URL, true, "K_SERVICE=receiver", "K_REVISION=revision", "K_CONFIGURATION=configuration")
 	awaitCLIHealth(t, process, public, "/readyz", http.StatusOK)
 }
 
 func TestThePublicPortAnswersReadyz(t *testing.T) {
 	t.Parallel()
-	fixture := queuetest.NewPubSub(t, nil)
-	process, public, observations := receiverProcess(t, fixture)
+	rig := intaketest.NewRig(t)
+	process, public, observations := receiverProcess(t, rig.URL)
 	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
 	awaitCLIHealth(t, process, public, "/readyz", http.StatusOK)
 	client := &http.Client{Timeout: time.Second}
@@ -72,14 +69,78 @@ func TestThePublicPortAnswersReadyz(t *testing.T) {
 	}
 }
 
+func TestBuiltReceiverRetriesItsFirstNATSConnectionUntilItConnects(t *testing.T) {
+	t.Parallel()
+	rig := intaketest.NewRig(t)
+	proxy := testnats.StartProxy(t, rig.URL)
+	proxy.Cut()
+	process, public, observations := receiverProcess(t, proxy.URL())
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusServiceUnavailable)
+	testwait.Until(t, "receiver's first NATS connection to fail", func() (string, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("receiver exited waiting for first NATS connection: %s", process.Output.String())
+		default:
+		}
+		return process.Output.String(), loggedLines(process, "envoy nats reconnect attempt failed") > 0
+	})
+	for _, path := range []string{"/healthz", "/readyz"} {
+		status, health := cliHealth(t, public, path)
+		want := http.StatusOK
+		if path == "/readyz" {
+			want = http.StatusServiceUnavailable
+		}
+		require.Equal(t, want, status, path)
+		require.Equal(t, listenerwire.HealthStarting, health.Status, path)
+	}
+	proxy.Restore()
+	awaitCLIHealth(t, process, public, "/readyz", http.StatusOK)
+	proxy.Cut()
+	awaitCLIHealth(t, process, public, "/readyz", http.StatusServiceUnavailable)
+	status, health := cliHealth(t, public, "/healthz")
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, listenerwire.HealthDegraded, health.Status)
+	proxy.Restore()
+	awaitCLIHealth(t, process, public, "/readyz", http.StatusOK)
+}
+
+func TestBuiltReceiverBoundsStoreChecksAfterConnecting(t *testing.T) {
+	t.Parallel()
+	rig := intaketest.NewRig(t)
+	proxy := testnats.StartProxy(t, rig.URL)
+	held := proxy.Withhold("$JS.API.STREAM.INFO."+bus.IntakeDeliveriesStream, "")
+	defer held.Release()
+	process, _, observations := shortBoundsProcess(t, proxy.URL())
+	testwait.Receive(t, "first store check to reach the connected NATS proxy", held.Held())
+	awaitCLIHealth(t, process, observations, "/readyz", 503)
+	process.WaitExit(t, "bounded store check")
+	require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	require.Equal(t, 1, loggedLines(process, "receiver start failed"), process.Output.String())
+	require.Contains(t, process.Output.String(), bus.IntakeDeliveriesStream)
+}
+
+func TestBuiltReceiverCancelsFirstNATSConnectionOnSignal(t *testing.T) {
+	t.Parallel()
+	rig := intaketest.NewRig(t)
+	proxy := testnats.StartProxy(t, rig.URL)
+	proxy.Cut()
+	process, _, observations := receiverProcess(t, proxy.URL())
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusServiceUnavailable)
+	process.Terminate(t)
+	proxy.Restore()
+	process.WaitExit(t, "cancelled first NATS connection")
+	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	require.Zero(t, loggedLines(process, "receiver start failed"), process.Output.String())
+}
+
 func TestBuiltReceiverSecondSignalEndsDrain(t *testing.T) {
 	t.Parallel()
-	fixture, held := holdWrites(t, builtBackends[0])
-	process, public, observations := receiverProcess(t, fixture)
+	server, url := testnats.Start(t)
+	intaketest.MakeStores(t, testnats.Connect(t, url))
+	process, _, observations := receiverProcess(t, url)
 	awaitCLIHealth(t, process, observations, "/readyz", 200)
-	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-for-signal", []byte(`{}`), nil)
-	startWebhook(http.DefaultClient, request)
-	testwait.Receive(t, "the queue to hold the write", held.entered)
+	resume := server.Freeze(t)
+	defer resume()
 	process.Terminate(t)
 	awaitCLIHealth(t, process, observations, "/readyz", 503)
 	require.NoError(t, process.Cmd.Process.Signal(syscall.SIGTERM))
@@ -112,8 +173,8 @@ func h2Answer(client *http.Client, req *http.Request) (int, error) {
 
 func TestAnH2CRequestIsStoredAndAnswered(t *testing.T) {
 	t.Parallel()
-	fixture := queuetest.NewPubSub(t, nil)
-	process, public, observations := receiverProcess(t, fixture)
+	rig := intaketest.NewRig(t)
+	process, public, observations := receiverProcess(t, rig.URL)
 	awaitCLIHealth(t, process, observations, "/readyz", 200)
 	client := h2cClient(t)
 	payload := []byte(`{"ref":"refs/heads/main"}`)
@@ -129,20 +190,22 @@ func TestAnH2CRequestIsStoredAndAnswered(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, status, id)
 	}
-	_, other := fixture.Queue(t, "other")
-	for range 2 {
-		stored := readQueued(t, other)
-		require.Equal(t, "signed", stored.ID())
-		require.Equal(t, payload, stored.Body)
-		require.Equal(t, "123456", stored.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
-	}
+	info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.State.Msgs)
+	msg := intaketest.Take(t, rig.JS, delivery.GitHub, 1)[0]
+	require.Empty(t, msg.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
+	receipt, err := delivery.Read(testnats.Context(t), msg, nil)
+	require.NoError(t, err)
+	require.Equal(t, "signed", receipt.SenderID)
+	require.Equal(t, payload, receipt.Body)
 	require.NotContains(t, process.Output.String(), "forged-target-id")
 }
 
 func TestTwoH2CRequestsOnOneConnectionEachGetTheirOwnBound(t *testing.T) {
 	t.Parallel()
-	fixture := queuetest.NewPubSub(t, nil)
-	process, public, observations := receiverProcess(t, fixture)
+	rig := intaketest.NewRig(t)
+	process, public, observations := receiverProcess(t, rig.URL)
 	awaitCLIHealth(t, process, observations, "/readyz", 200)
 	type answer struct {
 		status int
@@ -188,6 +251,8 @@ func TestTwoH2CRequestsOnOneConnectionEachGetTheirOwnBound(t *testing.T) {
 	got = testwait.Receive(t, "second stream to store its body", second)
 	require.NoError(t, got.err)
 	require.Equal(t, http.StatusOK, got.status)
-	_, other := fixture.Queue(t, "other")
-	require.Equal(t, "in-time", readQueued(t, other).ID())
+	msg := intaketest.Take(t, rig.JS, delivery.GitHub, 1)[0]
+	receipt, err := delivery.Read(testnats.Context(t), msg, nil)
+	require.NoError(t, err)
+	require.Equal(t, "in-time", receipt.SenderID)
 }

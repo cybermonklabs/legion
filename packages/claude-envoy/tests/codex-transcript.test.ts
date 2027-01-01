@@ -971,43 +971,6 @@ describe("the sender of a row this plugin delivered", () => {
     }
   })
 
-  test("a reminder that Legion queued is Legion's by its id alone, also while the plugin follows the session; a person's equal words are the person's", () => {
-    const inbox = inboxes()
-    const reminder = queueClientId(QUEUED_AT + 40)
-    const typed = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
-    const equal = queueClientId(QUEUED_AT + 41)
-    const read = () => inboxDeliveries(inbox, (clientId) => clientId === reminder)
-    expect(sendersOf(read(), reminder, equal, typed)).toEqual([
-      "Legion",
-      QUEUED_WITH_NO_RECORD,
-      person,
-    ])
-    const now = spyOn(Date, "now")
-    try {
-      now.mockReturnValue(QUEUED_AT)
-      recordFollowing(inbox)
-    } finally {
-      now.mockRestore()
-    }
-    expect(sendersOf(read(), reminder, equal, typed)).toEqual(["Legion", person, person])
-    expect(sendersOf(inboxDeliveries(inbox), reminder)).toEqual([person])
-  })
-
-  test("a reminder takes no delivery record that an older plugin kept for the same words with no id; the delivered line keeps it", () => {
-    const inbox = inboxes()
-    recordQueued(
-      inbox,
-      "Ship it.",
-      { content: "Ship it.", dispatchMessageId: "earlier-send" },
-      QUEUED_AT,
-    )
-    const reminder = queueClientId(QUEUED_AT + 40)
-    const delivered = queueClientId(QUEUED_AT + 41)
-    const read = () => inboxDeliveries(inbox, (clientId) => clientId === reminder)
-    expect(sendersOf(read(), reminder, delivered)).toEqual(["Legion", ["user", true]])
-    expect(sendersOf(read(), delivered, reminder)).toEqual([["user", true], "Legion"])
-  })
-
   test("a record of following that a stopped process left open, or that cannot be read, names no person", () => {
     const inbox = inboxes()
     mkdirSync(join(inbox, "following"), { recursive: true })

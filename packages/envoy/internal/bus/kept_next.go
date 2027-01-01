@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -12,10 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const (
-	leaderAskBound = time.Second
-	keptLeaderAsks = 2
-)
+const leaderAskBound = time.Second
 
 // KeptPosition is one kept message: its stream sequence and its stored time, which tells it from
 // the message stored at that sequence after the stream lost its newest messages.
@@ -45,31 +41,26 @@ func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMess
 	return stored, at.Is(stored), nil
 }
 
-// StreamLeader is one term of a server as the leader of one notification stream. A search passes over
-// a message that is damaged on the leader's own disk, so what one leader's reads left out, another
-// can answer, and so can the same server when it leads again. A stream that was recovered can hold a
-// message again that had left it, under a server that gives no time for its term, so its new identity
-// begins a term too.
+// StreamLeader is one term of a server as the notification stream's leader. A search passes over a
+// message that is damaged on the leader's own disk, so what one leader's reads left out, another
+// can answer, and so can the same server when it leads again.
 type StreamLeader struct {
-	Stream string
-	Name   string
-	Since  time.Time
+	Name  string
+	Since time.Time
 }
 
 // Is reports whether l and other are one term. Two reads of a leader that gives no time are not,
 // unless it holds the stream's only copy.
 func (l StreamLeader) Is(other StreamLeader) bool {
-	return l.Name != "" && l.Name == other.Name && l.Since.Equal(other.Since) && l.Stream == other.Stream
+	return l.Name != "" && l.Name == other.Name && l.Since.Equal(other.Since)
 }
 
 func (i leaderStreamInfo) leader() StreamLeader {
-	leader := StreamLeader{Stream: i.Config.Metadata[StreamIDMetadataKey], Name: i.Cluster.Leader}
 	switch {
 	case i.Cluster.LeaderSince != nil:
-		leader.Since = *i.Cluster.LeaderSince
-		return leader
+		return StreamLeader{Name: i.Cluster.Leader, Since: *i.Cluster.LeaderSince}
 	case len(i.Cluster.Replicas) == 0:
-		return leader
+		return StreamLeader{Name: i.Cluster.Leader}
 	}
 	return StreamLeader{}
 }
@@ -98,14 +89,11 @@ func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, StreamLe
 // KeptSearch is how far a search for the messages of one kept subject past After got: none of them
 // lies at or before Through, for as long as the stream holds Witness and Leader leads it. One that
 // the server could not read can lie there where pastUnread is set, so only a search that still cannot
-// read the subject's newest message goes on from it. Alone is a search that started again because the
-// subject's newest message stands inside the stretch that the one before it had passed: another search
-// of that stretch passed it too, so its progress must not take this one's place.
+// read the subject's newest message goes on from it.
 type KeptSearch struct {
 	After, Through uint64
 	Witness        KeptPosition
 	Leader         StreamLeader
-	Alone          bool
 	pastUnread     bool
 }
 
@@ -113,25 +101,6 @@ type KeptSearch struct {
 func (s KeptSearch) Covers(after uint64) bool {
 	return s.After <= after && after < s.Through
 }
-
-// NextKeptOfAnyRole is NextStoredMessage for the kept messages of every role. On a client whose searches
-// take turns (WithKeptSearchesInTurn) it is sent once, since a second one would run beside it, and waits
-// as long as a read with no deadline does. One that is lost with its connection holds the turn for that
-// time too, since the server can still be at work on it.
-func (c *Client) NextKeptOfAnyRole(ctx context.Context, seq uint64) (StoredMessage, error) {
-	try := searchReadTry
-	if c.keptSearch != nil {
-		try = readTry{turn: c.keptSearch}
-	}
-	return c.nextStoredMessage(ctx, KeptFilter(), seq, try)
-}
-
-// ErrKeptSearchFar is what NextKeptMessageWithin answers in place of a search past its limit.
-var ErrKeptSearchFar = errors.New("bus: the next kept message can lie further than this search may go")
-
-// ErrKeptSearchYield is a search that crossed its kept-message budget. Its KeptSearch keeps the
-// finished stretch, so a shared walk can take over without treating that stretch as a missing copy.
-var ErrKeptSearchYield = errors.New("bus: the kept-message search used its share of reads")
 
 // NextKeptMessage answers for subject, a subject or a pattern under KeptTopicPrefix, what
 // NextStoredMessage answers from the sequence past after, and how far the search got, with an error
@@ -156,19 +125,6 @@ var ErrKeptSearchYield = errors.New("bus: the kept-message search used its share
 // crossed message counts only while the leader that the search began under still leads. A search
 // that no leader answers for in time begins past after, answers what it read, and keeps no progress.
 func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
-	return c.NextKeptMessageWithin(ctx, subject, after, searched, math.MaxUint64, math.MaxUint64)
-}
-
-// NextKeptMessageWithin is NextKeptMessage for a caller that can wait for another search of the same
-// stretch. Where the newest message of subject lies within sequences or more past the search's start,
-// it answers ErrKeptSearchFar and searches nothing. After crossing messages kept messages, it answers
-// ErrKeptSearchYield with its progress. A search with no leader's answer begins past after, further
-// back than it may have to, so where that is far, it asks a leader that was only slow a second time. A
-// search that knows no leader's name keeps no progress, and one that ended at a limit would begin at the
-// same place again. So the limit of messages does not hold for it, and neither limit holds after a
-// second slow answer. No distance limit holds where searched covers the newest message of subject: a
-// search that passed that message did not find it, so another one of the same stretch would not either.
-func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, after uint64, searched KeptSearch, within, messages uint64) (StoredMessage, KeptSearch, error) {
 	unowned := ctx
 	if role, _, ok := ParseKeptRoleSubject(subject); ok {
 		ctx = WithStoredReadOwner(ctx, KeptRoleReadOwner, role)
@@ -195,54 +151,40 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 		witness = KeptPosition{Sequence: end.seq, Stored: end.time}
 	}
 	var leader StreamLeader
-	var onSubject uint64
-	info, unled := c.keptLeaderInfo(ctx, subject, witness.Sequence-after > within)
-	if unled == nil {
+	var messages uint64
+	asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
+	info, err := c.filteredStreamInfo(asked, subject, 0)
+	cancel()
+	if err == nil {
 		leader = info.leader()
 		for _, on := range info.State.Subjects {
-			onSubject += on
+			messages += on
 		}
 	}
-	if leader.Name != "" && !searched.Leader.Is(leader) {
-		searched = KeptSearch{}
-	}
-	if unread == nil && onSubject == 1 && info.State.LastSeq >= witness.Sequence {
+	if unread == nil && messages == 1 && info.State.LastSeq >= witness.Sequence {
 		stored, stands, err := c.KeptMessageAt(ctx, witness)
 		if stands || err != nil {
 			return stored, searched, err
 		}
-		return c.NextKeptMessageWithin(unowned, subject, after, KeptSearch{}, within, messages)
+		return c.NextKeptMessage(unowned, subject, after, KeptSearch{})
 	}
-	next, alone := after+1, false
+	next := after + 1
 	if searched.Covers(after) && (unread != nil || !searched.pastUnread) && searched.Leader.Is(leader) {
 		_, stands, err := c.KeptMessageAt(unowned, searched.Witness)
 		switch {
-		case stands && unread == nil && witness.Sequence <= searched.Through:
-			searched, alone = KeptSearch{}, true
 		case stands:
-			next, alone = searched.Through+1, searched.Alone
+			next = searched.Through + 1
 		case err == nil || errors.Is(err, ErrUnreadableSubject):
 			searched = KeptSearch{}
 		default:
 			return StoredMessage{}, searched, err
 		}
 	}
-	if !alone && witness.Sequence >= next && witness.Sequence-next >= within {
-		switch {
-		case unled == nil:
-			return StoredMessage{}, searched, ErrKeptSearchFar
-		case ctx.Err() != nil || !errors.Is(unled, context.DeadlineExceeded):
-			return StoredMessage{}, searched, unled
-		}
-	}
-	for crossed := uint64(0); ; crossed++ {
-		if crossed >= messages && leader.Name != "" {
-			return StoredMessage{}, searched, ErrKeptSearchYield
-		}
-		stored, err := c.NextKeptOfAnyRole(ctx, next)
+	for {
+		stored, err := c.NextStoredMessage(ctx, KeptFilter(), next)
 		if err == nil && !SubjectContains(subject, stored.Subject) {
 			if leader.Name != "" {
-				searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness, Leader: leader, Alone: alone, pastUnread: unread != nil}
+				searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness, Leader: leader, pastUnread: unread != nil}
 			}
 			next = stored.Sequence + 1
 			if unread != nil && next > witness.Sequence {
@@ -261,25 +203,13 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 		case stands:
 			if next > after+1 && leader.Name != "" {
 				if now, err := c.StreamLeader(ctx); err != nil || !now.Is(leader) {
-					return c.NextKeptMessageWithin(unowned, subject, after, searched, within, messages-crossed)
+					return c.NextKeptMessage(unowned, subject, after, searched)
 				}
 			}
 			return stored, searched, nil
 		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
 			return StoredMessage{}, searched, err
 		}
-		return c.NextKeptMessageWithin(unowned, subject, after, KeptSearch{}, within, messages-min(crossed, messages))
+		return c.NextKeptMessage(unowned, subject, after, KeptSearch{})
 	}
-}
-
-func (c *Client) keptLeaderInfo(ctx context.Context, subject string, far bool) (info leaderStreamInfo, err error) {
-	for range keptLeaderAsks {
-		asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
-		info, err = c.filteredStreamInfo(asked, subject, 0)
-		cancel()
-		if !far || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
-			break
-		}
-	}
-	return info, err
 }

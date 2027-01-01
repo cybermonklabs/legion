@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -166,7 +164,7 @@ func TestAPauseEndsAClaimWhoseRelaunchWaitsOverItsDeadProcessAtOnce(t *testing.T
 	h.wantStarts(h.token, 1)
 }
 
-func TestALaunchTheGateMeetsWhilePausedStaysHeldWithoutStarting(t *testing.T) {
+func TestALaunchTheGateMeetsWhilePausedRunsNothingAndEndsTheClaimsSession(t *testing.T) {
 	t.Parallel()
 	gated := func(t *testing.T, h *harness, taken func() int, starts int, held ClaimState) {
 		t.Helper()
@@ -181,20 +179,16 @@ func TestALaunchTheGateMeetsWhilePausedStaysHeldWithoutStarting(t *testing.T) {
 			}
 		}
 		if !h.armed(TimerPause) {
-			t.Fatal("no check of the Pause hold is posted for its next decision")
+			t.Fatal("no stop of the claim is posted for its next decision")
 		}
 		if waiting := h.m.View().WakeWaiting; waiting != nil {
 			t.Fatalf("the claim publishes wake %+v, want none: the gate's launch waits in no pacing", waiting)
 		}
 	}
-	stillHeld := func(t *testing.T, h *harness, taken func() int, starts int, before Claim) {
+	ended := func(t *testing.T, h *harness, taken func() int, starts int, kept string) {
 		t.Helper()
 		h.advance(0)
-		if after := h.claim(); !reflect.DeepEqual(after.Locator, before.Locator) ||
-			after.Generation != before.Generation || after.Session != before.Session || after.State != before.State {
-			t.Fatalf("waiting under Pause changed the claim: before %+v, after %+v", before, after)
-		}
-		h.wantNoEnd()
+		h.wantSessionEnded(kept)
 		h.wantStarts(h.token, starts)
 		if n := taken(); n != 0 {
 			t.Fatalf("the end took %d tokens from the pacing, want none", n)
@@ -214,7 +208,7 @@ func TestALaunchTheGateMeetsWhilePausedStaysHeldWithoutStarting(t *testing.T) {
 		if stored := h.store.load(h.token); stored.State != StateLaunching {
 			t.Fatalf("the stored claim is %s, want launching, which a restart relaunches into the gate", stored.State)
 		}
-		stillHeld(t, h, taken, 0, h.claim())
+		ended(t, h, taken, 0, c.Session)
 	})
 
 	t.Run("a relaunch over the process of an idle claim that died", func(t *testing.T) {
@@ -228,44 +222,8 @@ func TestALaunchTheGateMeetsWhilePausedStaysHeldWithoutStarting(t *testing.T) {
 		h.observe(runtime.Gone)
 
 		gated(t, h, func() int { return taken() - before }, 1, StateIdle)
-		stillHeld(t, h, func() int { return taken() - before }, 1, h.claim())
+		ended(t, h, func() int { return taken() - before }, 1, session)
 	})
-}
-
-func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
-	t.Parallel()
-	h, flag := pauseHarness(t, queuedClaim())
-	h.reach(StateWorking)
-	sent := h.wantPrompts(1)[0]
-	original := h.locator()
-	generation := h.generation()
-
-	const pause = 7
-	flag.set(pause)
-	h.observe(runtime.StaleAddress)
-	h.advance(0)
-	h.wantStarts(h.token, 1)
-	h.wantCalls("Stop", 0)
-	if got := h.locator(); got.Incarnation != original.Incarnation {
-		t.Fatalf("the process during the pause is %s, want the original %s", got.Incarnation, original.Incarnation)
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
-		Generation: generation, AgentInvoked: true, Status: "completed"})
-	h.wantState(StateIdle)
-	if p, ok := h.store.delivery(h.token); ok {
-		t.Errorf("the old process finished the task during the pause, but delivery %s is still owed", p.ID)
-	}
-
-	flag.set(0)
-	h.must(ResumePause{Claim: h.token, Pause: pause})
-	h.wantStarts(h.token, 2)
-	h.relaunched()
-	for _, prompt := range h.prompts()[1:] {
-		if prompt.DeliveryID == sent.DeliveryID || strings.Contains(prompt.Message, sent.Message) {
-			t.Errorf("the settled task %s was sent again after the resume", sent.DeliveryID)
-		}
-	}
 }
 
 func TestAPausesEndOfAClaimWhoseRecordSaysItsProcessDied(t *testing.T) {
@@ -348,12 +306,12 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: replaced, Kind: runtime.StaleAddress, At: h.clock.Now()}})
 		h.wantStarts(h.token, 1)
 		if !h.armed(TimerPause) {
-			t.Fatal("the relaunch the pause met posted no check of the hold")
+			t.Fatal("the relaunch the pause met posted no stop of the claim")
 		}
 		return replaced
 	}
 
-	t.Run("the pause's gate holds the launch without ending the claim's session", func(t *testing.T) {
+	t.Run("the pause's gate holds the launch and ends the claim's session", func(t *testing.T) {
 		h, _, taken, arm := passed(t)
 		arm()
 
@@ -362,18 +320,17 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		h.wantStarts(h.token, 0)
 		h.wantState(StateLaunching)
 		if !h.armed(TimerPause) {
-			t.Fatal("no check of the Pause hold is posted for its next decision")
+			t.Fatal("no stop of the claim is posted for its next decision")
 		}
 		h.advance(0)
-		h.wantState(StateLaunching)
-		h.wantNoEnd()
+		h.wantSessionEnded("")
 		h.wantStarts(h.token, 0)
 		if n := taken(); n != 1 {
 			t.Fatalf("the pacing joined %d places, want the one the launch took at the wake gate", n)
 		}
 	})
 
-	t.Run("a pause that ends before the hold is checked lets the launch out once, unpaced", func(t *testing.T) {
+	t.Run("a pause that ends before the gate's stop lets the launch out once, unpaced", func(t *testing.T) {
 		h, flag, taken, arm := passed(t)
 		arm()
 
@@ -392,55 +349,10 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("the pause before a replacement leaves the original process owned", func(t *testing.T) {
-		h, flag, taken, arm := passed(t)
-		h.reach(StateIdle)
-		original := h.m.View().Claim
-		replaced := staleRelaunch(t, h, arm)
-		current := h.m.View().Claim
-		if current.Locator == nil || *current.Locator != replaced || current.State != original.State ||
-			current.Generation != original.Generation || current.Session != original.Session {
-			t.Fatalf("Pause changed the original claim during a held replacement: was %+v, now %+v", original, current)
-		}
-		if got := len(h.calls("Stop")); got != 0 {
-			t.Fatalf("a replacement held by Pause stopped %d processes, want zero", got)
-		}
-		places := taken()
-		flag.set(0)
-		h.must(ResumePause{Claim: h.token, Pause: 7})
-		h.advance(0)
-		h.wantStarts(h.token, 2)
-		if stops := h.calls("Stop"); len(stops) != 1 || stops[0].Locator != replaced {
-			t.Fatalf("after Resume, stops = %+v, want exactly the original process at %+v", stops, replaced)
-		}
-		if got := h.m.View().Claim; got.Generation != original.Generation+1 || got.Locator == nil || *got.Locator == replaced {
-			t.Fatalf("after Resume, claim = %+v, want one successor of %+v", got, original)
-		}
-		if got := taken(); got != places {
-			t.Fatalf("the held replacement took %d more pacing places after Resume, want none", got-places)
-		}
-	})
-
-	pauseAfterDetaching := func(t *testing.T, refuse error) (*harness, runtime.Locator) {
-		t.Helper()
-		h, flag := pauseHarness(t, queuedClaim())
-		h.reach(StateIdle)
-		original := h.locator()
-		hook := &pauseOnLaunchWriteStore{memStore: h.store, token: h.token, pause: flag, pauseID: 7, armed: true}
-		h.m.deps.Store = hook
-		h.rt.FailStop(refuse)
-		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: original, Kind: runtime.StaleAddress, At: h.clock.Now()}})
-		if hook.armed {
-			t.Fatal("the replacement did not reach its launch write")
-		}
-		if pause, held := h.gatedFor(); !held || pause != 7 {
-			t.Fatalf("replacement held by pause %d (%t), want pause 7", pause, held)
-		}
-		return h, original
-	}
-
 	t.Run("a relaunch the pause meets stops the process it let go", func(t *testing.T) {
-		h, replaced := pauseAfterDetaching(t, nil)
+		h, _, _, arm := passed(t)
+
+		replaced := staleRelaunch(t, h, arm)
 
 		if calls := h.calls("Stop"); len(calls) != 1 || calls[0].Locator != replaced {
 			t.Fatalf("stops = %+v, want the one stop of the process the relaunch let go, %+v", calls, replaced)
@@ -449,13 +361,15 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 			t.Fatalf("refused-stop lines = %v, want none", lines)
 		}
 		h.advance(0)
-		h.wantState(StateLaunching)
-		h.wantNoEnd()
+		h.wantSessionEnded(session)
 		h.wantStarts(h.token, 1)
 	})
 
 	t.Run("a relaunch the pause meets over a stop the runtime refuses is held all the same", func(t *testing.T) {
-		h, replaced := pauseAfterDetaching(t, errors.New("the runtime refused the stop"))
+		h, _, _, arm := passed(t)
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
+
+		replaced := staleRelaunch(t, h, arm)
 
 		if calls := h.calls("Stop"); len(calls) != 1 || calls[0].Locator != replaced {
 			t.Fatalf("stops = %+v, want the one refused stop of the process the relaunch let go, %+v", calls, replaced)
@@ -554,7 +468,7 @@ func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 		return c
 	}
 
-	t.Run("its launch is held without ending its session", func(t *testing.T) {
+	t.Run("its launch is held and the gate ends its session", func(t *testing.T) {
 		h, flag := pauseHarness(t, other())
 		flag.set(7)
 
@@ -563,11 +477,10 @@ func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 0)
 		if !h.armed(TimerPause) {
-			t.Fatal("the gate posted no check of the hold for another project's issue")
+			t.Fatal("the gate posted no stop of the claim of another project's issue")
 		}
 		h.advance(0)
-		h.wantState(StateLaunching)
-		h.wantNoEnd()
+		h.wantSessionEnded("")
 		h.wantStarts(h.token, 0)
 	})
 
@@ -750,14 +663,14 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 			t.Fatalf("the let-out joined %d places, want one", n)
 		}
 		if h.armed(TimerPause) {
-			t.Fatal("the pause check is still posted after the launch was let out")
+			t.Fatal("the gate's end is still posted after the launch was let out")
 		}
 		h.advance(0)
 		h.wantState(StateLaunching)
 		h.wantNoEnd()
 	})
 
-	t.Run("by the gate's check finding the pause over", func(t *testing.T) {
+	t.Run("by the gate's own end finding the pause over", func(t *testing.T) {
 		h, flag, taken := gate(t)
 		flag.set(0)
 
@@ -771,13 +684,12 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		h.wantNoEnd()
 	})
 
-	t.Run("by the next check when resume overtakes the first read", func(t *testing.T) {
+	t.Run("by the gate's own end the resume overtakes between its reads", func(t *testing.T) {
 		h, flag, taken := gate(t)
 		flag.clearAfterNextRead()
 
 		h.advance(0)
-		h.wantStarts(h.token, 0)
-		h.advance(h.deps.Timeouts.Probe)
+		h.advance(0)
 
 		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 1)
@@ -794,14 +706,13 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		h.must(ResumePause{Claim: h.token, Pause: 7})
 		h.advance(0)
 
-		h.wantState(StateLaunching)
-		h.wantNoEnd()
-		if pause, held := h.gatedFor(); !held || pause != 8 {
-			t.Fatalf("held by pause %d (%t), want pause 8", pause, held)
-		}
+		h.wantSessionEnded("")
 		h.wantStarts(h.token, 0)
 		if n := taken(); n != 0 {
 			t.Fatalf("the launch joined %d places, want none while the project is paused", n)
+		}
+		if lines := h.logs.lines(sessionEndedLine, "claim="+string(h.token)); len(lines) != 1 {
+			t.Fatalf("ended lines = %v, want the one end, for the later pause", lines)
 		}
 	})
 
@@ -822,7 +733,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 
 		h.advance(time.Minute)
 
-		const heldLine = "supervise: the project is paused; its gate holds this claim's launch"
+		const heldLine = "supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause"
 		if lines := h.logs.lines(heldLine, "claim="+string(h.token), fmt.Sprintf("pause=%d", pause)); len(lines) != 1 {
 			t.Fatalf("held lines = %v, want the pause's gate to have held the wake at its turn", lines)
 		}

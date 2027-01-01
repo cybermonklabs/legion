@@ -141,8 +141,8 @@ function editorState(
 }
 
 async function storedPriority(id: string) {
-  const priorities = await listPriorities({ headers: { "Dispatch-Trees": "1" } });
-  return priorities.find((one) => one.id === id);
+  const { priorities } = await listPriorities({}, { headers: { "Dispatch-Trees": "1" } });
+  return priorities?.find((one) => one.id === id);
 }
 
 for (const context of ["paragraph", "table"] as const) {

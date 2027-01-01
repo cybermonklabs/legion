@@ -79,8 +79,11 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	}
 	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 
-	runFormsDutyToItsEnd(ctx, t, service)
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
+	if wait != BlockIndexReconcileInterval {
+		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
+	}
 	assertRef(t, database, "comment", comment, "result", resultFormsResult, refsGrammarWritten)
 	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 	if !slices.ContainsFunc(blockPairsOf(t, database, notes), func(pair blockPair) bool {
@@ -98,7 +101,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
 		if len(owed) != 0 {
-			t.Fatalf("%s holds %v once the duty is idle, want it empty", queue, owed)
+			t.Fatalf("%s holds %v after the tick, want it empty", queue, owed)
 		}
 	}
 }

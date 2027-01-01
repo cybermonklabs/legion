@@ -4,7 +4,7 @@ import path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { capturedAnswer, dispatchIssue, plansCountPath, plansPath } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
 import type { CapturedRead, OwnerCase } from "./owner-cases-contracts";
 import { LABEL_FEATURES_FIXTURE, OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { caseWorldReads, PLANS_ROUTE } from "./planning-capture";
@@ -184,8 +184,10 @@ const CAPTURED = [
   capturedAnswer("/api/v1/issues/INFRA-6680/artifacts", [
     { id: "art-1", slug: "spec-md", name: "spec.md" },
   ]),
-  capturedAnswer(plansPath("INFRA"), { items: [], total: 0, limit: 20, offset: 0 }),
-  capturedAnswer(plansCountPath("INFRA"), { items: [], total: 0, limit: 1, offset: 0 }),
+  capturedAnswer(plansPath("INFRA"), {
+    project: "INFRA",
+    issues: [],
+  }),
   capturedAnswer("/api/v1/artifacts/art-1/text", { markdown: "# The spec\n" }),
   issueRead("INFRA-5535", "INFRA-4896"),
   capturedAnswer("/api/v1/issues/INFRA-5535/comments", [{ id: "cmt-1" }]),
@@ -239,7 +241,8 @@ function stagedReads(
       );
     }
     if (PLANS_ROUTE.test(route)) {
-      return capturedAnswer(route, { items: [], total: 0, limit: 20, offset: 0 });
+      const project = route.split("/")[4];
+      return capturedAnswer(route, { project, issues: [], total: 0, finished_total: 0 });
     }
     return capturedAnswer(route, []);
   };

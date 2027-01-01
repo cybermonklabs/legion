@@ -8,6 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,15 +19,31 @@ import (
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type ActorDecodeCacheForTest = ActorDecodeCache
+
 var ArtifactVersionsStatementForTest = artifactVersionsStatement
+
+var AttachmentDispositionForTest = attachmentDisposition
+
+var BacklogMoveLateralForTest = BacklogMoveLateral
 
 var BuildRouteRosterForTest = buildRouteRoster
 
+var CandidateSnippetForTest = candidateSnippet
+
 var CardWaitingForTest = cardWaiting
 
-var CarriesLegionForTest = CarriesLegion
+var CarriesLegionForTest = carriesLegion
+
+var ChangedAfterCursorForTest = changedAfterCursor
+
+const ChangedAfterSinceWaitForTest = changedAfterSinceWait
 
 type ClaimAnswerForTest = ClaimAnswer
+
+var ClaimBlockedByForTest = ClaimBlockedBy
+
+var CloneActorForTest = cloneActor
 
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
@@ -32,40 +51,70 @@ type CloseDeploySampleForTest struct {
 	Deploys        []model.Deploy
 }
 
-func CloseDeploySampleForTestForAPI(reads CloseDeployReads, repo string) CloseDeploySampleForTest {
+func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
 	read, held := reads[repo]
-	return CloseDeploySampleForTest{Held: held, Implicit: read.Implicit, Deploys: read.Before}
+	return CloseDeploySampleForTest{Held: held, Implicit: read.implicit, Deploys: read.before}
 }
 
 func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
-	return CloseDeploySampleForTestForAPI(read.Comparisons.Deploys, repo)
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
 }
 
 // CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
 // sample that is not implicit names the program of each of its deploys.
 func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
-	deploys := make(CloseDeployReads, len(samples))
+	deploys := make(closeDeployReads, len(samples))
 	for repo, sample := range samples {
-		read := closeDeployRead{Implicit: sample.Implicit, Before: sample.Deploys}
+		read := closeDeployRead{implicit: sample.Implicit, before: sample.Deploys}
 		if !sample.Implicit {
 			for _, deploy := range sample.Deploys {
-				read.Programs = append(read.Programs, deploy.Program)
+				read.programs = append(read.programs, deploy.Program)
 			}
 		}
 		deploys[repo] = read
 	}
-	return &CloseCheckRead{Comparisons: CloseCheckComparisons{Deploys: deploys}}
+	return &CloseCheckRead{comparisons: closeCheckComparisons{deploys: deploys}}
 }
 
+const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
+
+type ComponentsScanForTest = ComponentsScan
+
+var ComponentsScanResolveForTest = ComponentsScan.Resolve
+
+var ComponentsScanTargetsForTest = (*ComponentsScan).Targets
+
 const ControllerRoleNameForTest = ControllerRoleName
+
+type CreateAgentTokenResponseForTest = CreateAgentTokenResponse
+
+type CreateIssueInputForTest = CreateIssueInput
+
+func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
+
+var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
 var DeliveryComponentKeyForTest = deliveryComponentKey
 
 func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.components }
 
+type DocumentSummaryForTest = DocumentSummary
+
+const DuplicateCandidateLimitForTest = DuplicateCandidateLimit
+
+const DuplicateGateTimeoutForTest = duplicateGateTimeout
+
+const DuplicateMinTermsForTest = duplicateMinTerms
+
+const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
+
 var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON
+
+func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
+
+var GithubLinkFormsForTest = githubLinkForms
 
 const GroupDoneForTest = GroupDone
 
@@ -75,10 +124,20 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+var HoldClosedIssueForTest = holdClosedIssue
+
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session
 }
+
+const IssueAdvancesColumnsForTest = IssueAdvancesColumns
+
+var IssueAdvancesTermsAtCutForTest = issueAdvancesTermsAtCut
+
+var IssueAdvancesTermsForTest = IssueAdvancesTerms
+
+const IssueArtifactsStatementForTest = IssueArtifactsStatement
 
 type IssueCloseActorForTest = issueCloseActor
 
@@ -87,7 +146,61 @@ type IssueCommentFieldsForTest struct {
 	Words  func(before model.Issue) string
 }
 
-func IssueWaitsInputTargetsForTest(v *IssueWaitsInput) []string { return v.Targets }
+var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
+
+var IssueCrossParentSQLForTest = issueCrossParentSQL
+
+type IssueDetailForTest = IssueDetail
+
+const IssueExternalLinksStatementForTest = IssueExternalLinksStatement
+
+func IssueFactRowsRowsForTest(v *IssueFactRows) []int32 { return v.rows }
+
+type IssueListItemV2ForTest = issueListItemV2
+
+const IssueListOpenFilterForTest = IssueListOpenFilter
+
+var IssueListOrderForTest = IssueListOrder
+
+type IssueListRowV2ForTest = issueListRowV2
+
+func IssueListRowV2IssueSummaryRowForTest(v *issueListRowV2) *IssueSummaryRow {
+	return &v.IssueSummaryRow
+}
+
+func IssueListRowV2LastEventIDForTest(v *issueListRowV2) **int64 { return &v.lastEventID }
+
+var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
+
+var IssueMovedJoinForTest = IssueMovedJoin
+
+type IssuePatchAnswerForTest = IssuePatchAnswer
+
+var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
+
+type IssuePullRequestForTest = IssuePullRequest
+
+var IssueRowSelectForTest = issueRowSelect
+
+const IssueRunPartForTest = IssueRunPart
+
+var IssueStatusCaseForTest = IssueStatusCase
+
+var IssueSummaryColumnsForTest = IssueSummaryColumns
+
+type IssueSummaryDocumentForTest = IssueSummaryDocument
+
+type IssueSummaryForTest = IssueSummary
+
+type IssueSummaryRowForTest = IssueSummaryRow
+
+func IssueSummaryRowIssueForTest(v *IssueSummaryRow) *displaymodel.IssueSummary { return &v.Issue }
+
+var IssueSummaryRowResolveWithForTest = (*IssueSummaryRow).ResolveWith
+
+var IssueSummaryRowTargetsForTest = (*IssueSummaryRow).Targets
+
+func IssueWaitsInputTargetsForTest(v *IssueWaitsInput) []string { return v.targets }
 
 type IssueWriteCallFieldsForTest struct {
 	AdviceRoute string
@@ -98,11 +211,34 @@ type IssueWriteCallFieldsForTest struct {
 	Writer      IssueWriter
 }
 
+func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.Appended }
+
+func IssueWriteResultIssueForTest(v *IssueWriteResult) model.Issue { return v.Issue }
+
+func IssueWriteResultPreviousLastSeqForTest(v *IssueWriteResult) int { return v.PreviousLastSeq }
+
+func IssueWriteResultWroteForTest(v *IssueWriteResult) bool { return v.Wrote }
+
 type IssueWriterFieldsForTest struct {
 	Actor model.Actor
 }
 
+type JudgementFieldsForTest struct {
+	Holder *model.IssueClaim
+	Live   holderLiveness
+}
+
+type JudgementForTest = Judgement
+
 const KeptRefusalTextForTest = keptRefusalText
+
+var LabelFilterLimitForTest = LabelFilterLimit
+
+var LabelFoldMapForTest = LabelFoldMap
+
+var LabelKeyForTest = LabelKey
+
+var LatestArtifactVersionsStatementForTest = latestArtifactVersionsStatement
 
 type LegionBoardIssueFieldsForTest struct {
 	Key   string
@@ -116,6 +252,12 @@ type LegionBoardPopulationForTest = legionBoardPopulation
 var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
+
+var NameTreeKindsForTest = nameTreeKinds
+
+func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
+	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
+}
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
@@ -131,8 +273,16 @@ func NewIssueWriterForTest(f IssueWriterFieldsForTest) *IssueWriter {
 	return &IssueWriter{Actor: f.Actor}
 }
 
+func NewJudgementForTest(f JudgementFieldsForTest) *Judgement {
+	return &Judgement{Holder: f.Holder, Live: f.Live}
+}
+
 func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIssue {
 	return &legionBoardIssue{key: f.Key, state: f.State}
+}
+
+func NewPersonRuleForTest(f PersonRuleFieldsForTest) *PersonRule {
+	return &PersonRule{Forcible: f.Forcible, Override: f.Override}
 }
 
 func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
@@ -143,9 +293,7 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 	return &serviceSubjectList{entries: f.Entries}
 }
 
-func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
-	return &StreamOrigins{viewer: viewer, seen: seen}
-}
+var NormalizeLabelsForTest = NormalizeLabels
 
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
 
@@ -153,32 +301,60 @@ var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
 
+var ParkPlansStopForTest = ParkPlansStop
+
+var ParseAdvancesFilterForTest = ParseAdvancesFilter
+
+var ParseIssueDueDateForTest = parseIssueDueDate
+
+var ParsePriorityFilterForTest = ParsePriorityFilter
+
+var ParseStatusFilterForTest = ParseStatusFilter
+
 type PersonRuleFieldsForTest struct {
 	Forcible bool
 	Override bool
 }
 
-var QueuedRouteRosterFinishForTest = (*QueuedRouteRoster).Finish
+type PersonRuleForTest = PersonRule
 
-type QueuedRouteRosterForTest = QueuedRouteRoster
+const PlainReadWorkMemForTest = plainReadWorkMem
 
-func QueuedRouteRosterNowForTest(v *QueuedRouteRoster) time.Time { return v.now }
+const PrioritiesLiveAtCutTermForTest = PrioritiesLiveAtCutTerm
 
-func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sent }
+var PriorityBacklogStatusesForTest = PriorityBacklogStatuses
 
-func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
+type ProgressScanForTest = progressScan
+
+var ProgressScanResolveForTest = (*progressScan).resolve
+
+var ProgressScanTargetsForTest = (*progressScan).targets
+
+var QueuedRouteRosterFinishForTest = (*queuedRouteRoster).finish
+
+type QueuedRouteRosterForTest = queuedRouteRoster
+
+func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now }
+
+func QueuedRouteRosterSentForTest(v *queuedRouteRoster) time.Time { return v.sent }
+
+func QueuedRouteRosterSetNowForTest(v *queuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
 
-type RepoScanForTest = RepoScan
+const RepoLabelPrefixForTest = repoLabelPrefix
 
-var RepoScanResolveForTest = (*RepoScan).Resolve
+type RepoScanForTest = repoScan
 
-var RepoScanTargetsForTest = (*RepoScan).Targets
+var RepoScanResolveForTest = (*repoScan).resolve
+
+var RepoScanTargetsForTest = (*repoScan).targets
+
+var ResolveIssueWaitsForTest = resolveIssueWaits
+
+type RiskTextsForTest = RiskTexts
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
-
-func RosterCacheFetchedForTest(v *RosterCache) *RouteRoster { return &v.fetched }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
@@ -206,7 +382,7 @@ func RosterCacheStorageForTest(v *RosterCache) (storing, pending *rosterStorage)
 	return v.storing, v.pending
 }
 
-func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.Hooks.waiting }
+func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
 
 func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
 
@@ -224,7 +400,7 @@ func RouteRosterAnsweredForTest(v *RouteRoster) bool { return v.Answered }
 
 func RouteRosterAnsweredOfForTest(v RouteRoster) bool { return v.Answered }
 
-var RouteRosterBlockingClaimHoldersForTest = RouteRoster.BlockingClaimHolders
+var RouteRosterBlockingClaimHoldersForTest = RouteRoster.blockingClaimHolders
 
 var RouteRosterClaimLivenessForTest = RouteRoster.ClaimLiveness
 
@@ -257,6 +433,8 @@ const RouteRosterStoreTimeoutForTest = routeRosterStoreTimeout
 
 const RouteRosterTimeoutForTest = RouteRosterTimeout
 
+var ScanIssueRowForTest = ScanIssueRow
+
 var ServerSendRouteRosterForTest = (*Server).sendRouteRoster
 
 var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
@@ -281,13 +459,109 @@ var SettingsScopeForTest = SettingsScope
 
 type StatusChangeMoveForTest = StatusChangeMove
 
+const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
+
 var StatusGroupForTest = StatusGroup
+
+var StopCauseOfForTest = stopCauseOf
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
+func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
+
+func TitleWordTextForTest(v *titleWord) string { return v.text }
+
+var TitleWordsForTest = titleWords
+
 type UpdateIssueInputForTest = UpdateIssueInput
+
+var V2CutRootsForTest = v2CutRoots
+
+var V2IssueFilterSetHasFilterForTest = v2IssueFilterSet.hasFilter
+
+var V2IssueListBuiltByKeyForTest = V2IssueListBuiltByKey
+
+var V2IssueListTextForTest = v2IssueListText
+
+func V2IssueListTextKeyCountForTest(v *v2IssueListTextKey) bool { return v.count }
+
+func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { return v.filters }
+
+type V2IssueListTextKeyForTest = v2IssueListTextKey
+
+func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
+
+func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
+
+type V2OrderForTest = v2Order
+
+var V2OrderNameForTest = v2Order.name
+
+const V2OrderRankForTest = v2OrderRank
+
+var V2OrderRankForTest2 = v2Order.rank
+
+const V2OrderRankReversedForTest = v2OrderRankReversed
+
+const V2OrderStatusForTest = v2OrderStatus
+
+const V2OrderStatusReversedForTest = v2OrderStatusReversed
+
+var NextParametersForTest = NextParameters
+
+var IssueContinuedFilteredForTest = issueContinuedFiltered
+
+var IssueContinuedKeyWriteForTest = issueContinuedKeyWrite
+
+type IssueContinuationRowForTest = issueContinuationRow
+
+func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
+	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
+}
+
+var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
+
+var ReadKeptKeysForTest = readKeptKeys
+
+const PageTokenExpiredMessageForTest = pageTokenExpiredMessage
+
+const PageTokenLostMessageForTest = pageTokenLostMessage
+
+const IssueContinuationRowArgumentCountForTest = issueContinuationRowArguments
+
+const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
+
+var IssueKeyStatementPinsForTest = issueKeyStatementPins
+
+var IssueKeyStatementPlannerForTest = issueKeyStatementPlanner
+
+func KeyStatementSettingsSetForTest(v *keyStatementSettings) string { return v.set }
+
+func KeyStatementSettingsRestoreForTest(v *keyStatementSettings) string { return v.restore }
+
+const IssueKeyStatementWorkMemForTest = issueKeyStatementWorkMem
+
+const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
+
+const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
+
+var V2OrdersForTest = v2Orders
+
+var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
 
+var WriteIssueComponentsForTest = writeIssueComponents
+
+func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
+	return read.readsExactBranches()
+}
+
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+type LensKindReadForTest = LensKindRead

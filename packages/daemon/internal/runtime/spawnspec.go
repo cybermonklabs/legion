@@ -60,10 +60,8 @@ func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name
 }
 
-var retiredClaimFiles = []string{"legion_private_name_rules"}
-
 var claimFiles = func() []string {
-	names := slices.Concat([]string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, OMPWorkerSettingsFile}, retiredClaimFiles)
+	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, OMPWorkerSettingsFile}
 	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}
@@ -117,8 +115,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("Env name %q is not an environment variable name", name)
-		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable ||
-			name == CodexTagsCommandVariable:
+		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable:
 			return refuse("Env sets %s, which the runtime sets itself", name)
 		case HoldsSecretValue(name):
 			return refuse("Env carries %s, a credential-shaped name; a secret travels in Secrets, as a file", name)

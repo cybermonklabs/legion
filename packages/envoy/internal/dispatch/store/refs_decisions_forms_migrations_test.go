@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -145,7 +144,6 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {
@@ -202,7 +200,6 @@ func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	comment := owedSource{"comment", fixture.comment}
@@ -233,7 +230,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	const queue = "refs_decisions_forms_owed"

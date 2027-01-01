@@ -313,13 +313,14 @@ func TestARunThatLosesItsLeaseWhileItReadsTheLimitsAsksForNothing(t *testing.T) 
 			return
 		}
 		go func() {
-			if err := testwait.InHelper(t.Name(), "the run to read the limits after its claim", func() bool {
+			waits := testwait.Holds(time.Minute, testwait.Poll, func() bool {
 				var waiting bool
 				err := next.conn.QueryRow(t.Context(), `select exists (select 1 from pg_locks
 					where relation = 'github_rate_limits'::regclass and not granted)`).Scan(&waiting)
 				return err == nil && waiting
-			}); err != nil {
-				lost <- errors.Join(err, lock.Rollback(t.Context()))
+			})
+			if !waits {
+				lost <- errors.Join(errors.New("nothing read the limits after the claim"), lock.Rollback(t.Context()))
 				return
 			}
 			lost <- errors.Join(next.takeOver(), lock.Rollback(t.Context()))

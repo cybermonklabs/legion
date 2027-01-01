@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,7 +59,7 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersDeployMigration)
-	if err := storetest.MigrateThrough(ctx, database, stop); err != nil {
+	if err := database.MigrateThrough(ctx, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
 	}
 	rows, err := database.Pool.Query(ctx, `

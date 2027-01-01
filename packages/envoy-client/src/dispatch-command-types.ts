@@ -52,5 +52,4 @@ export interface CommandSurface {
   readonly fields: ReadonlyMap<string, FieldInfo>;
   readonly flags: ReadonlyMap<string, FlagEntry>;
   readonly positional?: PositionalSurface;
-  readonly usage?: readonly string[];
 }

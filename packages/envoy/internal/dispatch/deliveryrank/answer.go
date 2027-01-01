@@ -6,18 +6,33 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+type BandEntries struct {
+	Band     Band     `json:"band" enum:"all"`
+	Returned []string `json:"returned" nullable:"false"`
+	Starting []string `json:"starting" nullable:"false"`
+}
+
+type Holder struct {
+	Issue      string `json:"issue"`
+	BelowFirst bool   `json:"below_first"`
+}
+
+type ReadSet struct {
+	Issues   map[string]int64 `json:"issues" nullable:"false"`
+	Projects map[string]int64 `json:"projects" nullable:"false"`
+}
+
 type Answer struct {
 	Project   string
-	Bands     []issues.RankBand
+	Bands     []BandEntries
 	First     string
-	Holders   []issues.RankHolder
-	ReadSet   issues.RankReadSet
-	Revisions *issues.RankReadSet
-	Unread    *issues.RankUnread
+	Holders   []Holder
+	ReadSet   ReadSet
+	Revisions *ReadSet
+	Unread    *Unread
 }
 
 func BuildAnswer(project string, returned, starting, holding, waiting []string, loaded Loaded) Answer {
@@ -25,8 +40,8 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 		return Answer{Project: project, Unread: loaded.Unread}
 	}
 	answer := Answer{
-		Project: project, Bands: []issues.RankBand{},
-		Holders: make([]issues.RankHolder, 0, len(holding)),
+		Project: project, Bands: []BandEntries{},
+		Holders: make([]Holder, 0, len(holding)),
 		ReadSet: loaded.readSet,
 	}
 	if loaded.revisions.Issues != nil {
@@ -36,17 +51,17 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 		if returned == nil {
 			returned = []string{}
 		}
-		answer.Bands = append(answer.Bands, issues.RankBand{Band: All, Returned: returned, Starting: loaded.inRankOrder(starting)})
+		answer.Bands = append(answer.Bands, BandEntries{Band: All, Returned: returned, Starting: loaded.inRankOrder(starting)})
 	}
 	answer.First = firstWaiting(answer.Bands, waiting)
 	for _, key := range holding {
 		below := answer.First != "" && CompareRanked(loaded.ranked[answer.First], loaded.ranked[key]) == Higher
-		answer.Holders = append(answer.Holders, issues.RankHolder{Issue: key, BelowFirst: below})
+		answer.Holders = append(answer.Holders, Holder{Issue: key, BelowFirst: below})
 	}
 	return answer
 }
 
-func firstWaiting(bands []issues.RankBand, waiting []string) string {
+func firstWaiting(bands []BandEntries, waiting []string) string {
 	if len(waiting) == 0 {
 		return ""
 	}
@@ -94,7 +109,7 @@ var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
 type ProjectOrder struct {
 	Revision int64
 	Keys     []string
-	Unread   *issues.RankUnread
+	Unread   *Unread
 }
 
 // ReadProjectOrder reads project's ProjectOrder from tx, with every project's issues as the
@@ -134,7 +149,7 @@ type OrderEntry struct {
 type Across struct {
 	Order        []OrderEntry
 	StackLending []StackLending
-	Unread       *issues.RankUnread
+	Unread       *Unread
 }
 
 func BuildAcross(keys []string, loaded Loaded) Across {

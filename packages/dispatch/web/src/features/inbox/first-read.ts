@@ -5,7 +5,7 @@ type ItemRead = Read & Pick<UseQueryResult, "fetchStatus" | "isError">;
 
 export interface FirstRead {
   readonly failed: boolean;
-  readonly retry: () => Promise<unknown>;
+  readonly retry: () => void;
   readonly retrying: boolean;
 }
 
@@ -18,7 +18,9 @@ export function firstRead(...reads: readonly Read[]): FirstRead | undefined {
   const failed = reads.filter(failedUnread);
   return {
     failed: failed.length > 0,
-    retry: () => Promise.all(failed.map((read) => read.refetch())),
+    retry: () => {
+      for (const read of failed) void read.refetch();
+    },
     retrying: failed.some((read) => read.isFetching),
   };
 }
@@ -27,5 +29,5 @@ export function firstReadOfItem(read: ItemRead, held: boolean): FirstRead | unde
   if (held) return undefined;
   if (read.data === undefined) return firstRead(read);
   if (!read.isError && read.fetchStatus === "idle") return undefined;
-  return { failed: read.isError, retry: () => read.refetch(), retrying: read.isFetching };
+  return { failed: read.isError, retry: () => void read.refetch(), retrying: read.isFetching };
 }

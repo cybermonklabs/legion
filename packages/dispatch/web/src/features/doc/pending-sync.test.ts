@@ -69,7 +69,6 @@ test("a connection presents its schema version, its creatable version and its ca
     connection = connect(artifact, {
       deleteCount: undefined,
       onAdmission() {},
-      onBusy() {},
       onDeletedSinceOpened() {},
       onOutsideSchema() {},
       onPending() {},
@@ -155,7 +154,6 @@ async function admitted(
   const connection = connect(artifact, {
     deleteCount: undefined,
     onAdmission() {},
-    onBusy() {},
     onDeletedSinceOpened() {},
     onOutsideSchema() {},
     onPending() {},

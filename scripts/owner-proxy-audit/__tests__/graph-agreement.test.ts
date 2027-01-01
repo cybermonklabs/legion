@@ -66,10 +66,7 @@ const BASE: FixtureCommit[] = [
   { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
 ];
 
-async function backtest(
-  judge: () => JudgeAnswer,
-  dispatchGet: AgreementDeps["dispatchGet"] = dispatchGetStub
-): Promise<Run & { report: string; said: string[] }> {
+async function backtest(judge: () => JudgeAnswer): Promise<Run & { report: string }> {
   const clone = directories("clone");
   fixtureClone(clone, directories("home"), BASE);
   const work = directories("work");
@@ -77,15 +74,14 @@ async function backtest(
   writeFileSync(reference, "# Judging a graph item\n");
   const report = join(work, "report.md");
   const run: Run = { code: 0, work: join(work, "run") };
-  const said: string[] = [];
   const deps: AgreementDeps = {
     ctx: () => ctxStub,
-    dispatchGet,
+    dispatchGet: dispatchGetStub,
     dispatchRead: packetDeps().dispatchRead,
     gh: ghTimeline,
     judge: async () => judge(),
     now: () => new Date("2026-12-01T00:00:00Z"),
-    out: (line) => said.push(line),
+    out: () => undefined,
   };
   run.code = await main(
     [
@@ -119,7 +115,7 @@ async function backtest(
     ],
     deps
   );
-  return { ...run, report, said };
+  return { ...run, report };
 }
 
 test("the backtest leaves out an answer the judge's caller would refuse, and counts it apart", async () => {
@@ -129,16 +125,6 @@ test("the backtest leaves out an answer the judge's caller would refuse, and cou
   expect(run.code).toBe(2);
   expect(report).toContain("whose answer the judge's caller would refuse 2");
 }, 30_000);
-
-test("the backtest is UNKNOWN when Dispatch's projects are no list", async () => {
-  const run = await backtest(
-    () => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }),
-    async () => ({ status: 200, body: { projects: [] } })
-  );
-
-  expect(run.code).toBe(2);
-  expect(run.said).toEqual(["graph_items backtest: UNKNOWN: Dispatch returned an invalid list."]);
-});
 
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";

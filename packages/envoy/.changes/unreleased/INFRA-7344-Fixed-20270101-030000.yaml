@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `events.dispatch_events_public` leaves out each `result.superseded` that an earlier build of
-  Dispatch stored with a `commit_sha` (migration `20270101030000_superseded_result_commit`). One
-  without a `commit_sha`, as Dispatch stores it now, stays in the view.
-time: 2027-01-01T03:00:00Z
-custom:
-    Issue: INFRA-7344

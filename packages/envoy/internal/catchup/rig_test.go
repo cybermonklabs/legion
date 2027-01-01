@@ -55,14 +55,8 @@ const (
 
 func userEntry(name, password string, grant natsgrant.Permissions) string {
 	list := func(subjects []string) string { return `[ "` + strings.Join(subjects, `", "`) + `" ]` }
-	rules := func(allow, deny []string) string {
-		if len(deny) == 0 {
-			return "{ allow: " + list(allow) + " }"
-		}
-		return "{ allow: " + list(allow) + ", deny: " + list(deny) + " }"
-	}
-	return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: %s, subscribe: %s } }",
-		name, password, rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
+	return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }",
+		name, password, list(grant.Publish), list(grant.Subscribe))
 }
 
 func sessionGrant(t *testing.T, sid sessionID) natsgrant.Permissions {
@@ -74,15 +68,13 @@ func sessionGrant(t *testing.T, sid sessionID) natsgrant.Permissions {
 
 func hubUsers(t *testing.T, answer natsgrant.Permissions) string {
 	t.Helper()
-	return usersText(answer, natsgrant.CatchupStore(), userEntry(string(sessionA), "session", sessionGrant(t, sessionA)), userEntry(string(sessionB), "session", sessionGrant(t, sessionB)))
-}
-
-func usersText(answer, store natsgrant.Permissions, others ...string) string {
-	users := append([]string{
+	users := []string{
 		`{ user: "admin", password: "admin" }`,
 		userEntry(natsgrant.KindCatchupAnswer, serviceToken, answer),
-		userEntry(natsgrant.KindCatchupStore, serviceToken, store),
-	}, others...)
+		userEntry(natsgrant.KindCatchupStore, serviceToken, natsgrant.CatchupStore()),
+		userEntry(string(sessionA), "session", sessionGrant(t, sessionA)),
+		userEntry(string(sessionB), "session", sessionGrant(t, sessionB)),
+	}
 	return "accounts { $SYS: { users: [ { user: system, password: system } ] } }\n" +
 		"authorization { users = [\n" + strings.Join(users, "\n") + "\n] }\nno_auth_user: admin\n"
 }
@@ -97,12 +89,7 @@ type hub struct {
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	return startHubFor(t, hubUsers(t, natsgrant.CatchupAnswer()))
-}
-
-func startHubFor(t *testing.T, users string) *hub {
-	t.Helper()
-	cluster := testnats.StartClusterConfig(t, 3, users)
+	cluster := testnats.StartClusterConfig(t, 3, hubUsers(t, natsgrant.CatchupAnswer()))
 	admin := testnats.Connect(t, cluster.URL())
 	cluster.CreateStream(t, bucketStream(3))
 	cluster.AwaitBucket(t, native.PresenceBucket)
@@ -129,7 +116,7 @@ func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 
 func (h *hub) record(t *testing.T) presence.ServiceRecord {
 	t.Helper()
-	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js, native.ReadServiceKey)
+	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js)
 	require.NoError(t, err)
 	return record
 }

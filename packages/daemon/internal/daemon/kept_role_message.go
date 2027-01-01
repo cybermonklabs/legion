@@ -133,9 +133,11 @@ func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxR
 		if err != nil {
 			return "", err
 		}
-		newRun, err := r.records.RunBeganAfter(ctx, tx, *issue, change, row.CreatedAt)
-		if err != nil {
-			return "", err
+		newRun := change != nil && (change.Generation < issue.Generation || change.StartedAt.After(row.CreatedAt))
+		if !newRun {
+			if newRun, err = r.records.RunBeganAfter(ctx, tx, issue.Key, row.CreatedAt); err != nil {
+				return "", err
+			}
 		}
 		if newRun {
 			return fmt.Sprintf("a new run of %s started after %s", issue.Key, m.after), nil
@@ -212,8 +214,6 @@ func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (
 	switch view.State {
 	case supervise.StateFailed:
 		return "failed to start", nil
-	case supervise.StateExhausted:
-		return "exhausted its retries", nil
 	case supervise.StateQueued:
 		over, err := r.overClaimsOf(ctx, view.Issue)
 		if err != nil {
@@ -304,8 +304,9 @@ func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token
 			}
 			return ended, nil
 		}
-		if err != nil {
-			err = &sendPastItsHour{err}
+		if undecided := (*notify.UndecidedError)(nil); errors.As(err, &undecided) && !r.notices.WaitsForAnswer() {
+			err = &overdueSend{error: err, mark: record.SendFault{Fault: record.FaultOverdue, Role: undecided.Role,
+				Answer: undecided.Answer, Since: row.CreatedAt}}
 		}
 	}
 	switch _, over := unreadEnd(taken, err); {

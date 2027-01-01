@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -47,7 +48,7 @@ func seedProjectClaim(t *testing.T, st *Store, project, issue string, role claim
 		tree = "LEGION-208"
 	}
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue,
-		Role: role, Generation: 1, Session: "ses-" + string(token), State: state}); err != nil {
+		Role: role, TreeEpoch: 1, Generation: 1, Session: "ses-" + string(token), State: state}); err != nil {
 		t.Fatalf("seed the claim %s: %v", token, err)
 	}
 	return token
@@ -418,7 +419,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 				t.Fatalf("record the release: %v", err)
 			}
 			_, _, err = st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
-				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow})
+				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow, Notice: pauseNoticeRow(record.ProjectPausedNotice)})
 			var releasing *ProjectReleasingError
 			if !errors.As(err, &releasing) || releasing.Release.ID != release.ID || !strings.Contains(err.Error(), "runs") {
 				t.Fatalf("a pause while release %d runs = %v, want a *ProjectReleasingError naming it", release.ID, err)

@@ -322,16 +322,18 @@ type mdDoc struct {
 func scanMarkdown(text string) *mdDoc {
 	d := &mdDoc{text: text, masks: map[int][]bool{}}
 	var rendered strings.Builder
-	code, _ := dispatchtext.CodeBlockLines(text)
-	lines := strings.Split(text, "\n")
-	front := dispatchtext.FrontMatterEnd(text)
+	code := dispatchtext.CodeBlockLines(text)
+	inFront := false
 	directive, start := 0, 0
-	for i, line := range lines {
+	for i, line := range strings.Split(text, "\n") {
 		l := mdLine{start: start, text: line}
 		start += len(line) + 1
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case l.start < front:
+		case i == 0 && trimmed == "---":
+			inFront = true
+		case inFront:
+			inFront = trimmed != "---"
 		case code[i]:
 			rendered.WriteString(line + " ")
 		case strings.HasPrefix(trimmed, ":::"):

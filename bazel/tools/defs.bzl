@@ -180,7 +180,6 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
-    "oras": struct(path = ["//bazel/tools:oras"]),
     "patch": struct(path = ["@patch//:patch"]),
     "playwright_chromium": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},

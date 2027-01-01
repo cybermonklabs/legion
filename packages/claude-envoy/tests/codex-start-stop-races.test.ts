@@ -14,16 +14,8 @@ import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answerin
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
-const {
-  machineOf,
-  machineThatOpens,
-  machineWithHeldSave,
-  pass,
-  passThrough,
-  passUntil,
-  start,
-  storeCallsAreOver,
-} = useAnsweringSessions()
+const { machineOf, machineThatOpens, machineWithHeldSave, pass, passThrough, passUntil, start } =
+  useAnsweringSessions()
 
 const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
   personPostFrame({
@@ -265,7 +257,6 @@ async function lateAnswer(
         kinds = await completions()
       },
     })
-    await turnsUntil("each store call to end", storeCallsAreOver, { state })
   } finally {
     jest.useFakeTimers()
   }

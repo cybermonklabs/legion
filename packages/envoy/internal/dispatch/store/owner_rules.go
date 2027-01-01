@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // OwnerRule identifies a narrow operation whose invariants require rows hidden from its caller.
@@ -31,12 +32,22 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
+var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
+
+// ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
+// test binary sets it before its tests run.
+func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
+	undeclaredRuleObserver = observe
+}
+
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
 		return nil
 	}
-	afterUndeclaredRule(ctx, declared.route, rule)
+	if undeclaredRuleObserver != nil {
+		undeclaredRuleObserver(ctx, declared.route, rule)
+	}
 	return fmt.Errorf("%s: owner rule %q: %w", declared.route, rule, ErrOwnerRuleNotDeclared)
 }
 
@@ -72,26 +83,67 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 		return fn(tx)
 	}
 	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
-		RollbackDetached(ctx, tx)
+		rollbackBounded(ctx, tx)
 		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
 	}
 	role.asOwner = true
 	defer func() {
 		if role.asOwner {
 			role.asOwner = false
-			RollbackDetached(ctx, tx)
+			rollbackBounded(ctx, tx)
 		}
 	}()
 	failed := fn(tx)
 	role.asOwner = false
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
-		RollbackDetached(ctx, tx)
+		rollbackBounded(ctx, tx)
 		return errors.Join(failed, fmt.Errorf("give the transaction back to %s after the rule %q: %w", RequestRole, rule, err))
 	}
 	return failed
 }
 
 type txRole struct{ asOwner bool }
+type requestTx struct {
+	pgx.Tx
+	role          *txRole
+	viewerContext context.Context
+}
+
+func (t *requestTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := requireStatementRules(ctx, sql); err != nil {
+		return nil, err
+	}
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t *requestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := requireStatementRules(ctx, sql); err != nil {
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
+	}
+	return t.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (t *requestTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := requireStatementRules(ctx, sql); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t *requestTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if err := requireBatchRules(ctx, batch); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	savepoint, err := t.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &requestTx{Tx: savepoint, role: t.role, viewerContext: t.viewerContext}, nil
+}
 
 // WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the
 // role of a request's transaction. A caller sends its statements through the wrapper, never past it.
@@ -110,22 +162,20 @@ func unwrapped(tx pgx.Tx) pgx.Tx {
 	}
 }
 
-func stateOf(tx pgx.Tx) *transactionState {
-	if classed, ok := unwrapped(tx).(*classedTx); ok && classed.state != nil {
-		return classed.state
+// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
+func TransactionContext(tx pgx.Tx) context.Context {
+	if request, ok := unwrapped(tx).(*requestTx); ok {
+		return request.viewerContext
 	}
-	return &transactionState{}
+	return nil
 }
 
-// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
-func TransactionContext(tx pgx.Tx) context.Context { return stateOf(tx).viewerContext }
-
 func requestRoleOf(tx pgx.Tx) *txRole {
-	role := stateOf(tx).role
-	if role == nil || role.asOwner {
+	request, ok := unwrapped(tx).(*requestTx)
+	if !ok || request.role == nil || request.role.asOwner {
 		return nil
 	}
-	return role
+	return request.role
 }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
@@ -171,7 +221,7 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	finish := func(failed error) error {
 		err := results.Close()
 		if failed != nil || err != nil {
-			RollbackDetached(ctx, o.tx)
+			rollbackBounded(ctx, o.tx)
 		}
 		return errors.Join(failed, err)
 	}
@@ -204,7 +254,7 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 	if err := o.pool.guard(ctx); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return o.pool.queryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
+	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
 }
 
 type ownerSwitches struct{ to, back int }

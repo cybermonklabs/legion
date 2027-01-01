@@ -27,9 +27,6 @@ type PersonPods interface {
 type SandboxAssignment struct {
 	UID     string
 	Session string
-
-	// PriorRegistrationAnnotation comes from the same reviewed Sandbox, not the trade's form.
-	PriorRegistrationAnnotation string
 }
 
 // Attested reports whether the cluster proved the Sandbox of a pod trading under session: the

@@ -4,10 +4,9 @@ body: |-
   removal of a follow, the resolve of a send, a session's successors, and the roles of all sessions.
   `ENVOY_DISPATCH_ENDPOINTS=on` turns them on, and unset or `off` it subscribes to none of them. No
   Dispatch build sends these requests yet, so leave it off until a Dispatch release asks for it. Set
-  it only on the listener beside Dispatch, which signs in to the NATS auth service under Dispatch's
-  machine id, as `dispatch` or as `dispatch-listener`: beside `NATS_NKEY_SEED` or
-  `NATS_NKEY_SEED_FILE` the listener refuses to start, since a static user cannot read which projects
-  are private. `/healthz` then answers `dispatch_endpoints`, and `/metrics` serves
+  it only on the listener that connects as Dispatch's NATS user, through the NATS auth service: beside
+  `NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE` the listener refuses to start, since a static user cannot
+  read which projects are private. `/healthz` then answers `dispatch_endpoints`, and `/metrics` serves
   `envoy_dispatch_endpoint_requests_total` and `envoy_dispatch_endpoint_duration_seconds` whatever the
   setting.
 

@@ -1,7 +1,14 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { multiprocessSpecs, stubProjectNames, verifiedGithubSpecs } from "../configurations";
+import {
+  type Listing,
+  multiprocessSpecs,
+  outOfDefaultProjectNames,
+  rowsOfListing,
+  stubProjectNames,
+  verifiedGithubSpecs,
+} from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import {
   committedRecordings,
@@ -11,10 +18,11 @@ import {
   recordingsUnder,
 } from "../stub/recordings";
 import { stackDeclarations } from "../stub/stack-declaration";
-import { listedRows } from "./listed-rows";
 
 const suiteDirectory = fileURLToPath(new URL("..", import.meta.url));
+const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const mapPath = fileURLToPath(new URL("../row-map.md", import.meta.url));
+const listingTimeout = 360_000;
 
 const declarations = stackDeclarations(suiteDirectory);
 
@@ -26,7 +34,32 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
   ].join("\n");
 }
 
-const rows = await listedRows();
+async function listing(extra: readonly string[]): Promise<Listing> {
+  const argv = ["bunx", "playwright", "test", "--config", "e2e/playwright.config.ts", ...extra];
+  const child = Bun.spawn([...argv, "--list", "--reporter=json"], {
+    cwd: dispatchPackage,
+    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
+    stderr: "pipe",
+    stdout: "pipe",
+    timeout: listingTimeout,
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (code !== 0) {
+    const command = ["playwright test --list", ...extra].join(" ");
+    throw new Error(`${command} exited ${code}:\n${stderr}\n${stdout}`);
+  }
+  return JSON.parse(stdout) as Listing;
+}
+
+const [defaultListing, clockListing] = await Promise.all([
+  listing([]),
+  listing(outOfDefaultProjectNames.map((project) => `--project=${project}`)),
+]);
+const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 

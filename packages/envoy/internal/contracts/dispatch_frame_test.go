@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
-	"slices"
 	"testing"
 )
 
@@ -170,7 +169,7 @@ func TestEveryReferenceEventProjectsItsNamedItems(t *testing.T) {
 				}
 				projected, err := ProjectableDispatchEvent(event.kind).Apply(original, fields,
 					func(project string) bool { return project != "PRIV" || authorized }, func() bool { return authorized },
-					func() bool { return authorized }, func(DispatchReference) bool { return authorized })
+					func() bool { return authorized }, func() bool { return authorized })
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -211,16 +210,15 @@ func TestEveryReferenceEventProjectsItsNamedItems(t *testing.T) {
 	}
 }
 
-func TestAnItemWithoutAProjectIsNamedOnlyToAReaderWhoSeesIt(t *testing.T) {
+func TestAnItemWithoutAProjectIsNamedOnlyToAReaderOfEverything(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		sees []string
-		want []string
+		name  string
+		every bool
+		want  []string
 	}{
-		{"a reader who sees none of them", nil, []string{"PUB-1"}},
-		{"a reader who sees one of them", []string{"old-ask"}, []string{"old-ask", "PUB-1"}},
-		{"a reader who sees each", []string{"known-projectless", "old-file", "old-ask"}, []string{"known-projectless", "old-file", "old-ask", "PUB-1"}},
+		{"a reader who misses a project", false, []string{"PUB-1"}},
+		{"a reader of everything", true, []string{"known-projectless", "old-file", "old-ask", "PUB-1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var fields map[string]json.RawMessage
@@ -229,7 +227,7 @@ func TestAnItemWithoutAProjectIsNamedOnlyToAReaderWhoSeesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			projected, err := ProjectableDispatchEvent("message.created").Apply(stored, fields,
-				func(project string) bool { return project == "PUB" }, nil, nil, func(item DispatchReference) bool { return slices.Contains(test.sees, item.ID) })
+				func(project string) bool { return project == "PUB" }, func() bool { return test.every }, func() bool { return test.every }, func() bool { return test.every })
 			if err != nil {
 				t.Fatal(err)
 			}

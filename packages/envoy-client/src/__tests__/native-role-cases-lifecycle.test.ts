@@ -33,8 +33,6 @@ describe("host and gaps", () => {
     const bench = await held();
     bench.host = () => "throws";
     bench.service.store("m1");
-    await bench.run(122);
-    expect(bench.logged.at(-1)).toContain("waits for its host");
     await bench.run(60 * MINUTE);
     expect(bench.hears().length).toBeGreaterThan(700);
     bench.host = () => "handled";
@@ -297,7 +295,7 @@ describe("receipts", () => {
     bench.service.plan("refuse", { answer: "lost" });
     bench.service.store("broken", { body: "{" });
     await bench.run(1);
-    expect(bench.hears()).toEqual(["unreadable 1"]);
+    expect(bench.hears()).toEqual(["reviewer unreadable"]);
     bench.program.break();
     await bench.run(1);
     bench.program.comeBack();

@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -155,8 +154,8 @@ func mainAt4975Statement(base string, set uint8) string {
 		mainAt4975KindsFilter+"not (kind in ("+strings.Join(left, ", ")+")) and ", 1)
 }
 
-func mainAt4975Statements(set uint8) *searchkit.SearchStatementsForTest {
-	return searchkit.NewSearchStatementsForTest(core.SearchStatementsFieldsForTest{
+func mainAt4975Statements(set uint8) *core.SearchStatementsForTest {
+	return core.NewSearchStatementsForTest(core.SearchStatementsFieldsForTest{
 		Keyword:       mainAt4975Statement(mainAt4975SearchQuery, set),
 		MeaningEvery:  mainAt4975Statement(apitest.MainAt4975SearchQueryMeaning, set),
 		MeaningScoped: mainAt4975Statement(apitest.MainAt4975SearchQueryMeaningScoped, set),
@@ -1565,14 +1564,14 @@ const (
 
 type searchFilter struct {
 	name        string
-	narrow      func(*searchkit.SearchParametersForTest)
+	narrow      func(*core.SearchParametersForTest)
 	keepsOldest bool
 	total       searchFilterTotal
 }
 
 func searchKindFilters(index int) []searchFilter {
 	row := func(asked ...int) searchFilter {
-		var named searchkit.SearchKindsForTest
+		var named core.SearchKindsForTest
 		var names []string
 		holds := false
 		for _, kind := range asked {
@@ -1582,8 +1581,8 @@ func searchKindFilters(index int) []searchFilter {
 		}
 		filter := searchFilter{
 			name: "kinds " + strings.Join(names, " and "),
-			narrow: func(p *searchkit.SearchParametersForTest) {
-				(*searchkit.SearchParametersKindsForTest(p)) = searchkit.SearchNoKindForTest &^ named
+			narrow: func(p *core.SearchParametersForTest) {
+				(*core.SearchParametersKindsForTest(p)) = core.SearchNoKindForTest &^ named
 			},
 			total: totalNone,
 		}
@@ -1602,6 +1601,17 @@ func searchKindFilters(index int) []searchFilter {
 
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
+const searchWithoutApproximateIndexes = `do $$
+	declare approximate record;
+	begin
+		for approximate in
+			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
+			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
+		loop
+			execute 'drop index ' || approximate.index;
+		end loop;
+	end $$`
+
 func searchWithoutUnkeptWindows(keep []string) string {
 	owners := []string{}
 	for _, item := range keep {
@@ -1616,21 +1626,21 @@ func searchWithoutUnkeptWindows(keep []string) string {
 		strings.Join(owners, ", ") + "]::text[])"
 }
 
-func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) apitest.StatementAnswer {
+func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest) apitest.StatementAnswer {
 	t.Helper()
-	(*searchkit.SearchParametersLimitForTest(&parameters)), (*searchkit.SearchParametersOffsetForTest(&parameters)) = len(searchkit.SearchIndexedKindsForTest)*contracts.SearchKindDepth, 0
-	answer := apitest.ReadStatementAnswer(t, ctx, database, searchkit.SearchStatementsKeywordForTest(mainAt4975Statements(uint8((*searchkit.SearchParametersKindsForTest(&parameters))))),
-		apitest.MainAt4975Arguments(searchkit.SearchQueryArgumentsForTest(ctx, parameters), false), searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForTest))
+	(*core.SearchParametersLimitForTest(&parameters)), (*core.SearchParametersOffsetForTest(&parameters)) = len(core.SearchIndexedKindsForTest)*contracts.SearchKindDepth, 0
+	answer := apitest.ReadStatementAnswer(t, ctx, database, core.SearchStatementsKeywordForTest(mainAt4975Statements(uint8((*core.SearchParametersKindsForTest(&parameters))))),
+		apitest.MainAt4975Arguments(core.SearchQueryArgumentsForTest(ctx, parameters), false), core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), core.SearchStatementBoundForTest))
 	if int64(len(answer.Items)) != answer.Reachable {
-		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", (*searchkit.SearchParametersLimitForTest(&parameters)), len(answer.Items), answer.Reachable)
+		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", (*core.SearchParametersLimitForTest(&parameters)), len(answer.Items), answer.Reachable)
 	}
 	return answer
 }
 
 func searchKeptByKeywords(candidates apitest.StatementAnswer) []string {
 	fit := map[string]int{
-		"document": min(contracts.SearchKindDepth, searchkit.SearchOwnWindowDocumentWindowsForTest),
-		"comment":  min(contracts.SearchKindDepth, searchkit.SearchOwnWindowCommentWindowsForTest),
+		"document": min(contracts.SearchKindDepth, core.SearchOwnWindowDocumentWindowsForTest),
+		"comment":  min(contracts.SearchKindDepth, core.SearchOwnWindowCommentWindowsForTest),
 	}
 	var kept []string
 	taken := map[string]int{}
@@ -1656,21 +1666,22 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 		t.Fatalf("begin the references' transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
-		if _, err := store.ConnForTest(tx).Exec(ctx, statement); err != nil {
+	for _, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	answers := make([]apitest.StatementAnswer, len(reads))
 	for index, read := range reads {
-		savepoint, err := tx.Begin(ctx)
-		if err != nil {
+		if _, err := tx.Exec(ctx, "savepoint reference"); err != nil {
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := apitest.StatementAnswer{Rows: []string{}}
-		apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
-		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
-			t.Fatalf("end the savepoint of reference %d: %v", index, err)
+		apitest.RunSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.Read)
+		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s %d: %v", statement, index, err)
+			}
 		}
 		answers[index] = answer
 	}
@@ -1680,24 +1691,10 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists)
-}
-
-// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList compares the same answers with
-// DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the rows of the one list.
-// It sends one meaning statement for every project and one for one project, and names no single kind
-// that lacks the word: the test above holds the other forms, which take the keyword list the same way.
-func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *testing.T) {
-	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList)
-}
-
-func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest) {
-	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
-		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchkit.SearchIndexedKindsForTest[bit] {
-			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchkit.SearchIndexedKindsForTest[bit])
+		if kind.kind != mainAt4975KindNames[bit] || kind.kind != core.SearchIndexedKindsForTest[bit] {
+			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], core.SearchIndexedKindsForTest[bit])
 		}
 	}
 	every, one := "", searchResultsProjects[0]
@@ -1706,26 +1703,16 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 		meaning    bool
 		projects   []string
 		generic    bool
-		selectText func(*searchkit.SearchStatementsForTest) string
+		selectText func(*core.SearchStatementsForTest) string
 	}{
 		{"keyword", false, []string{every, one}, false,
-			func(s *searchkit.SearchStatementsForTest) string { return searchkit.SearchStatementsKeywordForTest(s) }},
+			func(s *core.SearchStatementsForTest) string { return core.SearchStatementsKeywordForTest(s) }},
 		{"meaningEvery", true, []string{every}, false,
-			func(s *searchkit.SearchStatementsForTest) string {
-				return searchkit.SearchStatementsMeaningEveryForTest(s)
-			}},
+			func(s *core.SearchStatementsForTest) string { return core.SearchStatementsMeaningEveryForTest(s) }},
 		{"meaningScoped", true, []string{one}, false,
-			func(s *searchkit.SearchStatementsForTest) string {
-				return searchkit.SearchStatementsMeaningScopedForTest(s)
-			}},
+			func(s *core.SearchStatementsForTest) string { return core.SearchStatementsMeaningScopedForTest(s) }},
 		{"meaningJoined", true, []string{every, one}, true,
-			func(s *searchkit.SearchStatementsForTest) string {
-				return searchkit.SearchStatementsMeaningJoinedForTest(s)
-			}},
-	}
-	if lists == oneList {
-		statements[3].projects = []string{one}
-		statements = slices.Delete(statements, 2, 3)
+			func(s *core.SearchStatementsForTest) string { return core.SearchStatementsMeaningJoinedForTest(s) }},
 	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
@@ -1739,17 +1726,12 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 			oldest := kind.kind + "/" + fixture.oldest[kind.kind]
 			filters := append([]searchFilter{
 				{"no filter", nil, true, totalEvery},
-				{"status todo", func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersStatusForTest(p)) = "todo" }, true, totalOpen},
-				{"author alice", func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersAuthorForTest(p)) = "alice" }, true, totalOpen},
-				{"updated since", func(p *searchkit.SearchParametersForTest) {
-					(*searchkit.SearchParametersSinceForTest(p)) = &fixture.since
-				}, false, totalOpen},
+				{"status todo", func(p *core.SearchParametersForTest) { (*core.SearchParametersStatusForTest(p)) = "todo" }, true, totalOpen},
+				{"author alice", func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }, true, totalOpen},
+				{"updated since", func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
-			if lists == oneList {
-				filters = slices.DeleteFunc(filters, func(f searchFilter) bool { return f.total == totalNone && !strings.Contains(f.name, " and ") })
-			}
-			parametersOf := func(project string, filter int) searchkit.SearchParametersForTest {
-				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer, Lists: lists})
+			parametersOf := func(project string, filter int) core.SearchParametersForTest {
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 				if narrow := filters[filter].narrow; narrow != nil {
 					narrow(&parameters)
 				}
@@ -1762,21 +1744,21 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 				return []int{0, 50}
 			}
 			settingsOf := func(statement int, project string) []string {
-				settings := searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForTest)
+				settings := core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), core.SearchStatementBoundForTest)
 				if statements[statement].meaning {
-					settings = searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForTest)
+					settings = core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest)
 				}
 				if statements[statement].generic && project != every {
 					settings = append(settings, searchGenericPlanSetting)
 				}
 				return settings
 			}
-			bindOf := func(statement int) func(searchkit.SearchParametersForTest) []any {
-				return func(parameters searchkit.SearchParametersForTest) []any {
+			bindOf := func(statement int) func(core.SearchParametersForTest) []any {
+				return func(parameters core.SearchParametersForTest) []any {
 					if statements[statement].meaning {
-						return searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vectors[0], fixture.embedder.Identity())
+						return core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vectors[0], fixture.embedder.Identity())
 					}
-					return searchkit.SearchQueryArgumentsForTest(ctx, parameters)
+					return core.SearchQueryArgumentsForTest(ctx, parameters)
 				}
 			}
 			type form struct {
@@ -1830,10 +1812,10 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 						continue
 					}
 					through := parametersOf(other.project, other.filter)
-					(*searchkit.SearchParametersLimitForTest(&through)) = 1 << 20
+					(*core.SearchParametersLimitForTest(&through)) = 1 << 20
 					group = append(group, other)
 					reads = append(reads, searchReferenceRead{
-						statement: statement.selectText(mainAt4975Statements(uint8((*searchkit.SearchParametersKindsForTest(&through))))),
+						statement: statement.selectText(mainAt4975Statements(uint8((*core.SearchParametersKindsForTest(&through))))),
 						arguments: apitest.MainAt4975Arguments(bindOf(other.statement)(through), true),
 						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 					})
@@ -1857,28 +1839,25 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 				bind := bindOf(key.statement)
 				filter := filters[key.filter]
 				parameters := parametersOf(key.project, key.filter)
-				live := statement.selectText(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&parameters)), lists))
+				live := statement.selectText(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 				var added []string
 				var addedRead bool
 				for _, offset := range offsetsOf(filter) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
-						(*searchkit.SearchParametersOffsetForTest(&page)) = offset
+						(*core.SearchParametersOffsetForTest(&page)) = offset
 						arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
 						original := reference(t, key)
 						if !addedRead {
 							whole := parameters
-							(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
+							(*core.SearchParametersLimitForTest(&whole)) = 1 << 20
 							reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
 								testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
 							requireWholeAnswer(t, reachable)
-							added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
+							added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*core.SearchParametersTextForTest(&parameters)))
 							addedRead = true
 						}
-						want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
-						if lists == oneList && !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
-							want.Reachable = min(want.Total, core.SearchKeywordListRows)
-						}
+						want := original.Page(offset, (*core.SearchParametersLimitForTest(&page)))
 						got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
 						switch filter.total {
@@ -1887,9 +1866,9 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 							if key.project != every {
 								matches /= 2
 							}
-							if counted := min(matches, searchkit.SearchTotalCapForTest); got.Total != counted {
+							if counted := min(matches, core.SearchTotalCapForTest); got.Total != counted {
 								t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
-									got.Total, counted, matches, kind.word, searchkit.SearchTotalCapForTest)
+									got.Total, counted, matches, kind.word, core.SearchTotalCapForTest)
 							}
 						case totalNone:
 							if got.Total != 0 || got.Reachable != 0 || len(got.Items) != 0 {
@@ -1929,7 +1908,7 @@ var searchAtACutStatements = []searchAtACutStatement{
 type searchAtACutShape struct {
 	name       string
 	statement  searchAtACutStatement
-	parameters searchkit.SearchParametersForTest
+	parameters core.SearchParametersForTest
 	unfiltered bool
 }
 
@@ -1938,20 +1917,20 @@ type searchAtACutShape struct {
 func searchAtACutShapes(word, project string, since time.Time) []searchAtACutShape {
 	type cutFilter struct {
 		name                             string
-		narrow                           func(*searchkit.SearchParametersForTest)
+		narrow                           func(*core.SearchParametersForTest)
 		filtered, wordsAlone, scopedOnly bool
 	}
 	filters := []cutFilter{
 		{"no filter", nil, false, false, false},
-		{"project " + project, func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersProjectForTest(p)) = project }, false, false, false},
-		{"status todo", func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersStatusForTest(p)) = "todo" }, true, false, false},
-		{"project " + project + ", status triage", func(p *searchkit.SearchParametersForTest) {
-			(*searchkit.SearchParametersProjectForTest(p)), (*searchkit.SearchParametersStatusForTest(p)) = project, "triage"
+		{"project " + project, func(p *core.SearchParametersForTest) { (*core.SearchParametersProjectForTest(p)) = project }, false, false, false},
+		{"status todo", func(p *core.SearchParametersForTest) { (*core.SearchParametersStatusForTest(p)) = "todo" }, true, false, false},
+		{"project " + project + ", status triage", func(p *core.SearchParametersForTest) {
+			(*core.SearchParametersProjectForTest(p)), (*core.SearchParametersStatusForTest(p)) = project, "triage"
 		}, true, false, false},
-		{"author alice", func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersAuthorForTest(p)) = "alice" }, true, false, false},
-		{"updated since an hour before the cut", func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersSinceForTest(p)) = &since }, true, false, false},
+		{"author alice", func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }, true, false, false},
+		{"updated since an hour before the cut", func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &since }, true, false, false},
 	}
-	for set := searchkit.SearchKindsForTest(1); set < searchkit.SearchNoKindForTest; set++ {
+	for set := core.SearchKindsForTest(1); set < core.SearchNoKindForTest; set++ {
 		named := searchKindsAsked(set)
 		wordsAlone := true
 		for _, kind := range named {
@@ -1961,15 +1940,15 @@ func searchAtACutShapes(word, project string, since time.Time) []searchAtACutSha
 			}
 		}
 		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
-			func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersKindsForTest(p)) = set }, false, wordsAlone, false})
+			func(p *core.SearchParametersForTest) { (*core.SearchParametersKindsForTest(p)) = set }, false, wordsAlone, false})
 		if !wordsAlone {
 			filters = append(filters, cutFilter{"project " + project + ", kinds " + strings.Join(named, " and "),
-				func(p *searchkit.SearchParametersForTest) {
-					(*searchkit.SearchParametersProjectForTest(p)), (*searchkit.SearchParametersKindsForTest(p)) = project, set
+				func(p *core.SearchParametersForTest) {
+					(*core.SearchParametersProjectForTest(p)), (*core.SearchParametersKindsForTest(p)) = project, set
 				}, false, false, true})
 		}
 	}
-	pages := []struct{ limit, offset int }{{searchkit.SearchDefaultLimitForTest, 0}, {2, 1}}
+	pages := []struct{ limit, offset int }{{core.SearchDefaultLimitForTest, 0}, {2, 1}}
 	var shapes []searchAtACutShape
 	for _, statement := range searchAtACutStatements {
 		for _, filter := range filters {
@@ -1978,11 +1957,11 @@ func searchAtACutShapes(word, project string, since time.Time) []searchAtACutSha
 				continue
 			}
 			for _, page := range pages {
-				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: word, Limit: page.limit, Offset: page.offset, Viewer: apitest.EveryProjectViewer})
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Limit: page.limit, Offset: page.offset, Viewer: apitest.EveryProjectViewer})
 				if filter.narrow != nil {
 					filter.narrow(&parameters)
 				}
-				if statement.scoped && (*searchkit.SearchParametersProjectForTest(&parameters)) == "" {
+				if statement.scoped && (*core.SearchParametersProjectForTest(&parameters)) == "" {
 					continue
 				}
 				shapes = append(shapes, searchAtACutShape{
@@ -2186,7 +2165,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 		settings           []string
 		mainRead, bothRead int
 		main               apitest.StatementAnswer
-		parameters         searchkit.SearchParametersForTest
+		parameters         core.SearchParametersForTest
 		words              bool
 	}
 	var cases []cutCase
@@ -2204,17 +2183,17 @@ func searchAtACutAnswersMains(t *testing.T) {
 			continue
 		}
 		statement, parameters := shape.statement, shape.parameters
-		arguments, settings := searchkit.SearchQueryArgumentsForTest(ctx, parameters), searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForTest)
-		live := searchkit.SearchAsOfKeywordQueryForTest(versions, statement.ranksFirst, (*searchkit.SearchParametersKindsForTest(&parameters)), statement.inline)
+		arguments, settings := core.SearchQueryArgumentsForTest(ctx, parameters), core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), core.SearchStatementBoundForTest)
+		live := core.SearchAsOfKeywordQueryForTest(versions, statement.ranksFirst, (*core.SearchParametersKindsForTest(&parameters)), statement.inline)
 		if statement.meaning {
-			arguments = searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vectors[0], w.embedder.Identity())
-			settings = searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForTest)
-			live = searchkit.SearchAsOfMeaningQueryForTest(versions, statement.ranksFirst, (*searchkit.SearchParametersKindsForTest(&parameters)))
+			arguments = core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vectors[0], w.embedder.Identity())
+			settings = core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest)
+			live = core.SearchAsOfMeaningQueryForTest(versions, statement.ranksFirst, (*core.SearchParametersKindsForTest(&parameters)))
 		}
 		if statement.scoped {
-			live = searchkit.SearchAsOfMeaningScopedQueryForTest(versions, statement.ranksFirst, (*searchkit.SearchParametersKindsForTest(&parameters)))
+			live = core.SearchAsOfMeaningScopedQueryForTest(versions, statement.ranksFirst, (*core.SearchParametersKindsForTest(&parameters)))
 		}
-		set := uint8((*searchkit.SearchParametersKindsForTest(&parameters)))
+		set := uint8((*core.SearchParametersKindsForTest(&parameters)))
 		text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
 		base := text
 		if statement.meaning {
@@ -2285,7 +2264,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 	for _, c := range cases {
 		if c.held {
 			if c.words {
-				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[searchkit.SearchWordsParamForTest-1])
+				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[core.SearchWordsParamForTest-1])
 			}
 			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
 			checked = append(checked, c)

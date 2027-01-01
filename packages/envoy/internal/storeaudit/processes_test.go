@@ -129,7 +129,6 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 		makes:    "KV_envoy_dpop_proofs",
 	}
 	if noConsumerGrant {
-		p.kind = "dispatch-listener"
 		p.settings[bus.NoSessionConsumerGrantEnvVar] = "true"
 		p.floor = 7
 		p.success, p.refused = []string{registryOpened, settingLine}, nil

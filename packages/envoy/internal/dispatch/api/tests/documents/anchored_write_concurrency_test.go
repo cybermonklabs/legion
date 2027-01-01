@@ -88,7 +88,7 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	siblings := make([]string, 0, maxConns-1)
 	for index := range maxConns - 1 {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+			"/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"content": fmt.Sprintf("# Sibling %d\n\nfirst body\n", index),
 				"name":    fmt.Sprintf("sibling-%d.md", index),
 			}, "alice")

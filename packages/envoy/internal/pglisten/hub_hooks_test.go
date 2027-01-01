@@ -30,7 +30,6 @@ func TestARegistrationAfterRunStartsPanics(t *testing.T) {
 	for name, register := range map[string]func(){
 		"Handle":         func() { hub.Handle("hub_test_b", func(string) {}) },
 		"Wake":           func() { hub.Wake("hub_test_b") },
-		"SignalOnly":     func() { hub.SignalOnly("hub_test_a") },
 		"OnConnected":    func() { hub.OnConnected(func() {}) },
 		"OnDisconnected": func() { hub.OnDisconnected(func() {}) },
 		"Run":            func() { hub.Run(context.Background()) },

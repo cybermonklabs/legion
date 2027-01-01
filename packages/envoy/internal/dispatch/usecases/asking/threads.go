@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -90,9 +89,6 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	})
 	if err != nil {
 		return Shown{}, err
-	}
-	if shown.Viewer != nil {
-		access.KeepReader(ctx, *shown.Viewer)
 	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {

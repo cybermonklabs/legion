@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A task worker that was started after a person took its issue out of the workflow and put it back is started again when its process dies, also after a restart of the daemon.
-  Before, the restarted daemon still read the stop mark of the person's leave, and the worker stayed down until a person's retry or a new attempt of its task.
-time: 2026-12-31T23:50:00Z
-custom:
-  Issue: INFRA-6532

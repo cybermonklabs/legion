@@ -9,10 +9,6 @@ export interface HandoffRow {
 
 export type ThreadsRow = InboxListRow | HandoffRow;
 
-export type HandoffHead = Omit<HandoffSummary, "author"> & {
-  readonly author?: HandoffSummary["author"] | undefined;
-};
-
 export function handoffTitle({
   phase,
   version,

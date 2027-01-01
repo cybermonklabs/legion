@@ -21,8 +21,7 @@
 # sign-in prints nothing, says why on stderr, and exits 0 when this job may not sign in: the run has
 # no BUILD_SERVICE secret (GitHub gives a fork's pull request none), or the job has no OIDC token (no
 # `id-token: write`). The actions then run on this runner. When the job may sign in, a sign-in that
-# fails, or that finds no resolver from tailnet, exits 1 with an error, so a broken sign-in cannot
-# pass for a run on this runner.
+# fails exits 1 with an error, so a broken sign-in cannot pass for a run on this runner.
 #
 # BUILD_SERVICE is JSON: the workload identity provider, the service account, the project that
 # holds the build service's caller values, and the workers' image. Each names a private address,
@@ -31,8 +30,9 @@
 # BUILD_SERVICE_TAILNET is JSON: the tailnet client and audience and tag that a step before "Build
 # and test" joins the build service's private network with, and the private network's resolver.
 # Only the steps before "Build and test" read it, since Bazel writes its whole environment into its
-# event file, a public artifact. Sign-in asks the resolver that tailnet left for the endpoint's
-# address and pins it for this runner, since the tailnet's own DNS gives that name no private address.
+# event file, a public artifact. When tailnet has left the resolver, sign-in dials the private
+# endpoint, and pins its address from that resolver for this runner, since the tailnet's own DNS
+# gives that name no private address.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -49,11 +49,7 @@ mask() {
 }
 
 post() {
-  if [[ -n ${2:-} ]]; then
-    curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' -H @<(printf 'Authorization: Bearer %s' "$2") -d @- "$1"
-  else
-    curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' -d @- "$1"
-  fi
+  curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' ${2:+-H "Authorization: Bearer $2"} -d @- "$1"
 }
 
 sign_in() {
@@ -65,10 +61,6 @@ sign_in() {
     echo 'Build service: skipped, since this job may not request an OIDC token. The actions run on this runner.' >&2
     return 0
   fi
-  if [[ ! -s $dir/resolver ]]; then
-    echo '::error::Build service: no private network to sign in through, since "build-service.sh tailnet" left no resolver. A run with the BUILD_SERVICE secret also needs the BUILD_SERVICE_TAILNET secret.' >&2
-    exit 1
-  fi
   trap 'echo "::error::Build service: the sign-in failed (build-service.sh line $LINENO)." >&2; exit 1' ERR
   local key value provider account project image
   for key in provider account project image; do
@@ -76,12 +68,13 @@ sign_in() {
     mask "$value"
     printf -v "$key" '%s' "$value"
   done
-  local audience github federated as access name endpoint host resolver address answers line
+  local audience github federated as access name endpoint host from=endpoint resolver address answers line
+  [[ ! -s $dir/resolver ]] || from=buildbarn-endpoint
   # The provider's condition, in agent-infra where no pull request of this repository can edit it,
   # admits a GitHub-hosted job of any of this owner's repositories on a pull_request, push or
   # workflow_dispatch event, and only when the job names the build-service environment.
   audience=//iam.googleapis.com/$provider
-  github=$(curl -fsS --retry 3 --max-time 30 -H @<(printf 'Authorization: Bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
+  github=$(curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$audience" '$a | @uri')" | jq -er .value)
   mask "$github"
   federated=$(jq -n --arg a "$audience" --arg t "$github" '{audience: $a, subjectToken: $t,
@@ -92,28 +85,31 @@ sign_in() {
   as=https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$account
   access=$(jq -n '{scope: ["https://www.googleapis.com/auth/cloud-platform"]}' | post "$as:generateAccessToken" "$federated" | jq -er .accessToken)
   mask "$access"
-  for name in buildbarn-endpoint audience ca-certificate; do
-    curl -fsS --retry 3 --max-time 30 -H @<(printf 'Authorization: Bearer %s' "$access") \
+  install -d -m 700 "$dir"
+  for name in "$from" audience ca-certificate; do
+    curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $access" \
       "https://secretmanager.googleapis.com/v1/projects/$project/secrets/build-service-$name/versions/latest:access" |
       jq -er .payload.data | base64 -d > "$dir/$name"
   done
-  endpoint=$(< "$dir/buildbarn-endpoint")
+  endpoint=$(< "$dir/$from")
   mask "$endpoint" "$(< "$dir/audience")"
   [[ $endpoint =~ ^grpcs://([A-Za-z0-9.-]+)(:[0-9]+)?$ ]]
   host=${BASH_REMATCH[1]}
   mask "$host"
-  resolver=$(< "$dir/resolver")
-  mask "$resolver"
-  # A failed lookup fails the sign-in. Only a dotted-quad answer passes: dig +short also prints
-  # CNAME targets, and "." among them.
-  answers=$(dig +short +time=5 +tries=3 "@$resolver" "$host" A)
-  address=
-  while read -r line; do
-    if [[ $line =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then address=$line && break; fi
-  done <<< "$answers"
-  [[ -n $address ]]
-  mask "$address"
-  printf '%s %s\n' "$address" "$host" | sudo tee -a /etc/hosts > /dev/null
+  if [[ -s $dir/resolver ]]; then
+    resolver=$(< "$dir/resolver")
+    mask "$resolver"
+    # A failed lookup fails the sign-in. Only a dotted-quad answer passes: dig +short also prints
+    # CNAME targets, and "." among them.
+    answers=$(dig +short +time=5 +tries=3 "@$resolver" "$host" A)
+    address=
+    while read -r line; do
+      if [[ $line =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then address=$line && break; fi
+    done <<< "$answers"
+    [[ -n $address ]]
+    mask "$address"
+    printf '%s %s\n' "$address" "$host" | sudo tee -a /etc/hosts > /dev/null
+  fi
   # The token lasts an hour, past the 60 minutes that "Build and test" may take.
   jq -n --rawfile a "$dir/audience" '{audience: ($a | rtrimstr("\n")), includeEmail: true}' |
     post "$as:generateIdToken" "$federated" | jq -er .token > "$dir/token"
@@ -121,7 +117,7 @@ sign_in() {
   printf '%s\n' '#!/usr/bin/env bash' '[[ $1 == get ]] || exit 2' \
     "printf '{\"headers\":{\"Authorization\":[\"Bearer %s\"]}}\\n' \"\$(< '$dir/token')\"" > "$dir/helper"
   chmod 700 "$dir/helper"
-  printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" "$resolver" "$address" > "$dir/redact"
+  printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" ${resolver:+"$resolver" "$address"} > "$dir/redact"
   install -d -m 700 "$dir/raw"
   echo 'Build service: signed in. The actions run on its workers.' >&2
   # The instance is not private: agent-infra's build-service admits this account on it alone.

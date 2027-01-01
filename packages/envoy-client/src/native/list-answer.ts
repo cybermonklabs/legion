@@ -11,7 +11,6 @@ import {
   isRecoveryOpen,
   type ListCall,
   owe,
-  paysSignIn,
   signIn,
   type TakenList,
   tell,
@@ -21,7 +20,7 @@ import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./rem
 import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
-  isMarkedAfter,
+  endsMark,
   isOfKnownTopic,
   isSameBase,
   listAt,
@@ -100,7 +99,7 @@ function counted(state: Follows, call: ListCall): Follows {
   };
 }
 
-function partsOf({ changes, notices }: ListCall): readonly (readonly string[])[] {
+function partsOf({ changes, notices }: ListCall): Follows["split"] {
   const idsOf = (kind: TopicChange["kind"]) =>
     changes.filter((word) => word.kind === kind).map(({ id }) => id);
   const ends = idsOf("unfollow");
@@ -118,10 +117,7 @@ function takeTooLarge(state: Follows, call: ListCall): Follows {
   const isAlone = parts.length === 1 && call.notices.size === 0;
   if (call.whole || word === undefined || (isAlone && word.kind === "unfollow")) return state;
   const next = counted(state, call);
-  if (!isAlone) {
-    const isApart = call.notices.size > 0;
-    return { ...next, split: [...parts.map((ids) => ({ ids, isApart })), ...state.split] };
-  }
+  if (!isAlone) return { ...next, split: [...parts, ...state.split] };
   if (!isLeft(state, word)) return next;
   return queueNews(
     next,
@@ -155,7 +151,7 @@ function askWhole(
     news: withoutEnd(state, saving),
   };
   const isMarked = next.news.reduce(
-    (stands, { news }) => isMarkedAfter(stands, news),
+    (stands, { news }) => news.listWasAsked ?? (stands && !endsMark(news)),
     next.listWasAsked
   );
   if (state.isNew || isMarked) return next;
@@ -236,7 +232,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   const topics = isKnown ? words.map(({ topic }) => topic) : [];
   const named: Follows = {
     ...state,
-    ...(isKnown ? withWhole(state, words) : {}),
+    ...(isKnown ? { changes: withWhole(state, words) } : {}),
     refusals: withoutTopics(state.refusals, topics),
   };
   if (!isHostAsked(state)) return named;
@@ -272,7 +268,10 @@ function takeStored(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
+        debts:
+          state.debts.start === undefined || state.debts.start === call.debts.start
+            ? {}
+            : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(
@@ -373,7 +372,7 @@ function newRefusals(
 
 function comparable(state: Follows, stay: bigint | undefined): readonly string[] | undefined {
   const { lostList } = state;
-  if (lostList?.isGone && lostList.cameBy === stay) return [];
+  if (lostList?.isGone) return lostList.cameBy === stay ? [] : undefined;
   const saved = listOnceSaved(state);
   return saved?.at.cameBy === stay ? saved?.topics : undefined;
 }

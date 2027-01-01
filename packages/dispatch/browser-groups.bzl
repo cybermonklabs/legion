@@ -2,13 +2,12 @@
 
 BROWSER_REAL_GROUPS = [
     {
-        "seconds": 87,
+        "seconds": 40,
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
             "e2e/ask-card-state-pictures.e2e.ts",
             "e2e/file-views-media.e2e.ts",
-            "e2e/reference-list-place.e2e.ts",
             "e2e/reference-picker.e2e.ts",
             "e2e/stock-browser-audio.e2e.ts",
         ],
@@ -27,7 +26,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-attach-file.e2e.ts",
-            "e2e/inbox-card-measures.e2e.ts",
             "e2e/install.e2e.ts",
             "e2e/issue-map.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
@@ -41,8 +39,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/agent-tool-parts.e2e.ts",
             "e2e/agent-tool-runs.e2e.ts",
             "e2e/done.e2e.ts",
-            "e2e/issue-threads-keys.e2e.ts",
-            "e2e/issue-threads-letters.e2e.ts",
             "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
         ],
@@ -65,7 +61,6 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-list-refilling.e2e.ts",
             "e2e/prefix-links.e2e.ts",
-            "e2e/priority-status-keys.e2e.ts",
         ],
     },
     {
@@ -355,7 +350,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
-            "e2e/panel-first-opening.e2e.ts",
         ],
     },
     {
@@ -499,7 +493,6 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
-            "e2e/document-opening.e2e.ts",
             "e2e/document-picture.e2e.ts",
             "e2e/document-return.e2e.ts",
             "e2e/document-way-back.e2e.ts",
@@ -542,7 +535,6 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
-            "e2e/busy-server.e2e.ts",
             "e2e/gated-step-approvals.e2e.ts",
             "e2e/offline-edits.e2e.ts",
         ],
@@ -729,7 +721,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/conversation-tree-contents-depth.e2e.ts",
-            "e2e/inbox-ask-card.e2e.ts",
         ],
     },
 ]
@@ -758,7 +749,6 @@ BROWSER_STUB_GROUPS = [
             "e2e/inbox-approval-layout.stub.e2e.ts",
             "e2e/inbox-drawer.stub.e2e.ts",
             "e2e/layout.stub.e2e.ts",
-            "e2e/project-access.stub.e2e.ts",
             "e2e/text-typed-blocks.stub.e2e.ts",
             "e2e/threads-order.stub.e2e.ts",
             "e2e/unknown-directive.stub.e2e.ts",

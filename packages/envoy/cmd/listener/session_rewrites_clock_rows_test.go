@@ -346,13 +346,8 @@ func rewritesRowAwaitAndClose(t *testing.T) {
 		_, outcomes := w.sent(taken)
 		return outcomes["answered"] > 0
 	}
-	pending := func() bool {
-		r.rewrites.mu.Lock()
-		defer r.rewrites.mu.Unlock()
-		return r.rewrites.pending[taken] != nil
-	}
-	testwait.Until(t, "the cause asked while await waits to land and to be pending no more, or await to return", func() (string, bool) {
-		if landed() && !pending() {
+	testwait.Until(t, "the cause asked while await waits to land, or await to return", func() (string, bool) {
+		if landed() {
 			return "landed", true
 		}
 		select {
@@ -360,7 +355,7 @@ func rewritesRowAwaitAndClose(t *testing.T) {
 			return "await returned", true
 		default:
 		}
-		return fmt.Sprintf("landed %t, pending %t", landed(), pending()), false
+		return "neither", false
 	})
 	r.rewrites.close()
 	r.entry(t, late)

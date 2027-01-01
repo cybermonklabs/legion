@@ -10,25 +10,23 @@ import (
 
 const (
 	NatsClientPort  = 4222
+	natsClusterPort = 6222
 	natsMonitorPort = 8222
 )
 
 const tailnetLocalAddrPort = "127.0.0.1:41234"
 
 type NatsContainers struct {
-	NatsImage              string
-	Launch                 Launch
-	TailscaleImage         string
-	TailnetHostname        string
-	TailnetTags            []string
-	TailnetEphemeral       bool
-	TailnetSecretArn       string
-	LogGroup               string
-	Region                 string
-	EcsExec                bool
-	GoMemoryLimit          string
-	RoutePasswordSecretArn string
-	Websocket              bool
+	NatsImage        string
+	Launch           Launch
+	TailscaleImage   string
+	TailnetHostname  string
+	TailnetTags      []string
+	TailnetEphemeral bool
+	TailnetSecretArn string
+	LogGroup         string
+	Region           string
+	EcsExec          bool
 }
 
 func natsHealthCheck(command string) core.Object {
@@ -47,34 +45,20 @@ func NatsContainerDefinitions(c NatsContainers) string {
 		{Key: "image", Value: c.NatsImage},
 		{Key: "essential", Value: true},
 	}
+	nats = append(nats, c.Launch.fields...)
 	nats = append(nats,
-		core.Field{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
-		core.Field{Key: "command", Value: []string{c.Launch.Script}},
-	)
-	ports := []core.Object{portMapping(NatsClientPort)}
-	if c.RoutePasswordSecretArn != "" {
-		ports = append(ports, portMapping(NatsRoutePort))
-		nats = append(nats, core.Field{Key: "secrets", Value: []core.Object{secret(routePasswordEnv, c.RoutePasswordSecretArn)}})
-	}
-	if c.Websocket {
-		ports = append(ports, portMapping(NatsWebsocketPort))
-	}
-	if c.GoMemoryLimit != "" {
-		nats = append(nats, core.Field{Key: "environment", Value: []core.Object{environment("GOMEMLIMIT", c.GoMemoryLimit)}})
-	}
-	nats = append(nats,
-		core.Field{Key: "portMappings", Value: ports},
-		core.Field{Key: "stopTimeout", Value: 120},
+		core.Field{Key: "portMappings", Value: []core.Object{
+			portMapping(NatsClientPort), portMapping(natsClusterPort), portMapping(natsMonitorPort),
+		}},
 		core.Field{Key: "mountPoints", Value: []core.Object{mountPoint("nats-data", "/data")}},
-		core.Field{Key: "healthCheck", Value: natsHealthCheck(c.Launch.healthCommand)},
+		core.Field{Key: "healthCheck", Value: natsHealthCheck(
+			fmt.Sprintf("wget -qO- http://%s:%d/healthz || exit 1", c.Launch.monitorHost(), natsMonitorPort))},
 		core.Field{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "nats")},
 	)
 	nats = append(nats, EcsExecLabels(c.EcsExec)...)
 
 	script := strings.Join([]string{
 		"set -eu;",
-		"exec 9<>/var/lib/tailscale/.envoy-tailnet-writer.lock;",
-		"/bin/busybox flock -x 9;",
 		"mkdir -p /tmp/ts;",
 		fmt.Sprintf(`echo '{"TCP":{"%d":{"TCPForward":"127.0.0.1:%d"}}}' > /tmp/ts/serve.json;`, NatsClientPort, NatsClientPort),
 		`export TS_AUTHKEY="${TS_OAUTH_SECRET}?ephemeral=` + strconv.FormatBool(c.TailnetEphemeral) + `&preauthorized=true";`,
@@ -106,12 +90,15 @@ func NatsContainerDefinitions(c NatsContainers) string {
 }
 
 type Launch struct {
-	Script             string
-	ServerName         string
-	healthCommand      string
-	authorization      *core.Authorization
-	configPath         string
-	header, serverArgs []string
+	fields            []core.Field
+	monitorOnLoopback bool
+}
+
+func (l Launch) monitorHost() string {
+	if l.monitorOnLoopback {
+		return core.PrivateMonitorHost
+	}
+	return "localhost"
 }
 
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
@@ -120,11 +107,10 @@ func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, 
 		return Launch{}, err
 	}
 	return Launch{
-		Script:        script,
-		healthCommand: memberHealthCommand(false),
-		authorization: authorization,
-		configPath:    configPath,
-		header:        header,
-		serverArgs:    serverArgs,
+		fields: []core.Field{
+			{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
+			{Key: "command", Value: []string{script}},
+		},
+		monitorOnLoopback: authorization.PrivateProjects,
 	}, nil
 }

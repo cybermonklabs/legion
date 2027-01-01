@@ -18,8 +18,7 @@ import (
 )
 
 var engineSends = []string{
-	seriesOf("session", "ended", "expired"), seriesOf("session", "ended", "recipient_refused"),
-	seriesOf("session", "unavailable", "stores_unavailable"), seriesOf("session", "unavailable", "listener_serves"),
+	seriesOf("session", "ended", "expired"), seriesOf("session", "ended", "recipient_refused"), seriesOf("session", "unavailable", "stores_unavailable"),
 }
 
 func seriesOf(kind, outcome, reason string) string {

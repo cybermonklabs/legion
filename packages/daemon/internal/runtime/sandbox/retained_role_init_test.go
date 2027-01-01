@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 )
 
 func TestScopedCodexRoleInitEntersAnExistingNativeCheckout(t *testing.T) {
@@ -55,11 +54,11 @@ func TestScopedCodexResumeEntersTheRetainedCheckoutWhileTheDestinationCacheIsCol
 	}
 	first := lastStart(t, g, spec.Claim)
 
-	a, err := rolestart.WorkspaceDir(from, spec.Issue)
+	a, err := WorkspaceDir(from, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := rolestart.WorkspaceDir(to, spec.Issue)
+	b, err := WorkspaceDir(to, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}

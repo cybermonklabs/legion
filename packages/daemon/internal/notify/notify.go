@@ -39,7 +39,10 @@ const (
 	StateUnresponsive  = fault.EnvoyUnresponsive
 )
 
-const ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
+const (
+	ReasonReceiptTimeout = fault.EnvoyReceiptTimeout
+	ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
+)
 
 // EndedError is the answer to a send whose first attempt the side kept, and which ended before a session read it.
 // The send is over: it goes out again under no key.

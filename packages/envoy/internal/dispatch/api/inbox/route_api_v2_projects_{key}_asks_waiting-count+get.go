@@ -20,10 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getProjectAsksWaitingCount,
 		Resource: "waiting-count", Kind: core.KindReportForAPI,
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: AsksWaitingCount{},
+			Status: http.StatusOK, Response: core.AsksWaitingCount{},
 			TaggedAtV1: "The project page reads this count again on each ask event and on focus, and most reads find " +
 				"it as it was: a read that names the tag of the count it holds is answered 304 with no body.",
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

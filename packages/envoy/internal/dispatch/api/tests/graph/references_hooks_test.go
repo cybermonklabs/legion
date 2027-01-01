@@ -16,7 +16,7 @@ import (
 //
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
-	handler, issueKey := issueReferencesNameFixture(t)
+	handler, issueKey, _ := issueReferencesNameFixture(t)
 	target := "/api/v1/issues/" + issueKey + "/references"
 	before := apitest.ListETagOf(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), "GET "+target)
 

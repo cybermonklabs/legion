@@ -21,7 +21,6 @@ func agentOrder() LauncherStart {
 			PluginDirs:     []string{"/plugins/legion"},
 			ToolServers:    []LauncherToolServer{{Name: "legion", Command: "/opt/bun", Args: []string{"channel.js"}, Env: map[string]string{"DATA": "/state/data"}}},
 			SkillInstaller: "/opt/legion/bin/activate-role", ProviderEnvDir: "/var/run/legion/providers", NewTries: 5,
-			Beside: [][]string{{"/opt/envoy", "agent"}},
 		}}
 }
 
@@ -73,7 +72,7 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
 			`"pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],` +
-			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]]}}`, agentOrder()},
+			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5}}`, agentOrder()},
 		{"a question for the task", `{"type":"launcher_start_task","id":"task-1","generation":9,"session":"ses_1"}`,
 			LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}},
 		{"may start", `{"type":"launcher_start_task_answer","id":"task-1","state":"may-start","launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}}`,
@@ -201,7 +200,6 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order with a relative directory", "directory", order(func(f *LauncherStart) { f.Agent.Directory = "work" })},
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
-		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
 		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},
 		{"an end without a session", "session", end(func(f *LauncherTurnEnded) { f.Session = "" })},

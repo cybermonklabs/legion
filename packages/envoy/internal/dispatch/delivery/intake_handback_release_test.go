@@ -209,7 +209,7 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 			close(held)
 		})
 	}
-	setBeforeHandBackPublish(t, row.delivery, &hook)
+	row.delivery.beforeHandBackPublish.Store(&hook)
 	row.from = row.recorded.count()
 	done := make(chan struct{})
 	row.stopped = done
@@ -338,12 +338,17 @@ func loseHoldUntilSevered(t *testing.T, holdClock *clocktest.Fake, intake *Intak
 			holdClock.Set(waited)
 			moved = true
 		}
-		return fmt.Sprintf("%s; the sever's wait in lostWith was seen: %v; the hold's clock %s past its loss deadline", reading, moved, holdClock.Now().Sub(deadline)), done
+		return fmt.Sprintf("%s; the hold's clock %s past its loss deadline", reading, holdClock.Now().Sub(deadline)), done
 	})
 }
 
 func severWaits(d *heldDurable) bool {
-	return len(goroutinetest.AllParkedAt("select", fmt.Sprintf("(*heldDurable).lostWith(%p", d))) > 0
+	inLostWith := fmt.Sprintf("(*heldDurable).lostWith(%p", d)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		header, stack, _ := strings.Cut(trace, "\n")
+		top, _, _ := strings.Cut(stack, "\n")
+		return strings.Contains(header, "[select") && strings.Contains(top, inLostWith)
+	})
 }
 
 func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
@@ -488,7 +493,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 			close(finalizing)
 			<-releaseFinalizer
 		}
-		setBeforeRelease(t, row.holder.intake.tuning, &hook)
+		row.holder.intake.tuning.beforeRelease.Store(&hook)
 		var runs sync.WaitGroup
 		closed := make(chan struct{})
 		go func() {

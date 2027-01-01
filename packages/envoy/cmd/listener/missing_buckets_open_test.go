@@ -63,9 +63,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	testwait.Until(t, "the wait to name the deleted bucket", func() ([]string, bool) {
 		select {
 		case got := <-done:
-			if got.sessions != nil {
-				t.Cleanup(got.sessions.StopWatch)
-			}
 			t.Fatalf("the store's open returned (%v) with its bucket deleted after the start's wait, want it waiting for the bucket", got.err)
 		default:
 		}
@@ -85,9 +82,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	}
 	select {
 	case got := <-done:
-		if got.sessions != nil {
-			t.Cleanup(got.sessions.StopWatch)
-		}
 		t.Fatalf("the store's open returned (%v) while its bucket is missing, want it waiting", got.err)
 	case <-time.After(3 * bucketWaitInterval):
 	}

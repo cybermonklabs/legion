@@ -145,9 +145,17 @@ type TableCell struct {
 	Text   string
 }
 
+func TableRows(doc *Node) (map[string][]TableRow, error) {
+	valid, err := ValidateDocument(doc, "TableRows")
+	if err != nil {
+		return nil, err
+	}
+	return valid.TableRows()
+}
+
 func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 	if d.doc == nil {
-		return nil, wantsDocument("TableRows")
+		return TableRows(nil)
 	}
 	doc := d.doc
 	rows := map[string][]TableRow{}
@@ -174,9 +182,17 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 	return rows, nil
 }
 
+func BlockPathsAndTableRows(doc *Node) (map[string]BlockPath, map[string][]TableRow, error) {
+	valid, err := ValidateDocument(doc, "BlockPathsAndTableRows")
+	if err != nil {
+		return nil, nil, err
+	}
+	return valid.BlockPathsAndTableRows()
+}
+
 func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[string][]TableRow, error) {
 	if d.doc == nil {
-		return nil, nil, wantsDocument("BlockPathsAndTableRows")
+		return BlockPathsAndTableRows(nil)
 	}
 	walker := blockPathWalker{paths: map[string]BlockPath{}, rows: map[string][]TableRow{}, spans: &renderer{spanBudget: maxSpanCells}}
 	walker.children(d.doc, nil)

@@ -32,7 +32,7 @@ func (c *contexts16) between(from, to int) string {
 		c.units, c.at = 0, 0
 	}
 	advance, splits := text.DisplayByte16(c.value[c.at:], from-c.units)
-	countFindWork(advance)
+	findWork.Add(uint64(advance))
 	c.at += advance
 	c.units = from
 	if splits {

@@ -2,12 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -359,7 +360,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 					t.Fatalf("the worker's vector write: %v", err)
 				}
 			} else {
-				workerPID := BackendPID(worker)
+				workerPID := worker.Conn().PgConn().PID()
 				testwait.Until(t, "the worker's vector write to wait on a lock the hide holds", func() (string, bool) {
 					var wait string
 					if err := db.Pool.QueryRow(ctx, `select coalesce(wait_event_type, '') from pg_stat_activity where pid = $1`, workerPID).Scan(&wait); err != nil {
@@ -377,7 +378,8 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 				workerErr = <-wrote
 			}
 			deadlocked := func(err error) bool {
-				return ReadSQLState(err).Is(pgerrcode.DeadlockDetected)
+				var pgErr *pgconn.PgError
+				return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 			}
 			if control {
 				if !deadlocked(deleted) && !deadlocked(workerErr) {

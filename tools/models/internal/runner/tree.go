@@ -119,33 +119,8 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 			return err
 		}
 	}
-	libraries, err := filepath.Glob(filepath.Join(dest, "lib*.a"))
-	if err != nil {
-		return err
-	}
-	link := []string{cmp.Or(env["CGO_LDFLAGS"], "-O2 -g"), "-Wl,--start-group"}
-	for _, library := range libraries {
-		flag, err := cgoFlag(library)
-		if err != nil {
-			return err
-		}
-		link = append(link, flag)
-	}
-	env["CGO_LDFLAGS"] = strings.Join(append(link, "-Wl,--end-group"), " ")
 	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
 	return nil
-}
-
-func cgoFlag(arg string) (string, error) {
-	switch {
-	case !strings.ContainsAny(arg, " \t\n\r'\""):
-		return arg, nil
-	case !strings.Contains(arg, "'"):
-		return "'" + arg + "'", nil
-	case !strings.Contains(arg, `"`):
-		return `"` + arg + `"`, nil
-	}
-	return "", fmt.Errorf("the cgo argument %q holds both quote characters, which go cannot pass to the C toolchain", arg)
 }
 
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {

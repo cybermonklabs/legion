@@ -19,17 +19,7 @@ import {
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
-export const COPY_PUBLISHERS = [
-  "agent",
-  "dispatch",
-  "github",
-  "envoy",
-  "legion-daemon",
-  "program",
-  "slack",
-  "whatsapp",
-  "ghostwispr",
-] as const;
+export const COPY_PUBLISHERS = ["agent", "dispatch", "github", "envoy", "legion-daemon"] as const;
 export type CopyPublisher = (typeof COPY_PUBLISHERS)[number];
 export const COPY_KINDS = [...SESSION_MAIL_COPY_KINDS, SESSION_LIVE_GAP] as const;
 export type CopyKind = (typeof COPY_KINDS)[number];
@@ -41,7 +31,6 @@ export const FANOUT_GAP_REASONS = [
   "chain_not_readable",
   "subagent_mail_before_list",
   "row_lost",
-  "copy_missing",
 ] as const;
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
 
@@ -175,16 +164,27 @@ export function copyHeaderLines(header: WrittenCopyHeader): NativeHeaders {
 
 const HEADER_FIELDS: readonly HeaderField[] = COPY_HEADER_FIELDS;
 
-function headerBlockMaxBytes(kind: CopyKind): number {
+function gapHolding(): readonly [field: string, word: string] {
+  const holding = HEADER_FIELDS.find((field) => field.absentWith !== undefined)?.absentWith;
+  if (holding === undefined) throw new Error("no copy header field is absent with a word");
+  return holding;
+}
+
+function headerBlockMaxBytes(holding?: readonly [field: string, word: string]): number {
   return HEADER_FIELDS.reduce((bytes, field) => {
-    if (field.absentWith?.includes(kind)) return bytes;
-    const value = field.name === "kind" ? kind.length : plainTextMaxBytes(field);
+    const absent = field.absentWith;
+    if (holding !== undefined && absent?.[0] === holding[0] && absent[1] === holding[1])
+      return bytes;
+    const value =
+      holding !== undefined && field.name === holding[0]
+        ? holding[1].length
+        : plainTextMaxBytes(field, "written");
     return bytes + field.header.length + ": \r\n".length + value;
   }, "NATS/1.0\r\n\r\n".length);
 }
 
-export const COPY_HEADER_BLOCK_MAX_BYTES = Math.max(...COPY_KINDS.map(headerBlockMaxBytes));
-export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(SESSION_LIVE_GAP);
+export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes();
+export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(gapHolding());
 
 const FIRST_AT = {
   name: "first_at",
@@ -262,28 +262,14 @@ export const COPY_WIRE_FORMS = {
       go: "LastLostLogSeq",
       kind: "uint",
       optional: true,
-      absentWith: ["reason", "subagent_mail_before_list", "copy_missing"],
-      doc: "The last log number lost, where fan-out knows it; never beside subagent_mail_before_list or copy_missing.",
-    },
-    {
-      name: "log_seq",
-      go: "LogSeq",
-      kind: "uint",
-      onlyWith: ["reason", "copy_missing"],
-      doc: "The log number of the one message whose copy is missing, under the entry's Envoy-Log-Id.",
-    },
-    {
-      name: "log_time",
-      go: "LogTime",
-      kind: "time",
-      onlyWith: ["reason", "copy_missing"],
-      doc: "When the log stored that message, in nanoseconds since 1970.",
+      absentWith: ["reason", "subagent_mail_before_list"],
+      doc: "The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.",
     },
     {
       name: "since",
       go: "Since",
       kind: "ms",
-      doc: "Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the gap is written (calls v77), and for copy_missing, when the log stored the message.",
+      doc: "Since when mail may be missing, in milliseconds since 1970; for row_lost, 72 hours before the gap is written (calls v77).",
     },
   ],
 } as const satisfies Forms;

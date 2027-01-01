@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -16,20 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-var errNoRowFree = errors.New("other transactions hold every row of this pass")
-
 func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer store.RollbackDetached(ctx, tx)
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
 	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
 		return err
 	}
-	if err := write(tx); errors.Is(err, errNoRowFree) {
-		return nil
-	} else if err != nil {
+	if err := write(tx); err != nil {
 		return err
 	}
 	on, err := upkeep.LockActiveState(ctx, tx)
@@ -57,13 +56,7 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err != nil {
 		return nil, err
 	}
-	if kept, err = keepFreeCoverageRows(ctx, tx, rows, kept); err != nil {
-		return nil, err
-	}
-	if len(kept) == 0 {
-		return nil, errNoRowFree
-	}
-	return kept, nil
+	return keepFreeCoverageRows(ctx, tx, rows, kept)
 }
 
 const lockFreeCoverageRows = `select key from search_coverage_issues where key = any($1) order by key for update skip locked`
@@ -160,7 +153,7 @@ func lockQueuedRows(ctx context.Context, tx pgx.Tx, kinds, ids, hashes []string)
 }
 
 func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kept []int, kinds, ids, hashes []string, err error) {
-	if kept, err = lockItems(ctx, tx, rows); err != nil {
+	if kept, err = lockItems(ctx, tx, rows); err != nil || len(kept) == 0 {
 		return nil, nil, nil, nil, err
 	}
 	kinds, ids, hashes = itemKeys(keepOnly(rows, kept))
@@ -199,12 +192,15 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 		return 0, 0, nil
 	}
 	err = deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		stored, held = 0, len(rows)
+		stored, held = 0, 0
 		kept, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
 		if err != nil {
 			return err
 		}
 		held = len(rows) - len(kept)
+		if len(kept) == 0 {
+			return nil
+		}
 		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, keepOnly(vectors, kept), deps.Embedder.Identity(), allowDead)
 		if err != nil {
 			return err
@@ -257,22 +253,10 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 			pending = append(pending, row)
 		}
 	}
-	settled := 0
-	for chunk := range slices.Chunk(stored, commitChunkRows) {
-		n, err := settleChunk(ctx, deps, chunk)
-		if err != nil {
-			return nil, 0, fmt.Errorf("settle stored embeddings: %w", err)
-		}
-		settled += n
-	}
-	return pending, settled, nil
-}
-
-func settleChunk(ctx context.Context, deps Deps, rows []pendingRow) (settled int, err error) {
-	err = deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		settled = 0
-		_, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
-		if err != nil {
+	var settled int64
+	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
+		kept, kinds, ids, hashes, err := lockStore(ctx, tx, stored)
+		if err != nil || len(kept) == 0 {
 			return err
 		}
 		identity := deps.Embedder.Identity()
@@ -280,10 +264,13 @@ func settleChunk(ctx context.Context, deps Deps, rows []pendingRow) (settled int
 			return err
 		}
 		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, identity)
-		settled = int(tag.RowsAffected())
+		settled = tag.RowsAffected()
 		return err
 	})
-	return settled, err
+	if err != nil {
+		return nil, 0, fmt.Errorf("settle stored embeddings: %w", err)
+	}
+	return pending, int(settled), nil
 }
 
 const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`
@@ -314,7 +301,7 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
 		dead, written = nil, nil
 		took, err := lockItems(ctx, tx, rows)
-		if err != nil {
+		if err != nil || len(took) == 0 {
 			return err
 		}
 		taken := keepOnly(rows, took)

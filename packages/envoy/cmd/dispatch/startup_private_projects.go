@@ -1,13 +1,11 @@
 package main
 
 import (
-	"context"
 	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 )
 
@@ -28,21 +26,13 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	}
 	compared := make(chan error, 1)
 	state.privateProjectsCompared = compared
-	state.privateProjects = &privateprojects.Writer{
-		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
-		Wake: state.wakes.privateProjects, Compared: compared,
-	}
 	state.runner.startJob(jobPrivateProjects, func() {
-		state.privateProjects.Run(state.ctx)
+		(&privateprojects.Writer{
+			Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
+			Wake: state.wakes.privateProjects, Compared: compared,
+		}).Run(state.ctx)
 	})
-	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
-}
-
-func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {
-	if state.natsClient == nil {
-		return model.ProjectPrivate, nil
-	}
-	return state.privateProjects.AwaitListed(ctx, project)
+	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -14,8 +15,6 @@ import (
 const lifeCheckEvery = 10 * time.Second
 
 type connLife struct {
-	lifeTestHooks
-
 	conn    *nats.Conn
 	reports chan nats.Status
 	checks  chan reconnectRead
@@ -34,7 +33,9 @@ type connLife struct {
 	closing      bool
 	stateReading reportReading
 
-	refusals refusalOrder
+	checkRead   atomic.Pointer[func()]
+	reportTaken atomic.Pointer[func()]
+	follows     uint64
 }
 
 type reconnectRead struct {
@@ -51,7 +52,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
 	life := connLives.of[conn]
 	if life != nil {
-		life.afterFollowedForTest()
+		life.follows++
 	}
 	connLives.mu.Unlock()
 	if life != nil {
@@ -61,7 +62,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	states := conn.StatusChanged(nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	connLives.mu.Lock()
 	if existing := connLives.of[conn]; existing != nil {
-		existing.afterFollowedForTest()
+		existing.follows++
 		connLives.mu.Unlock()
 		go conn.RemoveStatusListener(reports)
 		go conn.RemoveStatusListener(states)
@@ -70,8 +71,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
-	life.afterFollowedForTest()
+	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go func() {
@@ -248,7 +248,11 @@ func (l *connLife) drain() {
 
 func (l *connLife) takeReport(reading *reportReading, status nats.Status, reports chan nats.Status) (closed bool) {
 	endsLife, _ := reading.take(status, len(reports), cap(reports))
-	l.afterReportTakenForTest(status)
+	if status != nats.CONNECTING && status != nats.CONNECTED {
+		if taken := l.reportTaken.Load(); taken != nil {
+			(*taken)()
+		}
+	}
 	if !endsLife {
 		return false
 	}
@@ -337,7 +341,9 @@ func (l *connLife) check() (closed bool) {
 	mark := l.statusMark()
 	l.observed(mark, l.conn.Status())
 	read := reconnectRead{reconnects: l.conn.Stats().Reconnects, acted: make(chan struct{})}
-	l.afterCheckReadForTest()
+	if hook := l.checkRead.Load(); hook != nil {
+		(*hook)()
+	}
 	select {
 	case l.checks <- read:
 		<-read.acted

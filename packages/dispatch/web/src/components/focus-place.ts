@@ -21,7 +21,7 @@ const FORM_FIELDS = ["button", "textarea", "input", "select"];
 
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
 
-const TAB_STOP = `[tabindex]:not(:disabled)${IN_TAB_ORDER}`;
+const TAB_STOP = `[tabindex]${IN_TAB_ORDER}`;
 
 const SUMMARY = "details > summary:first-of-type";
 
@@ -704,10 +704,6 @@ function clippingBoxesFrom(
   return boxes;
 }
 
-export function roomOver(element: Element): number {
-  return boxOf(element).bottom - sightOf(clippingBoxes(element)).top;
-}
-
 export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
   const nearest = inside instanceof HTMLElement ? inside : inside.parentElement;
   return meets(box, sightOf(clippingBoxesFrom(nearest))) ? box : null;
@@ -1211,12 +1207,6 @@ let pressedPath = "";
 const HOLDING_KEYS: readonly string[] = ["Enter", " "];
 const pressedOn = new Map<string, EventTarget | null>();
 
-const placeOf = ({ code, key }: KeyboardEvent): string => code || key;
-
-export function keepRepeatsAway(event: KeyboardEvent): void {
-  pressedOn.set(placeOf(event), event.target);
-}
-
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
@@ -1224,24 +1214,18 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "keydown",
     (event) => {
-      const { target } = event;
-      const place = placeOf(event);
-      const holds = HOLDING_KEYS.includes(event.key);
+      const { key, target } = event;
+      if (!HOLDING_KEYS.includes(key)) return;
       if (!event.repeat) {
-        if (holds) pressedOn.set(place, target);
-        else pressedOn.delete(place);
-      } else if (
-        (holds || pressedOn.has(place)) &&
-        pressedOn.get(place) !== target &&
-        !inputMethodKey(event)
-      ) {
+        pressedOn.set(key, target);
+      } else if (pressedOn.get(key) !== target && !inputMethodKey(event)) {
         event.preventDefault();
         event.stopPropagation();
       }
     },
     true
   );
-  window.addEventListener("keyup", (event) => pressedOn.delete(placeOf(event)), true);
+  window.addEventListener("keyup", ({ key }) => pressedOn.delete(key), true);
 }
 
 function armPress(

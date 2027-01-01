@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -122,7 +121,7 @@ type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (drop
 
 type Handoffs struct {
 	token    string
-	js       jetstream.JetStream
+	names    consumerNaming
 	consumer jetstream.Consumer
 	run      consumerRun
 }
@@ -141,30 +140,37 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	}
 	logical := handoffConsumerName(token)
 	remade := &remadeFailures{}
-	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
-		return nil, fmt.Errorf("open the intake consumers: %w", err)
+	names, err := openConsumerNaming(ctx, js, pool, spec, remade, logical)
+	if err != nil {
+		return nil, err
 	}
-	consumer, err := openConsumer(ctx, js, pool, spec, remade, jetstream.ConsumerConfig{
+	consumer, err := names.open(ctx, jetstream.ConsumerConfig{
 		Durable:       logical,
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	}, false)
+	})
 	if err != nil {
+		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer of %s: %w", notificationStream, err)
 	}
 	if err := readRemadeFailures(ctx, pool, spec.Project, logical, remade); err != nil {
+		names.close()
 		return nil, err
 	}
 	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: remade}
-	return &Handoffs{token: token, js: js, consumer: consumer, run: run}, nil
+	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
+}
+
+func (h *Handoffs) Close() {
+	if h != nil && h.names != nil {
+		h.names.close()
+	}
 }
 
 func (h *Handoffs) failureSweep() *failureSweep {
-	return &failureSweep{spec: h.run.spec, pool: h.run.pool, names: []string{handoffConsumerName(h.token)},
-		info: func(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-			return readConsumerInfo(ctx, h.run.spec.Clock, h.js, name)
-		}}
+	return &failureSweep{spec: h.run.spec, pool: h.run.pool, info: h.names.info,
+		names: []string{handoffConsumerName(h.token)}}
 }
 
 func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
@@ -173,11 +179,12 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	group.Go(func() error {
 		return h.failureSweep().run(running, failureSweepEvery)
 	})
+	group.Go(func() error { return h.names.watch(running) })
 	return group.Wait()
 }
 
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
-	reading, err := consumeOwn(h.consumer, h.js, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(h.consumer, h.names, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		consumeHandoff(ctx, message, metadata, h.run, h.token, handle)
 	})
 	if err != nil {

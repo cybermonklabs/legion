@@ -31,18 +31,12 @@ var heartbeatPrefix = strings.TrimSuffix(natsgrant.CatchupHeartbeats, "*.*")
 func (s *Service) take(p *logins, msg *nats.Msg) {
 	s.inside <- struct{}{}
 	p.underWay.Go(func() {
-		outcome, withMail := s.serve(p, msg)
-		if withMail == nil {
-			s.series.heartbeats.Inc(outcome)
-		}
-		<-s.inside
-		if withMail != nil {
-			s.series.heartbeats.Inc(withMail())
-		}
+		defer func() { <-s.inside }()
+		s.series.heartbeats.Inc(s.serve(p, msg))
 	})
 }
 
-func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, withMail func() string) {
+func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string) {
 	sid, contextID, _ := strings.Cut(strings.TrimPrefix(msg.Subject, heartbeatPrefix), ".")
 	var request native.HeartbeatRequest
 	replies, err := native.SessionServiceReplyPrefix(sid, contextID)
@@ -53,36 +47,32 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, withMail func
 	if err != nil {
 		s.logger.Warn("catch-up refuses a heartbeat", "session", sid, "error", err)
 		if request.RequestID == "" {
-			return outcomeNoRequestID, nil
+			return outcomeNoRequestID
 		}
 		return s.send(p, reply, native.HeartbeatAnswer{
 			RequestID: request.RequestID,
 			Refusal:   &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest},
-		}), nil
+		})
 	}
 	if !s.takePlace() {
 		s.failed(errNoPlace)
 		s.sendAway(p, msg, reply, request.RequestID)
-		return outcomeNoPlace, nil
+		return outcomeNoPlace
 	}
 	defer func() { <-s.places }()
 	select {
 	case <-s.nextWave():
 	case <-p.leaving:
 	}
-	takeMail(&request)
 	answer := native.HeartbeatAnswer{RequestID: request.RequestID, Presence: native.HeartbeatPresenceStands}
 	if request.Presence == nil {
 		answer.Presence = native.HeartbeatPresenceEnded
 	}
 	if err := s.write(p, sid, request); err != nil {
 		s.failed(err)
-		return s.sendAway(p, msg, reply, request.RequestID), nil
+		return s.sendAway(p, msg, reply, request.RequestID)
 	}
-	if request.Mail == nil && request.MailFault == "" {
-		return s.send(p, reply, answer), nil
-	}
-	return "", func() string { return s.sendWithMail(p, reply, sid, request, answer) }
+	return s.send(p, reply, answer)
 }
 
 func (s *Service) takePlace() bool {
@@ -160,14 +150,10 @@ func (s *Service) sendAway(p *logins, msg *nats.Msg, reply, requestID string) (o
 
 func (s *Service) send(p *logins, reply string, answer native.HeartbeatAnswer) (outcome string) {
 	body, err := native.EncodeHeartbeatAnswer(answer)
-	if err != nil {
-		return outcomeNotSent
+	if err == nil {
+		err = p.answer.Publish(reply, body)
 	}
-	return s.publish(p, reply, answer, body)
-}
-
-func (s *Service) publish(p *logins, reply string, answer native.HeartbeatAnswer, body []byte) (outcome string) {
-	if err := p.answer.Publish(reply, body); err != nil {
+	if err != nil {
 		return outcomeNotSent
 	}
 	if answer.Refusal != nil {

@@ -120,8 +120,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
 	case CallerFenceRaiserForAPI:
 		return CallerKindFacts{Name: "callerFenceRaiser", Auth: "any", code: apicode.FenceWriter, Path: "key",
-			refuse: (*Server).refuseFenceRaiser, FenceRefuses: refusesFenceRaiser,
-			LateGate: func(s *Server, _ ApiRoute, next http.HandlerFunc) http.HandlerFunc { return s.refuseFenceInput(next) }}
+			refuse: (*Server).refuseFenceRaiser, FenceRefuses: refusesFenceRaiser}
 	case CallerRoleHolderDaemonForAPI:
 		return CallerKindFacts{Name: "callerRoleHolderDaemon", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
@@ -166,8 +165,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerUnscoped", Auth: "any", code: apicode.ProjectScope,
 			Message: "a project-scoped credential cannot list Legion admission blocks",
 			Refuses: func(s *Server, r *http.Request, _ model.Actor, _ bool) bool {
-				caller, err := s.CallerProject(r)
-				return err != nil || caller.Tied()
+				_, scoped, err := s.CallerProject(r)
+				return err != nil || scoped
 			}}
 	case CallerProjectControllerForAPI:
 		return CallerKindFacts{Name: "callerProjectController", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
@@ -206,7 +205,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerExclusionRosterReader", Auth: "any", code: apicode.ServiceCallerRequired, Path: ExclusionRosterPath,
 			Message: "only the read-only broker service configured for this project reads its exclusion roster",
 			LateRefuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
-				return !s.ReadsExclusionRoster(actor, r.PathValue(ExclusionRosterPath))
+				return !ReadsExclusionRoster(actor, s.Deps.ExclusionRosterReaders[r.PathValue(ExclusionRosterPath)])
 			}}
 	case CallerBoxSessionForAPI:
 		return CallerKindFacts{Name: "callerBoxSession", Auth: "any", code: apicode.NotAuthor,
@@ -300,7 +299,7 @@ func (s *Server) gateTaskCustodyWriter(route ApiRoute, next http.HandlerFunc) ht
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		project := writer.CallerProject.Key()
+		project := writer.CallerProject
 		if rule.Kind == CallerTaskReleaseForAPI {
 			project = LegionProjectOf(r.PathValue(CallerKindFactsOf(rule.Kind).Path))
 		}
@@ -426,7 +425,7 @@ func (s *Server) AdmittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 	case !ok:
 		return nil, false
 	case caller.Credential == nil:
-		return ScopelessCredential, true
+		return scopelessCredential, true
 	}
 	return caller.Credential, true
 }

@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -421,7 +420,7 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	return answer, err
 }
 
-func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *issues.DeliveryRankDecision {
+func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *dispatch.RankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	d := testrank.Decision(ask, record.PriorityFirst, b.clock.Now(), func(key string) testrank.Issue {
 		return testrank.Issue{Rank: b.issues[key].rank, Seq: b.issues[key].seq}
@@ -442,7 +441,7 @@ func (b *livenessBoard) decide(project string, returned, starting, holding, wait
 	if err != nil {
 		panic(err)
 	}
-	var decision issues.DeliveryRankDecision
+	var decision dispatch.RankDecision
 	if err := json.Unmarshal(wire, &decision); err != nil {
 		panic(err)
 	}

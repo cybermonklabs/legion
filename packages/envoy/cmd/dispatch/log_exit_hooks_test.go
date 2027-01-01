@@ -15,11 +15,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +26,7 @@ import (
 
 const (
 	heldLinesMarkEvery = 100 * time.Millisecond
-	heldLinesGrace     = 6 * time.Second
+	heldLinesGrace     = 4 * time.Second
 	soonerKillGrace    = 2 * time.Second
 )
 
@@ -87,7 +86,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, natsURL := multiprocessNATS(t)
-			envoybustest.ProvisionURL(t, natsURL, 1)
+			bustest.ProvisionURL(t, natsURL, 1)
 			database := storetest.Open(t)
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, heldLinesCommand())
 			p.waitHealthy(t)
@@ -338,5 +337,5 @@ func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (<-chan
 
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, issuekit.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, core.IssuePatchApplicationName, store.OwnerLockStatement)
 }

@@ -3,7 +3,6 @@
 package apitest
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -22,13 +21,4 @@ func SetStopped(t *testing.T, stream *agentstream.Memory, session string, ids ..
 		t.Fatal(err)
 	}
 	stream.SetInterrupt(session, body)
-}
-
-type InterruptSource struct {
-	agentstream.Source
-	Answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
-}
-
-func (s InterruptSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
-	return s.Answer(send, reply, session, turn)
 }

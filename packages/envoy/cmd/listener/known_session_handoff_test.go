@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,8 @@ func sendMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, target, r
 	}
 	request := postJSON("/v1/messages/send", string(encoded))
 	request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
-	recorder := answeredByTheGiveUp(t, mux, request)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, request)
 	answer := markedSendAnswer{status: recorder.Code, raw: recorder.Body.String()}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the marked send's answer %s: %v", answer.raw, err)

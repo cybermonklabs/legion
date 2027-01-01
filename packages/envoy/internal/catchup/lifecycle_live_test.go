@@ -334,12 +334,7 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	js, err := admin.JetStream()
 	require.NoError(t, err)
 	r := runReplica(t, url)
-	nextTrySays := func(want int, text string) {
-		t.Helper()
-		tryAgain(t, recordAgain, r)
-		r.awaitReadyz(t, want, text, 0)
-	}
-	r.awaitReadyz(t, http.StatusServiceUnavailable, "it does not exist, or has no leader", 0)
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "it does not exist, or has no leader", recordAgain)
 	r.awaitLastTry(t, "failed")
 	r.share(t)
 	session := signIn(t, url, sessionA)
@@ -348,20 +343,20 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	stream := bucketStream(1)
 	stream.AllowDirect = false
 	testnats.CreateStreamOn(t, admin, stream)
-	nextTrySays(http.StatusServiceUnavailable, "its allow_direct is off")
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "its allow_direct is off", recordAgain)
 	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
 
 	stream.AllowDirect = true
 	_, err = js.UpdateStream(&stream)
 	require.NoError(t, err)
-	nextTrySays(http.StatusOK, `"status":"healthy"`)
+	r.awaitReadyz(t, http.StatusOK, `"status":"healthy"`, recordAgain)
 
 	stream.AllowDirect = false
 	_, err = js.UpdateStream(&stream)
 	require.NoError(t, err)
-	nextTrySays(http.StatusServiceUnavailable, "its allow_direct is off")
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "its allow_direct is off", recordAgain)
 	require.NoError(t, js.DeleteStream(presenceStream))
-	nextTrySays(http.StatusServiceUnavailable, "it does not exist, or has no leader")
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "it does not exist, or has no leader", recordAgain)
 	for _, lacks := range []string{"it does not exist, or has no leader", "its allow_direct is off"} {
 		require.Equal(t, 2, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
 	}

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -203,5 +202,5 @@ func TestTheSamplersStateReadTakesNoLock(t *testing.T) {
 		}
 	}
 	_, err = upkeep.ReadIssueTextStates(ctx, tx, keys, upkeep.IssueTextReadOptions{Lock: true})
-	sqlState(t, err, pgerrcode.ReadOnlySQLTransaction)
+	sqlState(t, err, "25006")
 }

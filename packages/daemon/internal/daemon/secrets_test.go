@@ -379,7 +379,8 @@ func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]s
 		},
 		planRolePromptName(token): func() (string, error) { return writePlanRolePrompt(stateDir, token, text, paneuser.Modes{}) },
 	}
-	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED"}
+	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED",
+		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
 	files := []string{string(token), runtime.ClaimFile(token, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)}
 	for _, secret := range launchSecretNames(deployment, lookup(nil)) {
 		files = append(files, runtime.ClaimFile(token, strings.ToLower(secret)))

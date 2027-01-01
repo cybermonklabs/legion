@@ -216,6 +216,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			if l.Idle != nil {
 				l.Idle()
 			}
+			l.Hooks.reportIdle()
 		}
 		if l.Waiting != nil {
 			if !ok {
@@ -228,11 +229,11 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			}
 			l.Waiting(at, ok)
 		}
-		l.Hooks.reportWait(wake, at, ok)
+		woken := l.Hooks.reportWait(wake, at, ok)
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
+		case <-woken:
 			owed = true
 			continue
 		case <-fire:

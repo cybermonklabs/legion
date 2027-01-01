@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 var rankClientForms = []string{"next-issue", "delivery-rank-project", "delivery-rank-keys"}
@@ -86,8 +86,8 @@ func rankClientOrder(form, output string) ([]string, error) {
 		return strings.Fields(output), nil
 	case "delivery-rank-project":
 		var decision struct {
-			Bands  []issues.RankBand `json:"bands"`
-			Unread *json.RawMessage  `json:"unread"`
+			Bands  []dispatch.RankBand `json:"bands"`
+			Unread *json.RawMessage    `json:"unread"`
 		}
 		if err := json.Unmarshal([]byte(output), &decision); err != nil {
 			return nil, err

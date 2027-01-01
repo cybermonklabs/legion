@@ -9,7 +9,6 @@ type Layout struct {
 	charges     []blockCharge
 	footnotes   footnoteLabelSet
 	incremental bool
-	reading     TextReading
 }
 
 type blockCharge struct {

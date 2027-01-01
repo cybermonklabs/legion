@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
-
+	"encoding/json"
 	"errors"
+
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,17 +27,19 @@ func RuleAtCallOf(code apicode.Code, detail string) *RuleAtCall {
 type CapabilityJudge func(s *Server, ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error)
 
 type judgedRoute struct {
-	Judge       CapabilityJudge `json:"-" dispatch:"private"`
-	JudgeOption `dispatch:"private"`
+	Judge CapabilityJudge `json:"-" dispatch:"private"`
+	judgeOption
 }
 
 var JudgedRoutes = map[string]judgedRoute{}
 
-type JudgeOption struct {
+type judgeOption struct {
 	ReadsTargets bool `json:"-" dispatch:"private"`
 }
 
-func DeclareCapabilityJudge(route string, judge CapabilityJudge, options ...JudgeOption) bool {
+var JudgeReadsTargets = judgeOption{ReadsTargets: true}
+
+func DeclareCapabilityJudge(route string, judge CapabilityJudge, options ...judgeOption) bool {
 	if _, declared := JudgedRoutes[route]; declared {
 		panic("api: a second capability judge declared for " + route)
 	}
@@ -50,6 +54,13 @@ func DeclareCapabilityJudge(route string, judge CapabilityJudge, options ...Judg
 }
 
 var ErrStepTargetUnreadable = errors.New("a target of the step is missing or unreadable to its caller")
+
+func MissingRowAtCall(err error, atCall *RuleAtCall) (*RuleAtCall, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return atCall, nil
+	}
+	return nil, err
+}
 
 // RefusedQueryer answers every read with Err. The rule of who may name a session reads through Authority, where
 // it is set.
@@ -83,3 +94,32 @@ func (r RefusedBatch) QueryRow() pgx.Row { return RefusedRow(r) }
 func (r RefusedBatch) Close() error { return r.Err }
 
 func (RefusedBatch) Tx() pgx.Tx { return nil }
+
+type StepTargetRead uint8
+
+const (
+	TargetsRead StepTargetRead = iota
+	TargetUnread
+	TargetUnreadInHandler
+)
+
+func ReadBodyProject(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (StepTargetRead, error) {
+	if step.Route.Scope != ScopeProjectInBodyForAPI || step.Decoded == nil {
+		return TargetsRead, nil
+	}
+	var body struct {
+		Project string `json:"project"`
+	}
+	if json.Unmarshal(step.Decoded.Raw, &body) != nil {
+		return TargetsRead, nil
+	}
+	project := strings.TrimSpace(body.Project)
+	if project == "" {
+		return TargetsRead, nil
+	}
+	found, sees, err := ReadCallerRow(ctx, q, ProjectPathProjectForAPI, StepPath{"key": project}, caller.Viewer)
+	if err != nil || !found || !sees {
+		return TargetUnread, err
+	}
+	return TargetsRead, nil
+}

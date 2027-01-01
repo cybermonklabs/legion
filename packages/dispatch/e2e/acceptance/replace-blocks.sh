@@ -258,8 +258,8 @@ readonly base
 
 version_of() {
   local status
-  status="$(curl -sS -H @- -o "$work/body" -w '%{http_code}' \
-    "$base/api/v1/issues/$issue_key/artifacts/spec/text" 2>"$work/curl" < <(bearer))" ||
+  status="$(curl -sS -H "@$work/auth" -o "$work/body" -w '%{http_code}' \
+    "$base/api/v1/issues/$issue_key/artifacts/spec/text" 2>"$work/curl")" ||
     fail "$1" "$2" "curl failed: $(<"$work/curl")"
   [[ "$status" == 200 ]] || fail "$1" "$2" "HTTP $status: $(head -c 400 "$work/body")"
   version="$(jq -er '.version' "$work/body")" ||
@@ -316,6 +316,8 @@ written() {
   pass "$1" "$2"
 }
 
+
+printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 project="${PROJECT:-}"
 if [[ -z "$project" ]]; then

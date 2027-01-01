@@ -40,20 +40,14 @@ interface UnwrittenCard extends Unwritten {
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly delivery: DispatchDelivery | undefined;
-  readonly isPersons: boolean;
   readonly handedAt: number | undefined;
-  isStopped: boolean;
 }
 
-export interface StoppedFrame extends Unwritten {
-  readonly delivery: DispatchDelivery;
-  readonly isCard?: true;
-  readonly mayBeRepeat?: boolean;
-}
-
-export interface HandedTurn extends StoppedFrame {
+export interface HandedTurn extends Unwritten {
   readonly claim: TurnClaim;
   readonly via: "text" | "typed";
+  readonly delivery: DispatchDelivery;
+  readonly mayBeRepeat?: boolean;
 }
 
 interface UnwrittenTurn extends HandedTurn {
@@ -61,7 +55,7 @@ interface UnwrittenTurn extends HandedTurn {
   stop: "saving" | "saved" | undefined;
 }
 
-interface WithdrawnFrame extends StoppedFrame {
+interface WithdrawnTurn extends HandedTurn {
   readonly messageID: string;
   readonly withdrawnAt: number;
 }
@@ -87,7 +81,7 @@ export interface UnwrittenFramesHost {
   cardOf(message: unknown): HandledIdentity | undefined;
   matchTurn(message: unknown): string | undefined;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
-  tellStopped(frame: StoppedFrame, withdrawn: boolean): Promise<HandledOutcome>;
+  tellStopped(turn: HandedTurn, withdrawn: boolean): Promise<HandledOutcome>;
   turnWithdrawn(sessionID: string, messageID: string): void;
   handBackFailed(identity: HandledIdentity, error: unknown): void;
   tellStoppedFailed(messageID: string, error: unknown): void;
@@ -107,7 +101,7 @@ export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
   #cards: UnwrittenCard[] = [];
   readonly #turns = new Map<string, UnwrittenTurn>();
-  readonly #untold = new Set<WithdrawnFrame>();
+  readonly #untold = new Set<WithdrawnTurn>();
   readonly #stopReports = new Map<string, Promise<HandledOutcome>>();
   #notices: HeldNotice[] = [];
   readonly #handedNotices = new Set<string>();
@@ -124,8 +118,7 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: CardIdentity,
     claim: FrameClaim,
-    delivery?: DispatchDelivery,
-    isPersons = false
+    delivery?: DispatchDelivery
   ): "queued" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -139,9 +132,7 @@ export class UnwrittenFrames {
       content,
       deliverAs,
       delivery,
-      isPersons,
       handedAt: undefined,
-      isStopped: false,
     };
     this.#awaitWrite(card);
     const isInert = deliverAs === "inert" || deliverAs === "notice";
@@ -225,27 +216,6 @@ export class UnwrittenFrames {
     turn.stop = "saved";
   }
 
-  cardsStopped(
-    sessionID: string,
-    save: (card: StoppedFrame) => Promise<void>
-  ): readonly Promise<void>[] {
-    return this.#cards.flatMap((card) => {
-      const { identity, claim, delivery } = card;
-      if (card.sessionID !== sessionID || !card.isPersons || card.isStopped) return [];
-      if (delivery === undefined) return [];
-      card.isStopped = true;
-      const frame: StoppedFrame = {
-        sessionID,
-        identity,
-        claim,
-        delivery,
-        isCard: true,
-        mayBeRepeat: true,
-      };
-      return [this.#saveThenTell(delivery.id, frame, save)];
-    });
-  }
-
   async turnEnded(messageID: string, outcome: HandledOutcome): Promise<void> {
     await this.#takeTurn(messageID)?.claim.settle(outcome);
   }
@@ -267,13 +237,15 @@ export class UnwrittenFrames {
     save: (turn: HandedTurn) => Promise<void>
   ): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
-    if (turn.mayBeRepeat) {
-      await this.#saveThenTell(messageID, turn, save);
-      return false;
-    }
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
     try {
+      if (turn.mayBeRepeat) {
+        await save(turn);
+        const told = this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
+        await Promise.race([told, late.promise]);
+        return false;
+      }
       const settled = turn.claim.settle({ kind: "withdrawn", shown: false, reason });
       const saved = await Promise.race([settled, late.promise]);
       if (saved !== undefined) return saved;
@@ -307,7 +279,7 @@ export class UnwrittenFrames {
           this.#cards.find(({ identity }) => repeats(heldAs(identity, STILL_HELD), card, 0)));
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
-      if (!waiting.isStopped) await this.#settleWritten(waiting);
+      await this.#settleWritten(waiting);
     }
     if (this.#turns.size === 0) return;
     const messageID = this.#host.matchTurn(message);
@@ -439,30 +411,14 @@ export class UnwrittenFrames {
     return this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
   }
 
-  async #saveThenTell<Frame extends StoppedFrame>(
-    messageID: string,
-    frame: Frame,
-    save: (frame: Frame) => Promise<void>
-  ): Promise<void> {
-    const late = Promise.withResolvers<void>();
-    const timer = setTimeout(() => late.resolve(), STOP_SAVE_WAIT_MS);
-    try {
-      await save(frame);
-      const told = this.#tellWithdrawn({ ...frame, messageID, withdrawnAt: this.#moments });
-      await Promise.race([told, late.promise]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  #tellWithdrawn(turn: WithdrawnFrame): Promise<void> {
+  #tellWithdrawn(turn: WithdrawnTurn): Promise<void> {
     this.#untold.delete(turn);
     return this.#tellStopped(turn.messageID, turn, turn.mayBeRepeat !== true, () =>
       this.#untold.add(turn)
     );
   }
 
-  #reportStop(turn: StoppedFrame, withdrawn: boolean): Promise<HandledOutcome> {
+  #reportStop(turn: HandedTurn, withdrawn: boolean): Promise<HandledOutcome> {
     const attempt = handledAttemptKey(turn.delivery.id, turn.delivery.attempt);
     const earlier = this.#stopReports.get(attempt);
     if (earlier !== undefined) return earlier;
@@ -474,13 +430,13 @@ export class UnwrittenFrames {
 
   async #tellStopped(
     messageID: string,
-    turn: StoppedFrame,
+    turn: HandedTurn,
     withdrawn: boolean,
     keep: () => void
   ): Promise<void> {
     try {
       const outcome = await this.#reportStop(turn, withdrawn);
-      if (turn.isCard !== true) this.#host.turnWithdrawn(turn.sessionID, messageID);
+      this.#host.turnWithdrawn(turn.sessionID, messageID);
       await turn.claim.settle(outcome);
     } catch (error) {
       if (this.#host.sessionID() === turn.sessionID) keep();

@@ -3,7 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { artifactQueryOptions, inboxKey } from "../../api/queries";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -40,7 +40,6 @@ import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
-import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { useAskSubmitGuard } from "./second-press";
@@ -117,11 +116,13 @@ function approvalSubject(askId: string): string {
   return `approval:${askId}`;
 }
 
-function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
+function invalidateRequestDocuments(
+  queryClient: QueryClient,
+  approval: AskApproval | undefined
+): void {
   for (const { artifact_id } of approvalDocuments(approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
-  void queryClient.invalidateQueries({ queryKey: inboxKey });
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -257,7 +258,6 @@ export function ApprovalRequestReview({
   onAnswered,
   onRefusedPress,
   refusalShownBy,
-  versionHeld = false,
 }: {
   artifact: Artifact | undefined;
   ask: InboxRow;
@@ -268,16 +268,9 @@ export function ApprovalRequestReview({
   onAnswered: (askId: string) => void;
   onRefusedPress?: () => void;
   refusalShownBy?: string | undefined;
-  versionHeld?: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const reading = documents.some(({ state }) => state === "pending");
-  const submitGuard = useAskSubmitGuard(
-    ask.id,
-    held || reading,
-    versionHeld ? undefined : ask.edited_at,
-    drawnVersions(ask.approval)
-  );
+  const submitGuard = useAskSubmitGuard(ask.id);
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
@@ -301,7 +294,7 @@ export function ApprovalRequestReview({
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         settlePress(press.at);
-        readRequestAgain(queryClient, press.ask.approval);
+        invalidateRequestDocuments(queryClient, press.ask.approval);
       }
     },
     onKeptError: (error, write) => {
@@ -312,7 +305,7 @@ export function ApprovalRequestReview({
       }
       settlePress(at);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        readRequestAgain(queryClient, ask.approval);
+        invalidateRequestDocuments(queryClient, ask.approval);
       }
       setKeptRefusal({ askId: ask.id, error });
       return false;
@@ -357,10 +350,10 @@ export function ApprovalRequestReview({
       {requestAwaitsDecision(documents) ? (
         <RefusableButton
           busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held || reading}
+          held={held || documents.some(({ state }) => state === "pending")}
           look="card"
           onPress={() =>
-            submitGuard.guard("approve", () => {
+            submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
               const button = approveButton.current;
@@ -401,7 +394,7 @@ export function ApprovalRequestReview({
         <div className="basis-full min-w-0">
           <QueryError
             message={ownStop}
-            onRetry={() => submitGuard.retryLast("approve", approve)}
+            onRetry={() => submitGuard.retryLast(approve)}
             retrying={pending}
           />
         </div>
@@ -420,7 +413,7 @@ export function ApprovalRequestReview({
             if (kept === undefined) return;
             const button = approveButton.current;
             const notice = keptNotice.current;
-            submitGuard.press("approve", () => {
+            submitGuard.press(() => {
               pressOn(
                 refusalSurface,
                 versions,

@@ -11,7 +11,6 @@ import {
   type Held,
   newQueryClient,
   REFUSAL,
-  STOPPED_NOTES,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { nextFrame } from "../../__tests__/frames";
@@ -79,9 +78,7 @@ const REFUSED_NOTE = COMPOSER_ANSWER_WORDS.refused.other;
 function noteIn(place: HTMLElement): Held | "none" {
   const shown = within(place);
   if (shown.queryByText(REFUSED_NOTE) !== null) return "refused";
-  return [STOPPED_IN_BOX, STOPPED_NOTES.edit].some((note) => shown.queryByText(note) !== null)
-    ? "stopped"
-    : "none";
+  return shown.queryByText(STOPPED_IN_BOX) === null ? "none" : "stopped";
 }
 
 const KEPT_FOR_BOB = keptReplyLine("bob");

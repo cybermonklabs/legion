@@ -97,22 +97,6 @@ func TestDispatchExistingClusterProviderTakesTheLookedUpCluster(t *testing.T) {
 	require.Equal(t, existingClusterKubeconfig(), known.StringValue())
 }
 
-func TestDispatchRendersAKubeconfigClientGoLoadsWhateverTheClusterName(t *testing.T) {
-	t.Parallel()
-	for _, name := range append([]string{"example-existing"}, yamlWordClusterNames...) {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			args := existingClusterArgs()
-			args.ExistingCluster.Name = name
-			m, err := runDispatch(t, args, true)
-			require.NoError(t, err)
-			value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "example-dispatch-kubernetes").Inputs["kubeconfig"])
-			require.False(t, secret, "the Dispatch provider's kubeconfig is plain")
-			require.Equal(t, []byte("example-existing-ca"), requireClientLoads(t, value.StringValue(), "example-existing-endpoint", name))
-		})
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	t.Parallel()

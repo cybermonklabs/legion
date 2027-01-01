@@ -11,8 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -145,7 +144,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("read version %d's live text: %d %s", version, response.Code, response.Body.String())
 		}
-		text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, response)
+		text := apitest.DecodeBody[core.ArtifactTextForTest](t, response)
 		if text.Version == nil || *text.Version != version || !apitest.Contains(prose, ":::decision{#decide", ":::reading{#reading", shaped)(text.Markdown) {
 			t.Fatalf("version %d's live text lost stored content: %s", version, response.Body.String())
 		}

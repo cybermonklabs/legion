@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -19,8 +20,7 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.settings.Run = "g1"
-	r.settings.Socket = socketPath(t)
-	r.settings.Clients = filepath.Join(filepath.Dir(r.settings.Socket), "acp.sock")
+	r.settings.Socket = testtmp.Socket(t, "agent.sock")
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
 		return turn.Hold()

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,7 +59,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 		mux := http.NewServeMux()
-		for _, route := range requestkit.MountRowForTest(made) {
+		for _, route := range api.MountRowForTest(made) {
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 		}
 		if response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2"+row.pattern, nil, "alice"); response.Code != http.StatusNoContent {
@@ -87,7 +86,7 @@ func aJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
 	const judgedRule, askingRule store.OwnerRule = "a rule of the judged route", "a rule of the asking route"
 	made := testserver.MadeUpRow()
 	made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, "/owner-rule-judged", []store.OwnerRule{judgedRule}
-	route := requestkit.MountRowForTest(made)[0]
+	route := api.MountRowForTest(made)[0]
 	table := api.RouteLayerTableForTest()
 	for name, ctx := range map[string]context.Context{
 		"no rules held":            t.Context(),
@@ -109,7 +108,7 @@ func aJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
 		}
 		verdict, err := api.ServerJudgeRulesForTest(&api.ServerForTest{Server: &core.Server{}}, ctx, nil, nil, core.RuleCallerForTest{},
 			core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}}), judge, table[len(table)-1:])
-		if err != nil || verdict != requestkit.AllowedStepForTest() || !judged {
+		if err != nil || verdict != api.AllowedStepForTest() || !judged {
 			t.Errorf("%s: judgeRules answered %+v, %v and ran the route's judge: %t; want it allowed by that judge", name, verdict, err, judged)
 		}
 	}

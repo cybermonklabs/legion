@@ -130,7 +130,7 @@ export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/
 export const answerPriorityPatches = () =>
   answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
     "PATCH",
-    "/api/v2/priorities/*"
+    "/api/v1/priorities/*"
   );
 
 export const PRIORITY_TITLE_CHANGED = new ApiError(409, {
@@ -200,25 +200,10 @@ export const answerAskDeclines = () =>
     "/api/v1/asks/*/decline"
   );
 
-type ReviewBody = Omit<CreateArtifactReviewInput, "version">;
-
-export const answerVersionReviews = () =>
+export const answerArtifactReviews = () =>
   answerRoute<
-    (id: string, version: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>
-  >("POST", "/api/v1/artifacts/*/versions/*/reviews");
-
-export const answerArtifactReviews = () => {
-  const answer = mock(
-    async (_id: string, _input: ReviewBody, _bounds: WriteBounds) => undefined as never
-  ) as Mock<(id: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>>;
-  answerVersionReviews().mockImplementation((id, version, input, bounds) => {
-    if (!/^[1-9]\d*$/u.test(version)) {
-      return Promise.reject(new Error(`a review of ${id} names version ${version}`));
-    }
-    return answer(id, input, bounds);
-  });
-  return answer;
-};
+    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/reviews");
 
 export type AskSnoozeMark = Pick<MarkV2, "snoozed_until">;
 

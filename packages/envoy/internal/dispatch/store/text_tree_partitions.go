@@ -270,7 +270,6 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 }
 
 func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
-	ctx = AsideFromRequest(ctx)
 	name := textTreePartitionName(version)
 	for range 3 {
 		err := ensureTextTreePartitionTry(ctx, pool, version, name)
@@ -342,11 +341,11 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 		return fmt.Errorf("take the partition key: %w", err)
 	}
 	if !held {
-		ReleaseAsNew(ctx, conn)
+		conn.Release()
 		return ErrTextTreePartitionRepairBusy
 	}
 	defer func() {
-		if freeErr := FreeLockAsNew(ctx, conn, keyUnlock, TextTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
+		if freeErr := duty.FreeSessionLock(conn, keyUnlock, TextTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
 			err = errors.Join(err, fmt.Errorf("release the partition key: %w", freeErr))
 		}
 	}()
@@ -493,7 +492,7 @@ func detachTextTreePartition(ctx context.Context, pool *Pool, name, how string) 
 	if err != nil {
 		return err
 	}
-	defer ReleaseAsNew(ctx, conn)
+	defer conn.Release()
 	return detachTextTreePartitionOn(ctx, conn, name, how)
 }
 

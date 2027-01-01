@@ -24,17 +24,22 @@ var (
 	roleServiceFaults = append([]string{record.FaultUndecided}, notify.SetupFaults...)
 )
 
-type sendPastItsHour struct{ error }
+type overdueSend struct {
+	mark record.SendFault
+	error
+}
 
-func (e *sendPastItsHour) Unwrap() error { return e.error }
+func (e *overdueSend) Unwrap() error { return e.error }
 
 func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !row.Kind.WaitsForRole() {
 		return nil
 	}
 	var met *record.SendFault
-	setup, undecided, past := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil), (*sendPastItsHour)(nil)
+	setup, undecided, overdue := (*notify.SetupError)(nil), (*notify.UndecidedError)(nil), (*overdueSend)(nil)
 	switch {
+	case errors.As(cause, &overdue):
+		met = &overdue.mark
 	case errors.As(cause, &setup):
 		met = &record.SendFault{Fault: setup.Fault, Role: setup.Role, Since: r.now().UTC()}
 	case errors.As(cause, &undecided) && r.notices.WaitsForAnswer():
@@ -42,8 +47,6 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 		if undecided.AfterMS > 0 {
 			met.NotBefore = undecided.NotBefore(met.Since)
 		}
-	case errors.As(cause, &undecided) && errors.As(cause, &past):
-		met = &record.SendFault{Fault: record.FaultOverdue, Role: undecided.Role, Answer: undecided.Answer, Since: row.CreatedAt}
 	case cause == nil, refusesMessage(cause), errors.Is(cause, wait.ErrWaiting) && (!row.Kind.KeptForRole() || r.notices.WaitsForAnswer()):
 	default:
 		return nil

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func (rig TaskWorkflowRig) Class(name string, caller TourCaller) apitest.CredentialClass {
@@ -25,11 +24,11 @@ func (rig TaskWorkflowRig) JudgedStep(t *testing.T, as apitest.CredentialClass, 
 	t.Helper()
 	method, pattern, _ := strings.Cut(route, " ")
 	wildcard := core.PatternWildcards(pattern)[0]
-	step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), method, pattern),
+	step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), method, pattern),
 		Path: strings.ReplaceAll(pattern, "{"+wildcard+"}", target), Values: core.StepPathForTest{wildcard: target}})
 	if body != nil {
 		var err error
-		if (*requestkit.PlannedStepBodyForTest(&step)), err = json.Marshal(body); err != nil {
+		if (*api.PlannedStepBodyForTest(&step)), err = json.Marshal(body); err != nil {
 			t.Fatalf("encode the body of %s: %v", route, err)
 		}
 	}

@@ -4,17 +4,14 @@ body: |-
   read, so the merge window no longer says `Not judged: the listener's CI record revisions` while
   it reads every CI record again. It resumes when `kvwatch.ResumeFrom` finds the bucket's stream
   still holds every revision since then: the same stream, not gone back, not emptied, no later
-  revision removed, and no longer MaxAge. Otherwise it reads every record, as before. Once it found
-  the stream made again, gone back, emptied or missing a later revision, it reads every record
-  before it resumes again, even when that read fails and the stream has grown past the last
-  revision it read by the next attempt, since a write after a rollback can take the revision of a
-  record the rollback removed. Either way it reads unwatched until nats.go's end-of-scan marker has
-  come and the last record handed counts no record behind it, since nats.go can send that marker
-  early after it makes the watch's consumer again. A read handed nothing for 8 seconds
-  (`kvwatch.BackoffScanIdleTimeout`) before it has caught up in that way ends with an error and
-  starts again after the usual wait. At each attach the watch drops the records below the stream's
-  first sequence. Each attach logs `cistore: the CI record revision watch resumed` or `cistore: the
-  CI record revision watch read every record`, with the records read and the milliseconds it took.
+  revision removed, and no longer MaxAge. Otherwise it reads every record, as before. Either way it
+  reads unwatched until nats.go's end-of-scan marker has come and the last record handed counts no
+  record behind it, since nats.go can send that marker early after it makes the watch's consumer
+  again. A read handed nothing for 8 seconds (`kvwatch.BackoffScanIdleTimeout`) before it has
+  caught up in that way ends with an error and starts again after the usual wait. At each attach
+  the watch drops the records below the stream's first sequence. Each attach logs `cistore: the CI
+  record revision watch resumed` or `cistore: the CI record revision watch read every record`, with
+  the records read and the milliseconds it took.
 time: 2026-12-30T05:12:25Z
 custom:
     Issue: ci-record-revisions-resume

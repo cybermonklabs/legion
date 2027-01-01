@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -263,11 +262,11 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 			CreatedAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
 	}
 	seventy, seventyOne := 70, 71
-	heads := []checkkit.HeadSubjectForTest{
-		*checkkit.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: first, PullRequest: &seventy}, Repo: "acme/widgets"}),
-		*checkkit.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: second, PullRequest: &seventyOne}, Repo: "acme/widgets"}),
+	heads := []core.HeadSubjectForTest{
+		*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: first, PullRequest: &seventy}, Repo: "acme/widgets"}),
+		*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: second, PullRequest: &seventyOne}, Repo: "acme/widgets"}),
 	}
-	compared := *checkkit.NewComparisonForTest(checkkit.ComparisonFieldsForTest{Bases: []model.CheckBasis{checkkit.HeadSubjectBasisForTest(&heads[0]), checkkit.HeadSubjectBasisForTest(&heads[1])}, Subjects: heads})
+	compared := *core.NewComparisonForTest(core.ComparisonFieldsForTest{Bases: []model.CheckBasis{core.HeadSubjectBasisForTest(&heads[0]), core.HeadSubjectBasisForTest(&heads[1])}, Subjects: heads})
 	for _, each := range []struct {
 		name    string
 		results []displaymodel.CheckResult
@@ -278,7 +277,7 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 		{name: "tester and no role at both heads", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "tester", first), pass("c", "tester", second), pass("d", "", second)}, roles: []string{"tester"}, noRole: true},
 		{name: "no role at one head only", results: []displaymodel.CheckResult{pass("a", "", first), pass("b", "tester", second)}},
 	} {
-		stands := checkkit.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: each.results}, compared)
+		stands := core.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: each.results}, compared)
 		if stands.Answer != model.PassStandsYes || !slices.Equal(stands.Roles, each.roles) || stands.NoRole != each.noRole {
 			t.Errorf("%s: %+v, want yes with roles %v and no_role %v", each.name, stands, each.roles, each.noRole)
 		}
@@ -288,15 +287,15 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 			}
 		}
 	}
-	at := *checkkit.NewComparisonForTest(checkkit.ComparisonFieldsForTest{Bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: first}}})
-	if stands := checkkit.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
+	at := *core.NewComparisonForTest(core.ComparisonFieldsForTest{Bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: first}}})
+	if stands := core.PassStandsOfForTest(displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{pass("a", "", first)}}, at); stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
 		t.Errorf("at one basis: %+v, want yes with no_role and no roles", stands)
 	}
 }
 
 // On a project whose proven-sessions setting is on, a result takes a session's role only from a
 // credential that proves that session, as the P0 check of a new child takes an architect's
-// (RefuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
+// (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
 // session: the record and its dry run take no role, and the answer says why. The
 // tester's own broker token records as tester only once the daemon has proved the tester's
 // holder row. Before the setting is on, the shared-token call records as tester.
@@ -317,7 +316,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 		t.Fatalf("the shared token named the tester's session before the setting was on: stored role %q, want tester", off.Result.Role)
 	}
 
-	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
+	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 	unproven := recordAs(t, rig.Handler, issue, apitest.BrokerTestSession, unnamed("k1", "pass", apitest.HeadCommit))
 	if unproven.Result.Role != "" || unproven.Result.Session != apitest.BrokerTestSession {
 		t.Fatalf("the shared token named the tester's session on a proven-sessions project: stored role %q as %q, want no role as %s",

@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package bus_test
 
 import (
@@ -41,7 +39,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 				return
 			}
 			relay.Arm(1)
-			_, err = sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID}, nil)
+			_, _, err = sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID}, nil)
 			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
 				t.Fatalf("an unanswered write returned %v, want its deadline error", err)
 			}

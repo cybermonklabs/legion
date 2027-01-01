@@ -28,10 +28,10 @@ export function zoomAbove(tree: AssembledTree, zoom: string): string | null {
   return tree.rows.get(zoom)?.parent ?? null;
 }
 
-export function crumbWords(tree: AssembledTree, id: string): string {
+function crumbWords(tree: AssembledTree, id: string): string {
   const row = tree.rows.get(id);
   if (row === undefined) return "";
-  const words = firstLineIn(tree, row, 40);
+  const words = firstLineIn(tree, row.text || row.chosen.join(", "), 40);
   return words === "" ? TREE_WORDS.kinds[row.kind] : words;
 }
 

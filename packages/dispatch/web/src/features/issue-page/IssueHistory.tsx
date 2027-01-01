@@ -154,10 +154,6 @@ export function IssueHistory({
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
   const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  const readableConversations = useMemo(
-    () => new Set(runs.data?.conversation_sessions ?? []),
-    [runs.data?.conversation_sessions]
-  );
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
   const handoffs = useQuery(handoffsQuery(issueKey));
@@ -593,7 +589,6 @@ export function IssueHistory({
                         key={drawnId}
                         onPin={togglePin}
                         pinned={(id) => isPinnedEvent(issueState.dismissed ?? [], id)}
-                        readableConversations={readableConversations}
                       />
                     );
                   })}
@@ -646,9 +641,11 @@ export function IssueHistory({
 }
 
 function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement | null> {
+  let found: HTMLElement | null = null;
   return {
     get current() {
-      return scrollingAncestor(list.current);
+      if (found === null || !found.contains(list.current)) found = scrollingAncestor(list.current);
+      return found;
     },
   };
 }

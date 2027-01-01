@@ -18,10 +18,6 @@ const (
 	markOpenHeadsLastRetry  = 30 * time.Second
 )
 
-func markOpenHeadsBackoff() *duty.Backoff {
-	return &duty.Backoff{First: markOpenHeadsFirstRetry, Max: markOpenHeadsLastRetry}
-}
-
 type openHeadMarks struct {
 	pool    *store.Pool
 	log     *slog.Logger
@@ -43,7 +39,7 @@ func (m *openHeadMarks) start(ctx context.Context, hold *duty.Hold) {
 }
 
 func (m *openHeadMarks) run(ctx context.Context) {
-	backoff := markOpenHeadsBackoff()
+	backoff := duty.Backoff{First: markOpenHeadsFirstRetry, Max: markOpenHeadsLastRetry}
 	for {
 		began := time.Now()
 		err := markOpenHeads(ctx, m.pool)

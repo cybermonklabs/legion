@@ -28,7 +28,7 @@ import (
 
 var rateCallers = []string{
 	callerPullRequestReads, callerOutbox,
-	callerDefaultBranch, callerRoleFile,
+	callerDefaultBranch, callerRoleFile, callerProjectVisibility,
 	callerRepositoryRefresh, callerAppLogins, callerAppKeyProof, callerIntakePrepare, callerBootRename,
 	callerRateReading,
 	api.ControllerCredentialCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,

@@ -4,6 +4,7 @@
 # must fail: TestTopologyInputsRefusesAnEmptyLocal
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/stream-no-subject
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/presence-durable-dotted
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/positions-durable-dotted
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-wildcard
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-empty
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/two-responses
@@ -13,8 +14,8 @@
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -859,19 +859,10 @@
- 	in.EdgeMachines = slices.Clone(edgeMachines)
+@@ -940,19 +940,10 @@
+ 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
  	for _, row := range rows.Services {
  		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
 -		if err := checkContextService(service); err != nil {
@@ -33,7 +34,7 @@
  		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
  	}
  	streams := fanoutReaderStreams()
-@@ -881,9 +872,6 @@
+@@ -962,9 +953,6 @@
  		}
  		for _, consumer := range s.Consumers {
  			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}

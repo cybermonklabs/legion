@@ -13,9 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -43,20 +41,14 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 		var failure record.IntakeFailure
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			failure, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 1, record.GiveUpUndecodable, "decode Envoy envelope: unexpected end of JSON input", time.Now().UTC())
+			failure, _, err = record.NewStore().RecordUndecodable(ctx, tx, message, 1, "decode Envoy envelope: unexpected end of JSON input", time.Now().UTC())
 			return err
 		}); err != nil {
 			t.Fatalf("record the give-up at %d: %v", seq, err)
 		}
 		return failure
 	}
-	key := cfg.Project + "-1"
-	seedTickIssue(t, pool, record.Issue{
-		Key: key, Tree: key, Project: cfg.Project, Title: "owner of the give-up", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-	})
-	discarded := given(1, key)
+	discarded := given(1, cfg.Project+"-1")
 	replayed := given(2, "OTHER-1")
 
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/intake/discard",

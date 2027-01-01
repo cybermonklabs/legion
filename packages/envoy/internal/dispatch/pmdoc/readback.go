@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -24,9 +25,9 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
-	refused  error
-	reading  TextReading
 	schema   Schema
+
+	DroppedImageLinks int
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -97,17 +98,16 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
 	schema := ServedSchema()
-	if kept != nil && (kept.Tree != nil || kept.refused != nil) && kept.schema == schema && kept.Markdown == markdown {
-		return *kept, renderedNesting(doc, kept.refused)
+	if kept != nil && kept.Tree != nil && kept.schema == schema && kept.Markdown == markdown {
+		return *kept, nil
 	}
 	countReadBack(len(markdown))
-	budget := countingBudget()
-	back, refused := parseStampedAt(markdown, fromStart, dropLeadingMark, budget, MintBlockID)
-	read := WrittenReadBack{Markdown: markdown, Tree: back, refused: refused, schema: schema, reading: readingOf(schema, markdown, countsOf(budget))}
-	if kept != nil {
+	back, err := ParseRendering(markdown)
+	read := WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}
+	if err = renderedNesting(doc, err); err == nil && kept != nil {
 		*kept = read
 	}
-	return read, renderedNesting(doc, refused)
+	return read, err
 }
 
 func NewMisread(before, after *Node) (string, error) {
@@ -169,6 +169,11 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 
 type sameMisread struct{ id, differs string }
 
+func RefuseMisreadDocument(doc *Node) error {
+	_, misread, refused, err := documentMisread(doc)
+	return refuseMisread(misread, refused, err)
+}
+
 func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
 	misread, err := newMisread(before, after, 0, kept)
 	return refuseMisread(misread, nil, err)
@@ -194,7 +199,7 @@ func refuseMisread(found misread, refused, err error) error {
 
 type misread struct {
 	id, differs, kind, reason string
-	spread                    bool
+	spreadAlone               bool
 }
 
 func misreads(want, got *Node, ignore skip) []misread {
@@ -208,19 +213,18 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
 	own := selfDifference(want, got, ignore)
-	if own.kind != "" {
+	switch {
+	case own.kind != "":
 		kind := want.Type + " as " + got.Type
 		add(want.ID(), kind, kind, own.kind)
 		return
-	}
-	for _, attribute := range own.attributes {
-		reason := attribute.reason(want)
+	case own.attribute != "":
 		*found = append(*found, misread{
-			id:      want.ID(),
-			differs: want.Type + " " + reason,
-			kind:    want.Type + " " + attribute.key,
-			reason:  reason,
-			spread:  attribute.key == "spread",
+			id:          want.ID(),
+			differs:     want.Type + " " + own.attribute,
+			kind:        want.Type + " " + own.attributeKey,
+			reason:      own.attribute,
+			spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
 		})
 	}
 	if isTextblock(want.Type) {
@@ -258,15 +262,15 @@ func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, 
 }
 
 type ownDifference struct {
-	kind, text, textDiffers string
-	attributes              []attributeDifference
+	kind, attribute, attributeKey, text, textDiffers string
 }
 
 func selfDifference(want, got *Node, ignore skip) ownDifference {
 	if want.Type != got.Type {
 		return ownDifference{kind: blockName(want.Type) + " reads back as " + blockName(got.Type)}
 	}
-	own := ownDifference{attributes: attributeDifferences(want, got, ignore)}
+	own := ownDifference{}
+	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
 	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
 		wanted, read := TextContent(want), TextContent(got)
 		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
@@ -498,8 +502,12 @@ func attributeDrift(doc, back *Node) map[string]bool {
 }
 
 func collectDrift(node, back *Node, drift map[string]bool) {
-	for _, attribute := range attributeDifferences(node, back, skip{names: drift}) {
-		drift[attribute.key] = true
+	for {
+		key, _, _, differs := attributeDifference(node, back, skip{names: drift})
+		if !differs {
+			break
+		}
+		drift[key] = true
 	}
 	children := back.Children
 	if isTextblock(node.Type) {
@@ -518,8 +526,8 @@ func readDifference(want, got *Node, ignore skip) string {
 		return own.kind
 	}
 	list := want.Type == "bullet_list" || want.Type == "ordered_list"
-	if !list && len(own.attributes) > 0 {
-		return own.attributes[0].reason(want)
+	if !list && own.attribute != "" {
+		return own.attribute
 	}
 	if isTextblock(want.Type) {
 		return own.text
@@ -539,22 +547,19 @@ func readDifference(want, got *Node, ignore skip) string {
 			return reason
 		}
 	}
-	if len(own.attributes) > 0 {
-		return own.attributes[0].reason(want)
-	}
-	return ""
+	return own.attribute
 }
 
-type attributeDifference struct {
-	key          string
-	wanted, read any
-}
-
-func (d attributeDifference) reason(want *Node) string {
-	if want.Type == "list_item" && d.key == "checked" && d.read == nil {
-		return "a task item reads back as a plain list item"
+func attributeReason(want, got *Node, ignore skip) (reason, key string) {
+	key, wanted, read, differs := attributeDifference(want, got, ignore)
+	switch {
+	case !differs:
+		return "", ""
+	case want.Type == "list_item" && key == "checked" && read == nil:
+		return "a task item reads back as a plain list item", key
+	default:
+		return fmt.Sprintf("%s reads back with %s %v, not %v", blockName(want.Type), key, orNone(read), orNone(wanted)), key
 	}
-	return fmt.Sprintf("%s reads back with %s %v, not %v", blockName(want.Type), d.key, orNone(d.read), orNone(d.wanted))
 }
 
 func orNone(value any) any {
@@ -564,9 +569,9 @@ func orNone(value any) any {
 	return value
 }
 
-func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
+func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
 	if ignore.all {
-		return nil
+		return "", nil, nil, false
 	}
 	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
 	keys := make([]string, 0, len(wanted))
@@ -579,13 +584,19 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 		}
 	}
 	sort.Strings(keys)
-	var differ []attributeDifference
 	for _, key := range keys {
 		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
-			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
+			return key, wanted[key], read[key], true
 		}
 	}
-	return differ
+	return "", nil, nil, false
+}
+
+func differsBeside(want, got *Node, ignore skip, name string) bool {
+	names := map[string]bool{name: true}
+	maps.Copy(names, ignore.names)
+	_, _, _, differs := attributeDifference(want, got, skip{all: ignore.all, names: names})
+	return differs
 }
 
 func writtenAttrs(node *Node) map[string]any {

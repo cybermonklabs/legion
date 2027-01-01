@@ -28,11 +28,6 @@ type row struct {
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
-	Attachment struct {
-		Type   string             `json:"type"`
-		ID     string             `json:"source_uuid"`
-		Prompt []acp.ContentBlock `json:"prompt"`
-	} `json:"attachment"`
 }
 
 type part struct {
@@ -112,11 +107,8 @@ func (a *Agent) Shown(conversation string) []string {
 	}
 	var texts []string
 	for _, row := range rows {
-		switch {
-		case row.Type == "user" && row.Origin.Kind == "human":
+		if row.Type == "user" && row.Origin.Kind == "human" {
 			texts = append(texts, row.text())
-		case len(row.Attachment.Prompt) > 0:
-			texts = append(texts, textOf(row.Attachment.Prompt))
 		}
 	}
 	return texts

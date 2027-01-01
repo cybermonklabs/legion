@@ -18,6 +18,12 @@ export function jsonRead(body: unknown, status = 200): ServedRead {
   return { status, contentType: "application/json", body: JSON.stringify(body) };
 }
 
+export function jsonPage(rows: readonly unknown[], query: URLSearchParams): ServedRead {
+  const limit = Number(query.get("limit") ?? 50);
+  const offset = Number(query.get("offset") ?? 0);
+  return jsonRead({ items: rows.slice(offset, offset + limit), total: rows.length, limit, offset });
+}
+
 export function recordedWriteRefusal(
   service: string,
   headers: Record<string, string> = {}

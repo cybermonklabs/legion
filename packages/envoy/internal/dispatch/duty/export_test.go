@@ -20,7 +20,6 @@ const (
 	SetHoldToken     = setHoldToken
 	ReleaseHold      = releaseHold
 	LapseHold        = lapseHold
-	LapseTake        = lapseTake
 	ReadPeriod       = readPeriod
 )
 

@@ -28,7 +28,7 @@ func resolveBootIssuesCore(env settingValues, boot bootConfig) bootConfig {
 
 func collectBootIssuesParentStatusRule(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.ParentStatusRuleProjects, err = projectKeyList(env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
+	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
 	return boot
 }
@@ -82,8 +82,13 @@ func outageIssueProjects(value string) ([]string, error) {
 	return projects, nil
 }
 
-func projectKeyList(env settingValues, name string) ([]string, error) {
-	raw := strings.TrimSpace(env.get(name))
+// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: project keys separated by
+// commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
+// off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
+// database here: the boot refuses a key that no project has once it can read them
+// (api.NewParentStatusRule).
+func parentStatusRuleProjects(env settingValues) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
 	if raw == "" {
 		return nil, nil
 	}
@@ -91,8 +96,8 @@ func projectKeyList(env settingValues, name string) ([]string, error) {
 	for item := range strings.SplitSeq(raw, ",") {
 		key := strings.TrimSpace(item)
 		if !projectKeyPattern.MatchString(key) {
-			return nil, fmt.Errorf("invalid %s %q (expected project keys separated by commas): %q is not a project key: %s",
-				name, raw, key, contracts.ProjectKeyRule)
+			return nil, fmt.Errorf("invalid DISPATCH_PARENT_STATUS_RULE_PROJECTS %q (expected project keys separated by commas): %q is not a project key: %s",
+				raw, key, contracts.ProjectKeyRule)
 		}
 		if !slices.Contains(projects, key) {
 			projects = append(projects, key)

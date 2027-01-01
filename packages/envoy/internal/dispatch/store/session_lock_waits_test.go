@@ -174,18 +174,18 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			t.Cleanup(conn.Release)
 			pid := conn.Conn().PgConn().PID()
 			err = row.take(t, ctx, conn, row.key)
-			state := ReadSQLState(err)
+			var pgErr *pgconn.PgError
 			if row.key == 41001 {
-				if !state.Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
+				if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
 					t.Fatalf("the statement answered %v, want PostgreSQL SQLSTATE 57014 with the client context live", err)
 				}
 				if ctx.Err() != nil {
 					t.Fatalf("the client context ended: %v, want it live after PostgreSQL SQLSTATE 57014", ctx.Err())
 				}
-			} else if !state.Is(pgerrcode.RaiseException) || !strings.Contains(state.PgError().Message, "failed after taking the lock") {
+			} else if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || !strings.Contains(pgErr.Message, "failed after taking the lock") {
 				t.Fatalf("the statement answered %v, want the function's own failure", err)
 			}
-			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, state.PgError().Code)
+			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, ReadSQLState(err).PgError().Code)
 			conn.Release()
 			if idle := single.Stat().IdleConns(); idle != 0 {
 				t.Errorf("release retained failed backend %d idle in the pool (idle=%d), want immediate retirement", pid, idle)

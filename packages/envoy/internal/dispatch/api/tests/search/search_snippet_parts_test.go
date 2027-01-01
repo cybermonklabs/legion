@@ -10,8 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -126,7 +125,7 @@ func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
 		var admitted bool
 		if err := database.Pool.QueryRow(ctx, `
 			with q as (select websearch_to_tsquery('english', $2) as tsq)
-			select `+searchkit.SearchPartsGateSQLForTest+`
+			select `+core.SearchPartsGateSQLForTest+`
 			  from (select $1::text as text, true as is_free, ''::text as headline, 'S'::text as start_sel) p`,
 			row.text, row.query).Scan(&admitted); err != nil {
 			t.Fatalf("read the gate for %q and %q: %v", row.text, row.query, err)

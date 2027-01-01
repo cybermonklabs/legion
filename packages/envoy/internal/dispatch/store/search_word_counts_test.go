@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -323,10 +322,7 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 			{"an update of every word", update, []any{"changed", wordsOf("new", words)}, 2 * words},
 			{"a delete", remove, []any{"changed"}, 2 * words},
 		} {
-			before, err := tx.Begin(ctx)
-			if err != nil {
-				t.Fatalf("%s, %s at the analyze: begin a savepoint: %v", mode, seen, err)
-			}
+			exec(`savepoint before`)
 			scannedBefore, fetchedBefore := reads()
 			exec(row.statement, row.args...)
 			scanned, fetched := reads()
@@ -334,9 +330,7 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
 					row.name, mode, seen, scanned, fetched, row.fetched)
 			}
-			if err := before.Rollback(ctx); err != nil {
-				t.Fatalf("%s, %s at the analyze: roll back %s: %v", mode, seen, row.name, err)
-			}
+			exec(`rollback to savepoint before`)
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
@@ -557,7 +551,6 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	fixture := seedSearchItems(t, database)
 	seedSearchItemsIssue(t, database, 2, "The second issue")
 	seedSearchItemsIssue(t, database, 3, "The third issue")

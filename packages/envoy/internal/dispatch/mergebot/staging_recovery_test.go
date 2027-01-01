@@ -16,6 +16,7 @@ import (
 func cancelledStagingJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
 		{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"},
 		{Name: "test-arm64 (1)", Status: "in_progress"},
 	}
@@ -112,6 +113,7 @@ func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
 	}
 	r.g.jobs[100] = []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
 		{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"},
 	}
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
@@ -131,6 +133,7 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	r := newStagingRig(t)
 	holdRecoveryPushes(r)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
 		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 	r.step(t)
 	s := r.first(t)

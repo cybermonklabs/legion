@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { readDeployment } from "../shell/DeploymentResilience";
+import { deploymentChanged } from "../shell/DeploymentResilience";
 
 const ASK_AGAIN_MS = 60_000;
 
@@ -12,9 +12,9 @@ export function useBuildBehind(asking: boolean): boolean {
     if (!asking || behind) return;
     let listening = true;
     const ask = () => {
-      readDeployment().then(
-        (deployment) => {
-          if (listening && deployment === "changed") setBehind(true);
+      deploymentChanged().then(
+        (changed) => {
+          if (listening && changed) setBehind(true);
         },
         () => undefined
       );

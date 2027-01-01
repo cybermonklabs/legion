@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -28,7 +27,7 @@ func (s *Server) getRelated(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "keywords_only must be true or false")
 		return
 	}
-	request := RelatedRequest{
+	request := core.RelatedRequest{
 		Title:         query.Get("title"),
 		Text:          query.Get("text"),
 		ExcludeIssue:  query.Get("exclude_issue"),
@@ -44,7 +43,7 @@ func (s *Server) getRelated(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) postRelated(w http.ResponseWriter, r *http.Request) {
-	var request RelatedRequest
+	var request core.RelatedRequest
 	if err := core.DecodeJSON(r, &request); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -56,7 +55,7 @@ func (s *Server) postRelated(w http.ResponseWriter, r *http.Request) {
 	s.answerRelated(w, r, request, true)
 }
 
-func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request RelatedRequest, question bool) {
+func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request core.RelatedRequest, question bool) {
 	project := r.PathValue("key")
 	if !core.ProjectKeyPattern.MatchString(project) {
 		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("key", project))
@@ -88,7 +87,7 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	suggestions := searchkit.Of(s.Server).RelatedCheck(r.Context(), searchkit.RelatedInput{
+	suggestions := s.RelatedCheck(r.Context(), core.RelatedInput{
 		Project:       project,
 		Text:          request.CheckText(),
 		Title:         request.Title,
@@ -148,20 +147,4 @@ func (s *Server) requireProjectIssues(r *http.Request, project string, keys []st
 			"exclude_issues %s is not an issue of project %s", missing[0], project)
 	}
 	return nil
-}
-
-type RelatedRequest struct {
-	Title         string   `json:"title"`
-	Text          string   `json:"text"`
-	ExcludeIssue  string   `json:"exclude_issue"`
-	ExcludeIssues []string `json:"exclude_issues"`
-	KeywordsOnly  bool     `json:"keywords_only"`
-}
-
-func (request RelatedRequest) CheckText() string {
-	title, text := strings.TrimSpace(request.Title), strings.TrimSpace(request.Text)
-	if title == "" || text == "" {
-		return title + text
-	}
-	return title + "\n" + text
 }

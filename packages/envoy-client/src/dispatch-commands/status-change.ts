@@ -9,7 +9,6 @@ import {
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
-  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import {
@@ -74,14 +73,10 @@ function statusChangeInput(
 
 export async function checkStatusChange(
   context: CommandContext,
-  options: readonly IssueStatusOption[],
-  basis: Pick<StatusChangeInput, "external_links" | "repo" | "parent">
+  options: readonly IssueStatusOption[]
 ): Promise<void> {
   try {
-    await context.client.dryRunStatusChange(context.issue(), {
-      ...statusChangeInput(context, options),
-      ...basis,
-    });
+    await context.client.dryRunStatusChange(context.issue(), statusChangeInput(context, options));
   } catch (error) {
     if (dispatchAnswered(error, 409) && error.code === "PARENT_STATUS_CONFLICT") return;
     const told =
@@ -113,21 +108,13 @@ export async function statusChangeCommand(
     answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
-    // The write commits steps before Dispatch decides the named issue's close, so a 503 close
-    // refusal keeps its attempts under one login and can end it unsettled. Dispatch's last answer
-    // still names the steps it committed.
-    const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
-    const committed = answered instanceof DispatchServiceError ? (answered.changed ?? []) : [];
+    const committed = error instanceof DispatchServiceError ? (error.changed ?? []) : [];
     const changed =
       committed.length === 0
         ? ""
         : `the steps before the refusal changed ${committed.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
-    const landed =
-      closingNote === undefined ? "" : closeAccount(error, closingNote, { stepsFirst: true });
-    if (error instanceof DispatchWriteUnsettledError && changed !== "") {
-      throw withAccount(error, [changed, landed].filter((clause) => clause !== "").join("; "));
-    }
     if (closingNote === undefined) throw refusalWithCode(error, changed);
+    const landed = closeAccount(error, closingNote);
     if (error instanceof DispatchServiceError) throw refusalWithCode(error, changed, landed);
     throw withAccount(error, landed);
   }

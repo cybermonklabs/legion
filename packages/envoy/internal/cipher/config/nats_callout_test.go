@@ -380,11 +380,12 @@ func TestNATSCalloutSettings(t *testing.T) {
 	for _, row := range []struct {
 		name, urls string
 		settings   func() map[string]string
-		auth, lane []string
+		callout    bool
+		want       []string
 	}{
-		{"the wake lane at the auth service's hub", "", full, []string{"nats://hub-a:4222", "nats://hub-b:4222"}, []string{"nats://hub-a:4222", "nats://hub-b:4222"}},
-		{"the wake lane at a hub of its own", "nats://hub-c:4222, nats://hub-d:4222", full, []string{"nats://hub-a:4222", "nats://hub-b:4222"}, []string{"nats://hub-c:4222", "nats://hub-d:4222"}},
-		{"the wake lane with no auth service", "nats://hub-c:4222", validEnv, nil, []string{"nats://hub-c:4222"}},
+		{"the wake lane at the auth service's hub", "", full, true, []string{"nats://hub-a:4222", "nats://hub-b:4222"}},
+		{"the wake lane at a hub of its own", "nats://hub-c:4222, nats://hub-d:4222", full, true, []string{"nats://hub-c:4222", "nats://hub-d:4222"}},
+		{"the wake lane with no auth service", "nats://hub-c:4222", validEnv, false, []string{"nats://hub-c:4222"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := row.settings()
@@ -393,8 +394,8 @@ func TestNATSCalloutSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(cfg.EnvoyWakeURLs, row.lane) || !slices.Equal(cfg.NATS.URLs, row.auth) || cfg.NATS.Enabled() != (row.auth != nil) {
-				t.Fatalf("the lane is at %q and the auth service, on %t, at %q; want %q and %q", cfg.EnvoyWakeURLs, cfg.NATS.Enabled(), cfg.NATS.URLs, row.lane, row.auth)
+			if !slices.Equal(cfg.EnvoyWakeURLs, row.want) || cfg.NATS.Enabled() != row.callout {
+				t.Fatalf("the lane is at %q with the auth service on %t; want %q and %t", cfg.EnvoyWakeURLs, cfg.NATS.Enabled(), row.want, row.callout)
 			}
 		})
 	}

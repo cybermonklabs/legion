@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -55,8 +54,6 @@ func TestTaskDeliveryNeedsDurableProcessAndSessionCustody(t *testing.T) {
 	authority := &taskDeliveryAuthority{launch: launch, proof: reserved.TaskLaunchProof, session: worker.session}
 	options := h.pauseOptions(h.svc)
 	options.Dispatch = authority
-	release := &fakeProjectRelease{}
-	options.ProjectRelease = release
 	h.harness.serveWith(options)
 	if err := m.Handle(ctx, supervise.RequestDeliver{Claim: worker.token, ID: delivery, Task: "Inspect the test output.",
 		Phase: phase.Testing, Generation: issueGeneration(t, h.harness, worker.issue), TaskLaunch: &launch, TaskLaunchProof: reserved.TaskLaunchProof}); err != nil {
@@ -99,15 +96,6 @@ func TestTaskDeliveryNeedsDurableProcessAndSessionCustody(t *testing.T) {
 	authority.released = true
 	assertDelivery(http.StatusConflict, "")
 	authority.released = false
-	if _, started, err := release.Start(ctx, time.Minute, false); err != nil || !started {
-		t.Fatalf("start the project release: started %t, %v", started, err)
-	}
-	assertDelivery(http.StatusConflict, "")
-	release.progress(func(r *ProjectReleaseResponse) {
-		finished := fakeReleaseStarted.Add(time.Minute)
-		r.FinishedAt = &finished
-	})
-	assertDelivery(http.StatusOK, delivery)
 	if _, err := h.svc.Pause(ctx, store.PauseActor{Kind: store.PauseByOperator}, "hold a queued task before it reaches the worker"); err != nil {
 		t.Fatal(err)
 	}

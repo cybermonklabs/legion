@@ -23,18 +23,19 @@ func EventHead(t *testing.T, database *store.Store) int64 {
 }
 
 type FeedEvent struct {
-	ID       int64                      `json:"id"`
-	IssueKey *string                    `json:"issue_key"`
-	Type     string                     `json:"type"`
-	Payload  json.RawMessage            `json:"payload"`
-	Trees    map[string]json.RawMessage `json:"trees"`
+	ID       int64           `json:"id"`
+	IssueKey *string         `json:"issue_key"`
+	Type     string          `json:"type"`
+	Payload  json.RawMessage `json:"payload"`
 }
 
 func RenameIssue(t *testing.T, handler http.Handler, key, title string) {
 	t.Helper()
-	ChangeIssue(t, handler, key, map[string]string{
+	if response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{
 		"title": title,
-	}, "alice")
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("rename %s to %q: status=%d body=%s", key, title, response.Code, response.Body.String())
+	}
 }
 
 func SeedEvents(t *testing.T, database *store.Store, key string, count, pad int) int64 {

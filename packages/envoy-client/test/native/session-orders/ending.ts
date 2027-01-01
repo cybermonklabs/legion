@@ -48,11 +48,10 @@ export function startsAnew(world: World): void {
   world.program = "program-2";
   world.unanswered = new Map();
   world.beatBy = undefined;
-  world.regularAt = undefined;
   world.heardStore = "";
   world.leftStores = new Set();
   world.refusalLinks = new Map();
-  world.judge.startsAnew(world.host, world.now);
+  world.judge.startsAnew(world.host);
   const { at, topics, changes, isAsked, pathChangeSaved, projectRecord } = host;
   const options = {
     changes,

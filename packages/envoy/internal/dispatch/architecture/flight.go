@@ -87,18 +87,13 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
-func refusedAtCommit(err error) bool {
-	var refused *store.BeforeCommitError
-	return errors.As(err, &refused)
-}
-
 func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
+	detached := store.WithBeforeWrite(context.WithoutCancel(ctx), nil)
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err

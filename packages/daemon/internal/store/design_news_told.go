@@ -21,17 +21,6 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 	return foldInheritedNews(ctx, tx, token, d, mark)
 }
 
-// TellDesignNews keeps what a message of the daemon tells of the approved design, as the final turn of a
-// delivery keeps what its prompt told. It names no session, because the message goes to the one that runs
-// when it is sent. An opening of the gate that came after news was written stays owed.
-func TellDesignNews(ctx context.Context, tx pgx.Tx, message string, news []byte, at time.Time) error {
-	var mark int64
-	if err := tx.QueryRow(ctx, `select nextval('design_news_opening_marks')`).Scan(&mark); err != nil {
-		return fmt.Errorf("mark what %s told of the approved design: %w", message, err)
-	}
-	return foldDesignNews(ctx, tx, "", message, news, at, mark)
-}
-
 func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, mark int64) error {
 	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent, '', jsonb_agg(credit.link),
 			$2::timestamptz)

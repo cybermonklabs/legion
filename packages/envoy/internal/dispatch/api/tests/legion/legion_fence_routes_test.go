@@ -5,12 +5,10 @@ package legion_test
 import (
 	"context"
 	"encoding/json"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -46,8 +44,8 @@ func fenceOuterRefusal(route core.ApiRouteForTest) string {
 	switch {
 	case browser:
 		return apicode.BrowserSignInRequired.Name()
-	case requestkit.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&
-		slices.ContainsFunc(requestkit.CallerRuleScopesForTest(route.Caller), func(scope string) bool { return scope != model.ScopeLegionStatus }):
+	case api.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&
+		slices.ContainsFunc(api.CallerRuleScopesForTest(route.Caller), func(scope string) bool { return scope != model.ScopeLegionStatus }):
 		return apicode.OAuthScopeRequired.Name()
 	case route.Scope == core.ScopeDeploymentForTest:
 		return apicode.ProjectScopeDeployment.Name()
@@ -109,7 +107,7 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 // in (served.routes()), each built into its own chain as register builds it (routeHandler) with
 // its handler replaced by one that fails the test for any row but a raise, and sends it the FENCEA
 // daemon's write at Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an
-// Idempotency-Key, on the daemon's own broker token (LiveDaemonTokenOf). Each answers 409
+// Idempotency-Key, on the daemon's own broker token (FenceDaemonToken). Each answers 409
 // STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
 //   - the raise's row (fenceRaiseRoute), sent a raise to 3 and no key, whose handler runs:
@@ -119,14 +117,14 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 //     no row it was written for.
 //
 // It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
-// (ServerHooks.FenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
+// (server.FenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
 // them, whose answer alone cannot show the wrapper.
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	caller := testserver.NewBrokerCaller(t)
 	const daemonToken = "the-fence-walk-daemon-token"
-	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(caller.Jkt, fenceTestProject))
+	rig.Broker.Says(daemonToken, testserver.FenceDaemonToken(caller.Jkt, fenceTestProject))
 	fixture := testserver.SeedCheckResult(t, rig, testserver.SeedProject(t, rig, fenceTestProject, "Fence A"))
 	if _, err := legion.RaiseFence(t.Context(), rig.Database.Pool, fenceTestProject, 2, fenceTestDaemon, legion.RaiseHooks{}); err != nil {
 		t.Fatalf("raise %s's fence to 2: %v", fenceTestProject, err)
@@ -134,7 +132,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 
 	routes := api.ServerRoutesForTest(rig.Served)
 	mounted := map[string]bool{}
-	rig.Served.Hooks.FenceMounted = func(name string) { mounted[name] = true }
+	rig.Served.FenceMounted = func(name string) { mounted[name] = true }
 	keys := map[string]string{}
 	raises, writes, refusedOutside, fenced := 0, 0, 0, 0
 	outside := map[string]int{}
@@ -183,7 +181,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			outside[outer]++
 			if refusal.Code != outer {
 				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, caller rule %s)",
-					name, response.Code, response.Body.String(), outer, route.Scope, requestkit.CallerKindNameForTest(route.Caller.Kind))
+					name, response.Code, response.Body.String(), outer, route.Scope, api.CallerKindNameForTest(route.Caller.Kind))
 			}
 		default:
 			if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {

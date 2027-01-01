@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -18,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listMyDefinitions,
 		Resource: "definitions", Kind: core.KindCollectionForAPI,
 		Query:       myDefinitionsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[graphkit.DefinitionRead]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.DefinitionRead]{}},
 		Refusals:    core.ListRefusals(core.ActingSessionMismatchRefusal),
 		RefusalForm: core.RefusalProblem,
 	}

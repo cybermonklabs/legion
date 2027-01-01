@@ -69,13 +69,8 @@ const claudePluginDirEnv = "LEGION_CLAUDE_PLUGIN_DIR"
 
 func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ func(string) string) (launchReads, error) {
 	var launch tmux.ClaudeLaunch
-	var adapter string
 	var missing []string
-	tools := map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun}
-	if len(cfg.ACPRoles) > 0 {
-		tools["claude-agent-acp"], tools["activate-role"] = &adapter, &launch.SkillInstaller
-	}
-	for tool, into := range tools {
+	for tool, into := range map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun} {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)
 		if err != nil {
 			return launchReads{}, err
@@ -103,15 +98,11 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 		slices.Sort(missing)
 		return launchReads{}, fmt.Errorf("worker_backends runs a role on claude, and boot is missing %s", strings.Join(missing, ", "))
 	}
-	resolved := []any{"claude", launch.Binary, "plugin", launch.PluginDir, "bun", launch.Bun}
-	if adapter != "" {
-		launch.Adapter = []string{adapter}
-		resolved = append(resolved, "adapter", adapter, "skill_installer", launch.SkillInstaller)
-	}
 	return launchReads{
 		launcher: tmux.NewClaudeLauncher(launch),
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved Claude Code for the roles worker_backends puts on claude", resolved...)
+			log.Info("legion daemon resolved Claude Code for the roles worker_backends puts on claude",
+				"claude", launch.Binary, "plugin", launch.PluginDir, "bun", launch.Bun)
 		},
 	}, nil
 }

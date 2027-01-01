@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 const (
@@ -78,9 +76,6 @@ func TestRevokingASignInEndsTheCredentialItHolds(t *testing.T) {
 	}
 	if rows := ts.personSignIns(t, signInAda); len(rows) != 0 {
 		t.Fatalf("the sign-ins of %s after the revoke = %+v, want none", signInAda, rows)
-	}
-	if left, want := storetest.EndedRights(t, ts.Store.Pool), []string{"credential " + credentialID + " credential_revoked"}; !slices.Equal(left, want) {
-		t.Errorf("the ended rights are %q, want %q", left, want)
 	}
 }
 

@@ -22,6 +22,7 @@ func (startup *startupState) startPush() func() {
 		CanonicalOrigin: startup.serverURL, ServedOrigins: startup.boot.ServedOrigins,
 		FormerOrigins: startup.boot.FormerOrigins, EndpointOrigins: settings.endpointOrigins,
 		Events: startup.wakes.pushEvents, Released: startup.wakes.pushReleased,
+		AskWaitsOn:   platform.AskWaitsOn,
 		WaitingPairs: pushWaitingPairs,
 	}
 	if browser, ok := startup.requestIdentity.(identity.CookieIdentity); ok && browser.Membership != nil {

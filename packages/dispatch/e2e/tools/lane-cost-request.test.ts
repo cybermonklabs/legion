@@ -29,23 +29,8 @@ test("lane cost reads the same request members from the JSON and text access lin
   };
   for (const line of [text, json]) {
     const request = requestOf(line);
-    expect({ ...request, startMs: undefined, whenMs: undefined }).toEqual({
-      ...expected,
-      startMs: undefined,
-      whenMs: undefined,
-    });
+    expect({ ...request, whenMs: undefined }).toEqual({ ...expected, whenMs: undefined });
     expect(Math.floor(request?.whenMs ?? Number.NaN)).toBe(Date.UTC(2026, 11, 18, 10, 0, 1, 250));
-    // Neither line names request_started_at, so the request began elapsed_ms before its line.
-    expect(Math.floor(request?.startMs ?? Number.NaN)).toBe(
-      Date.UTC(2026, 11, 18, 10, 0, 1, 250) - 17
-    );
-  }
-  const started = "2026-12-18T10:00:01.200Z";
-  for (const line of [
-    `${text} request_started_at=${started}`,
-    JSON.stringify({ ...JSON.parse(json), request_started_at: started }),
-  ]) {
-    expect(requestOf(line)?.startMs).toBe(Date.UTC(2026, 11, 18, 10, 0, 1, 200));
   }
 });
 

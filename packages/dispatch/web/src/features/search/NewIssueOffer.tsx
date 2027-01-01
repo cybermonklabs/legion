@@ -22,10 +22,6 @@ type OfferState =
   | { readonly filed: FiledIssue | undefined; readonly kind: "made"; readonly words: string }
   | UnconfirmedPress;
 
-interface NewIssueSaidProps {
-  readonly state: OfferState | undefined;
-}
-
 export type FileNewIssue = (
   writes: Writes,
   write: NewIssueWrite
@@ -45,7 +41,7 @@ export function useNewIssueOffer({
   readonly onOpen: (key: string) => void;
   readonly project: string | undefined;
   readonly words: string;
-}): Offer<NewIssueSaidProps> | undefined {
+}): Offer | undefined {
   const queryClient = useQueryClient();
   const writes = useWrites();
   const settings = useQuery({
@@ -54,7 +50,7 @@ export function useNewIssueOffer({
   });
   const [here, setState] = useWordsState<OfferState>(words);
   if (!offered || project === undefined || settings.data === undefined) {
-    return here === undefined ? undefined : { row: undefined, said: { state: here } };
+    return here === undefined ? undefined : { row: undefined, said: <NewIssueSaid state={here} /> };
   }
   const filed = here?.kind === "made" ? here.filed : undefined;
   const accept = () => {
@@ -92,11 +88,11 @@ export function useNewIssueOffer({
             select: accept,
           }
         : openRow,
-    said: { state: here },
+    said: <NewIssueSaid state={here} />,
   };
 }
 
-export function NewIssueSaid({ state }: NewIssueSaidProps): ReactNode {
+function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): ReactNode {
   if (state === undefined) {
     return null;
   }

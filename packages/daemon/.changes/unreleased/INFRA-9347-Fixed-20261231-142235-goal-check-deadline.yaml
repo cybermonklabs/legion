@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  After a daemon restart, the next goal check keeps its promised time even if reading its deadline takes time.
-  Wall-clock outbox lanes also wake at the stored deadline for rows due later.
-time: 2026-12-31T14:22:35Z
-custom:
-  Issue: INFRA-9347

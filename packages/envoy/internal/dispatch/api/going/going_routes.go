@@ -23,13 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -97,27 +93,24 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, err := s.CallerProject(r)
+	covers, scoped, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if project != "" {
-		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
-		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
-		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
-		viewer, err := s.ViewerAt(r.Context(), caller)
-		unseen := viewer.AnyPrivate && !viewer.Reads(project)
-		if err == nil && covers.Tied() {
-			var private, found bool
-			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
-		}
-		if err == nil && unseen {
-			err = core.ErrProjectNotFound()
-		}
+	if scoped && project != "" {
+		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
+			return
+		}
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
+			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
 	}
@@ -131,12 +124,6 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
-	worker, admitted := s.Detached.Reserve()
-	if !admitted {
-		s.WriteHandlerError(w, r, core.ErrShuttingDown)
-		return
-	}
-	defer worker.Release()
 	request, err := s.RecordGoingRequest(r.Context(), caller, project, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -145,10 +132,10 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	windowed, endWindow := s.Clock().WithDeadline(answering, request.EndsAt)
 	card, cancel := context.WithCancelCause(windowed)
 	s.ShortCardSlotsOnce.Do(func() { s.ShortCardSlots = make(chan struct{}, shortCardSlots) })
-	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
+	stopShutdown := context.AfterFunc(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	worker.Go(func() {
+	s.Detached.Go(func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
@@ -156,7 +143,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	})
 	answer := request
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
+	s.StoreDisplayTrees(r.Context(), request.ID, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -233,7 +220,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			return nil
 		},
 		OnUsage: func(used agentloop.Usage) {
-			record = conversationkit.WithUsage(record, used)
+			record = core.WithUsage(record, used)
 		},
 	}, emit)
 	if !terminal && answering.Err() != nil {
@@ -250,12 +237,13 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 
 func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
-		ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), s.Deps.Store.Pool)
+		ctx = core.WithRequestViewer(ctx, caller)
+		viewer, err := s.RequestViewer(ctx)
 		if err != nil {
 			return going.Found{}, err
 		}
-		parameters := searchkit.SearchParameters{Text: q, Project: project, Limit: searchkit.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
-		found, err := searchkit.Of(s.Server).RunSearch(ctx, origin, parameters)
+		parameters := core.SearchParameters{Text: q, Project: project, Limit: core.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
+		found, err := s.RunSearch(ctx, origin, parameters)
 		if err != nil {
 			return going.Found{}, err
 		}
@@ -352,8 +340,6 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		answer, read = &core.GoingAnswerTree{}, 0
 	}
 
-	httpanswer.Declare(w, httpanswer.EventStream)
-	httpanswer.BeginFrame(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -367,7 +353,7 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	reading, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stopShutdown := core.OnContextEnd(s.Lifetime, cancel)
+	stopShutdown := context.AfterFunc(s.Lifetime, cancel)
 	defer stopShutdown()
 	ctx, done := s.Clock().WithDeadline(reading, until)
 	defer done()

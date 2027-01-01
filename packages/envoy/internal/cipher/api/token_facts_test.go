@@ -3,7 +3,6 @@ package api_test
 import (
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
@@ -29,18 +27,11 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 			return status
 		}
 	}
-	byApprover := func(spelled func(credentialID string) string) func(*testing.T, *ciphertest.Rig, *deviceMachine, *oauth2.Token, string) int {
-		return func(t *testing.T, rig *ciphertest.Rig, _ *deviceMachine, _ *oauth2.Token, credentialID string) int {
-			status, _ := rig.Req(t, http.MethodPost, "/v1/launcher-credentials/"+spelled(credentialID)+"/revoke-by-approver",
-				map[string]string{"Authorization": "Bearer " + rig.UIToken}, map[string]string{"approver": rig.Operator})
-			return status
-		}
-	}
 	for _, c := range []struct {
-		name     string
-		end      func(t *testing.T, rig *ciphertest.Rig, m *deviceMachine, tok *oauth2.Token, credentialID string) int
-		answered int
-		leaves   string
+		name    string
+		end     func(t *testing.T, rig *ciphertest.Rig, m *deviceMachine, tok *oauth2.Token, credentialID string) int
+		planted int
+		deletes bool
 	}{
 		{"a revoke of the token", func(t *testing.T, rig *ciphertest.Rig, _ *deviceMachine, tok *oauth2.Token, _ string) int {
 			form := url.Values{"token": {tok.AccessToken}, "client_id": {oauthwire.ClientID}}
@@ -56,11 +47,14 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 			}
 			response.Body.Close()
 			return response.StatusCode
-		}, http.StatusOK, "token TOKEN token_revoked"},
-		{"a revoke of the login", byApprover(strings.ToLower), http.StatusOK, "credential LOGIN credential_revoked"},
-		{"a revoke of the login by its id in capitals", byApprover(strings.ToUpper), http.StatusOK, "credential LOGIN credential_revoked"},
-		{"a logout of the machine", asMachine("revoke"), http.StatusOK, "credential LOGIN credential_revoked"},
-		{"a login that replaces it", asMachine("retire"), http.StatusNoContent, "credential LOGIN credential_retired"},
+		}, http.StatusOK, false},
+		{"a revoke of the login", func(t *testing.T, rig *ciphertest.Rig, _ *deviceMachine, _ *oauth2.Token, credentialID string) int {
+			status, _ := rig.Req(t, http.MethodPost, "/v1/launcher-credentials/"+credentialID+"/revoke-by-approver",
+				map[string]string{"Authorization": "Bearer " + rig.UIToken}, map[string]string{"approver": rig.Operator})
+			return status
+		}, http.StatusOK, false},
+		{"a logout of the machine", asMachine("revoke"), http.StatusOK, false},
+		{"a login that replaces it", asMachine("retire"), http.StatusInternalServerError, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -72,23 +66,33 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
+			state := func() (rows, active, facts int) {
+				t.Helper()
+				if err := rig.Store.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where active),
+						(select count(*) from oauth_token_facts where session = 'one-session')
+					from oauth_access_tokens where credential_id = $1 and request #>> '{session,extra,session}' = 'one-session'`, credentialID).Scan(&rows, &active, &facts); err != nil {
+					t.Fatal(err)
+				}
+				return rows, active, facts
+			}
 			exec(`update oauth_access_tokens set request = jsonb_set(request, '{session,extra,session}', '"one-session"') where credential_id = $1`, credentialID)
 			exec(`alter table oauth_token_facts add constraint planted check (false) not valid`)
-			if status := c.end(t, rig, m, tok, credentialID); status != c.answered {
-				t.Errorf("while no facts can be kept, it answered %d, want %d", status, c.answered)
+			if status := c.end(t, rig, m, tok, credentialID); status != c.planted {
+				t.Errorf("while no facts can be kept, it answered %d, want %d", status, c.planted)
 			}
-			var rows, active int
-			var token string
-			if err := rig.Store.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where active), coalesce(max(request_id), '')
-				from oauth_access_tokens where credential_id = $1 and request #>> '{session,extra,session}' = 'one-session'`, credentialID).Scan(&rows, &active, &token); err != nil {
-				t.Fatal(err)
+			rows, active, facts := state()
+			if rows != 1 || facts != 0 || (active == 1) != c.deletes {
+				t.Fatalf("while no facts can be kept, %d rows of the token are left, %d of them active, beside %d facts; want 1 row, active %t, and none", rows, active, facts, c.deletes)
 			}
-			if rows != 1 || active != 0 {
-				t.Errorf("%d rows of the token are left, %d of them active; want 1 that has ended, which holds what the token was issued for", rows, active)
+			exec(`alter table oauth_token_facts drop constraint planted`)
+			if !c.deletes {
+				return
 			}
-			want := []string{strings.NewReplacer("TOKEN", token, "LOGIN", credentialID).Replace(c.leaves)}
-			if left := storetest.EndedRights(t, rig.Store.Pool); !slices.Equal(left, want) {
-				t.Errorf("the ended rights are %q, want %q", left, want)
+			if status := c.end(t, rig, m, tok, credentialID); status != http.StatusNoContent {
+				t.Fatalf("once facts can be kept, it answered %d, want %d", status, http.StatusNoContent)
+			}
+			if rows, _, facts := state(); rows != 0 || facts != 1 {
+				t.Errorf("once facts can be kept, %d rows of the token and %d of its facts are left, want 0 and 1", rows, facts)
 			}
 		})
 	}

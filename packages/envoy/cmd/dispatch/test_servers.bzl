@@ -29,7 +29,7 @@ LINE_SERVERS = {
     "dispatch_test_held_lines": ("envoy-dispatch-held-lines", {
         "main.eventMarkIntervalBuild": "100ms",
         "main.holdLinesBuild": "on",
-        "main.stopGraceBuild": "6s",
+        "main.stopGraceBuild": "4s",
     }),
     "dispatch_test_held_stop_lines": ("envoy-dispatch-held-stop-lines", {
         "main.eventMarkIntervalBuild": "100ms",

@@ -5,8 +5,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "processes",
     srcs = [
-        "deregistration_nohooks.go",
-        "deregistration_testhooks.go",
         "legion_fence.go",
         "nohooks.go",
         "operating_limits.go",
@@ -31,7 +29,6 @@ go_library(
 go_test(
     name = "processes_test",
     srcs = [
-        "deregistration_testhooks_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",

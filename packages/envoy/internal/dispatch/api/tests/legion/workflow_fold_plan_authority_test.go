@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,9 +36,9 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 			apitest.WantStatus(t, "publish the proven parent architect", parentRig.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon,
 				map[string]any{"holders": []map[string]string{{"role": "architect", "session": foldArchitect.Token}}}), http.StatusOK)
 			document := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "plan.md", "The original plan.")
-			read := func() legionkit.IssueWorkflowSnapshotForTest {
+			read := func() core.IssueWorkflowSnapshotForTest {
 				t.Helper()
-				return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read workflow and plan custody",
+				return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read workflow and plan custody",
 					source.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 			}
 

@@ -24,4 +24,3 @@ Where the answer is nothing, delete it.
 - Produce a minimal reproduction before you report a defect in a standard tool or patch a fork.
 - Take a timeout, a cap or a deadline from a measurement, and give that measurement.
 - Ask for no check that restores a deleted command or asserts an absence: ask for the positive case that fails if the behavior comes back.
-- When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version. Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.

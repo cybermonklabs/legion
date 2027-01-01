@@ -47,7 +47,7 @@ func (version ApiVersion) refusalForm() apirefusal.Form {
 }
 
 func (route ApiRoute) RefusalFormForAPI() apirefusal.Form {
-	if route.V2Bound() {
+	if route.Version == ApiV2 && route.RefusalForm == RefusalProblem {
 		return apirefusal.V2Problem
 	}
 	return route.Version.refusalForm()

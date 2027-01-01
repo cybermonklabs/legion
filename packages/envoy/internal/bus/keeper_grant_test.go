@@ -112,7 +112,7 @@ func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPas
 }
 
 func (r *keeperPassRow) pass() {
-	r.client.keepBuckets(r.t.Context(), plainCalls{r.js}, r.buckets, 3)
+	r.client.keepBuckets(r.t.Context(), r.js, r.buckets, 3)
 }
 
 func (r *keeperPassRow) reads(bucket string) int {

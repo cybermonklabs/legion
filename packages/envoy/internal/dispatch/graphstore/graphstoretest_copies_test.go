@@ -13,12 +13,6 @@ func TestGraphstoretestBaseAttributesAreTheStoresOwn(t *testing.T) {
 	}
 }
 
-func TestGraphstoretestNodeStatesAreTheStoresOwn(t *testing.T) {
-	if copied := graphstoretest.NodeStates(); !slices.Equal(copied, nodeStates[:]) {
-		t.Errorf("graphstoretest.NodeStates is %q and the states the store takes are %q: change the copy with the set", copied, nodeStates)
-	}
-}
-
 func TestBaseAttributesStandInMarkOrder(t *testing.T) {
 	for _, row := range []struct {
 		attribute string

@@ -98,7 +98,7 @@ func inOrder(writes ...graphWrite) graphWrite {
 	}
 }
 
-func witnessDatabase(t *testing.T) *store.Store {
+func witnessDatabase(t *testing.T, rule apitest.WitnessRule) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
 	apitest.SeedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ('WIT', 'Witness', 'alice')`)
@@ -115,7 +115,7 @@ func witnessDatabase(t *testing.T) *store.Store {
 	}); err != nil {
 		t.Fatalf("store the plan of WIT-2: %v", err)
 	}
-	apitest.InstallDependencyWitness(t, database)
+	apitest.InstallDependencyWitness(t, database, rule)
 	return database
 }
 
@@ -202,9 +202,25 @@ var witnessedWrites = []struct {
 	},
 }
 
+func TestTheWitnessRefusesAWriteThatHoldsNoDependencyLock(t *testing.T) {
+	t.Parallel()
+	database := witnessDatabase(t, apitest.WitnessDeployment)
+	for _, write := range witnessedWrites {
+		t.Run(write.name, func(t *testing.T) {
+			requireWitnessed(t, writeUnder(t, database, write.write),
+				"dependency witness: "+write.row+" changed without dispatch-issue-dependencies-deployment")
+			for _, lock := range []string{deploymentLock, deploymentLockShared} {
+				if err := writeUnder(t, database, write.write, statement(lock)); err != nil {
+					t.Errorf("under %s: %v", lock, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTheWitnessWantsTheTreesOfAWrite(t *testing.T) {
 	t.Parallel()
-	database := witnessDatabase(t)
+	database := witnessDatabase(t, apitest.WitnessTrees)
 	hold := func(locks []treeLock) []graphWrite {
 		held := []graphWrite{statement(deploymentLockShared)}
 		for _, lock := range locks {
@@ -235,7 +251,7 @@ func TestTheWitnessWantsTheTreesOfAWrite(t *testing.T) {
 
 func TestTheWitnessWantsTheParentsTreeExclusiveForALinkOfANewIssue(t *testing.T) {
 	t.Parallel()
-	database := witnessDatabase(t)
+	database := witnessDatabase(t, apitest.WitnessTrees)
 	write := inOrder(inSavepoint(insertsIssue(8, "WIT-2")), links("WIT-8", "WIT-4"))
 	requireWitnessed(t, writeUnder(t, database, write, statement(deploymentLockShared), shared("WIT-1").take),
 		"dependency witness: issue_links of WIT-8 changed without the exclusive dependency-tree lock of WIT-1")
@@ -246,7 +262,7 @@ func TestTheWitnessWantsTheParentsTreeExclusiveForALinkOfANewIssue(t *testing.T)
 
 func TestTheWitnessLeavesAWriteThatChangesNoGraphAlone(t *testing.T) {
 	t.Parallel()
-	database := witnessDatabase(t)
+	database := witnessDatabase(t, apitest.WitnessTrees)
 	for _, write := range []struct {
 		name  string
 		write graphWrite

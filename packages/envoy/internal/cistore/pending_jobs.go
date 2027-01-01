@@ -201,11 +201,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, reads *bucketReads, owner, 
 			return nil, nil, err
 		}
 	}
-	// The bucket can be made anew with no rewatch, and the pending entry that the caller wrote is then gone.
-	if !reads.made.IsZero() && !listed.made.Equal(reads.made) {
-		return nil, nil, errKVRewatched
-	}
-	reads.made = listed.made
+	reads.made = cmp.Or(reads.made, listed.made)
 	for _, key := range listed.keys {
 		tokens := strings.Split(key, ".")
 		if len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") ||

@@ -5,15 +5,12 @@ go_library(
     testonly = True,
     srcs = [
         "agent.go",
-        "connect.go",
         "main.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/envoy/acpclient",
-        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
     ],

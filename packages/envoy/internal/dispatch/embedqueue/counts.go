@@ -3,7 +3,6 @@ package embedqueue
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -99,19 +98,8 @@ var countsGroups = func() []countsGroup {
 	})
 }()
 
-// RecountStatementOf answers the statement the recount counts the group of kind with
-// (countsGroups), and "" for a kind no group counts, exported so a test can find a session waiting
-// on it in pg_stat_activity (cmd/dispatch/coverage_counts_test.go).
-func RecountStatementOf(kind string) string {
-	for _, group := range countsGroups {
-		if slices.Contains(group.kinds, kind) {
-			return group.statement
-		}
-	}
-	return ""
-}
-
 const recountedKind = "recounted"
+
 const staleIssueKeys = `
 	select i.key
 	from ` + issueSourceFrom + `
@@ -129,41 +117,17 @@ const goneIssueKeys = `
 
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
 
-var errKeptUpkeepEnded = errors.New("the older search upkeep has ended")
-
-func keptCountsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
-	return countsTransaction(ctx, c, deadline, database, func(tx pgx.Tx) error {
-		kept, err := upkeep.HoldKeptTriggers(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !kept {
-			return errKeptUpkeepEnded
-		}
-		if locked {
-			if err := lockCounts(ctx, tx); err != nil {
-				return err
-			}
-		}
-		return fn(tx)
-	})
-}
-
 func (d CountsDeps) fold(ctx context.Context) error {
 	c := d.clock()
 	deadline := c.Now().Add(coverageFoldTimeout)
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
-	err := keptCountsTransaction(ctx, c, deadline, d.Store, true, func(tx pgx.Tx) error {
+	return countsTransaction(ctx, c, deadline, d.Store, true, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, foldDeltas); err != nil {
 			return fmt.Errorf("fold the coverage counts: %w", err)
 		}
 		return nil
 	})
-	if errors.Is(err, errKeptUpkeepEnded) {
-		return nil
-	}
-	return err
 }
 
 func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store) error {
@@ -171,7 +135,7 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 	for _, find := range []string{staleIssueKeys, goneIssueKeys} {
 		after := ""
 		for {
-			if err := keptCountsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
+			if err := countsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
 				rows, err := tx.Query(ctx, find, after, coverageStatementRows)
 				if err != nil {
 					return err
@@ -182,7 +146,7 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 				return fmt.Errorf("find the issues' coverage states to refresh: %w", err)
 			}
 			for batch := range slices.Chunk(keys, coverageRefreshBatch) {
-				if err := keptCountsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
+				if err := countsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
 					_, err := tx.Exec(ctx, refreshIssues, batch)
 					return err
 				}); err != nil {
@@ -203,7 +167,7 @@ func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, datab
 		return err
 	}
 	for _, group := range countsGroups {
-		if err := keptCountsTransaction(ctx, c, deadline, database, true, func(tx pgx.Tx) error {
+		if err := countsTransaction(ctx, c, deadline, database, true, func(tx pgx.Tx) error {
 			if group.planned {
 				if err := planCoverage(ctx, tx); err != nil {
 					return err
@@ -225,10 +189,7 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
 	d.log().Info("dispatch embedqueue: coverage counts recount started", "timeout", bound)
-	switch err := recountGroups(ctx, c, deadline, d.Store); {
-	case errors.Is(err, errKeptUpkeepEnded):
-		return nil
-	case err != nil:
+	if err := recountGroups(ctx, c, deadline, d.Store); err != nil {
 		return err
 	}
 	d.log().Info("dispatch embedqueue: coverage counts recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())

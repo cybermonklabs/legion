@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -54,7 +52,7 @@ func (s *Server) StartAgentView(ctx context.Context, stream core.LiveStreamer, s
 }
 
 func (s *Server) StartAgentSubscription(ctx context.Context, stream core.LiveStreamer, sub string, sessionID string) core.LiveSubscription {
-	running := s.RunSubscription(ctx, &s.AgentSubscriptions, func(ctx context.Context) { s.serveAgentView(ctx, stream, sub, sessionID) })
+	running := runSubscription(ctx, func(ctx context.Context) { s.serveAgentView(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.NatsExit
 	return running
 }
@@ -78,18 +76,18 @@ func (s *Server) serveAgentView(ctx context.Context, stream core.LiveStreamer, s
 	}
 	viewCtx, stop := context.WithCancel(ctx)
 	ended := make(chan string, 1)
-	var relaying duty.Work
-	relaying.Go(func() {
+	go func() {
 		defer close(ended)
 		if seen {
 			ended <- s.relayAgentConversation(viewCtx, stream, sub, sessionID)
 		} else {
 			holdUnseenAgentView(viewCtx, stream, sub)
 		}
-	})
+	}()
 	defer func() {
 		stop()
-		relaying.Wait()
+		for range ended {
+		}
 	}()
 	for {
 		var reason string
@@ -187,6 +185,31 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		}
 		return stream.SendWait(ctx, frame) == nil
 	}
+	type replayReply struct {
+		replay AgentStreamReplay
+		err    error
+	}
+	askReplay := func(ctx context.Context) replayReply {
+		readerCtx, _, err := s.socketViewContext(ctx, stream)
+		if err != nil {
+			return replayReply{err: err}
+		}
+		return replayReply{replay: s.ReplayAgentStream(readerCtx, source, sessionID)}
+	}
+	const readReader = "read the socket's reader before a replay"
+	first := askReplay(ctx)
+	if first.err != nil {
+		stopRelay()
+		return s.agentViewFailed(ctx, readReader, first.err)
+	}
+	replay := first.replay
+	state := replay.state
+	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
+		return ""
+	}
+	if len(replay.frame) > 0 && !send(agentEventReplay, replay.frame) {
+		return ""
+	}
 
 	endedBy := func() string {
 		select {
@@ -203,53 +226,37 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			return ""
 		}
 	}
-	asks, endAsks := context.WithCancel(ctx)
-	var open sync.WaitGroup
-	defer open.Wait()
-	defer endAsks()
-	failed := func(what string, err error) string {
-		endAsks()
-		stopRelay()
-		return s.agentViewFailed(ctx, what, err)
-	}
-	state := replayAsked
-	reach := func(next replayAnswer) bool {
-		responds := next != replayNoResponder
-		news := state == replayAsked || responds != (state != replayNoResponder)
-		state = next
-		return !news || send(agentEventResponder, responderEvent(responds))
-	}
-	replies := make(chan AgentStreamReplay)
-	rearm := clk.NewTimer(agentStreamWatchInterval)
-	defer rearm.Stop()
-	var firstAsked time.Time
-	ask := func() {
-		now := clk.Now()
-		if firstAsked.IsZero() {
-			firstAsked = now
+	answer := func(reply AgentStreamReplay) (reason string, goesOn bool) {
+		switch {
+		case state == replayUnanswered && reply.state == replayNoResponder:
+			return liveEndedBehind, false
+		case reply.state <= state:
+			return "", true
 		}
-		// Each wait is as long as the time since the first request, so a busy session gets few of them.
-		rearm.ResetAt(now.Add(min(max(now.Sub(firstAsked), agentStreamReplayTimeout), agentStreamWatchInterval)))
-		open.Go(func() {
-			reply := s.ReplayAgentStream(asks, stream, source, sessionID)
-			select {
-			case replies <- reply:
-			case <-asks.Done():
-			}
-		})
+		if state == replayNoResponder && !send(agentEventResponder, responderEvent(true)) {
+			return "", false
+		}
+		state = reply.state
+		return "", len(reply.frame) == 0 || send(agentEventReplay, reply.frame)
 	}
-	ask()
+	var retryCtx context.Context
+	var replies chan replayReply
+	if state != replayAnswered {
+		var cancelRetry context.CancelFunc
+		retryCtx, cancelRetry = context.WithCancel(ctx)
+		defer cancelRetry()
+		replies = make(chan replayReply, 1)
+	}
+	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
+	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
 		var size int
-		var reply AgentStreamReplay
+		var reply replayReply
 		var gotReply bool
-		wake, answers := queue.wake, replies
-		if state == replayAsked || state == replayUnanswered {
+		wake := queue.wake
+		if state == replayUnanswered {
 			wake = nil
-		}
-		if state == replayAnswered {
-			answers = nil
 		}
 		select {
 		case <-ctx.Done():
@@ -259,25 +266,21 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		case <-dropped:
 		case <-wake:
 			frames, size = queue.take()
-		case reply = <-answers:
+		case reply = <-replies:
 			gotReply = true
 		case <-rearm.C():
+			rearm.Took()
 			if endedBy() != "" {
 				break
 			}
-			if !firstAsked.IsZero() {
-				s.AgentReplaysUnanswered.Inc()
-				if !reach(replayUnanswered) {
-					return ""
-				}
-			}
 			if err := source.Watch(sessionID); err != nil {
-				return failed("re-arm the session", err)
+				stopRelay()
+				return s.agentViewFailed(ctx, "re-arm the session", err)
 			}
 			if state == replayAnswered {
-				rearm.ResetAt(clk.Now().Add(agentStreamWatchInterval))
+				rearm.Next()
 			} else {
-				ask()
+				go func(out chan<- replayReply) { out <- askReplay(retryCtx) }(replies)
 			}
 			continue
 		}
@@ -285,25 +288,14 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			return reason
 		}
 		if gotReply {
-			switch {
-			case reply.readerErr != nil:
-				return failed("read the socket's reader before a replay", reply.readerErr)
-			case reply.state == replayUnanswered:
-				continue
-			case reply.state == replayNoResponder && state == replayUnanswered:
-				// The session has stopped listening. The page opens its next view at once, which asks it anew.
-				return liveEndedBehind
-			case reply.state == replayAnswered:
-				endAsks()
-				if s.AgentReplayLatency != nil {
-					s.AgentReplayLatency.Observe(clk.Now().Sub(firstAsked).Seconds())
-				}
+			if reply.err != nil {
+				stopRelay()
+				return s.agentViewFailed(ctx, readReader, reply.err)
 			}
-			if !reach(reply.state) || len(reply.frame) > 0 && !send(agentEventReplay, reply.frame) {
-				return ""
+			if reason, goesOn := answer(reply.replay); !goesOn {
+				return reason
 			}
-			firstAsked = time.Time{}
-			rearm.ResetAt(clk.Now().Add(agentStreamWatchInterval))
+			rearm.Next()
 			continue
 		}
 		for _, frame := range frames {

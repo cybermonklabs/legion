@@ -9,42 +9,33 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var (
-	issueMapWalkStatement        = issueMapWalkOf("")
-	issueMapWalkStatementLimited = issueMapWalkOf(` and ` + access.ProjectClause("i.project_key", "$3"))
-)
-
-func issueMapWalkOf(seen string) string {
-	return `
+var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issuekit.IssueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
-		from issues i where i.parent_key = $1 and i.key <> $1` + seen + `
+		       ` + core.IssueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
+		from issues i where i.parent_key = $1 and i.key <> $1
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issuekit.IssueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
+		       ` + core.IssueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
 		from map_subtree s
 		join lateral (
 			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-			       ` + issuekit.IssueClaimColumns + `, i.updated_at
-			from issues i where i.parent_key = s.key` + seen + `
+			       ` + core.IssueClaimColumns + `, i.updated_at
+			from issues i where i.parent_key = s.key
 			offset 0
 		) i on true
 		where s.depth < ` + core.ParentDepthCapSQL + ` and not (i.key = any(s.path))
 	)
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-	       ` + issuekit.IssueClaimColumns + `, i.updated_at, i.depth
+	       ` + core.IssueClaimColumns + `, i.updated_at, i.depth
 	from map_subtree i limit $2`
-}
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
@@ -87,7 +78,7 @@ func (s *Server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
 	pool := s.Deps.Store.Pool
-	tx, err := pool.Snapshot(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueMapRows{}, err
 	}
@@ -104,11 +95,10 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return err
 	})
-	walk, viewerArgument := textsForViewer(ctx, issueMapWalkStatement, issueMapWalkStatementLimited)
-	first.Queue(walk, append([]any{key, s.IssueMapWalkLimit + 1}, viewerArgument...)...).Query(func(rows pgx.Rows) error {
+	first.Queue(issueMapWalkStatement, key, s.IssueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var node issueMapNode
-			var claim issuekit.ClaimScan
+			var claim core.ClaimScan
 			var depth int
 			if err := rows.Scan(&node.Key, &node.Parent, &node.Title, &node.Status,
 				&node.Priority, &node.Rank, &claim.Actor, &claim.At, &node.UpdatedAt, &depth); err != nil {
@@ -135,7 +125,6 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		return issueMapRows{nodes: nodes}, nil
 	}
 
-	sees := core.IssueKeySeen(ctx)
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
@@ -152,9 +141,6 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 				return fmt.Errorf("issue map priority row names unwalked issue %q", cardKey)
 			}
 			node := &nodes[i]
-			if source != nil && !sees(*source) {
-				source = nil
-			}
 			node.Priority, node.ResolvedPriority, node.PriorityFrom = priority, resolved, source
 		}
 		return rows.Err()
@@ -165,9 +151,6 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 			var link issueMapLink
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
 				return err
-			}
-			if !sees(link.Target) {
-				continue
 			}
 			links = append(links, link)
 			if _, reached := indexes[link.Target]; !reached {

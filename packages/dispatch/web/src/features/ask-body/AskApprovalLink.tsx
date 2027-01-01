@@ -53,8 +53,7 @@ function DocumentLink({
       session_id: null,
       slug: place.slug,
     },
-    { id: ask.id, kind: "ask" },
-    document.version
+    { id: ask.id, kind: "ask" }
   );
   return (
     <Link className="underline" to={route} {...marks?.pageChrome}>

@@ -38,24 +38,16 @@ type shimCommand struct {
 	inner          string
 }
 
-// paneExec is the start of every pane's command, up to the name of the legion binary.
-func paneExec(c shimCommand) string {
+func shimShellCommand(c shimCommand) string {
 	marker := shellprefix.Word(c.tmux) + " set-option -w -t \"$TMUX_PANE\" @legion_owner " + shellprefix.Word(c.socket) + " && "
-	export := ""
+	export, pathFlag := "", ""
 	if c.path != "" {
 		export = "export PATH=" + shellprefix.Word(c.path) + " && "
+		pathFlag = " --path " + shellprefix.Word(c.path)
 	}
 	switchUser := ""
 	if c.sudo != "" {
 		switchUser = shellprefix.Word(c.sudo) + " -n -E -H -u " + shellprefix.Word(c.paneUser) + " -- "
-	}
-	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion)
-}
-
-func shimShellCommand(c shimCommand) string {
-	pathFlag := ""
-	if c.path != "" {
-		pathFlag = " --path " + shellprefix.Word(c.path)
 	}
 	providerEnv := ""
 	if c.providerEnvDir != "" {
@@ -69,7 +61,7 @@ func shimShellCommand(c shimCommand) string {
 	if c.taskScope {
 		scope = " --" + shimwire.TaskScopeFlag
 	}
-	return paneExec(c) +
+	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
 		" --connect " + shellprefix.Word(c.streamAddress) +
 		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + resumedSession + scope + " --" + shimwire.FreezeWritersFlag +

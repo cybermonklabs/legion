@@ -1,13 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import {
-  AnswerNotKeptError,
-  api,
-  apiErrorMessage,
-  isKeyCommitted,
-  isKeyInFlight,
-  isRefusal,
-} from "../../api/client";
+import { api, apiErrorMessage, isRefusal } from "../../api/client";
 import { rumMark } from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import {
@@ -165,14 +158,8 @@ async function cancelRun(run: Run, login: string | undefined): Promise<void> {
     await api.cancelGoingRequest(runId, reason, bounds);
   } catch (error) {
     if (isRefusal(error)) throw error;
-    await api.cancelGoingRequest(runId, reason, bounds).catch((again: unknown) => {
-      if (!isTakenUnderItsKey(again)) throw again;
-    });
+    await api.cancelGoingRequest(runId, reason, bounds);
   }
-}
-
-function isTakenUnderItsKey(error: unknown): boolean {
-  return isKeyCommitted(error) || isKeyInFlight(error) || error instanceof AnswerNotKeptError;
 }
 
 function stop(

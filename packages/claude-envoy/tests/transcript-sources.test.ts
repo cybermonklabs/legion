@@ -695,7 +695,6 @@ test("the server searches for a list until the transcript stands beside it, and 
   await nextTurn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   await writeRows(three, [OWN_ROW])
-  await nextTurn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
 })

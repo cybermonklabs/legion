@@ -1,18 +1,25 @@
 package receiver_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,17 +40,40 @@ func TestSignedSlackObjectsWithoutExactCaseStringEventIDStoreUnderBodyToken(t *t
 	require.Len(t, cases, 6)
 	for _, row := range cases {
 		t.Run(row.Name, func(t *testing.T) {
-			rig := newRouteRig(t, nil)
-			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", row.Body, time.Now()))
-			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-			messages := rig.store.Calls()
-			require.Len(t, messages, 1)
-			d, err := delivery.Read(messages[0])
+			rig, _ := realReceiver(t, nil)
+			store, err := receiver.NATSStore(rig.JS)
 			require.NoError(t, err)
+			var readBack atomic.Bool
+			served := newRouteRig(t, func(c *receiver.Config) {
+				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
+					duplicate, err := store.Publish(ctx, msg)
+					if err != nil {
+						return false, err
+					}
+					read, err := delivery.Read(ctx, msg, nil)
+					if err != nil {
+						return false, err
+					}
+					if !bytes.Equal(read.Body, row.Body) {
+						return false, errors.New("stored body differs")
+					}
+					readBack.Store(true)
+					return duplicate, nil
+				}}
+			})
+			answer, readBackFirst := served.serveAfter(intaketest.SlackRequest(t, "/webhook/slack", row.Body, time.Now()), &readBack)
+			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+			require.True(t, readBackFirst, "2xx must follow storage and whole readback")
+			require.EqualValues(t, 1, rig.Stored(t))
+			msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
+			d, err := delivery.Read(testnats.Context(t), msg, nil)
+			require.NoError(t, err)
+			require.Empty(t, d.SenderID)
 			require.Equal(t, []byte(row.Body), d.Body)
 			token := expectedBodyToken(row.Body)
-			require.Equal(t, token, d.ID())
-			require.Equal(t, token, messages[0].Attributes[delivery.AttrID])
+			require.Equal(t, "envoy.intake.deliveries.slack."+token+"."+d.Attempt, msg.Subject)
+			require.Equal(t, "slack."+token, msg.Header.Get(nats.MsgIdHdr))
+			require.True(t, strings.HasPrefix(string(msg.Data), "0:"))
 		})
 	}
 }
@@ -68,9 +98,9 @@ func TestSlackStringFieldsKeepExactCaseAndLastValue(t *testing.T) {
 		{name: "different case does not overwrite", body: `{"type":"event_callback","Type":"url_verification","event_id":"exact","Event_ID":"other"}`, event: "event_callback", sender: "exact"},
 		{name: "escaped keys and strings", body: `{"ty\u0070e":"event\u005fcallback","event\u005fid":"escaped\u002did"}`, event: "event_callback", sender: "escaped-id"},
 		{name: "unknown nested values", body: `{"type":"event_callback","event_id":"nested","extra":{"array":[null,123,true,{"type":"url_verification"}]}}`, event: "event_callback", sender: "nested"},
-		{name: "type with edge white space", body: `{"type":" event_callback","event_id":"EvProbe1"}`, event: " event_callback", sender: "EvProbe1"},
-		{name: "type with a line break", body: `{"type":"a\nb","event_id":"EvProbe2"}`, event: "a\nb", sender: "EvProbe2"},
-		{name: "long type", body: `{"type":"` + strings.Repeat("t", 70<<10) + `","event_id":"EvProbe3"}`, event: strings.Repeat("t", 70<<10), sender: "EvProbe3"},
+		{name: "type with edge white space is stored without its event", body: `{"type":" event_callback","event_id":"EvProbe1"}`, sender: "EvProbe1"},
+		{name: "type with a line break is stored without its event", body: `{"type":"a\nb","event_id":"EvProbe2"}`, sender: "EvProbe2"},
+		{name: "type above a header block is stored without its event", body: `{"type":"` + strings.Repeat("t", 70<<10) + `","event_id":"EvProbe3"}`, sender: "EvProbe3"},
 		{name: "challenge absent", body: `{"type":"url_verification"}`, verify: true},
 		{name: "challenge wrong case", body: `{"type":"url_verification","Challenge":"private"}`, verify: true},
 		{name: "challenge null", body: `{"type":"url_verification","challenge":null}`, verify: true},
@@ -83,6 +113,14 @@ func TestSlackStringFieldsKeepExactCaseAndLastValue(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newRouteRig(t, nil)
+			var stored delivery.Delivery
+			var storedMessage *nats.Msg
+			rig.store.publish = func(ctx context.Context, msg *nats.Msg) (bool, error) {
+				storedMessage = msg
+				var err error
+				stored, err = delivery.Read(ctx, msg, nil)
+				return false, err
+			}
 			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", []byte(row.body), time.Now()))
 			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 			if row.verify {
@@ -93,18 +131,16 @@ func TestSlackStringFieldsKeepExactCaseAndLastValue(t *testing.T) {
 				require.JSONEq(t, `{"challenge":`+challenge+`}`, answer.Body.String())
 				require.Empty(t, rig.store.Calls(), "URL verification must not be stored")
 			} else {
-				messages := rig.store.Calls()
-				require.Len(t, messages, 1)
-				stored, err := delivery.Read(messages[0])
-				require.NoError(t, err)
-				require.Equal(t, row.event, stored.Event())
+				require.Len(t, rig.store.Calls(), 1)
+				require.Equal(t, row.event, stored.Event)
+				require.Equal(t, row.sender, stored.SenderID)
 				require.Equal(t, []byte(row.body), stored.Body)
-				id := row.sender
-				if id == "" {
-					id = expectedBodyToken([]byte(row.body))
+				token := expectedBodyToken([]byte(row.body))
+				if row.sender != "" {
+					token = bus.SenderToken(row.sender)
 				}
-				require.Equal(t, id, stored.ID())
-				require.Equal(t, id, messages[0].Attributes[delivery.AttrID])
+				require.Equal(t, "slack."+token, storedMessage.Header.Get(nats.MsgIdHdr))
+				require.Equal(t, "envoy.intake.deliveries.slack."+token+"."+stored.Attempt, storedMessage.Subject)
 			}
 		})
 	}
@@ -114,11 +150,12 @@ func TestSignedSlackNonObjectsAndMalformedJSONGet400(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{`{"type":`, "null", "[]", `"text"`, "123", "true", "false", `{"extra":{"invalid":}}`, `{"extra":[1,]}`, `{} null`} {
 		t.Run(raw, func(t *testing.T) {
-			served := newRouteRig(t, nil)
+			rig, served := realReceiver(t, nil)
 			body := []byte(raw)
 			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
 			require.Equal(t, http.StatusBadRequest, answer.Code)
-			require.Empty(t, served.store.Calls())
+			require.EqualValues(t, 0, rig.Stored(t))
+			require.Empty(t, rig.Objects(t))
 			require.EqualValues(t, 1, intaketest.Count(served.registry, receiver.RefusalsMetric, map[string]string{"route": "slack", "hook": "", "reason": "bad_request"}))
 			lines := intaketest.LinesOf(t, served.logs, receiver.RefusedLine)
 			require.Len(t, lines, 1)
@@ -132,11 +169,10 @@ func TestSignedSlackNonObjectsAndMalformedJSONGet400(t *testing.T) {
 				answer = served.serve(badlySigned[delivery.Slack](t, "/webhook/slack", body, absent))
 				require.Equal(t, http.StatusUnauthorized, answer.Code, "signature verification precedes parsing")
 			}
-			require.Empty(t, served.store.Calls())
+			require.EqualValues(t, 0, rig.Stored(t))
 			require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "opaque", body, nil)).Code)
-			messages := served.store.Calls()
-			require.Len(t, messages, 1)
-			d, err := delivery.Read(messages[0])
+			msg := intaketest.Take(t, rig.JS, delivery.GitHub, 1)[0]
+			d, err := delivery.Read(testnats.Context(t), msg, nil)
 			require.NoError(t, err)
 			require.Equal(t, body, d.Body)
 		})
@@ -145,21 +181,102 @@ func TestSignedSlackNonObjectsAndMalformedJSONGet400(t *testing.T) {
 
 func TestMissingIDSlackDeliveriesUseDisjointBodyTokens(t *testing.T) {
 	t.Parallel()
-	served := newRouteRig(t, nil)
+	rig, served := realReceiver(t, nil)
 	first := []byte(`{"type":"app_rate_limited","team_id":"TA"}`)
 	second := []byte(`{"type":"app_rate_limited","team_id":"TB"}`)
 	token := expectedBodyToken(first)
 	require.NotEqual(t, token, expectedBodyToken(second))
-	for _, body := range [][]byte{first, first, second} {
+	literal, err := json.Marshal(map[string]string{"type": "event_callback", "event_id": token})
+	require.NoError(t, err)
+	for _, body := range [][]byte{first, first, second, literal} {
 		require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
 	}
-	messages := served.store.Calls()
-	require.Len(t, messages, 3)
-	for i, body := range [][]byte{first, first, second} {
-		d, err := delivery.Read(messages[i])
+	require.EqualValues(t, 3, rig.Stored(t))
+	require.EqualValues(t, 1, intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{"route": "slack", "outcome": "duplicate"}))
+	for i, msg := range intaketest.Take(t, rig.JS, delivery.Slack, 3) {
+		body := [][]byte{first, second, literal}[i]
+		d, err := delivery.Read(testnats.Context(t), msg, nil)
 		require.NoError(t, err)
 		require.Equal(t, body, d.Body)
-		require.Equal(t, expectedBodyToken(body), d.ID())
-		require.Equal(t, expectedBodyToken(body), messages[i].Attributes[delivery.AttrID])
+		want := expectedBodyToken(body)
+		if i == 2 {
+			require.Equal(t, token, d.SenderID)
+			want = bus.SenderToken(token)
+			require.NotEqual(t, token, want)
+		} else {
+			require.Empty(t, d.SenderID)
+		}
+		require.Equal(t, "slack."+want, msg.Header.Get(nats.MsgIdHdr))
+		require.Equal(t, "envoy.intake.deliveries.slack."+want+"."+d.Attempt, msg.Subject)
+	}
+}
+
+func TestObjectBackedMissingIDSlackBodyRoundTripsAndDeletes(t *testing.T) {
+	t.Parallel()
+	for _, timeout := range []bool{false, true} {
+		name := "duplicate and definitive refusal"
+		if timeout {
+			name = "late acknowledgement retains object"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig, served := realReceiver(t, nil, intaketest.DeliveriesMessages(1))
+			store, err := receiver.NATSStore(rig.JS)
+			require.NoError(t, err)
+			if timeout {
+				served = newRouteRig(t, func(c *receiver.Config) {
+					c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
+						_, err := store.Publish(ctx, msg)
+						if err != nil {
+							return false, err
+						}
+						return false, context.DeadlineExceeded
+					}}
+				})
+			}
+			stream := "OBJ_" + bus.IntakeBodiesBucket
+			body := paddedBody(600 << 10)
+			require.Greater(t, len(body), 512<<10)
+			require.LessOrEqual(t, len(body), 1<<20)
+			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
+			status := http.StatusOK
+			if timeout {
+				status = http.StatusServiceUnavailable
+			}
+			require.Equal(t, status, answer.Code, answer.Body.String())
+			require.EqualValues(t, 1, rig.Stored(t))
+			objects, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
+			require.NoError(t, err)
+			msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
+			d, err := delivery.Read(testnats.Context(t), msg, objects)
+			require.NoError(t, err)
+			require.Empty(t, d.SenderID)
+			require.Equal(t, body, d.Body)
+			sum := sha256.Sum256(body)
+			digest := hex.EncodeToString(sum[:])
+			token := expectedBodyToken(body)
+			require.Equal(t, digest, d.Digest)
+			require.Equal(t, "slack."+token+"."+digest+"."+d.Attempt, d.Object)
+			require.Equal(t, "envoy.intake.deliveries.slack."+token+"."+d.Attempt, msg.Subject)
+			require.Equal(t, "slack."+token, msg.Header.Get(nats.MsgIdHdr))
+			before, err := rig.JS.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: "$O." + bus.IntakeBodiesBucket + ".>"})
+			require.NoError(t, err)
+			if !timeout {
+				require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
+				require.EqualValues(t, 1, intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{"route": "slack", "outcome": "duplicate"}))
+				other := append([]byte(nil), body...)
+				other[len(other)-3] = 'y'
+				require.NotEqual(t, token, expectedBodyToken(other))
+				require.Equal(t, http.StatusServiceUnavailable, served.serve(intaketest.SlackRequest(t, "/webhook/slack", other, time.Now())).Code)
+				require.EqualValues(t, 1, rig.Stored(t))
+			}
+			after, err := rig.JS.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: "$O." + bus.IntakeBodiesBucket + ".>"})
+			require.NoError(t, err)
+			require.Equal(t, before.State.Subjects, after.State.Subjects, "own-attempt cleanup must leave no extra chunk or metadata subject")
+			require.Equal(t, before.State.Msgs, after.State.Msgs)
+			require.Equal(t, []string{d.Object}, rig.Objects(t))
+			read, err := objects.GetBytes(d.Object, nats.Context(testnats.Context(t)))
+			require.NoError(t, err)
+			require.Equal(t, body, read, "cleanup must preserve the original attempt")
+		})
 	}
 }

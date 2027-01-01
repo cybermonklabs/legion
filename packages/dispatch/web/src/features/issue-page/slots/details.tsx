@@ -96,10 +96,11 @@ const DetailsContents = memo(function DetailsContents({
 function DetailsFill({ holdPanel }: { holdPanel: RefCallback<HTMLElement> }): null {
   const documentUp = useMargin().documentBridge !== undefined;
   const fill = useCallback(
-    (conversation: ReactNode, recoveredReply: boolean) => (
-      <IssueMarginCards panelHost={holdPanel}>
-        {documentUp || recoveredReply ? conversation : undefined}
-      </IssueMarginCards>
+    (conversation: ReactNode) => (
+      <IssueMarginCards
+        conversation={documentUp ? conversation : undefined}
+        panelHost={holdPanel}
+      />
     ),
     [documentUp, holdPanel]
   );

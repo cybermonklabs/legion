@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -19,10 +20,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
@@ -30,14 +32,15 @@ import (
 
 const heldLinesEnv = "INTAKE_RECEIVER_TEST_HELD_LINES"
 
-func TestBuiltReceiverStopsAtItsDeadlineWhenTheQueueIsSilent(t *testing.T) {
+func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
 	t.Parallel()
-	fixture, held := holdWrites(t, builtBackends[0])
-	process, public, observations := shortBoundsProcess(t, fixture)
+	server, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	intaketest.MakeStores(t, conn)
+	process, _, observations := shortBoundsProcess(t, url)
 	awaitCLIHealth(t, process, observations, "/readyz", 200)
-	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "silent-at-stop", []byte(`{}`), nil)
-	startWebhook(http.DefaultClient, request)
-	testwait.Receive(t, "the queue to hold the write", held.entered)
+	resume := server.Freeze(t)
+	defer resume()
 	process.Terminate(t)
 	process.WaitExit(t, "drain deadline")
 	require.NotZero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
@@ -45,9 +48,20 @@ func TestBuiltReceiverStopsAtItsDeadlineWhenTheQueueIsSilent(t *testing.T) {
 	require.Zero(t, loggedLines(process, receiver.StoppedLine), process.Output.String())
 }
 
+// lateExit is how long after its stop window's end a loaded machine may take to end the receiver.
+// Each row's times put the wrong ends it is for at least a second later than that.
 const lateExit = 2 * time.Second
 
-//nolint:paralleltest // It measures concurrent child processes against the same stop window.
+// With its Log's output taking nothing, a receiver stopped by a signal ends its write half a second
+// before Cloud Run's kill, 10 seconds after the signal, whether its drain ends in time or at its
+// limit, and whether the signal came while it served or while its start read its settings: the kill
+// goes into the receiver's stop window as the signal arrives (stopWindowOf), and the Log's write
+// ends half a second before it (eventline.StopWindow). The receiver runs in a copy
+// of this test binary with the Log's writer blocked (receiverWithItsLinesHeld). A start is held in
+// its settings read by a FIFO as its GitHub secret's file, which the row writes heldStart after the
+// signal.
+//
+//nolint:paralleltest // it asserts real processes' exits against Cloud Run's kill, so it runs beside no other test; its rows, each with its own NATS server and process, run beside each other.
 func TestAReceiverWhoseLogTakesNothingEndsItsWriteBeforeCloudRunsKill(t *testing.T) {
 	const heldStart = 3 * time.Second
 	for _, row := range []struct {
@@ -61,25 +75,20 @@ func TestAReceiverWhoseLogTakesNothingEndsItsWriteBeforeCloudRunsKill(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			fixture, held := holdWrites(t, builtBackends[0])
+			server, url := testnats.Start(t)
+			intaketest.MakeStores(t, testnats.Connect(t, url))
 			var process *cmdtest.Process
 			var at time.Time
 			if row.held {
-				process, at = signalWhileSettingsRead(t, fixture, heldStart)
+				process, at = signalWhileSettingsRead(t, url, heldStart)
 			} else {
 				var public, observations string
-				env := append(queueEnvironment(t, fixture), heldLinesEnv+"=1", "GORACE="+copyGORACE())
-				process, public, observations = receiverProcessOf(t, receiverCopy(t), false, env...)
+				process, public, observations = receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
 				awaitCLIHealth(t, process, observations, "/readyz", 200)
-				if !row.silent {
-					held.release()
-				}
-				request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-stop", []byte(`{}`), nil)
+				require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-stop", []byte(`{}`), nil)))
 				if row.silent {
-					startWebhook(http.DefaultClient, request)
-					testwait.Receive(t, "the queue to hold the write", held.entered)
-				} else {
-					require.Equal(t, 200, intaketest.Send(t, request))
+					resume := server.Freeze(t)
+					defer resume()
 				}
 				at = process.Terminate(t)
 			}
@@ -102,6 +111,17 @@ func TestAReceiverWhoseLogTakesNothingEndsItsWriteBeforeCloudRunsKill(t *testing
 
 const failedStopWrite = 5 * time.Second
 
+// With its Log's output taking nothing, a receiver whose stop a failure began writes its Log's queue
+// until failedStopWrite after the failure at the latest, and a SIGTERM a second later does not give
+// the write the window to Cloud Run's kill that a stop the signal began would have. A start that
+// finds no intake stores fails at once. A listener fails once the receiver serves, as the copy's
+// SIGUSR2 closes the socket it is served on (serveFailureBuild), while a delivery whose
+// acknowledgement the proxy withholds holds the drain until heldDrain after the failure, past the
+// signal, so the write's end is the failure's only where the failure opened the window. The
+// receiver runs in a copy of this test binary with the Log's writer blocked
+// (receiverWithItsLinesHeld), so the write runs to its end. The failure's time is the one the
+// receiver's line of it carries.
+//
 //nolint:paralleltest // it asserts a real process's exit against its stop window, so it runs beside no other test.
 func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows(t *testing.T) {
 	const heldDrain = 3 * time.Second
@@ -110,23 +130,30 @@ func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows
 		fail       func(t *testing.T) (*cmdtest.Process, func())
 	}{
 		{name: "a failed start", line: "receiver start failed", fail: func(t *testing.T) (*cmdtest.Process, func()) {
-			queue := "https://queue.example.com/000000000000/no-region"
-			process, _, _ := receiverProcessOf(t, receiverCopy(t), false, heldLinesEnv+"=1", "GORACE="+copyGORACE(),
-				"ENVOY_INTAKE_QUEUE_CI="+queue, "ENVOY_INTAKE_QUEUE_OTHER="+queue)
+			_, url := testnats.Start(t)
+			process, _, _ := receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
 			return process, func() {}
 		}},
 		{name: "a listener that failed while a delivery held its drain", line: "receiver listener failed", fail: func(t *testing.T) (*cmdtest.Process, func()) {
-			fixture, held := holdWrites(t, builtBackends[0])
-			env := append(queueEnvironment(t, fixture), heldLinesEnv+"=1", "GORACE="+copyGORACE())
-			process, public, observations := receiverProcessOf(t, receiverCopy(t), false, env...)
+			rig := intaketest.NewRig(t)
+			proxy := testnats.StartProxy(t, rig.URL)
+			process, public, observations := receiverProcessOf(t, receiverCopy(t), proxy.URL(), false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
 			awaitCLIHealth(t, process, observations, "/readyz", 200)
+			held := proxy.WithholdPublishAck(bus.IntakeDeliveriesStream, 1)
+			t.Cleanup(held.Release)
 			req := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-failure", []byte(`{}`), nil)
-			startWebhook(&http.Client{Timeout: 20 * time.Second}, req)
-			testwait.Receive(t, "the queue to hold the write", held.entered)
+			go func() {
+				client := &http.Client{Timeout: 20 * time.Second}
+				if resp, err := client.Do(req); err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+			}()
+			testwait.Receive(t, "JetStream to acknowledge the stored delivery at the proxy", held.Held())
 			if err := process.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
 				t.Fatalf("send the receiver SIGUSR2: %v", err)
 			}
-			return process, held.release
+			return process, held.Release
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -155,18 +182,18 @@ func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows
 	}
 }
 
-func signalWhileSettingsRead(t *testing.T, fixture *queuetest.Fixture, held time.Duration) (*cmdtest.Process, time.Time) {
+func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmdtest.Process, time.Time) {
 	t.Helper()
 	fifo := filepath.Join(t.TempDir(), "github-secret")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 	host, ports, err := testport.LoopbackPorts(2)
 	require.NoError(t, err)
 	command := exec.Command(receiverCopy(t))
-	command.Env = append(queueEnvironment(t, fixture),
-		heldLinesEnv+"=1", "GORACE="+copyGORACE(),
-		"ENVOY_GITHUB_WEBHOOK_SECRET_FILE="+fifo, "ENVOY_SLACK_SIGNING_SECRET="+intaketest.SlackSecret,
-		"ENVOY_INTAKE_LISTEN="+net.JoinHostPort(host, strconv.Itoa(ports[0])), "ENVOY_INTAKE_METRICS_LISTEN="+net.JoinHostPort(host, strconv.Itoa(ports[1])),
-	)
+	command.Env = []string{
+		heldLinesEnv + "=1", "GORACE=" + copyGORACE(),
+		"ENVOY_GITHUB_WEBHOOK_SECRET_FILE=" + fifo, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret, "NATS_URLS=" + url,
+		"ENVOY_INTAKE_LISTEN=" + net.JoinHostPort(host, strconv.Itoa(ports[0])), "ENVOY_INTAKE_METRICS_LISTEN=" + net.JoinHostPort(host, strconv.Itoa(ports[1])),
+	}
 	process := cmdtest.Start(t, name, command)
 	secret := testwait.Until(t, "the receiver's settings read to open its secret's FIFO", func() (*os.File, bool) {
 		select {
@@ -220,7 +247,6 @@ func receiverWithItsLinesHeld() int {
 	os.Stderr = held
 	eventMarkIntervalBuild = "100ms"
 	serveFailureBuild = "on"
-	githubBoundBuild = "9s"
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == heldLinesEnv || key == "GORACE"
@@ -235,16 +261,33 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 	for _, protocol := range []string{"HTTP/1.1", "h2c"} {
 		t.Run(protocol, func(t *testing.T) {
 			t.Parallel()
-			fixture, held := holdWrites(t, builtBackends[0])
-			process, public, observations := receiverProcess(t, fixture)
+			rig := intaketest.NewRig(t)
+			proxy := testnats.StartProxy(t, rig.URL)
+			process, public, observations := receiverProcess(t, proxy.URL())
 			awaitCLIHealth(t, process, observations, "/readyz", 200)
+			held := proxy.WithholdPublishAck(bus.IntakeDeliveriesStream, 1)
+			defer held.Release()
 			client := &http.Client{Timeout: 9 * time.Second}
 			if protocol == "h2c" {
 				client = h2cClient(t)
 			}
 			req := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-signal", []byte(`{}`), nil)
-			answered, _ := startWebhook(client, req)
-			testwait.Receive(t, "the queue to hold the write", held.entered)
+			type result struct {
+				status int
+				err    error
+			}
+			answered := make(chan result, 1)
+			go func() {
+				resp, err := client.Do(req)
+				if err != nil {
+					answered <- result{err: err}
+					return
+				}
+				defer resp.Body.Close()
+				_, err = io.Copy(io.Discard, resp.Body)
+				answered <- result{resp.StatusCode, err}
+			}()
+			testwait.Receive(t, "JetStream to acknowledge the stored delivery at the proxy", held.Held())
 			process.Terminate(t)
 			address := strings.TrimPrefix(public, "http://")
 			testwait.Until(t, "receiver to close its public listener", func() (string, bool) {
@@ -261,11 +304,11 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 				t.Fatalf("delivery answered before its acknowledgement was released: %+v", reply)
 			default:
 			}
-			held.release()
+			held.Release()
 			reply := testwait.Receive(t, "the held delivery's acknowledged answer", answered)
 			require.NoError(t, reply.err)
 			require.Equal(t, 200, reply.status)
-			process.WaitExit(t, "HTTP and queue shutdown")
+			process.WaitExit(t, "HTTP and NATS drain")
 			require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 		})
 	}

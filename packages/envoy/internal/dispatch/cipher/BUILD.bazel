@@ -10,8 +10,6 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/apirefusal",
-        "//packages/envoy/internal/redirects",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -28,7 +26,6 @@ go_test(
     deps = [
         "//packages/envoy/ciphertest",
         "//packages/envoy/cipherwire",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],

@@ -1,9 +1,8 @@
 import { CHOICE, CHOICE_ROW } from "@legion/design/ui";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { focusableIn, landFirstInSight, useFocusLossOwner } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
-import { useLateLoad } from "../../components/late-parts";
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { QueryError } from "../../components/QueryError";
 import { EXPIRY_CHOICES, type ExpiryChoice } from "./agent-token-expiry";
@@ -24,7 +23,17 @@ export function ExpiryChoices({
     place,
     () => place.current !== null && landFirstInSight(focusableIn(place.current)) !== null
   );
-  const failure = useLateLoad(parts !== undefined, loadPanelParts);
+  const [load, setLoad] = useState<"first" | "failed" | "again">("first");
+  useEffect(() => {
+    if (parts !== undefined || load === "failed") return;
+    let drawn = true;
+    loadPanelParts().catch(() => {
+      if (drawn) setLoad("failed");
+    });
+    return () => {
+      drawn = false;
+    };
+  }, [load, parts]);
   if (parts === undefined) {
     return (
       <div className="space-y-1" ref={place}>
@@ -38,8 +47,12 @@ export function ExpiryChoices({
               </span>
             ))}
           </div>
-          {failure === null ? null : (
-            <QueryError message="Could not load the expiry choices." {...failure} />
+          {load === "first" ? null : (
+            <QueryError
+              message="Could not load the expiry choices."
+              onRetry={() => setLoad("again")}
+              retrying={load === "again"}
+            />
           )}
         </div>
       </div>

@@ -8,11 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
-func issuesTestInput(options apitest.IssuesTestOptions) issues.IssuesDepsInput {
-	return issues.IssuesDepsInput{
+func issuesTestInput(options apitest.IssuesTestOptions) api.IssuesDepsInput {
+	return api.IssuesDepsInput{
 		NewIssueLabel:       options.NewIssueLabel,
 		NewIssueSession:     options.NewIssueSession,
 		IssueCreateScope:    options.IssueCreateScope,

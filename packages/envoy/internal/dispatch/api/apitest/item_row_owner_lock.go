@@ -153,5 +153,11 @@ func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, u
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
 	})
-	return callStore, SingleConnectionBackend(t, context.Background(), callStore)
+	conn, err := callStore.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire the call's connection: %v", err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+	return callStore, pid
 }

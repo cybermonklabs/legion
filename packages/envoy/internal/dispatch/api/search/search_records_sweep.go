@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -12,6 +13,9 @@ const searchRecordRetention = 90 * 24 * time.Hour
 const searchRecordSweepLimit = 1000
 
 func SweepSearchRecords(ctx context.Context, pool *store.Pool) error {
+	if core.SweepStopped(ctx) {
+		return nil
+	}
 	_, err := pool.Exec(ctx, `
 		delete from search_records where id in (
 			select id from search_records

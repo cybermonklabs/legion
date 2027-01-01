@@ -3,11 +3,9 @@ package routes
 import (
 	"context"
 	"net/http"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -31,20 +29,13 @@ func (input EditAskInput) empty() bool {
 // EditAskV2Input rewords an ask, or hands it to another person.
 type EditAskV2Input struct {
 	EditAskInput
-	AskedOf       *string `json:"asked_of"`
-	WordsRevision *string `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
+	AskedOf *string `json:"asked_of"`
 }
 
-// RefuseTwoEdits refuses a request that both rewords an ask and hands it on, and one that hands it
-// on over a revision of its words.
+// RefuseTwoEdits refuses a request that both rewords an ask and hands it on.
 func RefuseTwoEdits(input EditAskV2Input) error {
-	switch {
-	case input.AskedOf == nil:
-		return nil
-	case !input.empty():
+	if input.AskedOf != nil && !input.empty() {
 		return apicode.Refuse(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
-	case input.WordsRevision != nil:
-		return apicode.Refuse(apicode.InvalidAsk, "words_revision goes with a reword: a hand-on (asked_of) changes no words")
 	}
 	return nil
 }
@@ -55,7 +46,7 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	ask, ok := h.reword(w, r, input, nil, nil)
+	ask, ok := h.reword(w, r, input, nil)
 	if !ok {
 		return
 	}
@@ -83,19 +74,14 @@ func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2I
 			return
 		}
 	default:
-		if _, ok := h.reword(w, r, input.EditAskInput, input.WordsRevision, written.ReadBack); !ok {
+		if _, ok := h.reword(w, r, input.EditAskInput, written.ReadBack); !ok {
 			return
 		}
 	}
-	row, err := written.Row(r)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Answer(w, http.StatusOK, displaymodel.AskEditV2{AskWriteV2: row, WordsRevision: strconv.Itoa(row.Revision)})
+	h.answerWritten(w, r, written)
 }
 
-func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, wordsRevision *string, read asking.ReadBack) (asks.Ask, bool) {
+func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, read asking.ReadBack) (asks.Ask, bool) {
 	if err := RefuseEmptyEdit(input); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
@@ -114,7 +100,6 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
-	edit.WordsRevision = wordsRevision
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return asks.Ask{}, false

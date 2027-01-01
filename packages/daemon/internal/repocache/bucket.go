@@ -51,22 +51,9 @@ const tokenEarlyExpiry = 225 * time.Second
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
-type bucketStore interface {
-	objectName(string) (string, error)
-	list(context.Context) (map[string]storedObject, []string, error)
-	put(context.Context, string, localObject) (bool, error)
-	deleteObject(context.Context, storedObject) (deleted bool, err error)
-	sign(context.Context, string) (string, error)
-	close() error
-}
-
-type bucketScope struct {
-	name   string
-	prefix string
-}
-
 type bucket struct {
-	bucketScope
+	name     string
+	prefix   string
 	client   *storage.Client
 	handle   *storage.BucketHandle
 	email    string
@@ -75,18 +62,12 @@ type bucket struct {
 	insecure bool
 }
 
-type objectVersion struct {
-	Generation int64
-	etag       string
-	modified   time.Time
-}
-
 type storedObject struct {
-	Name string
-	objectVersion
-	Size   int64
-	CRC32C uint32
-	SHA256 string
+	Name       string
+	Generation int64
+	Size       int64
+	CRC32C     uint32
+	SHA256     string
 }
 
 type localObject struct {
@@ -111,13 +92,6 @@ type bucketAccess struct {
 	insecure bool
 	storage  []option.ClientOption
 	iam      []option.ClientOption
-}
-
-func openCacheBucket(ctx context.Context, selector string, repo ghrepo.Repository) (bucketStore, error) {
-	if name, s3 := strings.CutPrefix(selector, "s3://"); s3 {
-		return openS3Bucket(ctx, name, repo)
-	}
-	return openBucket(ctx, selector, repo)
 }
 
 func openBucket(ctx context.Context, name string, repo ghrepo.Repository) (*bucket, error) {
@@ -174,13 +148,14 @@ func newBucket(ctx context.Context, name string, repo ghrepo.Repository, through
 		return nil, fmt.Errorf("make the IAM Credentials client that signs as %s: %w", through.email, err)
 	}
 	return &bucket{
-		bucketScope: bucketScope{name: name, prefix: workspace.PackPrefix(repo)},
-		client:      client,
-		handle:      client.Bucket(name),
-		email:       through.email,
-		signer:      iamSigner{service: iam, email: through.email},
-		hostname:    through.hostname,
-		insecure:    through.insecure,
+		name:     name,
+		prefix:   workspace.PackPrefix(repo),
+		client:   client,
+		handle:   client.Bucket(name),
+		email:    through.email,
+		signer:   iamSigner{service: iam, email: through.email},
+		hostname: through.hostname,
+		insecure: through.insecure,
 	}, nil
 }
 
@@ -242,7 +217,7 @@ func (s iamSigner) Sign(ctx context.Context, payload []byte) ([]byte, error) {
 	return signature, nil
 }
 
-func (b bucketScope) clonePath(name string) (string, error) {
+func (b *bucket) clonePath(name string) (string, error) {
 	file, ok := strings.CutPrefix(name, b.prefix)
 	if !ok || !workspace.PackFileName(file) {
 		return "", fmt.Errorf("%q is no object of the cache's in bucket %s: it writes only %spack-<id>.pack and pack-<id>.idx", name, b.name, b.prefix)
@@ -250,7 +225,7 @@ func (b bucketScope) clonePath(name string) (string, error) {
 	return packDir + file, nil
 }
 
-func (b bucketScope) objectName(path string) (string, error) {
+func (b *bucket) objectName(path string) (string, error) {
 	file, ok := strings.CutPrefix(path, packDir)
 	if !ok || !workspace.PackFileName(file) {
 		return "", fmt.Errorf("%q is no pack or index of the clone: the bucket holds only %spack-<id>.pack and pack-<id>.idx", path, packDir)
@@ -343,23 +318,18 @@ func (b *bucket) reuse(o storedObject, local localObject) error {
 	return nil
 }
 
-func (b *bucket) deleteObject(ctx context.Context, object storedObject) (bool, error) {
-	name, generation := object.Name, object.Generation
+func (b *bucket) delete(ctx context.Context, name string, generation int64) error {
 	if _, err := b.clonePath(name); err != nil {
-		return false, err
+		return err
 	}
 	if generation <= 0 {
-		return false, fmt.Errorf("delete %s: %d is no generation of an object", name, generation)
+		return fmt.Errorf("delete %s: %d is no generation of an object", name, generation)
 	}
 	err := b.handle.Object(name).If(storage.Conditions{GenerationMatch: generation}).Delete(ctx)
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, storage.ErrObjectNotExist):
-		return false, nil
-	default:
-		return false, fmt.Errorf("delete %s (generation %d) from bucket %s: %w", name, generation, b.name, err)
+	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+		return fmt.Errorf("delete %s (generation %d) from bucket %s: %w", name, generation, b.name, err)
 	}
+	return nil
 }
 
 func (b *bucket) sign(ctx context.Context, name string) (string, error) {
@@ -387,10 +357,7 @@ func (b *bucket) close() error {
 }
 
 func storedOf(attrs *storage.ObjectAttrs) storedObject {
-	return storedObject{
-		Name: attrs.Name, objectVersion: objectVersion{Generation: attrs.Generation},
-		Size: attrs.Size, CRC32C: attrs.CRC32C, SHA256: attrs.Metadata[sha256Metadata],
-	}
+	return storedObject{Name: attrs.Name, Generation: attrs.Generation, Size: attrs.Size, CRC32C: attrs.CRC32C, SHA256: attrs.Metadata[sha256Metadata]}
 }
 
 func (o storedObject) differs(local localObject) string {

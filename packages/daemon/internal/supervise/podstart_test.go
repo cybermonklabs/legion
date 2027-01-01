@@ -631,8 +631,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		aRelaunchThatWaitsStopsAtThePark)
 	t.Run("a resume whose launch parks over a stop the runtime refused answers no failure and waits at the gate",
 		aResumeParkedOverARefusedStop)
-	t.Run("a start granted while the project is paused waits without starting its process", aGrantWhileTheProjectIsPaused)
-	t.Run("a start granted during a pause goes through the gate again after resume", aGrantWhoseLaunchThePauseLetsOut)
+	t.Run("a start granted while the project is paused starts nothing, and the pause stops its claim", aGrantWhileTheProjectIsPaused)
+	t.Run("a start granted during a pause that ends before the pause's stop goes through the gate again as a fresh try",
+		aGrantWhoseLaunchThePauseLetsOut)
 }
 
 func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {

@@ -523,7 +523,9 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	}
 	source := lines.String()
 	readsBack := func(reader inlineReader) (bool, bool) {
-		beforeInlineReadBack(source, reader)
+		if readBackObserver != nil {
+			readBackObserver(source, reader)
+		}
 		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
 		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
 	}
@@ -543,6 +545,8 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	}
 	return readBackReaderCount
 }
+
+var readBackObserver func(markdown string, reader inlineReader)
 
 func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 	for index, node := range nodes {

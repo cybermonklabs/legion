@@ -1,4 +1,4 @@
-"""Choose each step's PostgreSQL login from Bazel's evaluated rule attributes."""
+"""Choose the Job's PostgreSQL servers from Bazel's evaluated rule attributes."""
 
 import json
 import os
@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+SERVER = "//bazel/postgres:server_pg_stat"
+
 
 def go_environment(root, directory):
     # A caller's workspace and service URLs must not affect package selection or TestMain.
@@ -14,7 +16,8 @@ def go_environment(root, directory):
                       if parent.is_relative_to(root) and (parent / "go.work").is_file()), "off")
     env = dict(os.environ, GOWORK=workspace, GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
                GOFLAGS="-mod=readonly")
-    for key in ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL",
+    for key in ("DISPATCH_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL_FROM",
+                "DISPATCH_PG_STAT_DATABASE_URL", "BROKER_TEST_DATABASE_URL",
                 "LEGION_TEST_PG_DSN", "LEGION_E2E_PG_DSN", "LEGION_TEST_NATS_URL",
                 "LEGION_TEST_NATS_MONITOR_URL"):
         env.pop(key, None)
@@ -106,8 +109,10 @@ def query(root, steps, source, ref, has_patch):
         for path in patch_only.intersection(step["packages"]):
             step["packages"][path]["probe_without_build"] = True
     labels = " ".join(f'"//{path}:*"' for path in sorted(paths - patch_only))
+    if not labels:
+        return SERVER
     return (f'let tests = kind("test rule$", set({labels})) in '
-            '$tests + labels(service, kind("^timed_service_test rule$", $tests))')
+            f'$tests + labels(service, kind("^timed_service_test rule$", $tests)) + {SERVER}')
 
 
 def attribute(name, attrs, field, key):
@@ -115,6 +120,24 @@ def attribute(name, attrs, field, key):
     if attr.get("type") == "SELECTOR_LIST" or "selectorList" in attr:
         sys.exit(f"{name}: {field} uses select(); the Go Job cannot choose a Bazel configuration")
     return attr.get(key, [])
+
+
+def selected_tests(name, args):
+    # Bazel leaves its $$ escape for the execution-time expansion of args.
+    filters = []
+    for i, arg in enumerate(args):
+        flag, equals, value = arg.partition("=")
+        if flag in ("-test.run", "--test.run", "-run", "--run"):
+            filters.append(value if equals else (args[i + 1] if i + 1 < len(args) else ""))
+        if flag in ("-test.skip", "--test.skip", "-skip", "--skip"):
+            sys.exit(f"{name}: Go skip filters are not supported for pg_stat routing")
+    if len(filters) > 1:
+        sys.exit(f"{name}: repeated Go run filters (-test.run or -run)")
+    pattern = filters[0] if filters else ""
+    match = re.fullmatch(r"\^\((Test\w*(?:\|Test\w*)*)\)\$\$?", pattern, re.ASCII)
+    if not match:
+        sys.exit(f"cannot read the tests of {name}, which runs on the pg_stat server")
+    return match[1].split("|")
 
 
 def settings(args):
@@ -199,26 +222,32 @@ def described(result, packages, product):
     return result
 
 
-def product_steps(step, product, packages, ownership, bun, ordinary_without_bazel):
+def product_steps(step, product, packages, ownership, pg_stat, bun, ordinary_without_bazel):
     product_tests = [name for name in step["tests"] if any(name in ownership[pkg] for pkg in packages)]
     if not product_tests:
         return []
     groups = {}
     for pkg, metadata in packages.items():
-        tests = tuple(name for name in product_tests if name in ownership[pkg])
-        if tests:
-            database = "postgres_bun" if pkg in bun else "postgres"
-            groups.setdefault((database, tests), []).append(metadata["path"])
-    if len({pkg in bun for pkg in packages}) > 1:
+        ordinary_tests, stat_tests = [], []
+        for name in product_tests:
+            if name in ownership[pkg]:
+                (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
+        primary = "postgres_bun" if pkg in bun else "postgres"
+        for database, tests in ((primary, ordinary_tests), ("pg_stat", stat_tests)):
+            if tests:
+                groups.setdefault((database, tuple(tests)), []).append(metadata["path"])
+    ordered = sorted(groups.items(), key=lambda item: item[0][0] == "pg_stat")
+    signatures = {(pkg in bun, frozenset(pg_stat.get(pkg, ()))) for pkg in packages}
+    if len(signatures) > 1:
         runs = [dict(database=database, packages=paths, tests=list(tests))
-                for (database, tests), paths in groups.items()]
+                for (database, tests), paths in ordered]
         result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
                       tests=product_tests, runs=runs)
         if probes := [path for path in result["packages"] if path in ordinary_without_bazel]:
             result["ordinary_without_bazel"] = probes
         return [described(result, packages, product)]
     steps = []
-    for (database, tests), paths in groups.items():
+    for (database, tests), paths in ordered:
         result = dict(dir=step["dir"], packages=paths, tests=list(tests))
         if database != "postgres":
             result["database"] = database
@@ -229,7 +258,7 @@ def product_steps(step, product, packages, ownership, bun, ordinary_without_baze
 
 
 def route(root, steps, rules, command, race):
-    with_rules = set()
+    pg_stat = {}
     bun = set()
     attributes = {}
     service_by_test = {}
@@ -246,18 +275,37 @@ def route(root, steps, rules, command, race):
         if not isinstance(service, str) or service not in attributes:
             sys.exit(f"{test}: missing its evaluated service rule: {service!r}")
     service_targets = set(service_by_test.values())
+    overrides = None
     for name, attrs in attributes.items():
+        if name == SERVER:
+            overrides = settings(attribute(name, attrs, "args", "stringListValue"))
+            continue
         if name in service_targets:
             continue
         pkg = name.removeprefix("//").split(":", 1)[0]
-        with_rules.add(pkg)
+        tests = pg_stat.setdefault(pkg, set())
         service = service_by_test.get(name, name)
-        if "//bazel/postgres:server_bun" in attribute(service, attributes[service], "services", "stringListValue"):
+        service_attrs = attributes[service]
+        env = {entry["key"]: entry["value"]
+               for entry in attribute(service, service_attrs, "env", "stringDictValue")}
+        services = attribute(service, service_attrs, "services", "stringListValue")
+        if "//bazel/postgres:server_bun" in services:
             bun.add(pkg)
+        if "DISPATCH_TEST_DATABASE_URL_FROM" not in env:
+            if SERVER in services or "postgres_pg_stat" in services:
+                sys.exit(f"{name}: pg_stat service has no DISPATCH_TEST_DATABASE_URL_FROM")
+            continue
+        override = env["DISPATCH_TEST_DATABASE_URL_FROM"]
+        if override != "DISPATCH_PG_STAT_DATABASE_URL":
+            sys.exit(f"{name}: unsupported DISPATCH_TEST_DATABASE_URL_FROM={override!r}")
+        tests.update(selected_tests(name, attribute(name, attrs, "args", "stringListValue")))
+    if overrides is None:
+        sys.exit(f"Bazel returned no rule for {SERVER}")
     program, *args = command.split()
     if program != "postgres":
         sys.exit("postgres-service-settings.sh did not print a postgres command")
-    postgres_settings = settings(args)
+    ordinary = settings(args)
+    combined = dict(setting.split("=", 1) for setting in ordinary + overrides)
     routed = []
     cache = {}
     build_flags = (["-race"] if race else []) + stamp_flags(root)
@@ -268,14 +316,15 @@ def route(root, steps, rules, command, race):
         packages = step["packages"]
         ordinary_without_bazel = set()
         for pkg, metadata in packages.items():
-            if pkg in with_rules:
+            if pkg in pg_stat:
                 continue
             if not metadata.get("probe_without_build"):
                 sys.exit(f"Bazel returned no test rules for Go package {metadata['spec']!r} (//{pkg}:*)")
             ordinary_without_bazel.add(metadata["path"])
         if step.get("whole_package"):
             pkg, metadata = next(iter(packages.items()))
-            result = dict(dir=step["dir"], packages=[metadata["path"]], tests=[], whole_package=True)
+            result = dict(dir=step["dir"], packages=[metadata["path"]], tests=[],
+                          whole_package=True, pg_stat_tests=sorted(pg_stat.get(pkg, ())))
             if pkg in bun:
                 result["database"] = "postgres_bun"
             if ordinary_without_bazel:
@@ -293,8 +342,10 @@ def route(root, steps, rules, command, race):
         for pkg, metadata in packages.items():
             parts.setdefault((metadata["product"], *metadata["go_tags"]), {})[pkg] = metadata
         for (product, *_), part_packages in parts.items():
-            routed.extend(product_steps(step, product, part_packages, ownership, bun, ordinary_without_bazel))
-    return dict(steps=routed, postgres_settings=postgres_settings)
+            routed.extend(product_steps(step, product, part_packages, ownership, pg_stat, bun,
+                                        ordinary_without_bazel))
+    return dict(steps=routed, postgres_settings=ordinary,
+                postgres_pg_stat_settings=[f"{key}={value}" for key, value in combined.items()])
 
 
 mode, *args = sys.argv[1:]

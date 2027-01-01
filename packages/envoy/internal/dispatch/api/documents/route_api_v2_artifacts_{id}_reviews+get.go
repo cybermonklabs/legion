@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -23,8 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listArtifactReviewsV2,
 		Resource: "reviews", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       artifactReviewsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[documentkit.ArtifactReviewRead]{}},
-		IDs:         documentkit.V2DocumentIDs(),
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactReviewRead]{}},
+		IDs:         core.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.DocumentMissingRefusal),
 		RefusalForm: core.RefusalProblem,
 	}

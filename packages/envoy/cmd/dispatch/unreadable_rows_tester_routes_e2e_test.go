@@ -1,4 +1,4 @@
-//go:build e2e && testhooks
+//go:build e2e
 
 package main
 
@@ -136,8 +136,7 @@ func (route unreadableRoute) missingMessage(caller unreadableCaller) string {
 }
 
 func unreadableScopeRefusal(project string) string {
-	return "this request's credential names project " + project + ", and this write resolves to no project that it may write: the target does not exist, " +
-		"or the person the credential acts for is not on its project's list, which the project's owner can change"
+	return "this request's credential names project " + project + ", and this write resolves to no project"
 }
 
 func (route unreadableRoute) bodyFor(t *testing.T, caller unreadableCaller) string {

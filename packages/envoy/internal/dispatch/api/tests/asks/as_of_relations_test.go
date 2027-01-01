@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,27 +32,19 @@ type probedStatement struct {
 }
 
 type relationProbe struct {
-	mu         sync.Mutex
-	statements []*probedStatement
+	shadowsFirst *regexp.Regexp
+	mu           sync.Mutex
+	statements   []*probedStatement
 }
 
-func newRelationProbe() *relationProbe { return &relationProbe{} }
-
-var firstInlineMember = regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*with\s+(?:recursive\s+)?(\w+)\s+as\s+not\s+materialized\s+\(`)
-
-func startsWithAShadow(sql string) bool {
-	member := firstInlineMember.FindStringSubmatch(sql)
-	if member == nil {
-		return false
-	}
-	read := "select 1 from " + member[1]
-	bound, err := asof.Bind(read, asof.CutAt(time.Time{}))
-	return err == nil && bound != read
+func newRelationProbe() *relationProbe {
+	return &relationProbe{shadowsFirst: regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*with\s+(?:recursive\s+)?(?:` +
+		strings.Join(asof.ShadowedTables(), "|") + `)\s+as\s+not\s+materialized\s+\(`)}
 }
 
 func (p *relationProbe) Record(ctx context.Context, sql string, args []any) *probedStatement {
 	read, marked := ctx.Value(probedRead{}).(asOfProbeRead)
-	if !marked && !startsWithAShadow(sql) {
+	if !marked && !p.shadowsFirst.MatchString(sql) {
 		return nil
 	}
 	_, atCut := asof.CutFrom(ctx)

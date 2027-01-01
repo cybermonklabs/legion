@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -25,11 +24,9 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client       *bus.Client
-	outbox       outboxStatus
-	presence     *streamPresence
-	roleDelivery string
-	access       natsAccesses
+	client   *bus.Client
+	outbox   outboxStatus
+	presence *streamPresence
 }
 
 type outboxStatus interface {
@@ -88,7 +85,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox, nats.access))
+	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -161,7 +158,7 @@ func gitHubReadEntryOf(read githubreads.Read, runs, loaded bool, rows map[github
 	if row.Succeeded {
 		return gitHubReadEntry{State: gitHubReadSucceeded, At: &at}
 	}
-	cause := githubreads.PublicCause(row.Cause)
+	cause := row.Cause
 	return gitHubReadEntry{State: gitHubReadFailed, At: &at, Cause: &cause}
 }
 
@@ -263,24 +260,20 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			DB   bool  `json:"db"`
 			NATS *bool `json:"nats"`
 			outboxBody
-			MissingStreams     []string             `json:"missing_streams"`
-			RoleDelivery       string               `json:"role_delivery"`
-			RoleServiceReplies *envoybus.ReplyState `json:"role_service_replies"`
-			Files              *bool                `json:"files"`
-			SignIn             *bool                `json:"signin"`
-			ServiceTokens      *bool                `json:"service_tokens"`
-			GitHub             *gitHubReadsMember   `json:"github"`
-			Commit             *string              `json:"commit"`
-			FleetCommit        *string              `json:"fleet_commit"`
-			SchemaVersion      *int                 `json:"schema_version"`
-			OutboxPublisher    bool                 `json:"outbox_publisher"`
-			IdempotencyKeys    bool                 `json:"idempotency_keys"`
+			MissingStreams  []string           `json:"missing_streams"`
+			Files           *bool              `json:"files"`
+			SignIn          *bool              `json:"signin"`
+			ServiceTokens   *bool              `json:"service_tokens"`
+			GitHub          *gitHubReadsMember `json:"github"`
+			Commit          *string            `json:"commit"`
+			FleetCommit     *string            `json:"fleet_commit"`
+			SchemaVersion   *int               `json:"schema_version"`
+			OutboxPublisher bool               `json:"outbox_publisher"`
+			IdempotencyKeys bool               `json:"idempotency_keys"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
-			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
-			RoleDelivery: nats.roleDelivery, RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
-			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step

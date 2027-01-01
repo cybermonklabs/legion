@@ -134,13 +134,7 @@ func keyRows(t *testing.T, database *Store, classes RowSecurityList, tables ...s
 
 func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	t.Helper()
-	var err error
-	if class := statementClasses.of(statement); class.runsBlock || class.control != "" {
-		err = runScript(context.Background(), database, statement)
-	} else {
-		_, err = database.Pool.Exec(context.Background(), statement, args...)
-	}
-	if err != nil {
+	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
@@ -411,7 +405,7 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	go func() {
 		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]string{"repo": "org/repo"}), copier.Commit(ctx))
 	}()
-	copierPID := BackendPID(copier)
+	copierPID := copier.Conn().PgConn().PID()
 	testwait.Eventually(t, "the copy to wait for the row that the fill holds", func() bool {
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, copierPID).Scan(&waiting); err != nil {

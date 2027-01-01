@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -81,7 +80,7 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 		state.held = defaultBranchRead{branch: repository.DefaultBranch, readAt: now, seq: seq}
 	default:
 		if !state.held.failed {
-			slog.Warn(ciChecksDefaultBranchUnreadMessage, append([]any{"repo", mapRepo}, apirefusal.LogFields(err)...)...)
+			slog.Warn(ciChecksDefaultBranchUnreadMessage, "repo", mapRepo, "error", err.Error())
 		}
 		state.held = defaultBranchRead{failed: true, seq: seq}
 	}

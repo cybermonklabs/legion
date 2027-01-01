@@ -1,14 +1,18 @@
 package pmdoc
 
 type readingMeter struct {
-	readingCounts
 	left  int
 	spent bool
+	walks *readingWalks
+}
+
+type readingWalks struct {
+	charged, visited, overdrawn int
 }
 
 type readingWalk struct {
-	readingCounts
-	owed int
+	owed  int
+	walks *readingWalks
 }
 
 type readingRunningWalk struct {
@@ -38,8 +42,10 @@ func (m *readingMeter) chargeWalk(factors ...int) (readingWalk, bool) {
 	if !m.chargeProduct(factors...) {
 		return readingWalk{}, false
 	}
-	m.countCharged(left - m.left)
-	return readingWalk{readingCounts: m.readingCounts, owed: left - m.left}, true
+	if m.walks != nil {
+		m.walks.charged += left - m.left
+	}
+	return readingWalk{owed: left - m.left, walks: m.walks}, true
 }
 
 func (m *readingMeter) chargeRunningWalk(factors ...int) (readingRunningWalk, bool) {
@@ -47,15 +53,30 @@ func (m *readingMeter) chargeRunningWalk(factors ...int) (readingRunningWalk, bo
 	return readingRunningWalk{walk: walk, meter: m}, ok
 }
 
+func (w *readingWalk) visit() {
+	if w.walks == nil {
+		return
+	}
+	w.walks.visited++
+	if w.owed > 0 {
+		w.owed--
+		return
+	}
+	w.walks.overdrawn++
+}
+
 func (w *readingRunningWalk) step() bool {
+	walks := w.walk.walks
 	if w.walk.owed > 0 {
 		w.walk.owed--
 	} else if !w.meter.charge(1) {
 		return false
-	} else {
-		w.walk.countCharged(1)
+	} else if walks != nil {
+		walks.charged++
 	}
-	w.walk.countVisited()
+	if walks != nil {
+		walks.visited++
+	}
 	return true
 }
 

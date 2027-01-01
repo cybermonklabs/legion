@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,14 +37,7 @@ func TestEagerTemplatesAreMadeBesideEachOtherUpToTheBound(t *testing.T) {
 	var mu sync.Mutex
 	filling, most := 0, 0
 	beside := make(chan struct{})
-	heldBack := sync.OnceValue(func() error {
-		return testwait.InHelper("fill", "the template past the bound to wait for a slot, or to be filled beside the others", func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			return most > atOnce || len(goroutinetest.ParkedIn("chan send", "storetest.makeEagerly.")) > 0
-		})
-	})
-	fill := func(context.Context, *store.Store) error {
+	fill := func(ctx context.Context, database *store.Store) error {
 		mu.Lock()
 		filling++
 		if filling == atOnce && most < atOnce {
@@ -61,7 +53,9 @@ func TestEagerTemplatesAreMadeBesideEachOtherUpToTheBound(t *testing.T) {
 		if _, met := testwait.Within(beside, eagerMeeting); !met {
 			return errors.New("no other template was being filled beside it")
 		}
-		return heldBack()
+		// Time for a template past the bound to start.
+		_, err := database.Pool.Exec(ctx, "select pg_sleep(0.5)")
+		return err
 	}
 	var filled []Filled
 	for range atOnce + 1 {

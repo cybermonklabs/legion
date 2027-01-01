@@ -25,7 +25,8 @@ func TestAnAgentThatLostItsProjectTakesAPublicRoleWithoutTheKnownSessions(t *tes
 			r.register(t, id, token)
 			r.loseProject(t)
 			if told {
-				r.checkedNow(t, id, func() { r.register(t, id, token) })
+				r.register(t, id, token)
+				r.requireCheckedNow(t, id)
 			}
 			mailAuthorizationKnownStore(t, r.privateRig, knownStoreNotOpen)
 			requireStatus(t, r.claimAs(t, token, id, role), http.StatusOK, "the claim of a public role while the known sessions cannot be read")
@@ -60,7 +61,8 @@ func TestAnOutsiderNeitherLearnsOfNorStopsAnAgentThatLostItsProject(t *testing.T
 	requireStatus(t, r.claimAs(t, tokens[id], id, role), http.StatusOK, "the agent's claim of its public role")
 	r.loseProject(t)
 	for _, target := range targets {
-		r.checkedNow(t, target, func() { register(target, tokens[target]) })
+		register(target, tokens[target])
+		r.requireCheckedNow(t, target)
 	}
 	services := r.services(t)
 	for _, caller := range []agentReader{

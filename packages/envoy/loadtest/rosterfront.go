@@ -33,6 +33,8 @@ var rosterFrontFixture []byte
 
 const rosterFrontSpreadMs = 90_000
 
+const rosterFrontFixtureLagMs = 324695
+
 const rosterFrontMillisDigits = 13
 
 type rosterFront struct {

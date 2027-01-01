@@ -21,8 +21,10 @@
     }
   },
   "required": [
+    "asks_waiting",
     "threads_unread",
-    "needs_you"
+    "needs_you",
+    "by_type"
   ],
   "type": "object"
 }

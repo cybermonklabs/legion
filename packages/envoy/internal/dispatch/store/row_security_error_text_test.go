@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type failedDelivery struct {
@@ -46,7 +44,6 @@ var failedDeliveries = []failedDelivery{
 func TestAnErrorTextLeavesADeliveryWaitingForItsSource(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	plant(t, database, "projects", map[string]any{"key": "SEEDC"})
 	placeSession(t, database, "placed-first", "SEEDB")

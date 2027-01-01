@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -134,12 +133,12 @@ func TestTheShadowReportRefusesRepositoriesOutsideTheWindow(t *testing.T) {
 func TestTheShadowReportFindsPushAndDispatchedStagingCIRuns(t *testing.T) {
 	t.Parallel()
 	for _, event := range []string{"push", "workflow_dispatch"} {
-		for _, branch := range []string{"main", conflicts.GitHubStagingRefs + "g1"} {
+		for _, branch := range []string{"main", apiMoveDelivery.MergeBotStagingBranchesForTest + "g1"} {
 			t.Run(event+"/"+branch, func(t *testing.T) {
 				records := &shadowRecords{}
 				handler, _ := shadowServer(t, records, nil, []shadowRun{{id: 301, sha: "staging", branch: branch, event: event, created: shadowAt(2, 0), conclusion: "success"}})
 				report := shadowOf(t, handler, "alice")
-				want := strings.HasPrefix(branch, conflicts.GitHubStagingRefs)
+				want := strings.HasPrefix(branch, apiMoveDelivery.MergeBotStagingBranchesForTest)
 				if got := slices.ContainsFunc(report.Failures, func(f apiMoveDelivery.MergeBotShadowFailureV2ForTest) bool {
 					return f.Kind == apiMoveDelivery.ShadowBotRanCIForTest
 				}); got != want {

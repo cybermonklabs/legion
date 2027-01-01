@@ -4,9 +4,7 @@ package documents
 
 import (
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
@@ -14,9 +12,11 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-func CompareVersionsForTest(before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
-	return compareVersions(before, after, comparisonHooks{reads: reads})
-}
+type ArtifactBlockChangeForTest = artifactBlockChange
+
+const ChangeChangedForTest = changeChanged
+
+var CompareVersionsForTest = compareVersions
 
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }
 
@@ -43,9 +43,7 @@ func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.C
 
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
-func ReadCutVersionForTest(stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
-	return readCutVersion(stored, comparisonHooks{reads: reads})
-}
+var ReadCutVersionForTest = readCutVersion
 
 var RefuseLongSummaryForTest = RefuseLongSummary
 
@@ -55,27 +53,6 @@ var TextNotFoundForTest = textNotFound
 
 type WritePauseStateForTest = writePauseState
 
-func WrittenIDsInForTest(stored string, reads func(bytes int)) *writtenIDs {
-	return writtenIDsIn(stored, comparisonHooks{reads: reads})
-}
+var WrittenIDsInForTest = writtenIDsIn
 
 var WrittenIDsNamesForTest = (*writtenIDs).names
-
-// What the tests of documents alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
-
-type OutsideSchemaTextForTest = OutsideSchemaText
-
-func PremortemFirstSliceForTest(v *Premortem) string { return v.FirstSlice }
-
-func PremortemRiskNumberForTest(v *PremortemRiskForAPI) int { return v.Number }
-
-func PremortemVerdictForTest(v *Premortem) string { return v.Verdict }
-
-func PremortemWorldClassForTest(v *Premortem) string { return v.WorldClass }
-
-const UnguardedFileReplacementMessageForTest = unguardedFileReplacementMessage
-
-var VersionAnswerTypeForTest = versionAnswerType

@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TestTheBlockTextViewsHaveTheirCallersRights: the catalog records security_invoker on each view of
@@ -62,7 +64,8 @@ func TestTheBlockTextViewsHaveTheirCallersRights(t *testing.T) {
 				_, err = attempt.Exec(ctx, c.statement)
 				return err
 			}
-			if err := ask(); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			var refused *pgconn.PgError
+			if err := ask(); !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
 				t.Errorf("a role with no right to document_block_texts ran %q: %v, want insufficient_privilege", c.statement, err)
 			}
 			if _, err := tx.Exec(ctx, "grant "+c.right+" on document_block_texts to "+caller); err != nil {

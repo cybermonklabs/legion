@@ -33,10 +33,9 @@ func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 }
 
 func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
-}
-
-func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
+	if set, overridden := s.newIssueOverride(); overridden {
+		return set, nil
+	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return core.NewIssueSettings{}, err

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -123,8 +123,18 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	status, _ := get(t, health+"/healthz")
 	require.Equal(t, http.StatusOK, status)
 	_, body := get(t, health+"/metrics")
-	served, err := metricstest.ServedSeries(body)
-	require.NoError(t, err, "read /metrics:\n%s", body)
+	var served []string
+	for line := range strings.Lines(body) {
+		line = strings.TrimSpace(line)
+		switch sample, _, _ := strings.Cut(line, " "); {
+		case strings.HasPrefix(line, "# TYPE "):
+			served = append(served, line)
+		case strings.Contains(sample, `{outcome="`):
+			served = append(served, sample)
+		}
+	}
+	slices.Sort(served)
+	require.NotEmpty(t, served, "/metrics answered\n%s", body)
 	file := filepath.Join("testdata", "served-series.txt")
 	if *update {
 		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "\n")+"\n"), 0o644))
@@ -132,7 +142,7 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	listed, err := os.ReadFile(file)
 	require.NoError(t, err)
 	require.Equal(t, strings.TrimSpace(string(listed)), strings.Join(served, "\n"),
-		"go test $(scripts/nats-server-stamp.sh) -run '^TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops$' ./cmd/catchup/ -update writes the list again")
+		"go test -run '^TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops$' ./cmd/catchup/ -update writes the list again")
 
 	stop()
 	require.Zero(t, testwait.Receive(t, "the program to stop", code), "its log:\n%s", logs)

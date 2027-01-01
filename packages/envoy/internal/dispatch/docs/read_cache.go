@@ -46,12 +46,12 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, rendered renderedDocument, hasState bool, err error) {
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
 	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
-		return read, renderedDocument{}, false, err
+		return read, "", nil, false, err
 	}
-	rendered, hasState, err = s.renderedRead(ctx, artifactID)
-	return read, rendered, hasState, err
+	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
+	return read, markdown, blocks, hasState, err
 }
 
 func documentReplaced(ctx context.Context, tx pgx.Tx, artifactID string, read DocumentStamp) (bool, error) {
@@ -139,7 +139,6 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
-	unnamed    bool
 	holdsAsk   bool
 	weight     int64
 }
@@ -329,7 +328,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, unnamed: content.unnamed, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
 }
 
 type coldFold struct {

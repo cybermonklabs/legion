@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -15,7 +14,7 @@ import (
 func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 8 * time.Second
-	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: pgerrcode.LockNotAvailable}}
+	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
 	for _, row := range []struct {
 		name          string
 		timedOutFirst bool

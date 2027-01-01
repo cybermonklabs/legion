@@ -12,6 +12,7 @@ go_library(
         "names.go",
         "names_step0.go",
         "owner.go",
+        "pgkeys.go",
         "record.go",
     ],
     importpath = "github.com/sjawhar/envoy/consumernames",
@@ -24,10 +25,7 @@ go_library(
     ],
 )
 
-_REPLICATED_CONFLICT = ["TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict"]
-
-# keep
-_FOUND_NONE_WALK = ["TestTheNamesSayTheyFoundNoneInEveryShortOrder"]
+_REPLICATED_CONFLICT = anchored(["TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict"])
 
 go_test(
     name = "consumernames_test",
@@ -49,7 +47,6 @@ go_test(
         "names_fence_test.go",
         "names_finished_delete_test.go",
         "names_fixed_delete_test.go",
-        "names_found_none_walk_test.go",
         "names_inflight_test.go",
         "names_refused_bound_test.go",
         "names_replace_nostart_test.go",
@@ -62,7 +59,7 @@ go_test(
         "store_contract_test.go",
         "store_write_check_test.go",
     ],
-    args = ["-test.skip=" + anchored(_REPLICATED_CONFLICT + _FOUND_NONE_WALK)],  # keep
+    args = ["-test.skip=" + _REPLICATED_CONFLICT],  # keep
     embed = [":consumernames"],
     shards = 6,
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -81,23 +78,7 @@ go_test(
 go_test_part(
     name = "consumernames_replicated_conflict_test",
     of = "consumernames_test",
-    args = ["-test.run=" + anchored(_REPLICATED_CONFLICT)],
+    args = ["-test.run=" + _REPLICATED_CONFLICT],
     deadline = 60,
     shared = True,
-)
-
-# keep
-go_test_part(
-    name = "consumernames_found_none_walk_test",
-    size = "small",
-    timeout = "short",
-    of = "consumernames_test",
-    args = ["-test.run=" + anchored(_FOUND_NONE_WALK)],
-    deadline = 60,
-    env = {"GOGC": "400"},
-    race = "off",
-    tags = [
-        "cpu:4",
-        "resources:memory:600",
-    ],
 )

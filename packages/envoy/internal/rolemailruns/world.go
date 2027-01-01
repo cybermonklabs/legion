@@ -99,7 +99,6 @@ type sent struct {
 }
 
 const (
-	goneAfter    = time.Hour
 	silentAfter  = 2 * time.Minute
 	gapPushes    = 5 * time.Minute
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
@@ -121,9 +120,6 @@ type world struct {
 	of         map[string]*role
 	lastEpoch  uint64
 	leasesLost time.Time
-	ownUntil   time.Time
-	claimsWait time.Time
-	otherGone  bool
 	seq        uint64
 
 	calls     int
@@ -224,7 +220,6 @@ type present struct {
 	barred        bool
 	shut          bool
 	toldToClaim   bool
-	claimDueAt    time.Time
 	claimedAsTold time.Time
 	lost          bool
 	askMode       string
@@ -246,7 +241,6 @@ type present struct {
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
-	mayReadAt     time.Time
 	notAllowedAt  time.Time
 	otherAt       time.Time
 	readAt        time.Time
@@ -258,13 +252,6 @@ type present struct {
 	began              map[string]time.Time
 	besideFrom         time.Time
 	steppedAt          time.Time
-	ownSince           time.Time
-	yields             bool
-	givenUp            bool
-	keeper             bool
-	keeperRead         bool
-	ifEpoch            *uint64
-	toldAt             time.Time
 	newerTold          int
 	pushedAt           time.Time
 }
@@ -537,7 +524,7 @@ func (w *world) givesUp(l string, handBack bool) {
 		w.of[l].period++
 	}
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
-	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear, w.of[l].ownSince = "", "", false, false, time.Time{}
+	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
 	w.judgeGoes(l)
 }
 

@@ -66,12 +66,6 @@ function abbreviationEndsAt(text: string, at: number): boolean {
   return NUMBER_ABBREVIATIONS.has(text.slice(start, at).toLowerCase());
 }
 
-export function firstSentenceOf(text: string): string {
-  const whole = text.replace(/\s+/gu, " ").trim();
-  const length = firstSentenceLength(whole);
-  return length === undefined ? whole : whole.slice(0, length);
-}
-
 export function firstLineOf(
   text: string,
   lead = ""

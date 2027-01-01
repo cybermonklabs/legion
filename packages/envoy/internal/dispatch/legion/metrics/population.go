@@ -359,7 +359,7 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 	if err != nil {
 		return nil, err
 	}
-	tx, err := pool.Snapshot(sampled)
+	tx, err := pool.BeginTx(sampled, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin the read of %s's Legion observations: %w", project, err)
 	}

@@ -364,7 +364,7 @@ func (o *Outside) Tell(r Role, t Told) {
 			w.putOff(o, l, row)
 		})
 	}
-	w.of[l].told, w.of[l].toldAt = t, time.Now()
+	w.of[l].told = t
 }
 
 func (w *world) hostAnswers() map[string]string {

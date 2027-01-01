@@ -123,8 +123,7 @@ func (m *memStore) Write(_ context.Context, logical string, record Record, revis
 		}
 	}
 	record.Key = logical
-	if record.check(logical) != nil {
-		_, err := EncodeRecord(record)
+	if _, err := EncodeRecord(record); err != nil {
 		return 0, err
 	}
 	m.mu.Lock()
@@ -156,19 +155,6 @@ func (m *memStore) put(logical string, record Record) {
 	defer m.mu.Unlock()
 	m.seq++
 	m.records[logical] = memRecord{record: record.clone(), revision: m.seq}
-}
-
-type reservedStore struct {
-	Store
-	reserved func(ctx context.Context, op Op)
-}
-
-func (s reservedStore) Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error) {
-	written, err := s.Store.Write(ctx, logical, record, revision)
-	if err == nil && record.Op != nil {
-		s.reserved(ctx, *record.Op)
-	}
-	return written, err
 }
 
 type fakeConsumer struct {

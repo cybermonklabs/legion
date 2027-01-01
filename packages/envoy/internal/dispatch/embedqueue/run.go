@@ -72,7 +72,6 @@ func Run(ctx context.Context, deps Deps) {
 func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	deps.proven = newProof()
-	deps.ready = &readiness{}
 	if deps.enqueued == nil {
 		deps.enqueued = make(chan struct{}, 1)
 	}
@@ -100,8 +99,23 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 				cancel(duty.ErrHoldLost)
 				return
 			case <-ticker.C:
-				if err := deps.askReady(ctx, deps.Leases); err != nil {
+				gate, err := upkeep.ReadGate(ctx, deps.Leases)
+				if err != nil {
 					cancel(err)
+					return
+				}
+				if !gate.On {
+					cancel(errQueueGateOff)
+					return
+				}
+				own := deps.Embedder.Identity()
+				active, err := activeIdentity(ctx, deps.Leases, own)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				if active != own {
+					cancel(errIdentityInactive)
 					return
 				}
 			}

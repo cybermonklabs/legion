@@ -144,6 +144,7 @@ work_dir="$(mktemp -d)"
 trap 'rm -rf "$work_dir"' EXIT
 
 umask 077
+envoy_header="${work_dir}/envoy.header"
 token=""
 if [[ -n "$token_file" ]]; then
   token="$(<"$token_file")"
@@ -151,10 +152,15 @@ else
   token="${ENVOY_TOKEN:-}"
 fi
 token="${token//[$'\r\n\t ']/}"
-envoy_header="${token:+Authorization: Bearer ${token}}"
+if [[ -n "$token" ]]; then
+  printf 'Authorization: Bearer %s\n' "$token" >"$envoy_header"
+else
+  : >"$envoy_header"
+fi
+dispatch_header="${work_dir}/dispatch.header"
 if ((dispatching)); then
   dispatch_token="$(<"$dispatch_token_file")"
-  dispatch_header="Authorization: Bearer ${dispatch_token//[$'\r\n\t ']/}"
+  printf 'Authorization: Bearer %s\n' "${dispatch_token//[$'\r\n\t ']/}" >"$dispatch_header"
 fi
 body_file="${work_dir}/body"
 exit_file="${work_dir}/exit"
@@ -166,11 +172,11 @@ field() {
 
 request() {
   local base="$1" target="$2" method="$3" path="$4" header="$5" body="${6:-}" code exit_code=0
-  local args=(-sS -o "$body_file" -w '%{http_code}' --connect-timeout 1 --max-time "$request_timeout" -X "$method" -H @-)
+  local args=(-sS -o "$body_file" -w '%{http_code}' --connect-timeout 1 --max-time "$request_timeout" -X "$method" -H "@${header}")
   [[ -z "$target" ]] || args+=(--resolve "${host}:${port}:${target}")
   [[ -z "$body" ]] || args+=(-H 'Content-Type: application/json' --data "$body")
   : >"$body_file"
-  code="$(printf '%s' "$header" | curl "${args[@]}" "${base}${path}" 2>/dev/null)" || exit_code=$?
+  code="$(curl "${args[@]}" "${base}${path}" 2>/dev/null)" || exit_code=$?
   printf '%s\n' "$exit_code" >"$exit_file"
   ((exit_code == 0)) || code=000
   printf '%s' "$code"

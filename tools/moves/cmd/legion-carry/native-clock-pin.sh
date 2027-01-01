@@ -5,10 +5,9 @@ here=tools/moves/cmd/legion-carry
 fixture=e1d913cca477f8dc94e99aa99fec09691b0d4e78
 
 bazel build "//$here:native_clock_carried"
-execroot=$(bazel info execution_root 2>/dev/null)
 outputs=$(bazel cquery --output=files "//$here:native_clock_carried" 2>/dev/null)
-carried=$execroot/$(grep '\.tar$' <<<"$outputs")
-results=$execroot/$(grep '\.results\.json$' <<<"$outputs")
+carried=$(grep '\.tar$' <<<"$outputs")
+results=$(grep '\.results\.json$' <<<"$outputs")
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

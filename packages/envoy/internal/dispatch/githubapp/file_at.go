@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 type RefFile struct {
@@ -43,9 +42,6 @@ func (e *NoFileError) Error() string {
 	return fmt.Sprintf("%s: no ref read names a commit holding its path as a file in %s/%s (%d read)",
 		ErrRepositoryUnreadable, e.Owner, e.Repo, len(e.Missing))
 }
-
-// FailureKind is what sort of failure of a GitHub read the error is.
-func (e *NoFileError) FailureKind() githubreads.Kind { return githubreads.NotFound }
 
 func (e *NoFileError) Is(target error) bool { return target == ErrRepositoryUnreadable }
 

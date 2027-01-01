@@ -12,7 +12,7 @@ import type { DOMOutputSpec } from "@legion/proof-editor/display";
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import type { Artifact, InboxThreadType } from "../../api/types";
-import { addressPath, addressWithParam } from "../../lib/page-address";
+import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
@@ -539,15 +539,13 @@ export function itemRoute(
 
 export function documentItemPath(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
-  item: DocumentItem & { blockID?: string },
-  version?: number
+  item: DocumentItem & { blockID?: string }
 ): string {
-  const path = buildReferencePath(documentRoute(artifact, version));
+  const route = documentRoute(artifact);
   if (item.blockID !== undefined) {
-    return `${path}${blockFragment(item.blockID)}`;
+    return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
   }
-  const [pathname = "", search = ""] = path.split("?");
-  return addressWithParam({ hash: "", pathname, search }, item.kind, item.id);
+  return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
 }
 
 export function issueArtifactItemPath(
@@ -629,12 +627,8 @@ export function appHref(path: string): string | undefined {
 
 const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
-export function isTreeNodeRoute(route: DispatchReferenceRoute | undefined): route is TreeNodeRoute {
-  return route?.kind === "requirement" || route?.kind === "check";
-}
-
 export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person" || isTreeNodeRoute(route);
+  return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
 }
 
 export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute | undefined {
@@ -642,7 +636,7 @@ export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute |
 }
 
 function opensPage(route: DispatchReferenceRoute): route is PagedReferenceRoute {
-  return !namedWithoutPage(route);
+  return route.kind !== "person" && route.kind !== "requirement" && route.kind !== "check";
 }
 
 export function referenceHref(

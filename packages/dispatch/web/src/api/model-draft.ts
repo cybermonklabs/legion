@@ -17,13 +17,10 @@ export function streamDraft<T>(
 }
 
 type Held = { readonly draft: unknown } | undefined;
-type DraftEnd = "end" | "gone";
-type DraftEnder = (() => PromiseLike<unknown>) | undefined;
-type DraftEnders = Readonly<Record<DraftEnd, DraftEnder>>;
 
 interface SharedStream {
   readonly readers: Set<(held: Held) => void>;
-  readonly enders: Set<RefObject<DraftEnders>>;
+  readonly enders: Set<RefObject<(() => PromiseLike<unknown>) | undefined>>;
   readonly reading: AbortController;
   latest: Held;
 }
@@ -34,7 +31,7 @@ function readShared(
   key: string,
   path: string,
   reader: (held: Held) => void,
-  ender: RefObject<DraftEnders>
+  ender: RefObject<(() => PromiseLike<unknown>) | undefined>
 ): () => void {
   let stream = openStreams.get(key);
   if (stream === undefined) {
@@ -57,11 +54,10 @@ function readShared(
       .catch(() => "gone" as const)
       .then(async (how) => {
         if (signal.aborted) return;
-        const [first] = opened.enders;
-        const refreshed = Promise.resolve()
-          .then(() => first?.current[how]?.())
-          .catch(() => undefined);
-        if (how === "end") await refreshed;
+        if (how === "end") {
+          const [first] = opened.enders;
+          await Promise.resolve(first?.current?.()).catch(() => undefined);
+        }
         if (openStreams.get(key) === opened) openStreams.delete(key);
         if (!signal.aborted) for (const each of opened.readers) each(undefined);
       });
@@ -82,14 +78,13 @@ function readShared(
 
 export function useModelDraft<T>(
   path: string | null,
-  onEnd?: DraftEnder,
-  run?: string,
-  onGone?: DraftEnder
+  onEnd?: () => PromiseLike<unknown>,
+  run?: string
 ): T | undefined {
   const key = path === null ? null : `${run ?? ""}\u0000${path}`;
   const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
-  const ended = useRef<DraftEnders>({ end: onEnd, gone: onGone });
-  ended.current = { end: onEnd, gone: onGone };
+  const ended = useRef(onEnd);
+  ended.current = onEnd;
   useEffect(() => {
     if (path === null || key === null) {
       setHeld(undefined);

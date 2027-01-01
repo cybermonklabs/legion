@@ -1,6 +1,5 @@
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import { createComment, patchIssue, publishAgentStreamFrame } from "./api";
-import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
@@ -43,18 +42,15 @@ async function holdLiveSocket(page: Page): Promise<Hold> {
 export async function holdReads(page: Page): Promise<Hold> {
   const waiting: (() => Promise<void>)[] = [];
   let holding = false;
-  await page.route(
-    ({ pathname }) => isApiPath(pathname),
-    async (route) => {
-      if (!holding || route.request().method() !== "GET") {
-        await route.fallback();
-        return;
-      }
-      const response = await route.fetch();
-      if (holding) waiting.push(() => route.fulfill({ response }));
-      else await route.fulfill({ response });
+  await page.route(/\/api\/v1\//, async (route) => {
+    if (!holding || route.request().method() !== "GET") {
+      await route.fallback();
+      return;
     }
-  );
+    const response = await route.fetch();
+    if (holding) waiting.push(() => route.fulfill({ response }));
+    else await route.fulfill({ response });
+  });
   return {
     held: () => waiting.length,
     hold: () => {

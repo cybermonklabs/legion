@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
@@ -12,9 +13,9 @@ export interface OfferRow {
   readonly select: () => void;
 }
 
-export interface Offer<Said> {
+export interface Offer {
   readonly row: OfferRow | undefined;
-  readonly said: Said;
+  readonly said: ReactNode;
 }
 
 export function useWordsState<T extends { readonly words: string }>(

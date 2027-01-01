@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -70,10 +67,14 @@ func (e *stopEvidence) answeredLocked(key session.ExpiryKey) {
 	e.answered[key.StreamID][0].add(key.Sequence)
 }
 
+func (e *stopEvidence) hasAnsweredLocked(key session.ExpiryKey) bool {
+	return slices.ContainsFunc(e.answered[key.StreamID], func(answered seqRanges) bool { return answered.contains(key.Sequence) })
+}
+
 func (e *stopEvidence) hasAnswered(key session.ExpiryKey) bool {
 	e.relays.framesMu.Lock()
 	defer e.relays.framesMu.Unlock()
-	return slices.ContainsFunc(e.answered[key.StreamID], func(answered seqRanges) bool { return answered.contains(key.Sequence) })
+	return e.hasAnsweredLocked(key)
 }
 
 func (e *stopEvidence) heardNoAnswer() bool {
@@ -82,43 +83,35 @@ func (e *stopEvidence) heardNoAnswer() bool {
 	return len(e.answered) == 0
 }
 
-func (e *stopEvidence) judgement(look expiryLook) relayRead {
+func (e *stopEvidence) judgement(look expiryLook) session.ExpiryRead {
 	read := e.relays.expiryReadOf(e.sessionID, look)
 	e.relays.framesMu.Lock()
 	defer e.relays.framesMu.Unlock()
 	if e.last != nil && e.last.expiry.streamID == read.StreamID {
 		old := expiryOld(read.Now, read.MaxAge)
-		read.relay, read.stopped = e.last.expiry.progress, true
-		read.Unanswered = append(read.Unanswered, read.relay.Unanswered(old, read.First)...)
-		read.Proof = read.relay.Limit(read.Proof, read.First, old)
+		read.Unanswered = append(read.Unanswered, e.last.expiry.progress.Unanswered(old)...)
+		read.Proof = e.last.expiry.progress.Limit(read.Proof, read.First, old)
 	}
 	return read
 }
 
-type sessionEntryRead func(ctx context.Context, sessionID string) (session.SessionEntry, error)
-
-func (m *sessionDelivery) keepSettledPosition(ctx context.Context, readEntry sessionEntryRead, sessionID string, evidence *stopEvidence) (registered bool, unread error) {
+func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID string, evidence *stopEvidence) {
 	relays := m.expiryRelays()
 	if relays == nil {
-		return false, nil
+		return
 	}
-	registered, unread, err := relays.judgeStop(ctx, readEntry, sessionID, evidence)
-	switch {
-	case unread != nil:
-		return false, unread
-	case err != nil:
+	if err := relays.judgeStop(ctx, sessionID, evidence); err != nil {
 		m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	case !registered:
-		m.settleLateAnswers(ctx, sessionID, evidence)
+		return
 	}
-	return registered, nil
+	m.settleLateAnswers(ctx, sessionID, evidence)
 }
 
-func (m *sessionRelays) judgeStop(ctx context.Context, readEntry sessionEntryRead, sessionID string, evidence *stopEvidence) (registered bool, unread, err error) {
+func (m *sessionRelays) judgeStop(ctx context.Context, sessionID string, evidence *stopEvidence) error {
 	look, err := m.lookAtOneExpiry(ctx, sessionID)
 	if err != nil || look.answer == nil {
-		return false, nil, err
+		return err
 	}
 	read := evidence.judgement(look)
 	first := look.answer.Position.Start
@@ -127,30 +120,18 @@ func (m *sessionRelays) judgeStop(ctx context.Context, readEntry sessionEntryRea
 	}
 	walk, _ := m.expiryWalkOf(read.StreamID)
 	err = m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		_, err := readEntry(ctx, sessionID)
-		registered = err == nil
-		switch {
-		case registered && record.Expiry.Untold():
-			record.Expiry.Stop()
-			return nil
-		case registered:
-			return nil
-		case !errors.Is(err, nats.ErrKeyNotFound):
-			unread = err
-			return err
-		}
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
-		record.Expiry.Reconcile(m.writtenExpiry(ctx, sessionID, read))
+		record.Expiry.Reconcile(m.writtenExpiry(sessionID, read))
 		record.Expiry.KeepSettled(session.ExpirySettled{StreamID: read.StreamID, FirstSequence: max(look.stream.First, walk.Through+1, first), Sequence: look.answer.Position.Floor})
 		record.Expiry.Stop()
 		return nil
 	})
-	if err == nil && !registered {
+	if err == nil {
 		m.expiryGone(sessionID, read)
 	}
-	return registered, unread, err
+	return err
 }
 
 func (m *sessionDelivery) settleLateAnswers(ctx context.Context, sessionID string, evidence *stopEvidence) {
@@ -169,22 +150,18 @@ func (m *sessionRelays) settleStopped(ctx context.Context, sessionID string, evi
 		return nil
 	}
 	answered := func(owed session.ExpiryCandidate) bool { return evidence.hasAnswered(owed.Key()) }
-	if record, held := m.cfg.known.Get(sessionID); held && len(answeredOwed(record.Expiry, answered)) == 0 {
+	if record, held := m.cfg.known.Get(sessionID); held && (record.Expiry == nil || !slices.ContainsFunc(record.Expiry.Owed, answered)) {
 		return nil
 	}
 	return m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		for _, key := range answeredOwed(record.Expiry, answered) {
-			record.Expiry.TakeAnswered(key)
+		if record.Expiry == nil {
+			return nil
+		}
+		for _, owed := range slices.Clone(record.Expiry.Owed) {
+			if answered(owed) {
+				record.Expiry.Withhold(owed.Key())
+			}
 		}
 		return nil
 	})
-}
-
-func answeredOwed(expiry *session.KnownExpiry, answered func(owed session.ExpiryCandidate) bool) (keys []session.ExpiryKey) {
-	for owed := range expiry.EachOwed() {
-		if answered(owed) {
-			keys = append(keys, owed.Key())
-		}
-	}
-	return keys
 }

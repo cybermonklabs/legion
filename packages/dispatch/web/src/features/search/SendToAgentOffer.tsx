@@ -42,11 +42,6 @@ type OfferState =
     }
   | UnconfirmedPress;
 
-interface SendToAgentSaidProps {
-  readonly issue: string;
-  readonly state: OfferState | undefined;
-}
-
 function liveHolderOf(
   issue: IssueDetails | undefined,
   registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">
@@ -73,7 +68,7 @@ export function useSendToAgentOffer({
   readonly offered: boolean;
   readonly send?: SendToAgent;
   readonly words: string;
-}): Offer<SendToAgentSaidProps> | undefined {
+}): Offer | undefined {
   const writes = useWrites();
   const detail = useQuery({
     ...issueQuery(issue),
@@ -126,7 +121,7 @@ export function useSendToAgentOffer({
             label: `Send this to the agent on ${issue}`,
             select: () => approve(sendable),
           },
-    said: { issue, state: observed },
+    said: <SendToAgentSaid issue={issue} state={observed} />,
   };
 }
 
@@ -146,7 +141,13 @@ function offerOutcome(
   }
 }
 
-export function SendToAgentSaid({ issue, state }: SendToAgentSaidProps): ReactNode {
+function SendToAgentSaid({
+  issue,
+  state,
+}: {
+  readonly issue: string;
+  readonly state: OfferState | undefined;
+}): ReactNode {
   if (state === undefined) {
     return null;
   }

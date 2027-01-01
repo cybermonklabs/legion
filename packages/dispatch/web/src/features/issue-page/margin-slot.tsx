@@ -11,7 +11,7 @@ import {
 
 import { useFollowing } from "./slots/following";
 
-export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
+export type MarginFill = (content: ReactNode) => ReactNode;
 
 const MarginFillContext = createContext<MarginFill | undefined>(undefined);
 
@@ -128,5 +128,5 @@ export function FilledMarginSlot({
   children: ReactNode;
   fill: MarginFill | undefined;
 }): ReactNode {
-  return <>{fill === undefined ? children : fill(children, false)}</>;
+  return <>{fill === undefined ? children : fill(children)}</>;
 }

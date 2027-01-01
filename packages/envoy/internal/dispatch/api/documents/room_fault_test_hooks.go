@@ -8,13 +8,25 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
 
+type roomFaultTestHooks interface {
+	SetRoomFaults(settings roombus.FaultSettings) error
+	RoomFaultState() roombus.FaultState
+}
+
+func (s *Server) requireRoomFaultTestHooks(w http.ResponseWriter, r *http.Request) (roomFaultTestHooks, bool) {
+	hooks, ok := s.Deps.Docs.(roomFaultTestHooks)
+	if !ok {
+		core.WriteDocumentTestHookError(w, r, docs.ErrTestHooksOff)
+	}
+	return hooks, ok
+}
+
 func (s *Server) getRoomFaults(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
+	hooks, ok := s.requireRoomFaultTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -22,7 +34,7 @@ func (s *Server) getRoomFaults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setRoomFaults(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
+	hooks, ok := s.requireRoomFaultTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -34,7 +46,7 @@ func (s *Server) setRoomFaults(w http.ResponseWriter, r *http.Request) {
 	err := hooks.SetRoomFaults(input)
 	switch {
 	case errors.Is(err, docs.ErrTestHooksOff):
-		documentkit.WriteDocumentTestHookError(w, r, err)
+		core.WriteDocumentTestHookError(w, r, err)
 	case err != nil:
 		core.WriteError(w, r, apicode.InvalidBody, err.Error())
 	default:

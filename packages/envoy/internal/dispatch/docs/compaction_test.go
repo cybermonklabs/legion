@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -487,8 +486,8 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	if after.InUse != 0 || after.Returned != before.Returned {
 		t.Fatalf("shared and rooms pools went from %+v to %+v across the compaction, want no connection handed out", before, after)
 	}
-	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 7 {
-		t.Fatalf("the compaction took %d compaction-pool connections, want 7: those of its two judgements, its read, its take, its write and its give-up, and the write's again, which the give-up gets, closes and replaces since a raw borrower had it", taken)
+	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 6 {
+		t.Fatalf("the compaction took %d compaction-pool connections, want those of its two judgements, its read, its take, its write and its give-up", taken)
 	}
 }
 
@@ -554,13 +553,16 @@ func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T
 	renameDocUpdatesAway(t, database)
 
 	run := compactAside(versioned, artifactID, true)
-	testwait.Until(t, "the compaction whose read failed to wait for the document's lock", func() (int, bool) {
-		waiting := waitingAdvisoryLocks(t, database)
-		if waiting == 0 && run.returned() {
+	deadline := time.Now().Add(roomWait(t))
+	for waitingAdvisoryLocks(t, database) == 0 {
+		if run.returned() {
 			t.Fatalf("the compaction whose read failed returned (%+v, %v) without waiting for the document's lock", run.result, run.err)
 		}
-		return waiting, waiting != 0
-	})
+		if time.Now().After(deadline) {
+			t.Fatal("the compaction whose read failed never waited for the document's lock within roomWait")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 
 	unlock()
 	run.await(t, "the compaction whose read failed to return once the document's lock was let go")
@@ -592,15 +594,22 @@ func compactAside(versioned *PgVersioned, artifactID string, wait bool) *compact
 
 func waitForRoomLockUsers(t *testing.T, versioned *PgVersioned, room string, want int) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d callers of the room's in-process lock", want), func() (int, bool) {
+	deadline := time.Now().Add(roomWait(t))
+	for {
+		users := 0
 		versioned.locksMu.Lock()
-		defer versioned.locksMu.Unlock()
-		lock := versioned.locks[room]
-		if lock == nil {
-			return 0, want == 0
+		if lock := versioned.locks[room]; lock != nil {
+			users = lock.users
 		}
-		return lock.users, lock.users >= want
-	})
+		versioned.locksMu.Unlock()
+		if users >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d callers of the room's in-process lock within roomWait, want %d", users, want)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func renameDocUpdatesAway(t *testing.T, database *store.Store) {

@@ -44,7 +44,7 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := cistore.OpenReader(ctx, conn, js)
+	reader, err := cistore.OpenReader(conn, js)
 	if err != nil {
 		t.Fatal(err)
 	}

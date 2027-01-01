@@ -191,14 +191,8 @@ export function AgentTokensSection(): ReactNode {
     onSuccess: (_result, id) => {
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
         current.map((token) =>
-          token.id === id
-            ? { ...token, revoked_at: new Date().toISOString(), revoked_by: null }
-            : token
+          token.id === id ? { ...token, revoked_at: new Date().toISOString() } : token
         )
-      );
-      void queryClient.invalidateQueries(
-        { queryKey: agentTokensQueryKey },
-        { cancelRefetch: false }
       );
     },
   });
@@ -459,14 +453,7 @@ export function AgentTokensSection(): ReactNode {
           />
         </div>
       ) : null}
-      {tokens.isSuccess ? (
-        <TokenList
-          actions={actions}
-          now={now}
-          person={me.data?.person ?? undefined}
-          tokens={tokens.data}
-        />
-      ) : null}
+      {tokens.isSuccess ? <TokenList actions={actions} now={now} tokens={tokens.data} /> : null}
 
       {signInServed ? (
         <div className={`mt-6 rounded-lg border p-4 ${borderDefault}`}>
@@ -614,7 +601,6 @@ export function AgentTokensSection(): ReactNode {
           offered={writingScopes}
           onCancel={() => setEditing(undefined)}
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
-          person={me.data?.person ?? undefined}
           refusal={
             setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
               <QueryError

@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -18,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).listArtifacts(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodGet, "/issues/{key}/artifacts"),
-	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. " + AsOfRemovedDocumentNotListed},
-	Shape:        core.RouteShape{Status: http.StatusOK, Response: []documentkit.ArtifactRead{}, Params: issueArtifactsQuery{}},
+	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. " + core.AsOfRemovedDocumentNotListed},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: []core.ArtifactRead{}, Params: issueArtifactsQuery{}},
 	AbsentFields: asof.DocumentFields("/*"),
 })

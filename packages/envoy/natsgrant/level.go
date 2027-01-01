@@ -89,7 +89,7 @@ func builderOwner(name, key string) ConsumerOwner {
 		return SessionListenerOwner(key)
 	case "WebhookListener", "WebhookListenerHost":
 		return WebhookListenerOwner(key)
-	case "Edge", "Host", "DispatchListener":
+	case "Edge", "Host":
 		return ListenerPairOwner(key)
 	case "Dispatch":
 		return DispatchOwner(key)

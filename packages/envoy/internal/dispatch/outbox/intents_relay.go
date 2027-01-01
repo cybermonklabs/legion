@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"errors"
-	"maps"
 	"sync"
 	"time"
 
@@ -101,7 +100,7 @@ func relayIntentDestination(
 func relayWithTurn(
 	ctx context.Context, deps Deps, holder uuid.UUID, intent model.DeliveryIntent, turn *model.SendTurn,
 ) (model.IntentOutcome, error) {
-	if !deps.relaying.take(intent) {
+	if !deps.relaying.take(intent.ID) {
 		turn.Release(false)
 		return model.IntentOutcome{Unsent: true}, nil
 	}
@@ -116,8 +115,8 @@ func relayWithTurn(
 	return outcome, err
 }
 
-// relayingIntents is Deps.relaying: the delivery intents a relay of this outbox runs for now
-// (relayWithTurn), by their ids, each as it was read before that relay. An event's batch and the intent pass each relay intents, and both can
+// relayingIntents is Deps.relaying: the ids of the delivery intents a relay of this outbox runs
+// for now (relayWithTurn). An event's batch and the intent pass each relay intents, and both can
 // reach one intent at once: the pass reads an intent past its bound whatever its event's state
 // (loadDuePassIntents), while that event's batch relays the same intent. Two relays of one intent
 // each re-take its claim (intentClaimHeldHere in internal/dispatch/api), so both send it, and the
@@ -127,35 +126,25 @@ func relayWithTurn(
 // place two relays of one intent meet.
 type relayingIntents struct {
 	mu  sync.Mutex
-	ids map[string]model.DeliveryIntent
+	ids map[string]struct{}
 }
 
-// take marks intent relaying and reports whether no other relay of this outbox held it. A nil set -
-// a batch run with no outbox, as this package's tests run one - takes every intent.
-func (r *relayingIntents) take(intent model.DeliveryIntent) bool {
+// take marks id relaying and reports whether no other relay of this outbox held it. A nil set -
+// a batch run with no outbox, as this package's tests run one - takes every id.
+func (r *relayingIntents) take(id string) bool {
 	if r == nil {
 		return true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, held := r.ids[intent.ID]; held {
+	if _, held := r.ids[id]; held {
 		return false
 	}
 	if r.ids == nil {
-		r.ids = map[string]model.DeliveryIntent{}
+		r.ids = map[string]struct{}{}
 	}
-	r.ids[intent.ID] = intent
+	r.ids[id] = struct{}{}
 	return true
-}
-
-// addTo adds each intent that a relay runs now to found.
-func (r *relayingIntents) addTo(found map[string]model.DeliveryIntent) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	maps.Copy(found, r.ids)
 }
 
 // release ends the relay of id that take admitted.

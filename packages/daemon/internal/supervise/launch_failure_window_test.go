@@ -55,39 +55,26 @@ func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	}
 }
 
-func TestAnArchitectRetriesPastTheLaunchFailureLimitUntilAStopEndsIt(t *testing.T) {
+func TestTheRootArchitectWithAHeldRefreshRetriesAfterItsLaunchFailureWindow(t *testing.T) {
 	t.Parallel()
-	child := rootClaim()
-	child.Token, child.Issue = "legion-legion-legion-209-architect", "LEGION-209"
-	for name, c := range map[string]Claim{"a root architect": rootClaim(), "a child architect": child} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := windowHarnessOf(t, c, true)
-			h.launch()
-			var failedAt []time.Time
-			for launch := 1; launch < failureLimit; launch++ {
-				failedAt = append(failedAt, h.clock.Now())
-				failBeforeReady(h)
-				h.wantStarts(h.token, launch+1)
-			}
-			failedAt = append(failedAt, h.clock.Now())
-			h.observe(runtime.Gone)
-			wantWaitingOutTheHour(h, failureLimit, failedAt[0].Add(time.Hour))
-
-			h.advance(failedAt[0].Add(time.Hour).Sub(h.clock.Now()))
-			h.wantStarts(h.token, failureLimit+1)
-			h.observe(runtime.Gone)
-			wantWaitingOutTheHour(h, failureLimit+1, failedAt[1].Add(time.Hour))
-			h.wantBudgets(Budgets{LaunchFailures: failureLimit + 1})
-
-			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-			h.advance(3 * time.Hour)
-			h.wantStarts(h.token, failureLimit+1)
-			if got := h.claim().State; IsGone(got) || got == StateLaunching {
-				t.Fatalf("the stopped architect is %s, want it neither ended nor launching", got)
-			}
-		})
+	h := windowHarnessOf(t, rootClaim(), true)
+	h.m.deps.HeldRefreshPending = func(_ context.Context, issue string) (bool, error) {
+		return issue == rootClaim().Issue, nil
 	}
+	h.launch()
+	first := h.clock.Now()
+	for launch := 1; launch < failureLimit; launch++ {
+		failBeforeReady(h)
+		h.wantStarts(h.token, launch+1)
+	}
+	h.observe(runtime.Gone)
+	wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
+	h.wantBudgets(Budgets{LaunchFailures: failureLimit})
+
+	h.advance(first.Add(time.Hour).Sub(h.clock.Now()))
+	h.wantStarts(h.token, failureLimit+1)
+	h.wantState(StateLaunching)
+	h.wantNoFailure()
 }
 
 func failedWithinTheHour(failures int) Claim {
@@ -112,7 +99,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 			h.wantStarts(h.token, launch+1)
 		}
 		h.observe(runtime.Gone)
-		h.wantState(StateExhausted)
+		h.wantState(StateFailed)
 		h.wantStarts(h.token, failureLimit)
 
 		h.advance(time.Minute)
@@ -138,14 +125,14 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantStarts(h.token, failureLimit+2)
 	})
 
-	t.Run("a controller's retry of the exhausted claim launches it at once with its count started over", func(t *testing.T) {
+	t.Run("a controller's retry of the failed claim launches it at once with its count started over", func(t *testing.T) {
 		h := windowHarnessOf(t, queuedClaim(), true)
 		h.launch()
 		for launch := 1; launch < failureLimit; launch++ {
 			failBeforeReady(h)
 		}
 		h.observe(runtime.Gone)
-		h.wantState(StateExhausted)
+		h.wantState(StateFailed)
 
 		h.advance(time.Minute)
 		h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
@@ -256,7 +243,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 			}
 			if attempt == 1 {
 				h.wantCalls("Spawn", failureLimit)
-				h.wantState(StateExhausted)
+				h.wantState(StateFailed)
 			}
 			h.advance(65 * time.Second)
 		}
@@ -295,7 +282,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 		for _, r := range []Readmission{child, root} {
 			_ = h.handle(RequestRetry{Claim: h.token, Readmission: r})
-			h.wantState(StateExhausted)
+			h.wantState(StateFailed)
 			h.advance(65 * time.Second)
 		}
 		h.wantCalls("Spawn", 2*failureLimit)
@@ -343,7 +330,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 			failBeforeReady(h)
 		}
 		h.observe(runtime.Gone)
-		h.wantState(StateExhausted)
+		h.wantState(StateFailed)
 
 		h.advance(time.Minute)
 		h.must(RequestRetry{Claim: h.token, Readmission: readmitted})

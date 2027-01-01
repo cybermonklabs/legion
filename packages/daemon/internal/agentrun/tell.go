@@ -22,31 +22,20 @@ func (r *runner) tell(ctx context.Context) {
 		case <-r.poked:
 		default:
 		}
-		wait := commandTry
+		var again <-chan time.Time
 		if r.tellOnce(ctx) {
 			failures = 0
 		} else {
 			failures++
-			wait = backoff.Wait(retryDelay, failures)
+			again = time.After(backoff.Wait(retryDelay, failures))
 		}
-		for rests := true; rests; {
-			select {
-			case <-ctx.Done():
-				return
-			case <-r.poked:
-				rests = false
-			case <-time.After(wait):
-				rests = failures == 0 && !r.reportWaits()
-			}
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.poked:
+		case <-again:
 		}
 	}
-}
-
-func (r *runner) reportWaits() bool {
-	requests, _ := r.savedRequests()
-	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		return saved.unsentReport() && time.Since(saved.savedAt) > commandTry
-	})
 }
 
 func (r *runner) tellOnce(ctx context.Context) (all bool) {
@@ -75,11 +64,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	unsent := len(r.journal.Unconfirmed()) > 0
-	if r.conversation != "" && r.endsUnsent != unsent {
-		r.announce()
-	}
-	if !r.free() || unsent {
+	if !r.free() || len(r.journal.Unconfirmed()) > 0 {
 		return all
 	}
 	r.mu.Unlock()

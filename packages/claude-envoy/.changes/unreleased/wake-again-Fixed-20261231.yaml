@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An idle session no longer keeps a waiting message to itself where Claude Code drops the prompt that
-  should start its turn, or takes that prompt and starts no turn. The plugin sends the prompt again, three
-  times at most.
-time: 2026-12-31T08:10:00Z
-custom:
-  Issue: INFRA-8612

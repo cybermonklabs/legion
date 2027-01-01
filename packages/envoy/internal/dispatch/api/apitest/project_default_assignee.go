@@ -23,14 +23,10 @@ func CreateDefaultAssigneeProject(t *testing.T, handler http.Handler, key, name 
 
 func PutDefaultAssignee(t *testing.T, handler http.Handler, project string, assignee any) ProjectDefaultAssigneeRow {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project,
-		map[string]any{"default_assignee": assignee}, "alice")
+	response := DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee",
+		map[string]any{"assignee": assignee}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("put default assignee %v: status=%d body=%s", assignee, response.Code, response.Body.String())
 	}
-	patched := DecodeBody[struct {
-		Key             string `json:"key"`
-		DefaultAssignee string `json:"default_assignee"`
-	}](t, response)
-	return ProjectDefaultAssigneeRow{Project: patched.Key, Assignee: patched.DefaultAssignee}
+	return DecodeBody[ProjectDefaultAssigneeRow](t, response)
 }

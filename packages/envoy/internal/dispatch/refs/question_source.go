@@ -19,7 +19,20 @@ var QuestionSourceKinds = []string{"artifact", "ask", "comment", "message"}
 // belongs to.
 type QuestionSources struct {
 	Blocks *QuestionBlocksCache
-	Hooks  *QuestionHooks
+	// Hooks is nil outside tests.
+	Hooks *QuestionHooks
+}
+
+// QuestionHooks run between the reads of QuestionSources, each where it is set.
+type QuestionHooks struct{ AfterScope, BeforeCopy, BeforeCopySnapshot func() }
+
+func (h *QuestionHooks) run(hook func(*QuestionHooks) func()) {
+	if h == nil {
+		return
+	}
+	if run := hook(h); run != nil {
+		run()
+	}
 }
 
 // Of reads the questions of an item from the snapshot of q. The scope names no document where the
@@ -37,14 +50,14 @@ func (s QuestionSources) Of(ctx context.Context, q store.Queryer, viewer model.V
 		if scope, err = ScopeOf(ctx, q, who, kind, id); err != nil || scope.Document == "" {
 			return scope, QuestionMapMeta{}, err
 		}
-		s.Hooks.RunAfterScope()
+		s.Hooks.run(func(h *QuestionHooks) func() { return h.AfterScope })
 	}
 	found, err := QuestionMap(ctx, q, who, scope.Document, s.Blocks)
 	if err != nil {
 		return ScopeMeta{}, QuestionMapMeta{}, err
 	}
 	if found.HasPendingCopies() {
-		s.Hooks.RunBeforeCopy()
+		s.Hooks.run(func(h *QuestionHooks) func() { return h.BeforeCopy })
 		if found, err = QuestionMapCopies(ctx, q, who, found); err != nil {
 			return ScopeMeta{}, QuestionMapMeta{}, err
 		}

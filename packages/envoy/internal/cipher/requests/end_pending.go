@@ -10,7 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -199,29 +201,60 @@ func (m *Machine) endedRequestWakes(ctx context.Context, tx pgx.Tx, ended []ende
 	return owed, nil
 }
 
-// heldByAnother reports whether a principal other than the requesting enrollment's holds the
-// session row's request named: its live binding names another principal (holderPrincipal), or,
-// where it has none, an enrollment of another principal records it and still carries it. Each
-// enrollment's principal is the one its name binds to, read from its row by enroll.NamePrincipal,
-// the rule enroll.Service.Create binds a name by; the requesting enrollment's row records no
-// session. A name no principal holds is held by no other, and an enrollment whose principal cannot
-// be read holds no name any principal holds.
+// heldByAnother reports whether a principal other than the requesting enrollment's
+// (receiptPrincipal) holds the session row's request named: its live binding names another
+// principal (holderPrincipal), or, where it has none, an enrollment of another principal records
+// it and still carries it. A name no principal holds is held by no other, and an enrollment whose
+// principal cannot be read holds no name any principal holds.
 func (m *Machine) heldByAnother(row endedRequestRow) bool {
-	own := enroll.NamePrincipal(m.Subjects, enroll.NameRow{Kind: row.Kind, Operator: row.Operator, Subject: row.Subject, LauncherService: row.Service})
+	own := m.receiptPrincipal(row.Kind, row.Operator, row.Subject, row.Service, "")
 	if row.Holder != nil {
 		return own == "" || holderPrincipal(*row.Holder) != own
 	}
 	for i := range row.RecordedKinds {
-		recorded := enroll.NameRow{Kind: row.RecordedKinds[i], Operator: row.RecordedOperators[i], Subject: row.RecordedSubjects[i],
-			LauncherService: row.RecordedServices[i], Session: *row.Named}
-		if own == "" || enroll.NamePrincipal(m.Subjects, recorded) != own {
+		if own == "" || m.receiptPrincipal(row.RecordedKinds[i], row.RecordedOperators[i], row.RecordedSubjects[i], row.RecordedServices[i], *row.Named) != own {
 			return true
 		}
 	}
 	return false
 }
 
-// holderPrincipal is the principal a session name's binding names, as enroll.NamePrincipal names
+// receiptPrincipal is the principal an enrollment's session name binds to, as
+// enroll.Service.namePrincipal names it when the enrollment binds the name, read from the
+// enrollment's kind, operator, subject, its launcher credential's service, and the session it
+// records ("" for none): a pod's account's for a pod (identity.Subjects.PodPrincipal), even under a
+// person's login, unless it is a person's pod named for the session its Sandbox recorded
+// (personPodForSession); otherwise the person's (exchange.PersonPrincipal of the canonical login)
+// for an enrollment under a person's login, and the machine's for a machine's own session. It is
+// "" for any other enrollment, or where the broker reads no identities.
+func (m *Machine) receiptPrincipal(kind, operator, subject, service, session string) string {
+	switch {
+	case kind == "pod" && subject != "" && !personPodForSession(operator, service, session):
+		if m.Subjects == nil {
+			return ""
+		}
+		return m.Subjects.PodPrincipal(subject)
+	case operator != "":
+		return exchange.PersonPrincipal(record.CanonicalLogin(operator))
+	case m.Subjects == nil || subject == "":
+		return ""
+	case kind == "session":
+		if read := m.Subjects.ReadSubject(subject); read.Kind == identity.SubjectMachine {
+			return read.Principal
+		}
+	}
+	return ""
+}
+
+// personPodForSession reports whether a pod enrollment is a person's pod named for the session its
+// Sandbox recorded, whose name binds to the person: it enrolled under a person's pod login
+// (podperson.LoginService), and its session is not the broker's name for the pod
+// (exchange.PersonPodNamed), which binds to the pod's account.
+func personPodForSession(operator, service, session string) bool {
+	return operator != "" && service == podperson.LoginService && session != "" && !exchange.PersonPodNamed(session)
+}
+
+// holderPrincipal is the principal a session name's binding names, as receiptPrincipal names
 // principals: a person's binding, or that of a sign-in the person approved
 // (oauthwire.ConsentedPrincipal), is that person.
 func holderPrincipal(holder string) string {

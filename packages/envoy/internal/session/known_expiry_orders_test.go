@@ -127,7 +127,6 @@ type orderRule struct {
 	waitsIgnored  bool
 	olderForgets  bool
 	lateLook      bool
-	unnoted       bool
 }
 
 type orderWalk struct {
@@ -177,11 +176,7 @@ func (r *orderRecords) number(e *KnownExpiry) int32 {
 		for _, value := range values {
 			text(value.StreamID)
 			text(value.AccessFacts.Projects...)
-			number(int64(value.Sequence), value.StoredAt, value.DueAt, int64(len(value.Behind)))
-			for _, behind := range value.Behind {
-				number(int64(behind.Sequence))
-			}
-			text(fmt.Sprint(value.Noted))
+			number(int64(value.Sequence), value.StoredAt, value.DueAt)
 		}
 	}
 	messages(e.Owed)
@@ -271,18 +266,18 @@ func (w orderWalk) floorOf(s orderState) orderPosition {
 }
 
 func (w orderWalk) progress(s orderState) *ExpiryProgress {
-	p := &ExpiryProgress{streamID: ordersStream, created: ordersNow, from: uint64(s.from), through: uint64(s.through), last: uint64(s.last), unanswered: map[uint64]waitingMessage{}}
+	p := &ExpiryProgress{streamID: ordersStream, created: ordersNow, from: uint64(s.from), through: uint64(s.through), last: uint64(s.last), ahead: map[uint64]struct{}{}, unanswered: map[uint64]ExpiryCandidate{}}
 	if s.last > 0 {
 		p.lastAt = w.storedAt(s.last).UnixMilli()
 	}
 	for number := range uint64(16) {
 		if s.ahead&(1<<number) != 0 {
-			p.ahead = append(p.ahead, deliveryRun{first: number, last: number})
+			p.ahead[number] = struct{}{}
 		}
 	}
 	for message := uint8(1); message <= w.count(); message++ {
 		if s.waits&orderBit(message) != 0 {
-			p.unanswered[uint64(message)] = waitingMessage{ExpiryCandidate: w.message(message)}
+			p.unanswered[uint64(message)] = w.message(message)
 		}
 	}
 	return p
@@ -290,10 +285,8 @@ func (w orderWalk) progress(s orderState) *ExpiryProgress {
 
 func (s *orderState) keep(p *ExpiryProgress) {
 	s.from, s.through, s.last, s.ahead, s.waits = uint8(p.from), uint8(p.through), uint8(p.last), 0, 0
-	for _, run := range p.ahead {
-		for number := run.first; number <= run.last; number++ {
-			s.ahead |= 1 << number
-		}
+	for number := range p.ahead {
+		s.ahead |= 1 << number
 	}
 	for sequence := range p.unanswered {
 		s.waits |= orderBit(uint8(sequence))
@@ -306,7 +299,7 @@ func (w orderWalk) positionOf(at orderPosition) bus.SessionPosition {
 }
 
 func (w orderWalk) read(note orderNote) ExpiryRead {
-	read := ExpiryRead{StreamID: ordersStream, First: uint64(note.first), FirstAt: w.storedAt(note.first).UnixMilli(), NotedFrom: 1, MaxAge: ordersAge, Now: ordersNow, Proof: note.proof}
+	read := ExpiryRead{StreamID: ordersStream, First: uint64(note.first), FirstAt: w.storedAt(note.first).UnixMilli(), MaxAge: ordersAge, Now: ordersNow, Proof: note.proof}
 	if note.hour {
 		read.Now = read.Now.Add(ExpiryLossPatience)
 	}
@@ -315,7 +308,7 @@ func (w orderWalk) read(note orderNote) ExpiryRead {
 			read.Unanswered = append(read.Unanswered, w.message(message))
 		}
 	}
-	read.Answered = func(message ExpiryCandidate) bool { return note.seen&orderBit(uint8(message.Sequence)) != 0 }
+	read.Answered = func(sequence uint64) bool { return note.seen&orderBit(uint8(sequence)) != 0 }
 	return read
 }
 
@@ -329,7 +322,7 @@ func (w orderWalk) note(s orderState, first uint8, position *orderPosition, earl
 	var relay *ExpiryProgress
 	if s.live {
 		relay = w.progress(s)
-		for _, message := range relay.Unanswered(w.oldest(s), 0) {
+		for _, message := range relay.Unanswered(w.oldest(s)) {
 			note.unanswered |= orderBit(uint8(message.Sequence))
 		}
 	}
@@ -406,7 +399,7 @@ func (w orderWalk) takeBack(s *orderState, note orderNote) {
 	w.write(s, func(e *KnownExpiry) {
 		for message := uint8(1); message <= w.count(); message++ {
 			if since&orderBit(message) != 0 {
-				e.Withhold(w.message(message).Key(), ExpiryDelivery{})
+				e.Withhold(w.message(message).Key())
 			}
 		}
 	})
@@ -430,7 +423,7 @@ func (w orderWalk) register(s *orderState) (fault string) {
 		for slices.ContainsFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == ExpiryReportKey(number) }) {
 			number++
 		}
-		report, fresh := e.Report(func(facts ExpiryAccessFacts) bool { return !strings.Contains(w.forbidden, facts.Projects[0]) }, ExpiryReportKey(number), time.Time{})
+		report, fresh := e.Report(func(facts ExpiryAccessFacts) bool { return !strings.Contains(w.forbidden, facts.Projects[0]) }, ExpiryReportKey(number))
 		if !fresh {
 			return
 		}
@@ -652,11 +645,8 @@ func (w orderWalk) listenerSteps(s orderState, step func(string, func(*orderStat
 	case s.walkReads:
 		step(fmt.Sprintf("the walk writes what it read of message %d", s.walk+1), func(next *orderState) {
 			next.walk++
-			passed := w.message(next.walk)
-			passed.Noted = true
-			waits := slices.ContainsFunc(w.recordOf(s).Owed, func(owed ExpiryCandidate) bool { return owed.AccessFacts.Equal(passed.AccessFacts) })
-			if !s.read && !(w.rule.unnoted && waits) {
-				w.write(next, func(e *KnownExpiry) { e.Pass(passed) })
+			if !s.read {
+				w.write(next, func(e *KnownExpiry) { e.Pass(w.message(next.walk)) })
 			}
 			next.walkReads, next.read = false, false
 		})
@@ -1229,7 +1219,6 @@ func TestEachPartOfTheRuleIsNeeded(t *testing.T) {
 		{"a note from before a sleep is written whole", orderRule{unchecked: true}, orderRow{mail: "aa", limit: 3, noted: true, opened: true, sleeps: 1}},
 		{"the older of two judgements puts back what the newer one has judged", orderRule{olderForgets: true}, orderRow{mail: "aa", old: 1, limit: 1, noted: true, twice: true}},
 		{"a set closes over mail that a walk ahead of time has passed", orderRule{earlyIgnored: true}, orderRow{mail: "aa", limit: 3, noted: true, opened: true, ahead: 2}},
-		{"the walk passes a message behind a noted one and does not note it", orderRule{unnoted: true}, orderRow{mail: "aa", limit: 1}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()

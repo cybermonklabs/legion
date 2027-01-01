@@ -16,21 +16,16 @@ import (
 )
 
 func (c *Client) callbacks() connectCallbacks {
-	callbacks := connectCallbacks{
+	return connectCallbacks{
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,
 		asyncErr:     c.onAsyncError,
 		state:        c.noteConnection,
 	}
-	if c.observer != nil {
-		callbacks.tryFailed = c.observer.tryFailed
-	}
-	return callbacks
 }
 
 func (c *Client) queueReconnect(nc *nats.Conn) {
-	c.heard.reconnected(nc)
 	c.connectionChanged()
 	c.countConnectionEvent(nc)
 	c.reconnectQueueMu.Lock()
@@ -57,10 +52,9 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.markHooksDueLocked()
 	c.clearPublishDenials()
 	c.subscriptionsMu.Lock()
-	for _, core := range c.coreSubscriptions {
-		core.refused = false
-		core.sentOn, core.sentReconnects = nc, reconnects
-	}
+	core := &c.subscriptions[coreSubscription]
+	core.refused = false
+	core.sentOn, core.sentReconnects = nc, reconnects
 	c.subscriptionsMu.Unlock()
 }
 
@@ -82,7 +76,6 @@ func (c *Client) workThroughReconnects() {
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 	c.closedHookForTest()
-	c.heard.forget(nc)
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)
@@ -444,7 +437,7 @@ func (c *Client) subscriptionsHealthy() bool {
 	connOK := c.connOpen()
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	for subscription := range c.subscriptions {
+	for _, subscription := range c.subscriptions {
 		if subscription.handler != nil && (subscription.active == nil || !subscription.active.IsValid()) {
 			return false
 		}
@@ -464,7 +457,8 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 	var errs []error
 	var restoring []*recoverableSubscription
 	var pendingSubjects []string
-	for subscription := range c.subscriptions {
+	for index := range c.subscriptions {
+		subscription := &c.subscriptions[index]
 		if subscription.handler == nil || subscription.active.IsValid() {
 			continue
 		}

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,7 +54,7 @@ type relatedWriteDeadlineTrace struct {
 type relatedWriteKeywordKey struct{}
 
 func (h *relatedWriteDeadlineTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if h.armed.Load() && (data.SQL == searchkit.RelatedKeywordQueryForTest || data.SQL == searchkit.RelatedKeywordExcludingQueryForTest) {
+	if h.armed.Load() && (data.SQL == core.RelatedKeywordQueryForTest || data.SQL == core.RelatedKeywordExcludingQueryForTest) {
 		return context.WithValue(ctx, relatedWriteKeywordKey{}, true)
 	}
 	return ctx
@@ -79,7 +78,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 			trace := &relatedWriteDeadlineTrace{keyword: make(chan struct{}, 1)}
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 				Embedder: embedder, Clock: clk, Tracer: trace,
-				WriteSearchBudget: searchkit.RelatedWriteSearchBudgetForTest,
+				WriteSearchBudget: core.RelatedWriteSearchBudgetForTest,
 			})
 			apitest.CreateSuggestionProject(t, handler, "LATE")
 			target := apitest.CreateSearchIssue(t, handler, "LATE", "Zymurgy ledger reconciliation", "")
@@ -186,7 +185,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 					t.Fatalf("committed document = %q, want the new ask block's question %q", markdown, blockQuestion)
 				}
 			}
-			if suggestions == nil || suggestions.Outcome != searchkit.RelatedFoundForTest || suggestions.Search != searchkit.RelatedKeywordsOnlyForTest ||
+			if suggestions == nil || suggestions.Outcome != core.RelatedFoundForTest || suggestions.Search != core.RelatedKeywordsOnlyForTest ||
 				suggestions.SearchNote != note || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 				t.Fatalf("%s: suggestions = %+v, want %s found by keywords only with the note %q", what, suggestions, target, note)
 			}
@@ -195,7 +194,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 				t.Fatalf("%s: related_checks = %+v, want one row", what, rows)
 			}
 			row := rows[0]
-			if row.Outcome != searchkit.RelatedFoundForTest || core.DerefForTest(row.Search) != searchkit.RelatedKeywordsOnlyForTest || core.DerefForTest(row.Reason) != searchkit.RelatedReasonMeaningTimeoutForTest {
+			if row.Outcome != core.RelatedFoundForTest || core.DerefForTest(row.Search) != core.RelatedKeywordsOnlyForTest || core.DerefForTest(row.Reason) != core.RelatedReasonMeaningTimeoutForTest {
 				t.Fatalf("%s: related_checks row = %+v, want found by keywords_only for meaning_timeout", what, row)
 			}
 			if row.MeaningMS == nil || *row.MeaningMS != 200 || row.TotalMS != 200 {

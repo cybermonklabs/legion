@@ -160,16 +160,12 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	route, onV2 := strings.CutPrefix(r.URL.Path, "/api/v2/")
-	if !onV2 {
-		route = strings.TrimPrefix(r.URL.Path, "/api/v1/")
-	}
-	key, isProject := strings.CutPrefix(route, "access/projects/")
-	member, isMembership := strings.CutPrefix(route, "projects/")
+	key, isProject := strings.CutPrefix(r.URL.Path, "/api/v1/access/projects/")
+	member, isMembership := strings.CutPrefix(r.URL.Path, "/api/v1/projects/")
 	member, endsMembership := strings.CutSuffix(member, "/membership")
 	isMembership = isMembership && endsMembership
 	switch {
-	case route == "access/person":
+	case r.URL.Path == "/api/v1/access/person":
 		s.mu.Lock()
 		asOf := time.Now().UTC().Truncate(time.Microsecond)
 		if !asOf.After(s.asOf) {

@@ -178,10 +178,10 @@ func Held() Option {
 
 func (h *Hub) URL() string { return h.url }
 
-func (h *Hub) Admin(t testing.TB, options ...nats.Option) *nats.Conn {
+func (h *Hub) Admin(t testing.TB) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(h.url, append([]nats.Option{nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
-		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait)}, options...)...)
+	conn, err := nats.Connect(h.url, nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
+		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait))
 	if err != nil {
 		t.Fatalf("testnatscallout: connect to the hub at %s as its admin: %v", h.url, err)
 	}

@@ -54,16 +54,15 @@ function findEntry(har: Har, request: LookedUp): HarEntry | undefined {
     const entries: HarEntry[] = [];
     for (const candidate of har.log.entries) {
       if (candidate.request.url !== url || candidate.request.method !== method) continue;
-      if (method === "POST") {
-        const buffer = contentOf(candidate.request.postData ?? {});
-        const sent = request.postData ?? Buffer.alloc(0);
-        if (!buffer.equals(sent)) {
+      if (method === "POST" && request.postData && candidate.request.postData) {
+        const buffer = contentOf(candidate.request.postData);
+        if (!buffer.equals(request.postData)) {
           const boundary = multipartBoundary(request.headers);
           if (!boundary) continue;
           const candidateBoundary = multipartBoundary(candidate.request.headers);
           if (!candidateBoundary) continue;
           if (
-            sent.toString().replaceAll(boundary, "") !==
+            request.postData.toString().replaceAll(boundary, "") !==
             buffer.toString().replaceAll(candidateBoundary, "")
           ) {
             continue;

@@ -15,14 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,7 +52,7 @@ func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver
 func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	t.Helper()
 	server, address := openReceiverServer(t, c)
-	server.Ready(rig.handler, rig.receiver.RefusedByServer, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedByServer, func() bool { return true }, nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -68,7 +71,7 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	server.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(returned)
 		served.handler.ServeHTTP(w, r)
-	}), served.receiver.RefusedByServer, nil)
+	}), served.receiver.RefusedByServer, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -89,13 +92,13 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	require.False(t, errors.As(err, &timeout) && timeout.Timeout(), "the server neither answered nor closed the connection: %v", err)
 	require.Equal(t, int64(1), intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{"route": "github", "outcome": "stored"}),
 		"the handler did not store the delivery and go on to its 2xx:\n%s", served.registry.Text(receiver.DeliveriesMetric))
-	require.Len(t, served.store.Calls(), 1, "the delivery must reach the queue")
+	require.True(t, slices.ContainsFunc(served.store.Calls(), func(call string) bool { return strings.HasPrefix(call, "publish ") }), "the delivery never reached the store: %q", served.store.Calls())
 }
 
 func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 	server, address := openReceiverServer(t, clock.Real())
 	served := newRouteRig(t, func(c *receiver.Config) { c.BodyBudget = 1 })
-	server.Ready(served.handler, served.receiver.RefusedByServer, nil)
+	server.Ready(served.handler, served.receiver.RefusedByServer, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -168,10 +171,10 @@ func exchange(t *testing.T, address string, requests ...[]byte) []int {
 
 func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.T) {
 	t.Parallel()
-	served := newRouteRig(t, nil)
+	rig, served := realReceiver(t, nil, intaketest.BodiesLimit(8<<20))
 	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
 	address := serveOnReceiverServer(t, served, fixedClock{Clock: clock.Real(), at: at})
-	small, large := []byte(`{}`), bytes.Repeat([]byte("b"), 512<<10+1)
+	small, large := []byte(`{}`), bytes.Repeat([]byte("b"), delivery.InlineLimit+1)
 	hookOf := func(n int) string { return strings.Repeat("5", n) }
 	headOf := func(n int, body []byte) int { return len(rawGitHubRequest("x", hookOf(n), body)) - len(body) }
 	const ids = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -226,21 +229,33 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		count(exchange(t, address, rawGitHubRequest("primer-2", "1", small), rawGitHubRequest(next(), hookOf(keptMax-headOf(1, small)+2), small))),
 		"a head of %d bytes on a kept-alive connection", keptMax+1)
 
-	stored := map[string]delivery.Stored{}
-	for _, msg := range served.store.Calls() {
-		d, err := delivery.Read(msg)
+	bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
+	require.NoError(t, err)
+	stored := map[string]*nats.Msg{}
+	for _, msg := range intaketest.Take(t, rig.JS, delivery.GitHub, int(rig.Stored(t))) {
+		d, err := delivery.Read(testnats.Context(t), msg, bodies)
 		require.NoError(t, err)
-		stored[d.ID()] = d
+		stored[d.SenderID] = msg
+		switch d.SenderID {
+		case freshSender:
+			require.Equal(t, hookOf(read), d.Hook, "the hook id was not stored whole")
+		case keptSender:
+			require.Equal(t, hookOf(kept), d.Hook, "the hook id was not stored whole")
+			require.Equal(t, large, d.Body)
+			require.True(t, at.Equal(d.Received), "received %s, the clock read %s", d.Received, at)
+		}
 	}
-	freshDelivery, ok := stored[freshSender]
-	require.True(t, ok, "the largest head on a fresh connection is absent")
-	require.Equal(t, hookOf(read), freshDelivery.Header.Get("X-GitHub-Hook-ID"))
-	require.Equal(t, small, freshDelivery.Body)
-	keptDelivery, ok := stored[keptSender]
-	require.True(t, ok, "the largest head on a kept-alive connection is absent")
-	require.Equal(t, hookOf(kept), keptDelivery.Header.Get("X-GitHub-Hook-ID"))
-	require.Equal(t, large, keptDelivery.Body)
-	require.True(t, at.Equal(keptDelivery.Received), "received %s, the clock read %s", keptDelivery.Received, at)
+	for _, row := range []struct {
+		name, sender string
+		head         int
+	}{{"new", freshSender, headOf(read, small)}, {"kept-alive", keptSender, keptMax}} {
+		msg, ok := stored[row.sender]
+		require.True(t, ok, "the largest head on a %s connection is not in the stream", row.name)
+		block := wireHeaderBlock(msg.Header)
+		t.Logf("the largest head on a %s connection is %d bytes; its stored header block is %d bytes", row.name, row.head, block)
+		require.LessOrEqual(t, block, 65_535)
+	}
+	require.NotEmpty(t, stored[keptSender].Header.Get("Envoy-Intake-Object"), "the kept-alive probe's body is not an object")
 
 	require.Positive(t, refusals[string(receiver.NoRoute)], "no 431 answered a later request on a kept-alive connection")
 	for _, route := range []string{"github", string(receiver.NoRoute)} {

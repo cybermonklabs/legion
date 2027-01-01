@@ -50,7 +50,7 @@ type lexer struct {
 
 	op opRun
 
-	hooks lexHooks
+	hooks *lexHooks
 
 	failAt int
 }
@@ -60,6 +60,10 @@ type lexRule struct {
 	matcher lexMatcher
 	action  lexAction
 }
+
+func (r lexRule) match(l *lexer, i int) int { return r.matcher.match(l, i) }
+
+func (r lexRule) act(l *lexer, i, n int) { r.action.act(l, i, n) }
 
 var lexRules = [lexStates][]lexRule{
 	lexInitial: {
@@ -165,13 +169,9 @@ var lexRules = [lexStates][]lexRule{
 	},
 }
 
-func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken)) int {
-	l := lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1}
-	return l.lex()
-}
-
-func (l *lexer) lex() int {
-	for l.pos < len(l.text) {
+func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken), hooks *lexHooks) int {
+	l := lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
+	for l.pos < len(text) {
 		l.step()
 	}
 	l.atEOF()
@@ -626,10 +626,17 @@ func matchSelf(l *lexer, i int) int {
 	return -1
 }
 
+type lexHooks struct {
+	opCharRead   func()
+	opRunScanned func(run opRun, slash, dash int)
+}
+
 func isLexOpChar(c byte) bool { return strings.IndexByte("~!@#^&|`?+-*/%<>=", c) >= 0 }
 
 func (l *lexer) isOpChar(c byte) bool {
-	l.hooks.runAfterOpCharRead()
+	if l.hooks != nil && l.hooks.opCharRead != nil {
+		l.hooks.opCharRead()
+	}
 	return isLexOpChar(c)
 }
 
@@ -691,7 +698,9 @@ func (l *lexer) measureOpRun(i int) opRun {
 			break
 		}
 	}
-	l.hooks.runAfterOpRunScanned(run, slash, dash)
+	if l.hooks != nil && l.hooks.opRunScanned != nil {
+		l.hooks.opRunScanned(run, slash, dash)
+	}
 	return run
 }
 

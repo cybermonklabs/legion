@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -49,8 +48,8 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)
 	handler, db := server.handler, server.database
-	plain := testserver.QmCreateIssue(t, handler, db, "QINV", "No copy", "# No copy")
-	copying := testserver.QmCreateIssue(t, handler, db, "QINV", "A copy", "# A copy")
+	plain := qmCreateIssue(t, handler, db, "QINV", "No copy", "# No copy")
+	copying := qmCreateIssue(t, handler, db, "QINV", "A copy", "# A copy")
 	q1, q2, k1 := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	entry := func(block, issue, ask string) questionMapEntry {
 		return questionMapEntry{BlockID: block, Ask: ask, Reference: "dispatch://" + issue + "/ask/" + ask}
@@ -68,7 +67,7 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 		},
 	}
 	for _, document := range documents {
-		apitest.QmInsertVersion(t, db, document.spec, document.markdown)
+		qmInsertVersion(t, db, document.spec, document.markdown)
 	}
 	for _, ask := range []struct{ id, issue, document, block string }{
 		{q1, plain.Key, plain.PrimaryArtifactID, "q1"},
@@ -117,7 +116,7 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 						want := questionMapReadShapeOf(kind, document.copied, reader.visible)
 						var responses [2]*httptest.ResponseRecorder
 						var rowBytes [2]int
-						apitest.QmInsertVersion(t, db, document.spec, document.markdown)
+						qmInsertVersion(t, db, document.spec, document.markdown)
 						for index, warmth := range []string{"cold", "warm"} {
 							response, cost := server.readCost(t, reader.login, kind, source.id)
 							responses[index], rowBytes[index] = response, resultBytes(cost.data)
@@ -136,7 +135,7 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 							t.Errorf("the read's rows were %d bytes cold and %d warm, want the same, since it reads no markdown", cold, warm)
 						}
 						if tag := responses[1].Header().Get("ETag"); tag != "" {
-							if polled, _ := apitest.CountedMapRequest(context.Background(), server.counted, reader.login, questionMapTarget(kind, source.id), tag); polled.Code != http.StatusNotModified {
+							if polled, _ := countedMapRequest(context.Background(), server.counted, reader.login, questionMapTarget(kind, source.id), tag); polled.Code != http.StatusNotModified {
 								t.Errorf("a poll holding the read's tag answered %d %s, want 304", polled.Code, polled.Body.String())
 							}
 						}

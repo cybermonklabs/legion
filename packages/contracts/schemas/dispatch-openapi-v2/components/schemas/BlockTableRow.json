@@ -18,6 +18,7 @@
     }
   },
   "required": [
+    "id",
     "index",
     "cells"
   ],

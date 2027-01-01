@@ -9,6 +9,7 @@ let nextHostKey = 0;
 
 export interface AnchoredBlockHost {
   readonly blockId: string;
+  readonly key: number;
   readonly slot: HTMLElement;
 }
 
@@ -104,7 +105,7 @@ export class AnchoredBlockView extends SlottedBlockView {
     frame.append(drawn.dom, slot);
     this.dom = frame;
     this.slots = [slot];
-    this.registry.set(this.key, { blockId, slot });
+    this.registry.set(this.key, { blockId, key: this.key, slot });
     this.publish();
   }
 

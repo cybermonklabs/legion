@@ -52,7 +52,7 @@ func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]st
 	return nil, nil
 }
 
-func TestAMemoryGroupPaneNamesTheMemoryOverlaysAfterTheOperatorsAndItsOwn(t *testing.T) {
+func TestAMemoryGroupPaneNamesTheMemoryOverlaysBeforeTheWorkerOverlay(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	instructions := filepath.Join(t.TempDir(), "memory-instructions.md")
@@ -105,7 +105,10 @@ func TestTheControllersPaneNamesNoMemoryOverlay(t *testing.T) {
 	t.Parallel()
 	f := memoryRuntime(t, t.TempDir(), memoryOverlays)
 	_, pairs := newWindow(t, f, controllerSpec(t, "omp"))
-	checkWorkerPaneOverlays(t, pairs, f.stateDir, "/etc/legion-operator/overlay.yml")
+	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml"
+	if !slices.Contains(pairs, want) {
+		t.Errorf("the controller's pairs = %q, want %q", pairs, want)
+	}
 
 	refused := controllerSpec(t, "omp")
 	refused.Variants = memoryDraw()

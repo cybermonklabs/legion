@@ -1,3 +1,0 @@
-v1 v2 RISK_INPUT 400, v1 RISK_INPUT 400	400	application/json	{}	{"code":"RISK_INPUT","error":"m"}
-v2 problem v2 RISK_INPUT 400, v1 RISK_INPUT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#risk_input","title":"Bad Request","status":400,"detail":"m","code":"RISK_INPUT","error":"m"}
-v2 v2 RISK_INPUT 400, v1 RISK_INPUT 400	400	application/json	{}	{"code":"RISK_INPUT","error":"m"}

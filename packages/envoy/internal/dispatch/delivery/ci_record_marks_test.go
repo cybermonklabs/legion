@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -80,12 +81,12 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
 	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
 	hook := func() {
+		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
 			(*between)()
 		}
-		r.attaches.Add(1)
 	}
-	setRecordWatchAttached(t, tuningFor(t), &hook)
+	tuningFor(t).recordWatchAttached.Store(&hook)
 	return r
 }
 
@@ -267,11 +268,9 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *envoybust
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			connected, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
-			if name == ciRecordWatchConnectionName {
-				client = connected
-			}
-			return connected, err
+			var err error
+			client, err = envoybustest.Connect([]string{url}, envoybustest.WithName(name))
+			return client, err
 		},
 		Pool:       pool,
 		Leases:     deliveryTestIntakeLeases(r.t, pool),
@@ -632,7 +631,7 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 	}
 	silences := func() (logged int) {
 		for _, record := range logs() {
-			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+envoybustest.BackoffScanIdleTimeout.String()) {
+			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+kvwatch.BackoffScanIdleTimeout.String()) {
 				logged++
 			}
 		}
@@ -654,16 +653,16 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 		}},
 		{"a written record", func() { r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "") }},
 	} {
-		timers.Advance(envoybustest.BackoffScanIdleTimeout - 3*time.Second)
+		timers.Advance(kvwatch.BackoffScanIdleTimeout - 3*time.Second)
 		entry.write()
-		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(envoybustest.BackoffScanIdleTimeout))
+		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(kvwatch.BackoffScanIdleTimeout))
 	}
 	if made, attached, logged := reads(), r.attaches.Load(), silences(); made != 1 || attached != 0 || logged != 0 {
 		t.Fatalf("while entries kept coming the watch read the records %d times, attached %d times and logged %d silences; want one read alone", made, attached, logged)
 	}
 
 	relay.OvercountPending(false)
-	timers.Advance(envoybustest.BackoffScanIdleTimeout)
+	timers.Advance(kvwatch.BackoffScanIdleTimeout)
 	r.awaitAttaches(1)
 	if made, logged := reads(), silences(); made != 1 || logged != 1 {
 		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)

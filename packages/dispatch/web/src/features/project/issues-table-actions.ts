@@ -1,4 +1,3 @@
-import { isIssueCloseRefusal } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -85,15 +84,6 @@ export const ISSUES_NOT_LOADED = "Could not load issues.";
 const mergeReason = (into: string, title: string) =>
   `Merged into ${into} (“${title}”) from the issues table.`;
 
-function mergeCloseRefusal(source: string, error: unknown, context = ""): Error {
-  const message = apiErrorMessage(error, "The page could not reach Dispatch.");
-  const told =
-    error instanceof ApiError && error.code === "ISSUE_CLOSED"
-      ? `The source epic ${source} is already closed, so the table did not close it: ${message}`
-      : `The source epic ${source} remains open: ${context}${message}`;
-  return new Error(told, { cause: error });
-}
-
 const REOPEN: StatusChangeInput = { status: "in_progress" };
 
 function mustReopen(
@@ -120,11 +110,7 @@ function sourceClosed(current: readonly IssueSummary[], source: string): boolean
 
 interface ResumableAction {
   describe: (record: TableAction) => string;
-  /** Checks, with the list read before Finish resends a refused write, that the action may go on:
-   *  false, or a throw, ends Finish before it writes. */
-  guard:
-    | ((record: TableAction, current: readonly IssueSummary[]) => boolean | Promise<boolean>)
-    | null;
+  guard: ((record: TableAction, current: readonly IssueSummary[]) => boolean) | null;
   resume: (record: TableAction, current: readonly IssueSummary[]) => Promise<boolean>;
 }
 
@@ -600,28 +586,17 @@ export function useIssueTableActions({
         apply([{ key, input: { title } }])
       );
   };
-  const preflightMergeClose = async (source: string) => {
-    try {
-      await dryRunStatusChange(client, source, { status: "done" });
-    } catch (error) {
-      if (isParentStatusConflict(error)) return;
-      throw mergeCloseRefusal(source, error);
-    }
-  };
-
   const refuseHeldClose = async (source: string, current: readonly IssueSummary[]) => {
     const row = current.find((issue) => issue.key === source);
     if (row === undefined || (row.progress.children?.total ?? 0) === 0) return;
     try {
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {
-      if (!isParentStatusConflict(error)) {
-        const context =
-          error instanceof ApiError && isIssueCloseRefusal(error.status, error.code)
-            ? ""
-            : "Dispatch could not check the issues under it. ";
-        throw mergeCloseRefusal(source, error, context);
-      }
+      if (!isParentStatusConflict(error))
+        throw new Error(
+          `The source epic ${source} remains open: Dispatch could not check the issues under it. ${apiErrorMessage(error, "The page could not reach Dispatch.")}`,
+          { cause: error }
+        );
       const held = (error.issues ?? []).map(
         ({ key, title }) => `${key} “${title}” (project ${issueProject(key)})`
       );
@@ -688,7 +663,6 @@ export function useIssueTableActions({
     if (!canBegin()) return;
     const sends = [...mergeMembers(issues, from), from];
     return perform(`Merged “${titleOf(from)}” into “${titleOf(into)}”.`, sends, async () => {
-      await preflightMergeClose(from);
       const descendants = await listAll();
       const members = mergeMembers(descendants, from);
       const record = recovery.begin({ kind: "merge", keys: members, source: from, target: into });
@@ -782,13 +756,7 @@ export function useIssueTableActions({
     merge: {
       describe: (record) =>
         `Merge ${record.source} into ${record.target}: remaining open issues, the merge reason and closing the source still need to be checked.`,
-      guard: async (record, current) => {
-        if (!mergeGuard(record, current)) return false;
-        const source = record.source;
-        if (source !== undefined && !sourceClosed(current, source))
-          await preflightMergeClose(source);
-        return true;
-      },
+      guard: mergeGuard,
       resume: async (record, current) => {
         const source = record.source ?? "";
         if (sourceClosed(current, source)) {
@@ -834,18 +802,16 @@ export function useIssueTableActions({
       if (!record) return undefined;
       const kind = kinds[record.kind];
       const resend = resendsStep(record);
-      const resending = recovery.refused(record.id).some(resend);
-      let current: readonly IssueSummary[] | undefined;
-      if (kind.guard !== null) {
-        current = await listAll();
-        if (!held() || !(await kind.guard(record, current))) return undefined;
+      if (kind.guard !== null && recovery.refused(record.id).some(resend)) {
+        const current = await listAll();
+        if (!held() || !kind.guard(record, current)) return undefined;
       }
       const guarded = held();
       if (!guarded) return undefined;
       await recovery.settle(guarded, resend, actionPress.current);
       const settled = held();
       if (!settled) return undefined;
-      if (current === undefined || resending) current = await listAll();
+      const current = await listAll();
       if (!held() || !(await kind.resume(settled, current))) return undefined;
       if (!held()) return undefined;
       recovery.dismiss();

@@ -22,7 +22,6 @@ import { PriorityWord } from "../../components/list/priority";
 import { StatusWord } from "../../components/list/status";
 import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
-import { remPixels } from "../../lib/rem-pixels";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -106,7 +105,7 @@ function measureCards(host: HTMLElement, keys: readonly string[]): Measured | un
   for (const key of keys) {
     if (!cards.has(key)) return undefined;
   }
-  const rem = remPixels();
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   if (!Number.isFinite(rem) || rem <= 0) return undefined;
   return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
 }

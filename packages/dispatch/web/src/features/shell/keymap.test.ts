@@ -17,7 +17,6 @@ import {
   MOD_KEY_LABEL,
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
-  takesPageKeys,
   useKeymap,
 } from "./keymap";
 
@@ -493,26 +492,6 @@ test("a checkbox, radio or button takes no text, so single keys still fire while
       element.remove();
     }
   }
-});
-
-test.each([
-  ["a native checkbox", '<input type="checkbox">', true],
-  ["a native radio", '<input type="radio">', true],
-  ["a text box", '<input type="text">', true],
-  ["the shared checkbox", '<button role="checkbox"></button>', true],
-  ["the shared radio", '<button role="radio"></button>', false],
-  ["the shared switch", '<button role="switch"></button>', false],
-  ["a button", "<button></button>", false],
-  ["a tab", '<button role="tab"></button>', false],
-])("%s takes the keys that act on the whole page: %p", (_name, markup, takes) => {
-  const holder = document.createElement("div");
-  holder.innerHTML = markup;
-  expect(takesPageKeys(holder.firstElementChild)).toBe(takes);
-});
-
-test("the page keeps its keys while nothing has the focus", () => {
-  expect(takesPageKeys(null)).toBe(false);
-  expect(takesPageKeys(document.body)).toBe(false);
 });
 
 function openPanel(): { controls: HTMLElement[]; panel: HTMLElement; radio: HTMLInputElement } {

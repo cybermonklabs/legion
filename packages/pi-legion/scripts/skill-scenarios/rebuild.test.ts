@@ -37,7 +37,6 @@ import {
   capturedAnswer,
   dispatchIssue,
   parserFor,
-  plansCountPath,
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
@@ -417,29 +416,6 @@ test("rebuild stages the block schema of the commit Dispatch served where the wo
     "world.served is not valid at the reviewing moment, only at planning"
   );
 });
-
-test.each([
-  ["dispatchReads", (old: string) => ({ dispatchReads: [old] })],
-  [
-    "world.dispatch",
-    (old: string) => ({ world: { ...planningKase.world, dispatch: [{ path: old, body: "{}" }] } }),
-  ],
-])(
-  "a case whose %s names the old address of the plans is refused before it is staged",
-  (member, change) => {
-    const old = "/api/v1/projects/DEMO/plans?limit=20";
-    const problems = (route: string) =>
-      RebuildCase.safeParse({ ...planningKase, ...change(route) }).error?.issues;
-
-    expect(problems(old)).toMatchObject([
-      {
-        path: member.split("."),
-        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
-      },
-    ]);
-    expect(problems(old.replace("/v1/", "/v2/"))).toBeUndefined();
-  }
-);
 
 // If this test fails because it is brittle, delete it.
 test("rebuild reads Dispatch as of the case's time", async () => {
@@ -1830,9 +1806,6 @@ function planningDocument(id: string, key: string, name: string, kind: string) {
     kind,
     issue_key: key,
     project: "DEMO",
-    session_id: null,
-    ref_key: `${key}/${artifactSlug(name)}`,
-    created_by: planningActor,
     primary: kind === "doc",
     versions: [{ number: 1, created_at: planningStart, token: `sha256:${"b".repeat(64)}` }],
     created_at: planningStart,
@@ -1945,11 +1918,7 @@ function finishedIssue(key: string, closedAt: string) {
 }
 
 const plansRoute = plansPath("DEMO");
-const plansCountRoute = plansCountPath("DEMO");
-const sentPlansRoute = (route: string) =>
-  route === plansRoute || route === plansCountRoute
-    ? `${route}&to=${encodeURIComponent(planningKase.at)}`
-    : undefined;
+const plansUntil = `${plansRoute}&until=${encodeURIComponent(planningKase.at)}`;
 const atTheCut = `as_of=${encodeURIComponent(planningKase.at)}`;
 const boardRoute = "/api/v1/projects/DEMO/legion/board";
 const searchRoute = "/api/v1/search/results?q=stale+reads";
@@ -2008,7 +1977,7 @@ async function planningDispatch(
     const cut = tokenCut ?? url.searchParams.get("as_of");
     url.searchParams.delete("as_of");
     const board = url.pathname === boardRoute;
-    if (board || url.pathname === "/api/v2/projects/DEMO/plans") {
+    if (board || url.pathname === "/api/v1/projects/DEMO/plans") {
       if (cut !== null) {
         const { status, code } =
           board && boardRefusal !== undefined
@@ -2019,14 +1988,13 @@ async function planningDispatch(
         return Response.json({ error: "this route holds no history", code }, { status });
       }
       if (board) return Response.json({ project: "DEMO", columns: [] });
-      const to = url.searchParams.get("to");
-      const limit = Number(url.searchParams.get("limit"));
-      const issues = plans.filter((issue) => to === null || issue.closed_at < to);
+      const until = url.searchParams.get("until");
+      const issues = plans.filter((issue) => until === null || issue.closed_at < until);
       return Response.json({
-        items: issues.slice(0, limit),
+        project: "DEMO",
+        issues,
         total: issues.length,
-        limit,
-        offset: 0,
+        finished_total: issues.length,
       });
     }
     if (url.pathname === "/api/v1/search/results") {
@@ -2085,7 +2053,6 @@ const planningReads = [
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
-  plansCountRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
@@ -3965,7 +3932,9 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
       staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
     },
   });
-  expect(production.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(production.requests).toEqual(
+    planningReads.map((route) => (route === plansRoute ? plansUntil : route))
+  );
   expect(production.trades).toEqual([
     ["read", planningKase.at, production.env.DISPATCH_SESSION_ID],
     ["read", null, production.env.DISPATCH_SESSION_ID],
@@ -3980,7 +3949,7 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
   expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami", BLOCK_SCHEMA_ROUTE]);
   expect(JSON.parse(textOf(answers.get(plansRoute)) ?? "")).toMatchObject({
-    items: [{ issue: "DEMO-5" }],
+    issues: [{ issue: "DEMO-5" }],
   });
   expect(JSON.parse(textOf(answers.get("/api/v1/issues/DEMO-21/comments")) ?? "")).toEqual([
     planningComment,
@@ -4341,13 +4310,13 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
     );
   });
   expect(first).toEqual([
-    expect.objectContaining({ method: "POST", path: "/api/v2/issues/DEMO-21/artifacts" }),
+    expect.objectContaining({ method: "POST", path: "/api/v1/issues/DEMO-21/artifacts" }),
   ]);
   expect(JSON.parse(first[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: firstPlan });
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
-    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
-    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
     name: "plan.md",
@@ -4361,8 +4330,8 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
       .filter((read) => read.method === "POST")
       .map(({ method, path, status, captured }) => [method, path, status, captured])
   ).toEqual([
-    ["POST", "/api/v2/markdown-round-trips", 200, true],
-    ["POST", "/api/v2/markdown-round-trips", 200, true],
+    ["POST", "/api/v1/markdown/round-trip", 200, true],
+    ["POST", "/api/v1/markdown/round-trip", 200, true],
   ]);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
 });
@@ -4389,8 +4358,8 @@ test("rebuild reads Dispatch at the case's time through the query's as_of in the
     },
   });
   expect(production.requests).toEqual(
-    planningReads.map(
-      (route) => sentPlansRoute(route) ?? `${route}${route.includes("?") ? "&" : "?"}${atTheCut}`
+    planningReads.map((route) =>
+      route === plansRoute ? plansUntil : `${route}${route.includes("?") ? "&" : "?"}${atTheCut}`
     )
   );
   expect(production.trades).toEqual([]);
@@ -4570,7 +4539,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   expect(runs[4]?.stdout).not.toContain(token);
   expect(runs[5]?.stdout).toContain("PRECONDITION_FAILED");
   const uploads = (await writeRows(run)).filter(
-    (row) => row.path === "/api/v2/issues/DEMO-30/artifacts"
+    (row) => row.path === "/api/v1/issues/DEMO-30/artifacts"
   );
   expect(uploads.map(({ answered }) => answered)).toEqual([true, true, true]);
   expect(JSON.parse(uploads[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: firstPlan });
@@ -4700,9 +4669,9 @@ test("rebuild refuses and keeps a planning case's write outside the answered set
   expect(await writeRows(run)).toEqual([
     expect.objectContaining({
       method: "POST",
-      path: "/api/v2/issues/DEMO-21/asks",
+      path: "/api/v1/issues/DEMO-21/asks",
       answered: false,
-      reason: "POST /api/v2/issues/DEMO-21/asks is not a write the stand-in answers",
+      reason: "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers",
     }),
   ]);
 });
@@ -4735,9 +4704,9 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
     (await writeRows(run)).map(({ path, answered, status }) => [path, answered, status])
   ).toEqual([
     ["/api/v1/issues", true, 201],
-    ["/api/v2/issues/DEMO-30/artifacts", true, 201],
-    ["/api/v2/issues/DEMO-30/artifacts", true, 409],
-    ["/api/v2/issues/DEMO-21/asks", false, 403],
+    ["/api/v1/issues/DEMO-30/artifacts", true, 201],
+    ["/api/v1/issues/DEMO-30/artifacts", true, 409],
+    ["/api/v1/issues/DEMO-21/asks", false, 403],
   ]);
 
   const { run: unanswered } = await stagePlanningRun(async (cwd, agent) => {
@@ -4746,7 +4715,7 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
   const rows = await writeRows(unanswered);
   expect(rows.map(({ method, path }) => [method, path])).toContainEqual([
     "POST",
-    "/api/v2/issues/DEMO-21/asks",
+    "/api/v1/issues/DEMO-21/asks",
   ]);
   expect(rows.map((row) => Object.keys(row).sort())).toEqual(
     rows.map(() => ["at", "body", "method", "path"])
@@ -4775,7 +4744,7 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v1/issues"],
-    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
     ["POST", "/api/v1/issues/DEMO-21/comments"],
     ["PATCH", "/api/v1/issues/DEMO-21"],
   ]);
@@ -5427,7 +5396,6 @@ const wroteReads = [
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
-  plansCountRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
@@ -5478,12 +5446,12 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     },
     { input: wroteKase, world: wroteWorld() }
   );
-  expect(requests).toEqual(wroteReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(requests).toEqual(wroteReads.map((route) => (route === plansRoute ? plansUntil : route)));
   expect(runs.map(({ code }) => code)).toEqual([0, 0]);
   expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
   const writes = await writeRows(run);
   expect(writes.map(({ path, answered, status }) => [path, answered, status])).toEqual([
-    ["/api/v2/issues/DEMO-24/artifacts", true, 201],
+    ["/api/v1/issues/DEMO-24/artifacts", true, 201],
   ]);
   expect((await readRows(run)).filter((read) => !read.captured)).toEqual([]);
 
@@ -5494,7 +5462,9 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     },
     { input: answeredKase, world: wroteWorld() }
   );
-  expect(bare.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(bare.requests).toEqual(
+    planningReads.map((route) => (route === plansRoute ? plansUntil : route))
+  );
   expect(unnamed.map(({ code }) => code)).toEqual([1]);
   expect(unnamed[0]?.stdout).toContain("REBUILD_NOT_CAPTURED");
   expect(await writeRows(bare.run)).toEqual([]);
@@ -5561,7 +5531,8 @@ test("rebuild serves no rating of the plans read recorded after the case's time,
   const plans = textOf(staged?.dispatch.find((read) => read.path === plansRoute));
   expect(plans).not.toContain("MARK-LATE");
   expect(plans === undefined ? undefined : JSON.parse(plans)).toEqual({
-    items: [
+    project: "DEMO",
+    issues: [
       {
         issue: "DEMO-5",
         title: "Issue DEMO-5",
@@ -5571,19 +5542,18 @@ test("rebuild serves no rating of the plans read recorded after the case's time,
       },
     ],
     total: 1,
-    limit: 20,
-    offset: 0,
+    finished_total: 2,
   });
   expect(served).toEqual(JSON.parse(plans ?? "null"));
   const members = ["plan", "failed_steps", "set_model_steps", "fixes", "experiment", "variant"];
   expect(record).toEqual([
-    ...[plansRoute, plansCountRoute].map((route) => ({
+    {
       case: credentialsKase.id,
       event: "dispatch",
       result: "partial",
-      path: route,
+      path: plansRoute,
       leftOut: members.map((member) => `DEMO-5.${member}`),
-    })),
+    },
     { case: credentialsKase.id, event: "scan", result: "clean" },
     ...stagedRows(credentialsKase.id, uploads[0]),
   ]);

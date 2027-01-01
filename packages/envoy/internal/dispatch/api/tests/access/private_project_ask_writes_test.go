@@ -11,8 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -47,8 +46,11 @@ func askWrites() []apitest.AskWrite {
 		{Route: "PUT /api/v1/asks/{id}/followers/{session_id}", Path: "/api/v1/asks/{id}" + follower, Body: `{}`},
 		{Route: "DELETE /api/v1/asks/{id}/followers/{session_id}", Path: "/api/v1/asks/{id}" + follower, Body: `{}`, Followed: true},
 		{Route: "POST /api/v1/asks/{id}/resolve", Path: "/api/v1/asks/{id}/resolve", Body: `{"kind":"resolved","reason":"Answered elsewhere."}`},
+		{Route: "POST /api/v1/asks/{id}/rewrites", Path: "/api/v1/asks/{id}/rewrites", Body: ``},
 		{Route: "POST /api/v1/asks/{id}/instructed-rewrites", Path: "/api/v1/asks/{id}/instructed-rewrites", Body: `{"instructions":"Say it in one line."}`},
 		{Route: "GET /api/v1/asks/{id}/rewrites/stream", Path: "/api/v1/asks/{id}/rewrites/stream"},
+		{Route: "PUT /api/v1/me/asks/{id}/snooze", Path: "/api/v1/me/asks/{id}/snooze", Body: snooze},
+		{Route: "DELETE /api/v1/me/asks/{id}/snooze", Path: "/api/v1/me/asks/{id}/snooze", Body: ``, Snoozed: true},
 		{Route: "PUT /api/v1/me/threads/{id}/read", Path: "/api/v1/me/threads/{id}/read", Body: readThrough, Replied: true},
 		{Route: "POST /api/v1/me/inbox/dismiss", Path: "/api/v1/me/inbox/dismiss", Body: `{"threads":["reply:{ask}"],"seen_replies":{"reply:{ask}":{"version":0}}}`, Replied: true},
 		{Route: "PATCH /api/v2/asks/{id}", Path: "/api/v2/asks/{id}", Body: reword},
@@ -88,7 +90,7 @@ func newPrivateAskRig(t *testing.T) *testserver.PrivateProjectRig {
 	)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
-		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
@@ -106,23 +108,12 @@ func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code api
 
 func refusedForScope(t *testing.T, route core.ApiRouteForTest, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(requestkit.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
+	return len(api.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
-	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[:1])
-}
-
-func TestATokensRequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateAskRig(t)
-	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[1:])
-}
-
-func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserver.PrivateProjectRig, callers []apitest.AskCaller) {
-	t.Helper()
 	writes := askWrites()
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.Table(false) {
@@ -137,7 +128,7 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 		controlBy                 func(*http.Request)
 	}
 	var cases []sent
-	for _, caller := range callers {
+	for _, caller := range rig.AskCallers(t) {
 		for _, write := range writes {
 			if write.OnFile {
 				ask := ""

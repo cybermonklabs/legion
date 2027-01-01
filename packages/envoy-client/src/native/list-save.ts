@@ -1,14 +1,7 @@
 import { type Follows, isRecoveryOpen } from "./follows";
 import { afterList } from "./list-answer";
 import { chain, type PendingChange, waitOf } from "./session-changes";
-import {
-  afterSave,
-  endsMark,
-  isMarkedAfter,
-  queueNews,
-  removedBy,
-  wordsAfter,
-} from "./session-news";
+import { afterSave, endsMark, queueNews, removedBy, wordsAfter } from "./session-news";
 
 export function saveNews(state: Follows, id: number): Follows {
   const entry = state.news[0];
@@ -32,8 +25,8 @@ export function saveNews(state: Follows, id: number): Follows {
     ...rest,
     changes,
     split: state.split
-      .map((part) => ({ ...part, ids: part.ids.filter((word) => waiting.has(word)) }))
-      .filter(({ ids }) => ids.length > 0),
+      .map((ids) => ids.filter((word) => waiting.has(word)))
+      .filter(({ length }) => length > 0),
     saved,
     ...(savedList === undefined ? {} : { savedList }),
     ...(entry.news.pathChangeSaved === undefined
@@ -42,7 +35,8 @@ export function saveNews(state: Follows, id: number): Follows {
     news: state.news.slice(1),
     savedNews: id,
     ...(isAskOver ? {} : { listAsk, ...(isPastGaps === undefined ? {} : { isPastGaps }) }),
-    listWasAsked: isMarkedAfter(state.listWasAsked, entry.news),
+    ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
+    ...(endsMark(entry.news) ? { listWasAsked: false } : {}),
   });
 }
 

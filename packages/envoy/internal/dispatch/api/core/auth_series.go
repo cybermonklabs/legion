@@ -147,7 +147,7 @@ func authCredentialOf(presented credentialKind, signIn identity.Identity, r *htt
 		return authSharedToken
 	case CredentialServiceToken:
 		return authServiceToken
-	case CredentialPersonalToken:
+	case credentialPersonalToken:
 		return authPersonalToken
 	}
 	return ""

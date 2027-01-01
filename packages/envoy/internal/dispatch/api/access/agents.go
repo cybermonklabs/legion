@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,18 +26,16 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-var agentOpenAsksQuery = `
+func (s *Server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select a.author->>'id', count(*)::int
-		from ` + askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen) + ` a
+		from `+askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen)+` a
 		where a.row_open
 			and a.author->>'kind' = 'session'
 			and a.author->>'id' = any($1::text[])
 			and a.issue_open
 		group by a.author->>'id'
-	`
-
-func (s *Server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, agentOpenAsksQuery, sessionIDs)
+	`, sessionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query agent open asks: %w", err)
 	}
@@ -91,50 +90,58 @@ func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
-var newestHeartbeatFirst = core.QuerySort{Field: "last_seen", Descending: true}
-
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
-	roster, sessionIDs, ok := s.seenAgents(w, r, newestHeartbeatFirst)
+	rows, ok := s.agentRows(w, r)
 	if !ok {
-		return
-	}
-	rows, err := s.agentRows(r.Context(), roster, sessionIDs)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order core.QuerySort) (core.RouteRoster, []string, bool) {
-	roster, ok := s.AnsweredRoster(w, r)
-	if !ok || len(roster.Sessions) == 0 {
-		return roster, nil, ok
+func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.AgentResponse, bool) {
+	listed, ok := s.RosterSessions(w, r)
+	if !ok {
+		return nil, false
 	}
-	sessionIDs := roster.SessionIDsIn(order)
-	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
+	if len(listed) == 0 {
+		return []core.AgentResponse{}, true
+	}
+	listedIDs := make([]string, len(listed))
+	for index, session := range listed {
+		listedIDs[index] = session.SessionID
+	}
+	visibility, err := s.AgentRosterVisibility(r.Context(), listedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return roster, nil, false
+		return nil, false
 	}
-	return roster, slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), true
-}
-
-func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, sessionIDs []string) ([]core.AgentResponse, error) {
-	if len(sessionIDs) == 0 {
-		return []core.AgentResponse{}, nil
+	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return !visibility.Seen[session.SessionID] })
+	if len(sessions) == 0 {
+		return []core.AgentResponse{}, true
 	}
-	sessions, err := s.withoutHiddenRoles(ctx, roster.SessionsOf(sessionIDs))
+	if sessions, err = s.withoutHiddenRoles(r.Context(), sessions); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	sort.SliceStable(sessions, func(left, right int) bool {
+		if sessions[left].LastSeen != sessions[right].LastSeen {
+			return sessions[left].LastSeen > sessions[right].LastSeen
+		}
+		return sessions[left].SessionID < sessions[right].SessionID
+	})
+	sessionIDs := make([]string, len(sessions))
+	for index, session := range sessions {
+		sessionIDs[index] = session.SessionID
+	}
+	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
 	if err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return nil, false
 	}
-	openAsks, err := s.agentOpenAskCounts(ctx, sessionIDs)
+	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
 	if err != nil {
-		return nil, err
-	}
-	activity, err := s.agentLastActivity(ctx, sessionIDs)
-	if err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return nil, false
 	}
 
 	rows := make([]core.AgentResponse, 0, len(sessions))
@@ -150,7 +157,7 @@ func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, session
 			LastActivity: lastActivity,
 		})
 	}
-	return rows, nil
+	return rows, true
 }
 
 func projectsNamedByRole(claim string) []string {
@@ -223,11 +230,11 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	roster, ok := s.AnsweredRoster(w, r)
+	sessions, ok := s.RosterSessions(w, r)
 	if !ok {
 		return
 	}
-	sessions, err := s.withoutHiddenRoles(r.Context(), roster.Sessions)
+	sessions, err := s.withoutHiddenRoles(r.Context(), sessions)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

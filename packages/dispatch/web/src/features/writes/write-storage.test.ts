@@ -5,7 +5,6 @@ import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
 import {
   endedWithoutVerdict,
-  endingOf,
   notConfirmedRowNote,
   retriesUnderItsKey,
   retryNote,
@@ -13,7 +12,6 @@ import {
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
-  stoppedWriteNote,
   type Unseen,
   unseenUnderANewKey,
   writeUnderKey,
@@ -33,7 +31,7 @@ const PRESSED_AT = 1_700_000_000_000;
 const KEY = keyMinted(PRESSED_AT);
 
 const KEYED_METHOD: WriteMethod = "PATCH";
-const KEYED: SentRequest = { method: KEYED_METHOD, path: "/api/v1/issues/CORE-1" };
+const KEYED: SentRequest = { method: KEYED_METHOD };
 
 const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   carried: KEYED_METHOD,
@@ -97,23 +95,6 @@ test("one versioned format, every write method kept, and an entry that does not 
   }
 });
 
-test("forgetting another person's writes removes the entry that was read, not the one whose key it names", () => {
-  const tab = keptTab();
-  try {
-    const page = tab.page();
-    page.keep(kept("own"));
-    tab.storage.setItem(
-      "dispatch.write:moved",
-      JSON.stringify({ ...kept("own", { login: "bob" }), version: 1 })
-    );
-    page.forgetWritesOf((login) => login !== "alice");
-    expect(tab.kept("moved")).toBeUndefined();
-    expect(tab.kept("own")).toMatchObject({ key: "own", login: "alice" });
-  } finally {
-    tab.close();
-  }
-});
-
 test("a missing carried is read as what the entry sent, and one that is written is read as written", () => {
   const tab = keptTab();
   const entry = (key: string, fields: Record<string, unknown>) =>
@@ -155,70 +136,19 @@ test("a missing keyed is read from the entry's request or carried method, and on
     entry("older-carried-delete", { carried: "DELETE", request: null, sent: false });
     entry("older-nothing", { carried: null, request: null, sent: false });
     entry("kept-unkeyed", { keyed: false, request: null, sent: false });
+    entry("older-keyed-delete", {
+      carried: "DELETE",
+      request: { method: "DELETE", path: "/y", underKey: true },
+    });
 
     const loaded = tab.page().load("alice");
     expect(Object.fromEntries(loaded.map((write) => [write.key, write.keyed]))).toEqual({
       "kept-unkeyed": false,
       "older-carried-delete": false,
+      "older-keyed-delete": true,
       "older-nothing": true,
       "older-patch": true,
       "older-put": false,
-    });
-  } finally {
-    tab.close();
-  }
-});
-
-test("a change to /api/v2 that an earlier page sent without a key comes back as sent elsewhere, and one it sent under its key as it was", () => {
-  const tab = keptTab();
-  const access = {
-    body: { visibility: "public" },
-    method: "PUT",
-    path: "/api/v2/projects/CORE/access",
-  };
-  const entry = (key: string, fields: Record<string, unknown>) =>
-    tab.storage.setItem(
-      `dispatch.write:${key}`,
-      JSON.stringify({
-        ...kept(key),
-        carried: "PUT",
-        keyed: false,
-        request: access,
-        version: 1,
-        ...fields,
-      })
-    );
-  try {
-    entry("out", {});
-    entry("stopped", { state: { refusal: { kind: "stopped" }, status: "refused" } });
-    entry("refused", {
-      state: {
-        refusal: { code: "FORBIDDEN", kind: "api", message: "not yours", status: 403 },
-        status: "refused",
-      },
-    });
-    entry("never-out", { carried: null, sent: false, state: { status: "queued" } });
-    entry("under-its-key", {
-      carried: "DELETE",
-      keyed: true,
-      request: { method: "DELETE", path: "/api/v2/me/agent-tokens/token-1", underKey: true },
-    });
-    entry("reads-no-key", { request: { ...access, path: "/api/v2/settings/delivery" } });
-    entry("v1", { request: { ...access, path: "/api/v1/me/state/CORE-1" } });
-
-    const loaded = tab.page().load("alice");
-    expect(
-      Object.fromEntries(
-        loaded.map(({ carried, key, keyed, unseen }) => [key, { carried, keyed, unseen }])
-      )
-    ).toEqual({
-      "never-out": { carried: null, keyed: false, unseen: undefined },
-      out: { carried: null, keyed: false, unseen: "elsewhere" },
-      "reads-no-key": { carried: "PUT", keyed: false, unseen: undefined },
-      refused: { carried: null, keyed: false, unseen: undefined },
-      stopped: { carried: null, keyed: false, unseen: "elsewhere" },
-      "under-its-key": { carried: "DELETE", keyed: true, unseen: undefined },
-      v1: { carried: "PUT", keyed: false, unseen: undefined },
     });
   } finally {
     tab.close();
@@ -293,7 +223,7 @@ test("unknown outcome: a write a reload interrupted after its keyed request went
   const refusal = refusalFrom(
     keptRefusal(new SendInterruptedError()),
     KEY,
-    { method: "POST", path: "/api/v1/asks/ask-1/answer" },
+    { method: "POST" },
     READ_BACK_AT
   );
   expect(refusal).toBeInstanceOf(SendStoppedError);
@@ -322,7 +252,7 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
   const refusal = refusalFrom(
     keptRefusal(new SendInterruptedError()),
     KEY,
-    { method: "PUT", path: "/api/v1/asks/ask-1/hand-on" },
+    { method: "PUT" },
     READ_BACK_AT
   );
   expect(refusal).toBeInstanceOf(SendStoppedError);
@@ -345,7 +275,7 @@ test("unknown outcome: a write a reload interrupted after its request went out c
   const refusal = refusalFrom(
     keptRefusal(new SendInterruptedError()),
     KEY,
-    { method: "POST", path: "/api/v1/asks/ask-1/comments" },
+    { method: "POST" },
     spent
   );
   expect(refusal).toBeInstanceOf(SendExpiredError);
@@ -378,12 +308,7 @@ test("a write kept without a verdict comes back expired once its key has run out
 
 test("a kept refusal of a write that sends no key never comes back expired", () => {
   const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
-  const unkeyed: (SentRequest | null)[] = [
-    { method: "PUT", path: "/api/v1/me/state/CORE-1" },
-    { method: "DELETE", path: "/api/v1/me/asks/ask-1/snooze" },
-    { method: "PUT", path: "/api/v2/settings/delivery" },
-    null,
-  ];
+  const unkeyed: (SentRequest | null)[] = [{ method: "PUT" }, { method: "DELETE" }, null];
   for (const carried of unkeyed) {
     const stopped = refusalFrom(keptRefusal(new SendStoppedError()), KEY, carried, spent);
     expect(stopped.name).toBe("SendStoppedError");
@@ -398,59 +323,12 @@ test("a kept refusal of a write that sends no key never comes back expired", () 
   }
 });
 
-test("a kept DELETE that went under its key promises one change until the key is spent", () => {
-  const carried: SentRequest = { method: "DELETE", path: "/api/v2/me/agent-tokens/token-1" };
-  const spentAt = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
+test("a kept DELETE that went under its key comes back expired once the key is spent", () => {
+  const carried: SentRequest = { method: "DELETE", underKey: true };
   const kept = keptRefusal(new SendStoppedError());
-  const spent = refusalFrom(kept, KEY, carried, spentAt);
-  const live = refusalFrom(kept, KEY, carried, spentAt - 1);
-  const elsewhere = refusalFrom(kept, KEY, carried, spentAt - 1, "elsewhere");
-  const untold = refusalFrom(kept, KEY, null, spentAt - 1, undefined, carried);
-  const interrupted = keptRefusal(new SendInterruptedError());
-  const neverOut = refusalFrom(interrupted, KEY, null, spentAt - 1, undefined, carried);
-  expect(spent).toBeInstanceOf(SendExpiredError);
-  expect(retriesUnderItsKey(live)).toBe(true);
-  expect(untold.message).toBe(
-    "Dispatch has not confirmed this change: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change."
-  );
-  const noteOf = (stopped: Error) => ({
-    row: notConfirmedRowNote(
-      { change: true, keyed: true, label: "Agent token token-1 revoked", made: "saved" },
-      stopped
-    ),
-    surface: stoppedWriteNote("the revoke", "made", { method: "DELETE", stopped }),
-  });
-  const once =
-    "Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.";
-  const anew =
-    "The first try is 24 hours old or more, so a Retry is a new write. Check first that nobody has made a newer change.";
-  const twice =
-    "A Retry can make this change a second time, so check first that nobody has made a newer change.";
-  expect({
-    elsewhere: noteOf(elsewhere),
-    live: noteOf(live),
-    "never out": stoppedWriteNote("the revoke", "made", { method: "DELETE", stopped: neverOut }),
-    spent: noteOf(spent),
-    untold: noteOf(untold),
-  }).toEqual({
-    elsewhere: {
-      row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${twice}`,
-      surface: `Dispatch has not confirmed the revoke: it may have been made. ${twice}`,
-    },
-    live: {
-      row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${once}`,
-      surface: `Dispatch has not confirmed the revoke: it may have been made. ${once}`,
-    },
-    "never out": `Not sent: this page was closed before the revoke went out. ${once}`,
-    spent: {
-      row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${anew}`,
-      surface: `Dispatch has not confirmed the revoke: it may have been made. ${anew}`,
-    },
-    untold: {
-      row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${once}`,
-      surface: `Dispatch has not confirmed the revoke: it may have been made. ${once}`,
-    },
-  });
+  const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
+  expect(refusalFrom(kept, KEY, carried, spent)).toBeInstanceOf(SendExpiredError);
+  expect(retriesUnderItsKey(refusalFrom(kept, KEY, carried, spent - 1))).toBe(true);
 });
 
 const SAME_KEY =
@@ -547,31 +425,6 @@ test.each(
     }
   }
 );
-
-test("a change under a key says it can be made twice where a send of it stands outside that key", () => {
-  const unlooked = refused(403, "SESSION_SCOPE", true);
-  const twice =
-    "A Retry can make this change a second time, so check first that nobody has made a newer change.";
-  expect({
-    "a refusal before the key was looked up": retryNote(
-      true,
-      endingOf(unlooked(), "under-key", KEYED),
-      "saved",
-      undefined,
-      true
-    ),
-    "a stop after a send without a key": retryNote(
-      true,
-      endingOf(new SendStoppedError(), "elsewhere", KEYED),
-      "saved",
-      undefined,
-      true
-    ),
-  }).toEqual({
-    "a refusal before the key was looked up": twice,
-    "a stop after a send without a key": twice,
-  });
-});
 
 test("a kept 422 for a key of another write says that the write may have been made, whatever was kept with it", () => {
   const kept = keptRefusal(new ApiError(422, { code: "KEY_REUSED", error: "the key is used" }));

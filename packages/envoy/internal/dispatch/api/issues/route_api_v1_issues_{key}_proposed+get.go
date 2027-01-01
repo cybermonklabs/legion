@@ -15,7 +15,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).listIssueProposed(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/nodes?state=proposed"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "For a caller that sent Dispatch-Trees: 1, the document of each proposed node's excerpt that is cut from a document's block and calls a footnote is read through the document service, for the definitions the excerpt's tree reads its calls with. " + core.DocsCompactionNote},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: issueProposed{}},
+	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "For a caller that sent Dispatch-Trees: 1, the document of each proposed node's excerpt that is cut from a document's block and calls a footnote is read through the document service, for the definitions the excerpt's tree reads its calls with. " + core.DocsCompactionNote},
+	Shape: core.RouteShape{Status: http.StatusOK, Response: issueProposed{}},
 })

@@ -43,6 +43,154 @@ func sampledSeries(t *testing.T, registry *metrics.Registry, names ...string) ma
 	return values
 }
 
+// The sampler's one read assigns it the cluster's next transaction id, and its scrape serves that
+// read: between two reads 50 committed writes and the second read's own id raise the id by 51 at
+// least, and by no more than two reads of pg_current_xact_id() of the test's own around the pair,
+// since other test binaries share the server's ids; the WAL moves; the frozen id's age lies between
+// the database's own just before and just after the read; the read's time is the database's clock
+// between the test's reads of it just before and just after. A writer assigned its id before a read
+// and still open counts at that read, below its id, so the next read's rise does not count it
+// again. A scrape during which a new read is swapped in serves every database series from the read
+// it loaded. None of the four is served before the first read nor once the last is older than three
+// minutes on the sampler's clock.
+func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestStore(t)
+	registry := metrics.New()
+	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval, nil)
+	samplerClock := clocktest.New(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	sampler.clock = samplerClock
+	if got := sampledSeries(t, registry); len(got) != 0 {
+		t.Fatalf("before its first read the sampler serves %v, want nothing", got)
+	}
+
+	currentXid := func() int64 {
+		t.Helper()
+		var id int64
+		if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::text::bigint`).Scan(&id); err != nil {
+			t.Fatalf("read pg_current_xact_id(): %v", err)
+		}
+		return id
+	}
+	databaseClock := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := db.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return at
+	}
+	databaseAge := func() int64 {
+		t.Helper()
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select age(datfrozenxid) from pg_database where datname = current_database()`).Scan(&age); err != nil {
+			t.Fatalf("read the database's frozen id age: %v", err)
+		}
+		return age
+	}
+	sample := func() *dbSample {
+		t.Helper()
+		if err := sampler.sample(ctx); err != nil {
+			t.Fatalf("sample: %v", err)
+		}
+		return sampler.latest.Load()
+	}
+
+	floor := currentXid()
+	first := sample()
+	if _, err := db.Pool.Exec(ctx, `create table sampler_writes (n integer)`); err != nil {
+		t.Fatalf("make a table to write: %v", err)
+	}
+	for n := range 50 {
+		if _, err := db.Pool.Exec(ctx, `insert into sampler_writes values ($1)`, n); err != nil {
+			t.Fatalf("write %d: %v", n, err)
+		}
+	}
+	if _, err := db.Pool.Exec(ctx, `set synchronous_commit = on; insert into sampler_writes values (-1)`); err != nil {
+		t.Fatalf("write out the writes' WAL: %v", err)
+	}
+	youngest, before := databaseAge(), databaseClock()
+	second := sample()
+	after, oldest := databaseClock(), databaseAge()
+	ceiling := currentXid()
+	if rise := second.xidNext - first.xidNext; rise < 51 || rise > ceiling-floor {
+		t.Errorf("xid_next rose by %d over 50 committed writes, want at least 51 and at most %d, the rise of the test's own reads around the two", rise, ceiling-floor)
+	}
+	if second.walBytes <= first.walBytes {
+		t.Errorf("wal_bytes went from %d to %d over 50 committed writes, want a rise", first.walBytes, second.walBytes)
+	}
+	if second.xidAge < youngest || second.xidAge > oldest {
+		t.Errorf("xid_age is %d, want between %d and %d, the database's own age just before and just after the read", second.xidAge, youngest, oldest)
+	}
+	if second.sampledAt.Before(before) || second.sampledAt.After(after) {
+		t.Errorf("the read's time is %s, want the database's clock between %s and %s", second.sampledAt, before, after)
+	}
+	served := sampledSeries(t, registry)
+	for name, want := range map[string]int64{DBXidNextMetric: second.xidNext, DBXidAgeMetric: second.xidAge,
+		DBWALBytesMetric: second.walBytes, DBSampledAtMetric: second.sampledAt.Unix()} {
+		if got, ok := served[name]; !ok || got != want {
+			t.Errorf("the scrape after the second read serves %s %d (%v), want %d", name, got, ok, want)
+		}
+	}
+	if at := served[DBSampledAtMetric]; at < before.Unix() || at > after.Unix() {
+		t.Errorf("the scrape serves %s %d, want a Unix time between %d and %d", DBSampledAtMetric, at, before.Unix(), after.Unix())
+	}
+
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the writer: %v", err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	var writerID int64
+	if err := writer.QueryRow(ctx, `insert into sampler_writes values (50) returning pg_current_xact_id()::text::bigint`).Scan(&writerID); err != nil {
+		t.Fatalf("the writer's write: %v", err)
+	}
+	held := sample()
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer: %v", err)
+	}
+	next := sample()
+	if held.xidNext <= writerID {
+		t.Errorf("the read while a writer of id %d was open serves xid_next %d, want above the writer's id: an id assigned before a read counts at that read", writerID, held.xidNext)
+	}
+	if next.xidNext <= held.xidNext {
+		t.Errorf("the read after the writer committed serves xid_next %d, want above the read before it, %d", next.xidNext, held.xidNext)
+	}
+
+	loaded := sample()
+	var swapped dbSample
+	var once sync.Once
+	sampler.loaded = func() {
+		once.Do(func() {
+			swapped = *loaded
+			swapped.xidNext += 1000
+			swapped.sampledAt = loaded.sampledAt.Add(time.Hour)
+			swapped.takenAt = samplerClock.Now()
+			sampler.latest.Store(&swapped)
+		})
+	}
+	during := sampledSeries(t, registry, databaseSeries...)
+	sampler.loaded = nil
+	if sampler.latest.Load() != &swapped {
+		t.Fatal("no read was swapped in during the scrape")
+	}
+	if during[DBXidNextMetric] != loaded.xidNext || during[DBSampledAtMetric] != loaded.sampledAt.Unix() {
+		t.Errorf("the scrape a new read was swapped in during serves xid_next %d with sampled_at %d, want both of the read it loaded, %d and %d",
+			during[DBXidNextMetric], during[DBSampledAtMetric], loaded.xidNext, loaded.sampledAt.Unix())
+	}
+
+	sample()
+	samplerClock.Advance(dbSampleStale)
+	if got := sampledSeries(t, registry); len(got) < 4 {
+		t.Errorf("three minutes after the last read the sampler serves %v, want the four database series still", got)
+	}
+	samplerClock.Advance(time.Second)
+	if got := sampledSeries(t, registry); len(got) != 0 {
+		t.Errorf("past three minutes after the last read the sampler serves %v, want nothing", got)
+	}
+}
+
 // The two CI series serve the newest ci_reconcile_passes row whose pass read its heads, read in the
 // 15 minutes before the sampler's read: the read's time less the oldest dated head owed, 0 where
 // none was owed, and no age where only undated heads were owed, beside the count of those undated

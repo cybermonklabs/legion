@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The daemon writes an issue's status, its labels, an admission's check, a project's gated steps and
-  controller, and a document's upload under `/api/v2`, and reads the delivery rank and the changes of a
-  document there. A status write that a daemon repeats after an update goes out under a key of its own;
-  an admission that the earlier build made just before the update is taken as made, and not refused.
-time: 2026-12-31T13:00:00Z
-custom:
-  Issue: INFRA-10463

@@ -15,14 +15,13 @@ import (
 var AccessMark = regexp.MustCompile(regexp.QuoteMeta(access.Marker) + `|/\* visibility predicate: |\bvisibility = 'private'`)
 
 var namedByTheirCaller = []string{
-	"core.QueryProjectControllerMatch", "core.ProjectControllerMatches", "core.TaskRunAuthority",
-	"going.(*Server).GoingSignInStands", "going.goingSignInCurrent", "going.(*Server).goingMembershipStands",
-	"going.CurrentGoingMembership", "identity.(*Membership).ConfirmCurrent",
+	"core.queryProjectControllerMatch", "core.projectControllerMatches", "core.TaskRunAuthority",
+	"core.(*Server).GoingSignInStands", "core.goingSignInCurrent", "core.(*Server).goingMembershipStands",
+	"core.CurrentGoingMembership", "identity.(*Membership).ConfirmCurrent",
 	"issues.closureBudget.Query", "graph.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",
-	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "conversationkit.HeldV2", "conversationkit.(*Server).RequireHeldV2", "conversationkit.(*Server).sendStage", "asks.(*Reads).Send", "asks.FactsUnchecked", "requestkit.AskFacts", "core.ProjectNamedPeople", "goingrun.Read",
+	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "core.HeldV2", "core.(*Server).sendStage", "asks.(*Reads).Send", "asks.FactsUnchecked", "api.askFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
-	"workflowstore.ReadRunLaunch", "legionkit.ReadIssueActorRole", "core.seenIssueKeysOf",
-	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.(*Store).StagingMembers",
+	"workflowstore.ReadRunLaunch", "core.ReadIssueActorRole", "core.seenIssueKeysOf",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)

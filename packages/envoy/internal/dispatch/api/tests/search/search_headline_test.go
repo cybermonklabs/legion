@@ -8,8 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -22,7 +21,7 @@ const searchRowShape = `select 1::int, 1::int, 'document'::text, 'issue'::text,
 	1::int, $2::text, null::text[], null::text, null::text, false`
 
 func headlineOptionsFor(start, stop string) string {
-	return "StartSel=" + start + ", StopSel=" + stop + ", " + searchkit.HeadlineOptionsForTest
+	return "StartSel=" + start + ", StopSel=" + stop + ", " + core.HeadlineOptionsForTest
 }
 
 func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
@@ -35,7 +34,7 @@ func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
 		t.Fatalf("query the null-headline row: %v", err)
 	}
 	defer rows.Close()
-	response, err := searchkit.ScanSearchRowsForTest(rows, "astrolabe", 20, 0, true)
+	response, err := core.ScanSearchRowsForTest(rows, "astrolabe", 20, 0, true)
 	if err != nil {
 		t.Fatalf("scan the null-headline row: %v", err)
 	}
@@ -57,7 +56,7 @@ func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
 		t.Fatalf("query the headline row: %v", err)
 	}
 	defer marked.Close()
-	response, err = searchkit.ScanSearchRowsForTest(marked, "astrolabe", 20, 0, false)
+	response, err = core.ScanSearchRowsForTest(marked, "astrolabe", 20, 0, false)
 	if err != nil {
 		t.Fatalf("scan the headline row: %v", err)
 	}
@@ -85,7 +84,7 @@ func TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom(t *testing.T
 		t.Fatalf("query the headline row: %v", err)
 	}
 	defer rows.Close()
-	response, err := searchkit.ScanSearchRowsForTest(rows, "CORE-1", 20, 0, true)
+	response, err := core.ScanSearchRowsForTest(rows, "CORE-1", 20, 0, true)
 	if err != nil {
 		t.Fatalf("scan the headline row: %v", err)
 	}

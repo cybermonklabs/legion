@@ -10,13 +10,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const exchangeText = "issuer rejected the exchange"
@@ -33,16 +32,6 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			callback: func(t *testing.T, rig *signInRig) *httptest.ResponseRecorder {
 				t.Helper()
 				q := url.Values{"error": {"issuer_only_denial_" + canary}, "error_description": {callbackText + ": " + canary}}
-				response := httptest.NewRecorder()
-				rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+q.Encode(), nil))
-				return response
-			},
-		},
-		{
-			name: "issuer callback description under a registered code", status: http.StatusBadRequest, code: "AUTH_PARAMS_INVALID", upstream: callbackText,
-			callback: func(t *testing.T, rig *signInRig) *httptest.ResponseRecorder {
-				t.Helper()
-				q := url.Values{"error": {"access_denied"}, "error_description": {callbackText + ": " + canary}}
 				response := httptest.NewRecorder()
 				rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+q.Encode(), nil))
 				return response
@@ -77,7 +66,6 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			rig := newSignInRig(t, "")
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			t.Cleanup(accesslog.SetOutput(&logged))
 			response := row.callback(t, rig)
 			answer := requireCodedRefusal(t, "callback", response, row.status, row.code)
 			if sessionCookie(response) != nil {
@@ -109,7 +97,6 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 		flow := rig.startAt(t, linkOrigin, rig.cookies)
 		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-		t.Cleanup(accesslog.SetOutput(&logged))
 		for _, refused := range []struct {
 			name     string
 			response *httptest.ResponseRecorder

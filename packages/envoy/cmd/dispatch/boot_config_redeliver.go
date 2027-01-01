@@ -1,10 +1,7 @@
 package main
 
-import "time"
-
 type redeliverBootConfig struct {
-	RedeliveryHook     string
-	RedeliveryInterval time.Duration
+	RedeliveryHook string
 }
 
 func collectBootRedeliverFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

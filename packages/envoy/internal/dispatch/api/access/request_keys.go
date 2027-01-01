@@ -6,4 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func (*Server) KeyedRunLimit() time.Duration { return contracts.IdempotencyRunLimit }
+func (s *Server) KeyedRunLimit() time.Duration {
+	if s.RequestKeyRunLimit > 0 {
+		return s.RequestKeyRunLimit
+	}
+	return contracts.IdempotencyRunLimit
+}

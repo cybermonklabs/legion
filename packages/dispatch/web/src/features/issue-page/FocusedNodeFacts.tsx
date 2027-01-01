@@ -24,7 +24,6 @@ import {
   pageMutedText,
   pageQuietText,
   pressClearance,
-  pressClearanceAbove,
 } from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
@@ -57,7 +56,6 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
-import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
@@ -131,14 +129,15 @@ export function FocusedNodeFacts({
         ) : (
           <FactRow label={CONTROL_LABELS.written_by}>
             <dd className="flex min-w-0 flex-col items-start gap-1">
-              <LineAct
+              <button
                 aria-expanded={handlesOpen}
-                line={`${pageInkText} ${pageRowAct}`}
+                className={`dispatch-inline-link min-w-0 break-words text-left ${pageInkText} ${pageRowAct}`}
                 onClick={() => setHandlesOn(handlesOpen ? undefined : node.id)}
+                type="button"
                 {...authorText}
               >
                 {agentText.author(asker)}
-              </LineAct>
+              </button>
               {handlesOpen ? <AskerHandles asker={asker} /> : null}
             </dd>
           </FactRow>
@@ -412,7 +411,7 @@ function ItemControls({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only note which of these controls the focus is on and whether the reader pressed it, so they need no role of their own.
     <div
-      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance} ${pressClearanceAbove}`}
+      className={`mt-2 flex min-w-0 flex-col gap-1 ${pressClearance}`}
       onClick={hear}
       onFocus={(event) => {
         if (held.current?.control === event.target) return;

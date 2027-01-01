@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
@@ -87,9 +88,10 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 				"LEGION_GH_OWNERS_DIR": root,
 				"LEGION_GH_PATH":       stub,
 				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), stepSeen("check", path, steps)+leakguardtest.Passes),
+				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				ghStepFileVar:          value,
 			}
-			args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title the check passes"}
+			args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title the rules pass"}
 			code, stdout, stderr := legionGhIn(t, cwd, env, "", args...)
 			if code != 0 || stdout != "" {
 				t.Fatalf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and nothing on standard output, as with no step file", args, code, stdout, stderr)
@@ -122,7 +124,7 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 					got = append(got, seen)
 				}
 			}
-			if want := []string{"help-read: help", "check: check", "call: gh"}; !slices.Equal(got, want) {
+			if want := []string{"help-read: help", "check: check", "visibility-read: visibility", "call: gh"}; !slices.Equal(got, want) {
 				t.Errorf("the runs read the steps %q, want %q", got, want)
 			}
 			if content, err := os.ReadFile(path); err != nil || !lastStep.Match(content) {

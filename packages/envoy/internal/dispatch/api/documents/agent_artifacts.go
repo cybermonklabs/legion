@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -39,10 +38,8 @@ func (s *Server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !reads {
-		core.WriteJSON(w, http.StatusOK, []documentkit.ArtifactRead{})
+		core.WriteJSON(w, http.StatusOK, []core.ArtifactRead{})
 		return
 	}
 	s.WriteArtifactList(w, r, agentArtifactsSQL, session, agentArtifactsListMax)
 }
-
-const agentOwnsFilesOnly = "an agent's conversation holds files and images; a document belongs to an issue or a project"

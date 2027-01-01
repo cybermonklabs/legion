@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -97,15 +99,37 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	if err != nil {
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
+	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
+	env := clicmd.EnvironmentOf(environ)
+	call := newGhCall(env, stderr)
+	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
+	call.repository = leakguard.RepoFromURL(url)
+	if readEnv := clicmd.EnvironmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
+		dir := env["GH_CONFIG_DIR"]
+		owner, name, _ := strings.Cut(call.repository, "/")
+		if call.repository != "" {
+			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
+				dir = routed
+			}
+		}
+		call.owner = ghCallOwner(readEnv, dir, owner)
+		call.appSlug = ghAppSlug(readEnv)
+	}
+	defer func() { call.end(status) }()
 	guard := leakguard.New(leakguardOptions(leakguard.Options{
-		Env: environ, Stderr: stderr,
+		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
+		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	}))
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
 	req := leakguard.PushRequest{Dir: dir, Remote: remote, URL: url, Updates: updates}
 	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, req))
+	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
+		return signal, nil
+	}
 	if status != leakguard.StatusClean {
 		return status, nil
 	}
@@ -228,9 +252,15 @@ func leakCheckReport(ctx context.Context, stderr io.Writer, what string, err err
 		fmt.Fprintln(stderr, setup.Error())
 		return leakguard.StatusSetupFailure
 	}
+	var notFound *leakguard.NotFound
+	if errors.As(err, &notFound) {
+		notFound.What = cmp.Or(what, notFound.What)
+		fmt.Fprintln(stderr, notFound.Error())
+		return leakguard.StatusSetupFailure
+	}
 	fmt.Fprintln(stderr, (&leakguard.SetupFailure{
 		What: cmp.Or(what, "the write"),
-		Why:  "the guard answered with neither a refusal nor a setup failure",
+		Why:  "the guard answered with none of a refusal, a setup failure and a not-found answer",
 		Err:  err,
 	}).Error())
 	return leakguard.StatusSetupFailure

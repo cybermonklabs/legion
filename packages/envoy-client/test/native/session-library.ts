@@ -11,7 +11,6 @@ import {
 import {
   heartbeatFence,
   newSession,
-  type SessionAct,
   type SessionAnswer,
   type SessionRequest,
 } from "../../src/native/session";
@@ -19,8 +18,6 @@ import { type Rig, type RigOptions, withOptions } from "./session-bench";
 import type { Program } from "./session-mail/bench";
 import { SESSION } from "./session-mail/words";
 import { SessionRecord } from "./session-record";
-
-export type LibraryCall = Extract<SessionAct, { readonly kind: "call" }>;
 
 /** @internal The library's own step in place of a program's calls: the stand-in answers it, and its host saves and handles at once. */
 export class LibraryProgram {
@@ -62,8 +59,7 @@ export class LibraryProgram {
     for (let act = this.rig.acts[this.#done]; act !== undefined; act = this.rig.acts[this.#done]) {
       this.#done += 1;
       if (act.kind === "call") {
-        const answer = await this.asks(act);
-        if (answer === undefined) continue;
+        const answer = await this.#asks(act.request);
         this.calls.push({ request: act.request, answer });
         this.rig.event({ kind: "answer", call: act.call, answer }).run();
       } else if (act.kind === "save" && act.id === this.rig.state.saving?.id)
@@ -81,9 +77,8 @@ export class LibraryProgram {
 
   async beats(): Promise<this> {
     const fence = heartbeatFence(this.rig.state, this.rig.now);
-    this.rig.event({ kind: "beat" }).run();
     const { mail } = await this.program.beat();
-    this.rig.event({ kind: "heartbeat", fence, mail }).run();
+    this.rig.event({ kind: "heartbeat", fence, regular: true, mail }).run();
     return this.settles();
   }
 
@@ -99,10 +94,8 @@ export class LibraryProgram {
     return this;
   }
 
-  /** @internal A test that keeps a call back in the network gives no answer. */
-  protected async asks(act: LibraryCall): Promise<SessionAnswer | undefined> {
+  async #asks({ verb, request }: SessionRequest): Promise<SessionAnswer> {
     const { program } = this;
-    const { verb, request } = act.request;
     const request_id = program.id();
     switch (verb) {
       case "list": {

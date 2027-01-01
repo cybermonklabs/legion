@@ -5,7 +5,6 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 
-import { logFields } from "../scripts/dispatch-log-line";
 import { baseUrl, getArtifactText } from "./api";
 import { type ClientClockRange, type DocumentFrame, documentFrame } from "./document-frames";
 import {
@@ -15,7 +14,7 @@ import {
   installEditorHandles,
 } from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
-import { processLogLines } from "./process-control";
+import { processLogFields, processLogLines } from "./process-control";
 import { processRequest } from "./process-hooks";
 import { expect } from "./test";
 import { signIn } from "./users";
@@ -202,7 +201,7 @@ export function lastFrameIndexThrough(transport: DocumentTransport, socket: numb
 
 export function refusalLogLines(target: DispatchProcess, room: string): string[] {
   return processLogLines(target).filter((line) => {
-    const fields = logFields(line);
+    const fields = processLogFields(line);
     return fields?.message === REFUSAL_MESSAGE && fields.room === room;
   });
 }

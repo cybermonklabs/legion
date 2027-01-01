@@ -112,8 +112,15 @@ func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string
 }
 
 func ChangesRequest(payload OutboxPayload) (Notice, bool) {
-	if notice, ok := payload.(Notice); ok && changesRequestKind(notice.Kind) {
-		return notice, true
+	switch payload := payload.(type) {
+	case Notice:
+		if changesRequestKind(payload.Kind) {
+			return payload, true
+		}
+	case ControllerNotice:
+		if payload.Kind == ParkedDecisionNotice && payload.Decision == DecisionDesignChangesRequested {
+			return Notice(payload), true
+		}
 	}
 	return Notice{}, false
 }
@@ -129,8 +136,11 @@ func changesRequestKind(kind NoticeKind) bool {
 
 func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
-		and kind = $2 and payload->>'kind' in ($3, $4)
-		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested")
+		and ((kind = $2 and payload->>'kind' in ($3, $4))
+			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
+		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
+		string(OutboxKindControllerNotice), string(ParkedDecisionNotice),
+		string(DecisionDesignChangesRequested))
 	if err != nil {
 		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
 	}

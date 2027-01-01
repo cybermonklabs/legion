@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The migration that adds the controller feed triggers waits at most 500 ms for its lock on `events`
-  in each try, so a write that appends an event no longer waits up to 5 seconds behind it.
-time: 2026-12-31T15:05:00Z
-custom:
-  Issue: INFRA-7302

@@ -94,10 +94,6 @@ const ServiceRenewBefore = 10 * time.Minute
 // allows; natsgrant.CalloutUserLife is this. nats-server closes a connection when its user ends.
 const LoginLife = 900 * time.Second
 
-// ShortestDrawnToken is the least that a service's token must have left for the hub's auth callout to
-// draw the length of its login.
-const ShortestDrawnToken = 2 * time.Minute
-
 // ShortestCalloutLife is the shortest login the hub's auth callout gives a service whose token has
 // left to live, left being at most LoginLife: seven tenths of left, or all of left when less than two
 // minutes are left. A hub that draws the length of each login draws evenly from here up to left, so
@@ -106,7 +102,7 @@ const ShortestDrawnToken = 2 * time.Minute
 // each login's end from here, so it logs in again before the shortest login ends whether or not the
 // hub draws. A callout that draws must take its shortest draw from this function, so the two agree.
 func ShortestCalloutLife(left time.Duration) time.Duration {
-	if left < ShortestDrawnToken {
+	if left < 2*time.Minute {
 		return left
 	}
 	return left * 7 / 10
@@ -246,13 +242,10 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 // Failed does nothing: each login reads the token again.
 func (c *serviceCredential) Failed(error) {}
 
-// Keep tries to log nc in again before the hub ends its login: at the moment it drew for the login
-// and the token it counts from (of the tokens the credential presented, on any connection, since
-// nc's login before and still alive at nc's last login, refused ones included, the one that expires
-// first, or else the last token the credential read), it probes the token the reader holds, and
-// reconnects nc once the hub admits the probe, a reconnect that Renewals counts as a planned renewal;
-// the reconnect reads the token again. It counts each login from the moment nc reads itself
-// connected, so a reconnect nats.go makes by itself starts the count again.
+// Keep logs nc in again before the hub ends its login: at the moment it drew for the login, it probes
+// the token the reader holds, and moves nc onto it with a reconnect once the hub admits the probe. It
+// counts each login from the moment nc reads itself connected, so a reconnect nats.go makes by itself
+// starts the count again.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
@@ -285,7 +278,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		if !live {
 			return
 		}
-		if !relogged && !renewOn(ctx, nc, connected) {
+		if !relogged && (nc.ForceReconnect() != nil || !awaitLogin(ctx, connected)) {
 			return
 		}
 		login()

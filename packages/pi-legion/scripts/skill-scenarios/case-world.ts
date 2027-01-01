@@ -2,7 +2,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { overridesAtV1 } from "./captured-v2";
 import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import {
   CaseBase,
@@ -22,7 +21,7 @@ import { capturedSeedDocuments } from "./seed-documents";
 
 const ReadPath = z
   .string()
-  .regex(/^\/api\/v[12]\/[!-~]+$/)
+  .regex(/^\/api\/v1\/[!-~]+$/)
   .refine((value) => {
     const url = new URL(value, "http://localhost");
     return `${url.pathname}${url.search}` === value && url.hash === "";
@@ -63,7 +62,6 @@ const StagedCase = z.strictObject({
         .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
           message: "Dispatch override paths must be unique",
         })
-        .superRefine(overridesAtV1)
         .optional(),
       input: CaseInput.optional(),
       evidence: CaseEvidence.optional(),

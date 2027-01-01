@@ -6,8 +6,8 @@ body: |-
   in one process unless the session sets another value. pg_textsearch 1.5.1 can leave rows out of a
   keyword index that several processes build over rows updated in place. The runner's concurrent
   builds and the store README's pg_repack and VACUUM FULL commands already set 0 in their sessions;
-  the default now also covers a build that sets nothing, such as the README's REINDEX or one typed
-  by hand. A session that sets its own value keeps it. The
+  the default now also covers a build that sets nothing, such as the README's REINDEX, the index
+  builds a backfill prints, or one typed by hand. A session that sets its own value keeps it. The
   login that runs the migrations (`databaseUser`) must own the database or be a member of its owner
   with inherit, or the migration fails with `must be owner of database`, which the server's error
   now explains. To undo it, roll back to a release without it first, then run its `.down.sql` by

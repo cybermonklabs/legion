@@ -76,6 +76,9 @@ func RoundTripRefusals(t *testing.T) []apitest.RoundTripRefusal {
 	if len(unended) != core.MaxDocumentMarkdownBytesForTest || strings.HasSuffix(unended, "\n") {
 		t.Fatalf("the text is %d bytes, want a document's %d with no final line feed", len(unended), core.MaxDocumentMarkdownBytesForTest)
 	}
+	if escaped := rowNamed("text whose rendering escapes 1,100 backticks past the bytes").Text; len(escaped) != core.MaxDocumentMarkdownBytesForTest-1_000 {
+		t.Fatalf("the text is %d bytes, want a thousand short of a document's %d", len(escaped), core.MaxDocumentMarkdownBytesForTest)
+	}
 	if blank := rowNamed("text strings.TrimSpace empties, past the elements one write may make").Text; strings.TrimSpace(blank) != "" {
 		t.Fatal("the no-break space paragraphs are not blank to strings.TrimSpace")
 	}

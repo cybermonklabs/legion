@@ -3,7 +3,9 @@ package core
 import (
 	"bufio"
 	"io"
+	"maps"
 
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -88,4 +90,15 @@ func UnstorableJSON(prefix string, data []byte) *apicode.Refused {
 		return nil
 	}
 	return UnstorableText(place, value)
+}
+
+func UnstorableForm(values map[string][]string) *apicode.Refused {
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		for _, value := range values[name] {
+			if refusal := UnstorableText(nuljson.NulEscaped(name), value); refusal != nil {
+				return refusal
+			}
+		}
+	}
+	return nil
 }

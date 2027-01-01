@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type sessionEntry struct {
@@ -201,7 +199,6 @@ func fillEntries(t *testing.T, database *Store) {
 func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 
 	const early = "placed-first"

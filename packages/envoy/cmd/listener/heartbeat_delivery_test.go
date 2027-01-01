@@ -72,7 +72,9 @@ func deliveryRowPaused(t *testing.T) {
 	e1, _ := c.a.storeEvent(t, agent)
 	requireFrames(t, gone.receive(t, 1), e1)
 	awaitSessionConsumerStored(t, c.a.harness.client.Conn, s.id)
-	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
 	paused := fake.Now()
 
 	gone.close()

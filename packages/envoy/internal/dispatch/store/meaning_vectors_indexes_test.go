@@ -181,7 +181,7 @@ func TestAPartitionsFirstGraphBuildRefreshesItsStatistics(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table `+partition+` in share update exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	prepare(boundedCopy(db, db.clk(), shortLockTimeout, time.Minute))
+	prepare(db.onBounds(db.clk(), shortLockTimeout, time.Minute))
 	if got := reach(); got.State != MeaningReachExact {
 		t.Fatalf("control: beside a holder of the partition's lock the pass left the issue slice's reach %+v, want it unchanged, Exact", got)
 	}
@@ -298,10 +298,42 @@ func TestAMeaningVectorIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
 	}
 }
 
+// A meaning vector index build defers to the job while the job holds OwedIndexLockKey, as a search
+// build does: the job's statement of a plain index, ib_t_k, queues behind H's SHARE UPDATE
+// EXCLUSIVE on ib_t, holding its snapshot with no progress row, and with LABL's partition awaiting
+// its graph, BuildMeaningVectorIndexes answers ErrIndexBuildDeferred naming OwedIndexLockKey and
+// builds nothing; once H commits and the job has built ib_t_k, the next pass builds LABL's graph.
+// The control is a pass that reads no owed key: its last wait waits for the queued statement's
+// snapshot until its 2 s lock bound ends it with a LockTimeoutError.
+func TestAMeaningVectorIndexBuildDefersToTheJobsQueuedBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openLabelTestStore(t)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
+		t.Fatal(err)
+	}
+	commit, answered := queueTheJobsBuild(t, ctx, db)
+	built, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
+	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "OwedIndexLockKey") || len(built) != 0 {
+		t.Fatalf("the pass beside the queued job answered %v, %v; want nothing built and ErrIndexBuildDeferred naming OwedIndexLockKey", built, err)
+	}
+	var exists bool
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_issue_hnsw') is not null`).Scan(&exists); err != nil || exists {
+		t.Fatalf("LABL's graph stands %t (%v) after the deferred pass, want no build started", exists, err)
+	}
+	requireTheJobBuilt(t, commit, answered)
+	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_issue_hnsw") {
+		t.Fatalf("the pass once the job ended built %v (%v), want LABL's graph", built, err)
+	}
+}
+
 // A search build defers to a meaning vector index build while that build holds its key, as it does
 // to the job: with LABL's partition awaiting its graph, the meaning vector build's statement queues
 // behind H's SHARE UPDATE EXCLUSIVE on meaning_vectors_p_labl, holding its snapshot with no progress
-// row; BuildSearchIndexes's try of the key MVECIDXB is not granted, so it answers
+// row; BuildSearchIndexesOn's try of the key MVECIDXB is not granted, so it answers
 // ErrIndexBuildDeferred naming MVECIDXB and leaves search_items_kind_written_at unbuilt, and once H
 // commits and LABL's graph is built, the next call builds it. The control is a search build that
 // neither takes nor reads MVECIDXB: its last wait waits for the queued statement's snapshot until
@@ -364,7 +396,7 @@ func TestAMeaningVectorIndexBuildDefersToAnEarlierReleasesQueuedSearchBuild(t *t
 		t.Fatal(err)
 	}
 	finish := queueABuildUnderKey(t, ctx, db, SearchIndexLockKey, "search_items", searchIndexNamed(t, "search_items_kind_written_at").Statement)
-	built, err := boundedCopy(db, clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
+	built, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "SearchIndexLockKey") || len(built) != 0 {
 		t.Fatalf("the pass beside the queued search build answered %v, %v; want nothing built and ErrIndexBuildDeferred naming SearchIndexLockKey", built, err)
 	}
@@ -379,9 +411,14 @@ func TestAMeaningVectorIndexBuildDefersToAnEarlierReleasesQueuedSearchBuild(t *t
 	}
 }
 
+type searchBuildAnswer struct {
+	built []SearchIndexBuildResult
+	err   error
+}
+
 func requireTheSearchBuildDefers(t *testing.T, ctx context.Context, db *Store, keyWord string) {
 	t.Helper()
-	built, err := boundedCopy(db, clock.Real(), 2*time.Second, time.Minute).BuildSearchIndexes(ctx)
+	built, err := db.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), keyWord) || len(built) != 0 {
 		t.Fatalf("the search build answered %+v, %v; want nothing built and ErrIndexBuildDeferred naming %s", built, err, keyWord)
 	}

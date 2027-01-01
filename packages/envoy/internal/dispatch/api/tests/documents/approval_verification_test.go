@@ -42,7 +42,7 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "summary": "A live sync replaces the export.", "include_verification": true})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of both: status=%d body=%s", requested.Code, requested.Body.String())
@@ -99,7 +99,7 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -131,7 +131,7 @@ func TestAskingAgainWithTheVerificationDocumentAnswersBoth(t *testing.T) {
 	request := func(body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body["actor"] = apitest.SessionActor()
-		requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
+		requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
 		if requested.Code != http.StatusCreated {
 			t.Fatalf("request approval with %v: status=%d body=%s", body, requested.Code, requested.Body.String())
 		}
@@ -166,7 +166,7 @@ func TestARequestBesideAnApprovedSpecListsBothDocumentsEachTime(t *testing.T) {
 	apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nTwo.\n")
 
 	for _, status := range []int{http.StatusCreated, http.StatusOK} {
-		requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 		if requested.Code != status {
 			t.Fatalf("request approval of both beside an approved spec: status=%d body=%s, want %d", requested.Code, requested.Body.String(), status)
@@ -185,7 +185,7 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "No verification", "A spec\n")
 
 	refused := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 	code, _ := testserver.RefusalOf(t, refused)
 	if refused.Code != http.StatusConflict || code != "NO_VERIFICATION_DOCUMENT" {
@@ -206,7 +206,7 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 
 	for _, artifactID := range []string{verification.Artifact.ID, notes.Artifact.ID} {
 		refused := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v2/artifacts/"+artifactID+"/approval-requests",
+			"/api/v1/artifacts/"+artifactID+"/approval-requests",
 			map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 		code, _ := testserver.RefusalOf(t, refused)
 		if refused.Code != http.StatusConflict || code != "NOT_SPEC_DOCUMENT" {
@@ -219,7 +219,7 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 	}
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v2/artifacts/"+verification.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v1/artifacts/"+verification.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of the Verification document alone: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -238,7 +238,7 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of both: status=%d body=%s", requested.Code, requested.Body.String())
@@ -255,7 +255,7 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 		t.Fatalf("Verification document after its new version = %#v, want awaiting on the agent", read.Approval)
 	}
 
-	returned := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+	returned := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "summary": "Adds the second check."})
 	if returned.Code != http.StatusCreated {
 		t.Fatalf("hand the request of both back: status=%d body=%s", returned.Code, returned.Body.String())

@@ -30,11 +30,8 @@ go_test(
             "path": "$(rlocationpath :merge-window)",
         }],
     })},  # keep
-    tools = ["git"],
     deps = [
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/testwait",
     ],
 )

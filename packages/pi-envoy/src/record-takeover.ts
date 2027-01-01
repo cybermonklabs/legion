@@ -1,11 +1,11 @@
 import { type LedgerState, LedgerStateSchema } from "@legion/envoy-client/delivery-ledger";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
+  computeLegacyTakeover,
   type LegacyTakeoverInput,
   type LegacyTrace,
   legacyAttempts,
   legacyCardIdentity,
-  legacyTakeoverSteps,
   needsLegacyTakeover,
 } from "@legion/envoy-client/host/legacy-takeover";
 import {
@@ -40,7 +40,6 @@ import {
   entryLocation,
   entryReceipt,
   type JournalSurvey,
-  type RecordSlice,
   type StoredRow,
   tagOf,
 } from "./host-records";
@@ -89,40 +88,34 @@ interface PrintedCard {
   readonly stored: StoredRow;
 }
 
-async function printedCards(
+function printedCards(
   { sessionId }: Binding,
-  { cards, entries }: JournalSurvey,
-  pace: RecordSlice
-): Promise<readonly PrintedCard[]> {
+  { cards, entries }: JournalSurvey
+): readonly PrintedCard[] {
   const keysByEvent = new Map<string, string>();
   for (const data of customEntries(entries, REPLAY_DELIVERED_ENTRY)) {
     const eventId = stringField(data, "event_id");
     const dedupeKey = stringField(data, "dedupe_key");
     if (eventId !== undefined && dedupeKey !== undefined) keysByEvent.set(eventId, dedupeKey);
   }
-  const printed: PrintedCard[] = [];
-  for (const stored of cards) {
-    if (pace.spent) await pace.next();
-    const identity = cardIdentity(sessionId, stored.entry);
-    if (identity === undefined) continue;
-    const dedupeKey = identity.dedupeKey ?? keysByEvent.get(identity.eventId ?? "");
-    printed.push({ stored, identity: legacyCardIdentity(identity, dedupeKey) });
-  }
-  return printed;
+  return cards.flatMap((stored) => {
+    const printed = cardIdentity(sessionId, stored.entry);
+    if (printed === undefined) return [];
+    const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
+    return [{ stored, identity: legacyCardIdentity(printed, dedupeKey) }];
+  });
 }
 
 type PlacedTrace = readonly [ordinal: number, trace: LegacyTrace<StoredRow>];
 
-async function personTraces(
+function personTraces(
   { sessionId }: Binding,
   { entries, tagged, copiedThrough, olderCopiedThrough }: JournalSurvey,
   cards: readonly PrintedCard[],
-  now: number,
-  pace: RecordSlice
-): Promise<ReadonlyMap<string, readonly LegacyTrace<StoredRow>[]>> {
+  now: number
+): ReadonlyMap<string, readonly LegacyTrace<StoredRow>[]> {
   const found = new Map<string, PlacedTrace[]>();
   for (const [ordinal, entry] of entries.entries()) {
-    if (pace.spent) await pace.next();
     const data = customData(entry, HANDLED_ATTEMPT_ENTRY);
     const id = stringField(data, "message_id");
     const attempt =
@@ -153,7 +146,6 @@ async function personTraces(
     if (typeof id === "string") found.get(id)?.push(placed);
   };
   for (const [ordinal, entry] of entries.entries()) {
-    if (pace.spent) await pace.next();
     const taken = customData(entry, MESSAGE_TAKEN_ENTRY);
     if (stringField(taken, "session_id") === sessionId) {
       add(stringField(taken, "message_id"), ordinal, { kind: "shown" });
@@ -220,16 +212,13 @@ function olderCommands(
 
 type NamedOnly = <Saved extends object>(saved: Saved) => Saved;
 
-async function copiedFollows(
+function copiedFollows(
   binding: Binding,
   entries: readonly unknown[],
-  named: NamedOnly,
-  pace: RecordSlice
-): Promise<LedgerState | undefined> {
+  named: NamedOnly
+): LedgerState | undefined {
   const records: RecordView["records"][number][] = [];
-  const taken = new Set<string>();
   for (const entry of entries) {
-    if (pace.spent) await pace.next();
     const data = customData(entry, REPLAY_STATE_ENTRY);
     const state = data === undefined ? undefined : LedgerStateSchema.safeParse(data);
     if (state?.success === true) {
@@ -248,11 +237,9 @@ async function copiedFollows(
     for (const raw of hostRecordsFromEntry(entry) ?? []) {
       if (stringField(raw, "kind") !== "follow-change") continue;
       const decoded = decodeHostRecord(raw);
-      if (decoded.kind !== "found" || decoded.value.record?.kind !== "follow-change") continue;
-      const { id } = decoded.value.record;
-      if (taken.has(id)) continue;
-      taken.add(id);
-      records.push(decoded.value);
+      if (decoded.kind === "found" && decoded.value.record?.kind === "follow-change") {
+        records.push(decoded.value);
+      }
     }
   }
   return savedFollows({ records }).state;
@@ -261,8 +248,7 @@ async function copiedFollows(
 export async function takeOverRecords(
   records: EntryRecords,
   now: number,
-  emptyTopicLeftOut: () => void,
-  partRecords: number
+  emptyTopicLeftOut: () => void
 ): Promise<HostRead<RecordView>> {
   const named: NamedOnly = (older) => withoutEmptyTopics(older, emptyTopicLeftOut);
   const { binding, store } = records;
@@ -272,13 +258,12 @@ export async function takeOverRecords(
   if (read.kind !== "found") return read;
   const surveyed = await records.survey();
   if (surveyed.kind !== "found") return surveyed;
-  const pace = records.slice();
   const view = read.value;
   const { olderEntries, used } = surveyed.value;
   if (
     view.initialization === undefined &&
     !used &&
-    (await copiedFollows(binding, surveyed.value.entries, named, pace)) === undefined
+    copiedFollows(binding, surveyed.value.entries, named) === undefined
   )
     return read;
   const checkpoint: TakeoverCheckpoint = {
@@ -288,20 +273,10 @@ export async function takeOverRecords(
         : [{ source: OLDER_PLUGIN, incarnation: binding.journalId, position: olderEntries }],
   };
   if (!needsLegacyTakeover(view, checkpoint)) return read;
-  const batch = await takeoverBatch(records, view, surveyed.value, checkpoint, now, named, pace);
+  const batch = await takeoverBatch(records, view, surveyed.value, checkpoint, now, named);
   if (batch.kind !== "found") return batch;
-  const completions = batch.value.filter(({ kind }) => kind === "completion");
-  const parts: (readonly HostRecord[])[] = [];
-  for (let at = 0; at < completions.length; at += partRecords) {
-    parts.push(completions.slice(at, at + partRecords));
-  }
-  parts.push(batch.value.filter(({ kind }) => kind !== "completion"));
-  for (const part of parts) {
-    if (pace.spent) await pace.next();
-    const appended = await records.appendPart(part);
-    if (appended.kind === "unavailable") return appended;
-  }
-  return store.read(binding);
+  const appended = await store.append(binding, batch.value);
+  return appended.kind === "unavailable" ? appended : store.read(binding);
 }
 
 async function takeoverBatch(
@@ -310,13 +285,12 @@ async function takeoverBatch(
   survey: JournalSurvey,
   checkpoint: TakeoverCheckpoint,
   now: number,
-  named: NamedOnly,
-  pace: RecordSlice
+  named: NamedOnly
 ): Promise<HostRead<readonly HostRecord[]>> {
   const { binding } = records;
   const { entries } = survey;
-  const cards = await printedCards(binding, survey, pace);
-  const traces = await personTraces(binding, survey, cards, now, pace);
+  const cards = printedCards(binding, survey);
+  const traces = personTraces(binding, survey, cards, now);
   const effect = (stored: StoredRow): DurableEffect => ({
     kind: "conversation",
     row: stored.row,
@@ -345,7 +319,7 @@ async function takeoverBatch(
   const newest = newestReplayState(entries);
   const state =
     view.initialization === undefined
-      ? await copiedFollows(binding, entries, named, pace)
+      ? copiedFollows(binding, entries, named)
       : newest && named(newest);
   const follows: LegacyTakeoverInput["follows"] =
     state === undefined
@@ -357,7 +331,7 @@ async function takeoverBatch(
           unfollowed: state.unfollowed ?? [],
           unreleasedShortKeys: state.unreleasedShortKeys ?? [],
         };
-  const steps = legacyTakeoverSteps({
+  const computed = computeLegacyTakeover({
     binding,
     view,
     now,
@@ -367,12 +341,6 @@ async function takeoverBatch(
     people,
     commands: olderCommands(binding, entries, now),
   });
-  let step = steps.next();
-  while (step.done !== true) {
-    if (pace.spent) await pace.next();
-    step = steps.next();
-  }
-  const computed = step.value;
   if (computed.kind !== "found") return computed;
 
   const batch: HostRecord[] = [];

@@ -149,7 +149,8 @@
 -- nothing). The outbox and pending_task_deliveries hold the rows of every project that shares the
 -- database, so every daemon of one database moves to this release, and back, together.
 --
--- while this release still runs, take one step where it applies. It applies only
+-- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
+-- stops the daemons, while this release still runs, take one step where it applies. It applies only
 -- where gates.design gates spec and not criteria: the key is unset, root-issues, or a list such as
 -- [spec]. Under such a setting, this release holds a tree on a criteria row too, once its root
 -- registered its Verification document as criteria (record.JoinsByRegistration). The earlier
@@ -163,7 +164,9 @@
 -- approved spec alone needs no park. Under a gates.design list that names criteria, the earlier
 -- release holds such a tree on its criteria row too. Under off, neither release holds a tree on a
 -- criteria row. So under either of those two settings, a tree that the read names needs no park.
--- The four statements below run with this release's daemon stopped.
+-- The four statements below run with this release's daemon stopped, at the runbook's step 5. This
+-- migration asks for nothing in the runbook's step 6, and nothing after its step 7 has started the
+-- earlier daemons.
 --
 -- There is no down file: migrations here are forward-only.
 --

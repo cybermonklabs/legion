@@ -2,7 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import type { WriteBounds, WriteRequest } from "../../api/client";
+import type { WriteBounds } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
@@ -81,7 +81,6 @@ export function RevocableList<Row>({
   noun,
   onRevoked,
   query,
-  request,
   revoke,
   rowKey,
   rowName,
@@ -97,7 +96,6 @@ export function RevocableList<Row>({
   noun: string;
   onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
-  request: (row: Row) => WriteRequest<void>;
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
   rowName: (row: Row) => string;
@@ -118,8 +116,7 @@ export function RevocableList<Row>({
         answered();
       }
     },
-    request,
-    target: () => undefined,
+    method: "POST",
     write: revoke,
   });
   const refused = useRefusalOfSubject(

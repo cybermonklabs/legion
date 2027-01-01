@@ -1,16 +1,6 @@
-import {
-  legacyAgentSubject,
-  ROLE_TOPIC_PREFIX,
-  UNKNOWN_TRANSCRIPT_SOURCES,
-} from "@legion/contracts"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { z } from "zod"
 import { renderInbound } from "../../envoy-client/src/delivery"
-import {
-  followRefusal,
-  subscribeAnswer,
-  unsubscribeAnswer,
-} from "../../envoy-client/src/host/follow-answers"
-import { FollowedTopics, noLongerFollowed } from "../../envoy-client/src/host/followed-topics"
 import type {
   InboundConnection,
   InboundSubscription,
@@ -27,7 +17,7 @@ import {
 } from "../../envoy-client/src/launcher-client"
 import { machineID } from "../../envoy-client/src/machine"
 import { decodeRelayFrame } from "../../envoy-client/src/relay-frame"
-import { refusingEmptyTopics, warningsForNamedTopics } from "../../envoy-client/src/stream-topics"
+import { refusingEmptyTopics } from "../../envoy-client/src/stream-topics"
 import {
   EnvoyToolOperation,
   envoyToolSpecs,
@@ -44,11 +34,9 @@ import {
   createEnvoyClient,
   type EnvoyClient,
   type EnvoyClientConfig,
-  expandSubscriptionTopics,
   mergeInterestSources,
 } from "../../envoy-client/src/transport"
 import { realZodSchemaApi } from "../../envoy-client/src/zod-schema-api"
-import { deliveryIdentity, relayDeliveryKey } from "./channel-topics"
 
 export type { AcpContentBlock, LauncherDeliveryOutcome, StopAnswer }
 export { LAUNCHER_SOCKET_VARIABLE }
@@ -367,20 +355,41 @@ export function mcpResult(value: unknown): {
 }
 
 export interface TopicTracker {
+  add(topics: readonly string[]): string[]
+  remove(topics?: readonly string[]): string[]
+  topics(): readonly string[]
   readonly epoch: string
-  readonly followed: FollowedTopics
-  inOrder<T>(change: () => Promise<T>): Promise<T>
 }
 
 export function createTopicTracker(): TopicTracker {
-  let changes: Promise<unknown> = Promise.resolve()
+  const followed = new Set<string>()
+  const epoch = crypto.randomUUID()
   return {
-    epoch: crypto.randomUUID(),
-    followed: new FollowedTopics(),
-    inOrder(change) {
-      const changed = changes.then(change)
-      changes = changed.catch(() => undefined)
-      return changed
+    epoch,
+    add(topics: readonly string[]): string[] {
+      const added: string[] = []
+      for (const t of topics) {
+        if (!followed.has(t)) {
+          followed.add(t)
+          added.push(t)
+        }
+      }
+      return added
+    },
+    remove(topics?: readonly string[]): string[] {
+      if (topics === undefined) {
+        const removed = [...followed]
+        followed.clear()
+        return removed
+      }
+      const removed: string[] = []
+      for (const t of topics) {
+        if (followed.delete(t)) removed.push(t)
+      }
+      return removed
+    },
+    topics(): readonly string[] {
+      return [...followed]
     },
   }
 }
@@ -391,12 +400,7 @@ export async function executeFallbackTool(
   topicTracker: TopicTracker,
   name: string,
   input: unknown,
-  stopping: boolean,
 ): Promise<unknown> {
-  const refusal = followRefusal(name, { stopping })
-  if (refusal !== undefined) throw new Error(refusal)
-  const { epoch, followed } = topicTracker
-  const inbox = legacyAgentSubject(identity.id)
   const spec = envoyToolSpecs.find((candidate) => candidate.name === name)
   if (spec === undefined) throw new Error(`unsupported Envoy tool: ${name}`)
   const op = spec.operation
@@ -446,52 +450,47 @@ export async function executeFallbackTool(
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
-      return await topicTracker.inOrder(async () => {
-        const { requested, followedBefore, fresh } = followed.follow(named, inbox)
-        try {
-          const answer = await client.subscribe({
-            sessionID: identity.id,
-            topics: [...followed],
-            directory: identity.directory,
-            port: 0,
-            title: "envoy-fallback",
-            driving: false,
-            delivery: { consumer: true, epoch },
-            plugin: { name: "envoy-fallback", version: "1.0.0" },
-            transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
-          })
-          followed.ask(named)
-          const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
-          return subscribeAnswer({ requested, followedBefore, warnings })
-        } catch (error) {
-          for (const topic of fresh) followed.delete(topic)
-          throw error
-        }
-      })
+      const added = topicTracker.add(named)
+      const allTopics = topicTracker.topics() as string[]
+      try {
+        const result = await client.subscribe({
+          sessionID: identity.id,
+          topics: allTopics,
+          directory: identity.directory,
+          port: 0,
+          title: "envoy-fallback",
+          driving: false,
+          delivery: { consumer: true, epoch: topicTracker.epoch },
+          plugin: { name: "envoy-fallback", version: "1.0.0" },
+          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+        })
+        if (refusals.length === 0) return { added, ...result }
+        return { added, ...result, warnings: [...refusals, ...(result.warnings ?? [])] }
+      } catch (error) {
+        topicTracker.remove(added)
+        throw error
+      }
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      return await topicTracker.inOrder(async () => {
-        const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
-        const ending = (named ?? [...followed]).filter((topic) => followed.has(topic))
-        const isForRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX)
-        const followedForRole = ending.filter(isForRole)
-        const ended = new Set(ending.filter((topic) => !isForRole(topic)))
-        const topics = noLongerFollowed(
-          expandSubscriptionTopics([...ended]),
-          (form) => form === inbox || (followed.has(form) && !ended.has(form)),
-        )
-        if (topics.length > 0) {
-          await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
-        }
-        const removed = [...ended].filter((topic) => followed.delete(topic))
-        return unsubscribeAnswer({ named, removed, inbox, followedForRole })
-      })
+      const toRemove = (args.topics as string[] | undefined)?.filter((t: string) =>
+        (topicTracker.topics() as string[]).includes(t),
+      ) ?? [...topicTracker.topics()]
+      if (toRemove.length > 0) {
+        await client.unsubscribe({
+          sessionID: identity.id,
+          topics: toRemove,
+          exactTopics: true,
+        })
+      }
+      const removed = topicTracker.remove(toRemove)
+      const remaining = topicTracker.topics() as string[]
+      return { removed, kept: remaining }
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)
       const registry = await client.getInterest(identity.id)
-      const interests = mergeInterestSources(registry.topics, [...followed])
+      const interests = mergeInterestSources(registry.topics, topicTracker.topics() as string[])
       return {
         ...registry,
         topics: [...interests.keys()],
@@ -617,8 +616,12 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       reply: string,
       streamSeq: number,
     ): Promise<void> => {
-      const identity = deliveryIdentity(data)
-      const messageId = identity?.event_id ?? relayDeliveryKey(identity, subject)
+      let messageId: string | undefined
+      try {
+        const parsed = JSON.parse(data) as Record<string, unknown>
+        const id = parsed["event_id"] ?? parsed["dedupe_key"]
+        messageId = typeof id === "string" && id !== "" ? id : undefined
+      } catch {}
 
       if (messageId === undefined) {
         options.warn(

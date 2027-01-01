@@ -13,10 +13,7 @@ const (
 	RoleServiceAnswerMaxBytes  = 16384
 	RoleServiceTextMaxBytes    = 4096
 	RoleAuthorityMaxBytes      = 16384
-	RoleSendProjectsMax        = 64
 	RoleUnavailableRetryMS     = 1000
-	RoleUnnamedIdentity        = "-"
-	RoleUnverified             = "unverified"
 )
 
 // RolePassWait is how long the role service waits for a listener's answer to a send: the listener's
@@ -30,11 +27,10 @@ const (
 	RoleCallerDispatch = "dispatch"
 	RoleCallerDaemon   = "daemon"
 	RoleCallerOperator = "operator"
-	RoleCallerUnnamed  = "unnamed"
 )
 
 // roleCallerKinds is every word, in ROLE_CALLER_KINDS's order.
-var roleCallerKinds = []string{RoleCallerSession, RoleCallerListener, RoleCallerDispatch, RoleCallerDaemon, RoleCallerOperator, RoleCallerUnnamed}
+var roleCallerKinds = []string{RoleCallerSession, RoleCallerListener, RoleCallerDispatch, RoleCallerDaemon, RoleCallerOperator}
 
 const (
 	RoleScopeNamed   = "named"

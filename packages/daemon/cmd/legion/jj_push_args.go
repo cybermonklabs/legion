@@ -4,8 +4,6 @@ import (
 	"iter"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type jjPush struct {
@@ -43,7 +41,7 @@ func (p jjPush) revisionWords(i int, words []string) iter.Seq[string] {
 
 type jjRevision struct{ index, offset int }
 
-var jjGlobalValues = slices.Concat(workspace.JJWordValues, []string{"--config-toml"})
+var jjGlobalValues = slices.Concat(jjWordValues, []string{"--config-toml"})
 
 var jjPushValues = slices.Concat(jjGlobalValues, []string{"--remote", "-b", "--bookmark", "-t", "--tag", "-r", "--revision", "--revisions", "-c", "--change", "--named", "-o", "--option"})
 
@@ -68,10 +66,10 @@ func readJJPush(args []string) jjPush {
 		if len(pair) == 2 {
 			values = jjPushValues
 		}
-		name, offset, option := workspace.JJOption(arg, values)
+		name, offset, option := jjOption(arg, values)
 		if !option {
 			switch {
-			case arg == "--dry-run" || workspace.JJHelpWord(arg):
+			case arg == "--dry-run" || jjHelpWord(arg):
 				p.leave = true
 			case arg == "--debug" || arg == "--no-integrate-operation" || arg == "--ignore-immutable":
 				p.pushOnly[i] = true
@@ -130,6 +128,25 @@ func readJJPush(args []string) jjPush {
 	}
 	p.push = len(pair) == 2 && pair[0] == "git" && pair[1] == "push"
 	return p
+}
+
+func jjOption(arg string, values []string) (name string, offset int, ok bool) {
+	for _, value := range values {
+		switch {
+		case arg == value:
+			return value, -1, true
+		case strings.HasPrefix(value, "--"):
+			if strings.HasPrefix(arg, value+"=") {
+				return value, len(value) + 1, true
+			}
+		case strings.HasPrefix(arg, value):
+			if arg[len(value)] == '=' {
+				return value, len(value) + 1, true
+			}
+			return value, len(value), true
+		}
+	}
+	return "", 0, false
 }
 
 func (p jjPush) steps() bool { return p.push && !p.leave }

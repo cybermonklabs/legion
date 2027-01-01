@@ -15,21 +15,21 @@ func Class(err error) error {
 	if err == nil {
 		return nil
 	}
-	classed := &classified{text: class(err, "the server"), err: err}
+	text := class(err, "the server")
 	var worded *classified
 	var re *oauth2.RetrieveError
 	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !Cut(re.Body) {
-		classed.text += " " + re.ErrorCode
-		classed.code = re.ErrorCode
+		text += " " + re.ErrorCode
+		err = &printed{error: err, code: re.ErrorCode}
 	}
-	return classed
+	return &classified{text, err}
 }
 
 func Masked(err error, text string) error {
 	if err == nil {
 		return nil
 	}
-	return &classified{text: text, err: err}
+	return &classified{text, err}
 }
 
 func BrokerAnswer(err error) (*oauth2.RetrieveError, bool) {
@@ -56,7 +56,10 @@ func BrokerAnswer(err error) (*oauth2.RetrieveError, bool) {
 func Refusal(err error) (code, description string) {
 	switch e := err.(type) {
 	case *classified:
-		return e.code, e.description
+		if answer, ok := e.err.(*printed); ok {
+			return answer.code, answer.description
+		}
+		return "", ""
 	case *oauth2.RetrieveError:
 		if _, coded := codedAnswer(e); coded {
 			return e.ErrorCode, Description(e.ErrorDescription)
@@ -124,13 +127,13 @@ func File(err error) error {
 	var call *os.SyscallError
 	switch {
 	case errors.As(err, &path):
-		return &classified{text: operation(path.Op, path.Err), err: err}
+		return &classified{operation(path.Op, path.Err), err}
 	case errors.As(err, &link):
-		return &classified{text: operation(link.Op, link.Err), err: err}
+		return &classified{operation(link.Op, link.Err), err}
 	case errors.As(err, &call):
-		return &classified{text: operation(call.Syscall, call.Err), err: err}
+		return &classified{operation(call.Syscall, call.Err), err}
 	default:
-		return &classified{text: "the call failed", err: err}
+		return &classified{"the call failed", err}
 	}
 }
 

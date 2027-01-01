@@ -15,9 +15,8 @@ import (
 )
 
 // Own is the Sender of a service that holds roles itself. It hands the request to Next unchanged where a
-// listener serves the role, but never one that a listener passed on, which is unavailable. Only the stores say
-// who serves a role, so without them the send is unavailable: a message that a listener stores for a role of
-// the service reaches nobody.
+// listener serves the role. Only the stores say that, so without them the send is unavailable: a message that
+// a listener stores for a role of the service reaches nobody.
 type Own struct {
 	Engine func() *roleservice.Engine
 	Next   Sender
@@ -37,15 +36,11 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	if err != nil {
 		return native.RoleSendAnswer{}, err
 	}
-	answer, err := engine.Send(ctx, callerOf(caller), roleservice.SendRequest{
+	answer, err := engine.Send(ctx, callerOf(caller.Verified, caller.Subject.ContextID), roleservice.SendRequest{
 		Role: request.Role, Project: request.Project, ID: request.PublicationID, Origin: origin, Mode: request.DeliveryMode,
 		Envelope: request.Envelope, KnowsStored: caller.Subject.Kind == native.RoleCallerDaemon,
 	})
 	switch {
-	case errors.Is(err, roleservice.ErrListenerServes) && caller.Subject.Kind == native.RoleCallerListener:
-		end := unavailable(request, "", listenerServes)
-		o.record(ctx, caller, request, end.outcome(), end.reason, nil)
-		return end.answer, nil
 	case errors.Is(err, roleservice.ErrListenerServes):
 		return o.Next.Send(ctx, caller, request)
 	case errors.Is(err, roleservice.ErrInvalidSend):

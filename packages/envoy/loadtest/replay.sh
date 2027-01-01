@@ -180,9 +180,8 @@ cmd_replay_seed() {
   mkdir -p -- "$out"
   out=$(cd -- "$out" && pwd -P)
   need_stack
-  need_postgres
   local p
-  for p in nats listener; do
+  for p in postgres nats listener; do
     running "$p" || die "$p is not running; stack.sh start first"
   done
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
@@ -423,7 +422,7 @@ cmd_replay_get() {
   local has_seed
   has_seed=$(jq '.seed != null' "$manifest")
   if [ "$has_seed" = true ]; then
-    need_postgres
+    running postgres || die "Postgres is not running; stack.sh start first (replay-get restores the seed into it)"
     local build_versions
     build_versions=$(stack_build_migration_versions) || exit 1
     seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
@@ -471,7 +470,7 @@ prune_prepared() {
 cmd_replay_prepare() {
   [ $# -eq 0 ] || die "usage: stack.sh replay-prepare"
   need_stack
-  need_postgres
+  running postgres || die "Postgres is not running; stack.sh start first"
   build_key
   local restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$restored" ] && db_exists "$REPLAY_SEED_DB"; } ||
@@ -596,7 +595,7 @@ block_index_owed() {
 cmd_reset_replay() {
   local log=${1:-$LOGS/dispatch.log}
   need_stack
-  need_postgres
+  running postgres || die "Postgres is not running; stack.sh start first"
   build_key
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$rec" ] && db_exists "$db"; } ||

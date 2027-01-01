@@ -19,8 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// CodexAdmissionSource names the processed events that say which issues of the project were admitted for scoped Codex.
-func CodexAdmissionSource(project string) string { return "codex-issue-admission:" + project }
+func codexAdmissionSource(project string) string { return "codex-issue-admission:" + project }
 
 type codexAdmissionRecords struct {
 	record.Store
@@ -60,7 +59,7 @@ func (s codexAdmissionRecords) keepAdmission(ctx context.Context, tx pgx.Tx, iss
 	if err != nil || len(claims) != 0 {
 		return err
 	}
-	_, err = s.Store.MarkProcessed(ctx, tx, CodexAdmissionSource(issue.Project), issue.Key)
+	_, err = s.Store.MarkProcessed(ctx, tx, codexAdmissionSource(issue.Project), issue.Key)
 	return err
 }
 
@@ -73,7 +72,7 @@ type codexIssuePolicy struct {
 
 func readCodexIssuePolicy(ctx context.Context, cfg config.Config, pool *store.Pool) (*codexIssuePolicy, error) {
 	kept, err := store.ReadOnly(ctx, pool, "read scoped Codex admissions", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		return record.ProcessedUnder(ctx, tx, CodexAdmissionSource(cfg.Project), "")
+		return record.ProcessedUnder(ctx, tx, codexAdmissionSource(cfg.Project), "")
 	})
 	if err != nil {
 		return nil, err
@@ -93,7 +92,7 @@ func (p *codexIssuePolicy) wasAdmitted(ctx context.Context, issue string) (bool,
 		return false, nil
 	}
 	kept, err := store.ReadOnly(ctx, p.pool, "read the scoped Codex admission of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return record.NewStore().Processed(ctx, tx, CodexAdmissionSource(p.cfg.Project), issue)
+		return record.NewStore().Processed(ctx, tx, codexAdmissionSource(p.cfg.Project), issue)
 	})
 	if err == nil && kept {
 		p.sinceBoot.Store(issue, struct{}{})

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func anchorDocument(t *testing.T, service *Service, artifactID string) model.AskAnchorArtifact {
@@ -31,11 +30,14 @@ func TestRefreshedAnchorsAnswerOverAnArtifactIDThatDoesNotCast(t *testing.T) {
 	const canonical, uncastable = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
 	insertAnchorRow(t, service, artifactID, "ask", canonical, "canonical", "brown")
 	insertAnchorRow(t, service, artifactID, "ask", uncastable, "uncastable", "brown")
-	facts.ExecItems(t, service.store.Pool, `
+	ctx := context.Background()
+	if _, err := service.store.Pool.Exec(ctx, `
 		update asks
 		set anchor = jsonb_set(anchor, '{artifact_id}', '"not-a-uuid"'), block_artifact_id = $2
 		where id = $1
-	`, uncastable, blockDocument)
+	`, uncastable, blockDocument); err != nil {
+		t.Fatalf("store the anchor an earlier release could write: %v", err)
+	}
 
 	refreshed, scopes := map[string]model.Ask{}, map[string]string{}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {

@@ -11,16 +11,16 @@ import (
 
 func (r ReasoningRig) WriteState(address, state string) issues.NodeStateWrittenForTest {
 	r.t.Helper()
-	response := r.Routes.WriteStateAs(r.t, r.Handler, r.Issue, address, state, "alice")
+	response := apitest.WriteStateAs(r.t, r.Handler, r.Issue, address, state, "alice")
 	if response.Code != http.StatusOK {
 		r.t.Fatalf("write %s on %s as alice: status=%d body=%s", state, address, response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[issues.NodeStateWrittenForTest](r.t, response)
 }
 
-func ProposedRefs(nodes []issues.ProposedNodeForTest) []string {
-	addresses := make([]string, len(nodes))
-	for index, node := range nodes {
+func ProposedRefs(read issues.IssueProposedForTest) []string {
+	addresses := make([]string, len(read.Nodes))
+	for index, node := range read.Nodes {
 		addresses[index] = node.Node.Ref
 	}
 	return addresses

@@ -32,7 +32,7 @@ import { buildReferencePath, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { Identifier, RunAgent, Time } from "../steps/StepsTab";
+import { Identifier, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
@@ -51,13 +51,13 @@ import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
 
-const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs ${pageLineBorder} ${pageMutedText}`;
+const ENTRY = `ml-1 border-l-2 pt-1 pb-1.5 pl-3.5 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
 
-const TIME = `mr-2 ${pageQuietText}`;
+const TIME = `mr-1.5 ${pageQuietText}`;
 
 const AUTHOR = `font-semibold ${pageInkText}`;
 
-const WORDS = `mt-1 min-w-0 text-sm [overflow-wrap:anywhere] ${pageKindTag.issue}`;
+const WORDS = `mt-0.5 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
 
 export function runKeys(
   days: readonly HistoryDay[],
@@ -95,7 +95,6 @@ export function Entry({
   item,
   onPin,
   pinned,
-  readableConversations,
 }: {
   addressed: string | undefined;
   bodies: HandoffBodyReads;
@@ -106,13 +105,12 @@ export function Entry({
   item: string | undefined;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
-  readableConversations: ReadonlySet<string>;
 }): ReactNode {
   if (entry.kind === "unread") {
     return (
       <li
         aria-label={CONTROL_LABELS.history_unread}
-        className={`my-1 flex items-center gap-3 text-xs font-semibold ${pageInkText}`}
+        className={`my-1 flex items-center gap-3 text-xs leading-[18px] font-semibold ${pageInkText}`}
         {...pageChrome}
       >
         <span className={`h-px flex-1 ${pageHairBg}`} />
@@ -148,7 +146,6 @@ export function Entry({
               handoff={entry.handoff}
               onPin={onPin}
               pinned={pinned}
-              readableConversations={readableConversations}
               recorded={entry.recorded}
             />
           </div>
@@ -170,7 +167,6 @@ export function Entry({
           handoff={entry.handoff}
           onPin={onPin}
           pinned={pinned}
-          readableConversations={readableConversations}
           recorded={entry.recorded}
         />
       </li>
@@ -274,7 +270,7 @@ export function Entry({
     >
       <Turn issueKey={issueKey} marked={item === entry.root.id} turn={entry.root} />
       {entry.replies.length === 0 ? null : (
-        <ol className="ml-3 flex min-w-0 flex-col">
+        <ol className="ml-3.5 flex min-w-0 flex-col">
           {entry.replies.map((reply) => (
             <li key={reply.id}>
               <Turn issueKey={issueKey} marked={item === reply.id} turn={reply} />
@@ -305,7 +301,6 @@ function HandoffParts({
   handoff,
   onPin,
   pinned,
-  readableConversations,
   recorded,
 }: {
   bodies: HandoffBodyReads;
@@ -313,7 +308,6 @@ function HandoffParts({
   handoff: HandoffSummary;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
-  readableConversations: ReadonlySet<string>;
   recorded: number | undefined;
 }): ReactNode {
   const isPinned = recorded !== undefined && pinned(recorded);
@@ -328,12 +322,7 @@ function HandoffParts({
           <span data-handoff-step-session={handoff.step_session}>
             {CONTROL_LABELS.handoff_for_step}{" "}
             <span className={AUTHOR}>
-              <RunAgent
-                agent=""
-                conversationAvailable={readableConversations.has(handoff.step_session)}
-                inline
-                session={handoff.step_session}
-              />
+              <AgentName inline sessionId={handoff.step_session} storedTitle={undefined} />
             </span>{" "}
           </span>
         )}
@@ -417,7 +406,7 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
 
 function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (
-    <dl className="flex min-w-0 flex-col gap-1 text-xs">
+    <dl className="flex min-w-0 flex-col gap-0.5 text-xs leading-[18px]">
       <RunField field="task" label={CONTROL_LABELS.steps_task}>
         <span className="font-semibold" {...authorText}>
           {task}
@@ -435,13 +424,7 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
         {row.type === "" ? <NoValue /> : <span {...authorText}>{row.type}</span>}
       </RunField>
       <RunField field="agent" label={STEP_FIELDS.agent}>
-        {row.agent === "" && row.session === "" ? (
-          <NoValue />
-        ) : (
-          <span className="font-mono" {...authorText}>
-            <RunAgent {...row} />
-          </span>
-        )}
+        <IdentifierValue value={row.agent} />
       </RunField>
       <RunField field="model" label={STEP_FIELDS.model}>
         <IdentifierValue value={row.model} />

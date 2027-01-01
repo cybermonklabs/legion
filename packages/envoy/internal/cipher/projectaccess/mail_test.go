@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -116,7 +115,7 @@ func TestMailAnUnkeptNoSuchProjectEndsEveryonesOlderAllow(t *testing.T) {
 	for _, person := range people {
 		if err := st.KeepProjectStanding(t.Context(), person, "ACME", store.ProjectStanding{
 			Visibility: projectaccess.VisibilityPrivate, Visible: true, AskedAt: r.clock.read(),
-		}, nil); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -231,7 +230,7 @@ func TestMailAnswersFromMemoryWithoutAKeptReadOnceItsTimeIsSpent(t *testing.T) {
 	allowedAt := refusedAt.Add(time.Second)
 	if err := st.KeepProjectStanding(t.Context(), keptAda, "PRIV", store.ProjectStanding{
 		Visibility: projectaccess.VisibilityPrivate, Visible: true, AskedAt: allowedAt,
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	spent, cancel := context.WithCancel(t.Context())
@@ -256,7 +255,7 @@ type mailKeepAfterCancel struct {
 	seen   error
 }
 
-func (k *mailKeepAfterCancel) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding, _ accesscount.Counts) error {
+func (k *mailKeepAfterCancel) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding) error {
 	k.cancel()
 	k.seen = ctx.Err()
 	return k.seen

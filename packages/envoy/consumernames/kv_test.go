@@ -657,15 +657,17 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 	}
 }
 
-func TestANativeFirstCreateSavesTheStartTheServerReports(t *testing.T) {
-	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone})
+func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
+	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
 	ctx := context.Background()
 	for i := range 3 {
 		if _, err := live.js.Publish(ctx, "names.native", fmt.Appendf(nil, "before %d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sel, _, err := live.names("p1").Ensure(ctx, "legion-go-p-github", CreateRequest{Create: live.family.create("legion-go-p-github"), First: nativeNew})
+	names := live.names("p1")
+	names.cfg.NativeFirstCreate = true
+	sel, _, err := names.Ensure(ctx, "legion-go-p-github", CreateRequest{Create: live.family.create("legion-go-p-github"), First: nativeNew})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,18 +27,10 @@ func RawLeases(t testing.TB, pool *store.Pool) *store.RawLeasePool {
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
 	}
-	OpenedLeases(t, Leases(t, pool))
-	return leases
-}
-
-// OpenedLeases answers the pool that leases lends from, and opens it when nothing has.
-func OpenedLeases(t testing.TB, leases *store.LeasePool) *pgxpool.Pool {
-	t.Helper()
-	pool, err := leases.Pool()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
+	if leases.Stat() == nil {
+		t.Fatal("the lease pool did not open")
 	}
-	return pool
+	return leases
 }
 
 func leaseCaller(t testing.TB, pool *store.Pool) (*store.LeaseCallers, string) {

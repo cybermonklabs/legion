@@ -32,7 +32,6 @@ type roleForward struct {
 	resolvedAt  time.Time
 	origin      string
 	frame       copyrules.StoredFrame
-	sequence    uint64
 }
 
 type roleForwarder struct {
@@ -162,7 +161,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item, forward.frame, forward.sequence)
+	return resolveRoleForward(cfg, item, forward.frame)
 }
 
 func (f *roleForwarder) release() {
@@ -178,7 +177,7 @@ func (f *roleForwarder) finish(forward roleForward, err error) {
 func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
 	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
 	role, _ := roleframe.RoleOfTopic(forward.item.Topic)
-	endLaneMessage(f.cfg, role, forward.origin, forward.sequence, forward.item, err)
+	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
 	f.release()
 }
 

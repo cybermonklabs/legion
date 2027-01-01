@@ -84,8 +84,13 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPre
 	if stored.Subject != privacyAnswerSubject {
 		return LeaderEntry{}, fmt.Errorf("the server answered with a message of %q", stored.Subject)
 	}
-	header, servers := readStoredHeaders(stored.Header)
-	return leaderEntryOf(kvOperation(header), header, servers, stored.Sequence, stored.Data), nil
+	var header nats.Header
+	if len(stored.Header) != 0 {
+		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
+			return LeaderEntry{}, fmt.Errorf("its headers: %w", err)
+		}
+	}
+	return leaderEntryOf(kvOperation(header), header, stored.Sequence, stored.Data), nil
 }
 
 type ownReplyRequests struct {
@@ -106,7 +111,7 @@ func (r wholeListRequests) RequestWithContext(ctx context.Context, subject strin
 	if err != nil || subject != jsAPI("STREAM.INFO", privacyAnswerStream) {
 		return answer, err
 	}
-	page, err := decodeSubjectsPage(answer.Data, privacyAnswerStream)
+	page, err := decodeSubjectsPage(answer.Data)
 	eventline.APIError("wholeListRequests.RequestWithContext", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err

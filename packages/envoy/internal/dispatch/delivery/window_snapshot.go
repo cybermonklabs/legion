@@ -57,6 +57,12 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	return heads, rows.Err()
 }
 
+type windowStore interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
+
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
 // (WindowSnapshotInput), with the delivery rank of each issue the window ranks a pull request by
 // (windowIssueKey), read by deliveryrank's loader (deliveryrank.LoadEach) over every project: each
@@ -73,7 +79,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 // statements changes neither, rather than leaving facts older than the record, which BuildSnapshot
 // would take for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's
 // snapshots through the process's own Attributor.
-func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db store.Snapshots, repo string, now time.Time) (mergewindow.Snapshot, error) {
+func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, false)
 }
 
@@ -81,12 +87,12 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db store.Snapshots,
 // judges every open pull request that is not a draft, approved or not (readWindow's every).
 // The bot and its window use explicit claims for both rank and issue readiness
 // (WindowSnapshotInput).
-func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db store.Snapshots, repo string, now time.Time) (mergewindow.Snapshot, error) {
+func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, true)
 }
 
-func (a *Attributor) loadWindowSnapshot(ctx context.Context, db store.Snapshots, repo string, now time.Time, every bool) (mergewindow.Snapshot, error) {
-	tx, err := db.Snapshot(ctx)
+func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time, every bool) (mergewindow.Snapshot, error) {
+	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}

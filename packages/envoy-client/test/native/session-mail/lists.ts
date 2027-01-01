@@ -44,8 +44,7 @@ export class Lists {
     const { state, clock } = this.ledger;
     const isFirst = isFirstAfterMove(state, session, view.record, change);
     if (isFirst && !state.settings.canReadMoves) return { answer: TRY_AGAIN };
-    const reachesMove = isFirst && state.movedUnder.get(session) === state.log.id;
-    const basis = { ...listBasis(view, change, reachesMove), isFirst };
+    const basis = { ...listBasis(view, change, isFirst), isFirst };
     const none = noList(state, session, clock.now());
     const isAnswer =
       change.whole &&

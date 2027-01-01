@@ -7,8 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -23,15 +21,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskContinuationReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import-continuation",
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportConflictRefusal,
-			core.ProjectNotCoveredRefusal)...),
+		Refusals:  core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportConflictRefusal),
 	}
 })
 
 func (s *Server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
-			return nil, false, legionkit.ErrReportDaemon
+			return nil, false, core.ErrReportDaemon
 		}
 		input := core.V2Body[workflowstore.TaskImportContinuation](r)
 		if len(input.Attempt.Launches) != 1 || !text.IsSessionID(input.Attempt.Launches[0].Session) {
@@ -54,7 +51,6 @@ func (s *Server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed || input.Attempt.Report == nil {
 			return answer, changed, err
 		}
-		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, []workflowstore.TaskImportAttempt{input.Attempt})
-		return taskAnswerWithEvents{answer: answer, Events: notices}, true, err
+		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, []workflowstore.TaskImportAttempt{input.Attempt})
 	})
 }

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestABranchThatARequestRecordsMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
@@ -46,7 +45,10 @@ func TestABranchThatARequestRecordsMovesTheOrderOfAProjectItDoesNotSee(t *testin
 		return read
 	}
 	before := readHidden()
-	requests := storetest.Request(t, &store.Store{Pool: pool}).Pool
+	requests, err := store.OpenRequestPoolForTest(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	outsider := store.WithViewer(ctx, store.Viewer{Person: "bob", Sees: []string{deliveryProject}, Open: true})
 	var visible int
 	if err := requests.QueryRow(outsider, `select count(*) from issues where project_key = 'PRIV'`).Scan(&visible); err != nil || visible != 0 {

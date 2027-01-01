@@ -37,7 +37,6 @@ afterEach(() => {
 function drawnRoot(): {
   element: HTMLElement;
   grow(by: number): void;
-  growUnseen(by: number): void;
   growAbove(by: number): void;
 } {
   let height = 100;
@@ -49,9 +48,6 @@ function drawnRoot(): {
     grow(by: number) {
       height += by;
       sizes.resize();
-    },
-    growUnseen(by: number) {
-      height += by;
     },
     growAbove(by: number) {
       inThePage += by;
@@ -335,44 +331,6 @@ test("a scroll the page's own place-keeping made leaves it watching", async () =
     drawn.grow(300);
     await nextFrame();
     expect(focused).toBe(1);
-  } finally {
-    stop();
-  }
-});
-
-test("a scroll that answers a growth of the document before the growth is observed leaves it watching", async () => {
-  const page = pageScroll();
-  const drawn = drawnRoot();
-  let focused = 0;
-  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
-
-  try {
-    await finishCorrectionScroll();
-    drawn.growUnseen(400);
-    await page.to(400);
-    sizes.resize();
-    await nextFrame();
-    expect(focused).toBe(1);
-  } finally {
-    stop();
-  }
-});
-
-test("a press that makes the document grow and scroll ends it", async () => {
-  const page = pageScroll();
-  const drawn = drawnRoot();
-  let focused = 0;
-  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
-
-  try {
-    await finishCorrectionScroll();
-    window.dispatchEvent(new Event("pointerdown"));
-    window.dispatchEvent(new Event("pointerup"));
-    drawn.growUnseen(400);
-    await page.to(900);
-    sizes.resize();
-    await nextFrame();
-    expect(focused).toBe(0);
   } finally {
     stop();
   }

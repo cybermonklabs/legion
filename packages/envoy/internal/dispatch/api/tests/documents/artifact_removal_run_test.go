@@ -36,6 +36,7 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.
 		t.Errorf("after the removal the node of %s is %s and states the changed_by_run %+v, want it gone and stating none",
 			document.RefKey, state, changed)
 	}
+	apitest.RequireTheCensusAgreesOver(t, rig.Database, "after the removal", graphstore.KindInteraction)
 
 	again := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "notes.md")
 	if again.RefKey != document.RefKey || again.ID == document.ID {

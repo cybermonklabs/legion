@@ -7,14 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -141,93 +139,4 @@ func describeRequests(requests []APIRequest) string {
 		}
 	}
 	return "[" + strings.Join(described, ", ") + "]"
-}
-
-func throughAProxy(t *testing.T) (client *natsgo.Conn, proxy *Proxy, arrived <-chan string) {
-	t.Helper()
-	_, url := Start(t)
-	reader := Connect(t, url)
-	messages := make(chan string, 1<<16)
-	if _, err := reader.Subscribe("sends.>", func(m *natsgo.Msg) { messages <- string(m.Data) }); err != nil {
-		t.Fatal(err)
-	}
-	if err := reader.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	proxy = StartProxy(t, url)
-	return Connect(t, proxy.URL()), proxy, messages
-}
-
-func TestAReleaseKeepsTheOrderOfTheSendsBehindIt(t *testing.T) {
-	t.Parallel()
-	client, proxy, arrived := throughAProxy(t)
-	send := func(body string) {
-		t.Helper()
-		if err := client.Publish("sends.a", []byte(body)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	held := proxy.Withhold("sends.a", "")
-	send("first")
-	testwait.Receive(t, "the first send to be held", held.Held())
-
-	held.mu.Lock()
-	unlock := sync.OnceFunc(held.mu.Unlock)
-	defer unlock()
-	ids := make(chan uint64, 1)
-	go func() {
-		ids <- goroutinetest.ID()
-		held.Release()
-	}()
-	release := testwait.Receive(t, "the release's goroutine", ids)
-	testwait.Until(t, "the release to wait for what the hold keeps", func() (string, bool) {
-		trace, _ := goroutinetest.Trace(release)
-		return trace, strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, "Release") && !strings.Contains(trace, "stopWithholding")
-	})
-	send("second")
-	waiting := fmt.Sprintf("(*Withheld).hold(%p", held)
-	testwait.Until(t, "the second send to pass the hold or to wait at it", func() (int, bool) {
-		passed := len(arrived)
-		return passed, passed > 0 || slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool { return strings.Contains(trace, waiting) })
-	})
-	unlock()
-	for _, want := range []string{"first", "second"} {
-		if got := testwait.Receive(t, "a send at the server", arrived); got != want {
-			t.Fatalf("the %s send arrived in the place of the %s", got, want)
-		}
-	}
-}
-
-func TestAWithholdFromAMessageHoldsEveryLaterOne(t *testing.T) {
-	t.Parallel()
-	client, proxy, arrived := throughAProxy(t)
-	held := proxy.WithholdFrom("sends.b", "start")
-	defer held.Drop()
-	sends := [][2]string{{"sends.a", "start of another"}, {"sends.b", "before"}, {"sends.b", "start"}, {"sends.a", "second"}, {"sends.c", "third"}, {"sends.b", ""}}
-	for _, send := range sends {
-		if err := client.Publish(send[0], []byte(send[1])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := client.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "the first match and the sends after it to be held", func() (int, bool) {
-		count := held.Count()
-		return count, count == 4
-	})
-	for _, send := range sends[:2] {
-		if got := testwait.Receive(t, "a send before the first match", arrived); got != send[1] {
-			t.Fatalf("%q arrived, want %q", got, send[1])
-		}
-	}
-	if len(arrived) != 0 {
-		t.Fatalf("%d sends arrived past the first match before the release", len(arrived))
-	}
-	held.Release()
-	for _, send := range sends[2:] {
-		if got := testwait.Receive(t, "a send held", arrived); got != send[1] {
-			t.Fatalf("%q arrived after the release, want %q", got, send[1])
-		}
-	}
 }

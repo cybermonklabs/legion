@@ -87,6 +87,8 @@ func (r *ghRelay) quotaCaller() string {
 		return "legion_gh:guard_read"
 	case ghKindCredential:
 		return "legion_gh:git_credential"
+	case ghKindPrePush:
+		return "legion_gh:pre_push"
 	}
 	call := r.owner.call
 	call.mu.Lock()

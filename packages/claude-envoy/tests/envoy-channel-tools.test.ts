@@ -32,9 +32,9 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
     follow: async (topics) => {
       const fresh = topics.filter((topic) => !followed.includes(topic))
       followed.push(...fresh)
-      return { added: fresh, already: [], refused: [], warnings: [] }
+      return { added: fresh, warnings: [] }
     },
-    unfollow: async () => ({ removed: [], kept: [] }),
+    unfollow: async () => ({ removed: [] }),
     rememberRole: async () => undefined,
     ensureRegistered: async () => undefined,
     whileClaiming: (_role, claim) => claim(),

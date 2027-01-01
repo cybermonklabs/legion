@@ -408,12 +408,11 @@ describe("consumer delivery", () => {
           steps.push("unfollowed");
           return new Response("{}", { headers: { "Content-Type": "application/json" } });
         },
-        dispatch: (url, init) => {
+        dispatch: (url) => {
           const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
           if (report === null) return undefined;
           steps.push(`reported ${report[1]}`);
-          const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
-          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
+          return new Response(null, { status: 204 });
         },
       });
       await session.follow(issueTopic);
@@ -490,7 +489,7 @@ describe("consumer delivery", () => {
     registry.refusing = true;
     const answer = await session.unfollow(topics);
     registry.refusing = false;
-    expect(answer?.details).toMatchObject({ registration_error: expect.any(String) });
+    expect(answer?.details).toMatchObject({ registrationError: expect.any(String) });
     return answer;
   }
 

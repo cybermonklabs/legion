@@ -487,10 +487,11 @@ func (lp *loopSessions) run(ctx context.Context, s *loopSession, end time.Time) 
 	removed, err := lp.unsubscribe(ctx, s)
 	w.UnsubAck = time.Now().UnixNano()
 	lp.unsubscribeMs.add(msBetween(w.UnsubSent, w.UnsubAck))
-	if err == nil {
-		lp.unsubscribedTopics.Add(int64(len(removed)))
-	} else if n := lp.unsubscribeErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
-		lp.lg.Printf("loop sessions: %s unsubscribe: %v", s.id, err)
+	lp.unsubscribedTopics.Add(int64(len(removed)))
+	if err != nil {
+		if n := lp.unsubscribeErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
+			lp.lg.Printf("loop sessions: %s unsubscribe: %v", s.id, err)
+		}
 	}
 	lp.stopped.Add(1)
 }

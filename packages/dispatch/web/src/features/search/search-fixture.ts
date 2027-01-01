@@ -1,8 +1,7 @@
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
-import { searchResponse } from "../../__tests__/search-fixture";
-import type { SearchResult, SearchResultsV2 } from "../../api/types";
+import type { SearchResponse, SearchResult, SearchResultsPage } from "../../api/types";
 
-export function searchAnswer(hits: SearchResult[]): SearchResultsV2 {
+export function searchAnswer(hits: SearchResult[]): SearchResponse & SearchResultsPage {
   const read = hits.map((hit) => ({
     ...hit,
     ...(hit.ask?.state === "answered" &&
@@ -17,5 +16,14 @@ export function searchAnswer(hits: SearchResult[]): SearchResultsV2 {
       : {}),
     snippet_tree: hit.snippet_tree ?? snippetTree(hit.snippet),
   }));
-  return searchResponse(read);
+  return {
+    filters: {},
+    limit: 20,
+    offset: 0,
+    query: { broadened: false, operators: [] },
+    reachable: hits.length,
+    results: read,
+    took_ms: 1,
+    total: hits.length,
+  };
 }

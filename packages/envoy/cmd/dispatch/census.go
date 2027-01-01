@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,7 +59,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 }
 
 func issueListsCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
-	conn, err := store.ConnectSnapshots(ctx, databaseURL, "envoy-dispatch census --issue-lists")
+	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch census --issue-lists")
 	if err != nil {
 		writeCensusFailure(errOut, err)
 		return 2
@@ -129,12 +131,12 @@ const decisionsCensusApplicationName = "envoy-dispatch census --store"
 
 // kept for one release: decisions-documents-fn
 func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.DecisionsCensus, error) {
-	conn, err := store.ConnectSnapshots(ctx, databaseURL, decisionsCensusApplicationName)
+	conn, err := store.Connect(ctx, databaseURL, decisionsCensusApplicationName)
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("connect for the decisions census: %w", err)
 	}
 	defer conn.Close(context.Background())
-	tx, err := conn.Snapshot(ctx)
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("open the decisions census snapshot: %w", err)
 	}

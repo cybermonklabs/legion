@@ -14,7 +14,7 @@ import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { TOUCH_QUERY, useMediaQuery } from "../shell/useDialog";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
-import { NewPriorityForm, newPriorityActionIn, useNewPriority } from "./NewPriority";
+import { newPriorityActionIn, useNewPriority } from "./NewPriority";
 import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
 import {
   buildPriorityItems,
@@ -35,8 +35,7 @@ import { TableToolbar } from "./priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "./priority-table-model";
 import { TableBodyRow } from "./priority-table-rows";
 import { priorityTableGrammar } from "./priority-table-view";
-import type { EditedText } from "./priority-write-kinds";
-import { textWriteLabel, usePriorityWrites } from "./priority-writes";
+import { type EditedText, textWriteLabel, usePriorityWrites } from "./priority-writes";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 const NOUN: RowNoun = {
@@ -252,7 +251,7 @@ export function PrioritiesTable({
           table={table}
         />
         {}
-        {newPriority.form === undefined ? null : <NewPriorityForm {...newPriority.form} />}
+        {newPriority.form}
         {undrawn.map(({ item, mine }) => (
           <ChangedMeanwhile
             key={item.priority.id}

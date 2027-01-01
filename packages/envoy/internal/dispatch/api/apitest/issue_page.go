@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func CreateListedIssues(t *testing.T, handler http.Handler, project string, count int) []string {
@@ -17,9 +19,13 @@ func CreateListedIssues(t *testing.T, handler http.Handler, project string, coun
 	}
 	keys := make([]string, count)
 	for index := range keys {
-		keys[index] = CreateIssue(t, handler, map[string]any{
+		response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "title": project + " listed issue " + strconv.Itoa(index), "force": true,
-		}, "alice").Key
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %d: status=%d body=%s", index, response.Code, response.Body.String())
+		}
+		keys[index] = DecodeBody[model.Issue](t, response).Key
 	}
 	return keys
 }

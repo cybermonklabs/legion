@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func MissingRowV1(string) error { return pgx.ErrNoRows }
@@ -22,7 +21,7 @@ func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	readable, err := s.CallerReadsRow(r, caller, of)
 	if err == nil && !readable {
 		if replay, keyed := w.(*ReplayedRefusal); keyed {
-			replay.Hidden = true
+			replay.hidden = true
 		}
 		err = s.hiddenRowRefusal(r, missing)
 	}
@@ -54,7 +53,7 @@ func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of ProjectP
 	return found && sees, err
 }
 
-func ReadCallerRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+func ReadCallerRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
 	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}
@@ -62,11 +61,11 @@ func ReadCallerRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, p
 }
 
 func (s *Server) hiddenRowRefusal(r *http.Request, missing error) error {
-	covers, err := s.CallerProject(r)
+	covers, scoped, err := s.CallerProject(r)
 	if err != nil {
 		return err
 	}
-	if !covers.Tied() {
+	if !scoped {
 		return missing
 	}
 	delegated, err := DelegatedCaller(r)

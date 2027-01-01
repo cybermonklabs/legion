@@ -7,8 +7,8 @@ export interface Standstill {
 
 export interface Watched<S> {
   readonly still: S | undefined;
-  readonly news?: { readonly kind: "stands" | "turns" | "moves"; readonly of: S } | undefined;
-  readonly at?: number | undefined;
+  readonly news?: { readonly kind: "stands" | "turns" | "moves"; readonly of: S };
+  readonly at?: number;
 }
 
 export function watch<S extends Standstill>(

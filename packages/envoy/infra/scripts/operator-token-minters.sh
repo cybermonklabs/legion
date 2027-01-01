@@ -188,7 +188,6 @@ command -v jq >/dev/null || usage_error "jq is not on PATH"
 
 RUN_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/operator-token-minters.XXXXXX")"
-KUBE_DIR=""
 FINISHED=false
 on_exit() {
   local status=$?
@@ -197,13 +196,11 @@ on_exit() {
     crash_report "$status"
     status=2
   fi
-  rm -rf "$WORK" ${KUBE_DIR:+"$KUBE_DIR"}
+  rm -rf "$WORK"
   exit "$status"
 }
 trap on_exit EXIT
-KUBE_DIR="$(mktemp -d -p /dev/shm operator-token-minters.XXXXXX)" ||
-  usage_error "no private directory could be made in /dev/shm for the clusters' kubeconfigs"
-mkdir -p "$WORK/roles"
+mkdir -p "$WORK/kube" "$WORK/roles"
 
 lib_dir="${BASH_SOURCE[0]%/*}"
 [ "$lib_dir" != "${BASH_SOURCE[0]}" ] || lib_dir=.

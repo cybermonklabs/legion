@@ -96,7 +96,7 @@ func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHV", "Record the schema version of each version", schemaVersionParagraphs)
 	requireRecordedSchemaVersion(t, database, "issue creation", issue.PrimaryArtifactID, 1, paragraphsSince)
 
-	artifacts := "/api/v2/issues/" + issue.Key + "/artifacts"
+	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
 	plan := apitest.DecodeBody[apitest.UploadedArtifact](t, apitest.WantStatus(t, "upload plan.md", apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{
 		"name": "plan.md", "content": schemaVersionSteps,
 	}, "alice"), http.StatusCreated)).Artifact.ID
@@ -107,9 +107,8 @@ func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 	}, "alice"), http.StatusCreated)
 	requireRecordedSchemaVersion(t, database, "replacement", plan, 2, planTaskMergesSince)
 
-	apitest.WantStatus(t, "edit plan.md down to its paragraph", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan+"/edits", map[string]any{
-		"ops":          []map[string]any{{"op": "delete", "block": "b"}},
-		"precondition": apitest.UploadBase(t, handler, plan),
+	apitest.WantStatus(t, "edit plan.md down to its paragraph", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "delete", "block": "b"}},
 	}, "alice"), http.StatusOK)
 	requireRecordedSchemaVersion(t, database, "edit", plan, 3, paragraphsSince)
 
@@ -117,7 +116,7 @@ func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 		"name": "rebuild.md", "content": schemaVersionParagraphs,
 	}, "alice"), http.StatusCreated)).Artifact.ID
 	broken.FailNextLoad(rebuilt)
-	rebuild := apitest.WantStatus(t, "rebuild rebuild.md from supplied markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+rebuilt+"/rebuilds", map[string]any{
+	rebuild := apitest.WantStatus(t, "rebuild rebuild.md from supplied markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+rebuilt+"/rebuild", map[string]any{
 		"markdown": schemaVersionSteps,
 	}, "alice"), http.StatusOK)
 	if !strings.Contains(rebuild.Body.String(), `"source_version":2`) {
@@ -126,7 +125,7 @@ func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 	requireRecordedSchemaVersion(t, database, "rebuild", rebuilt, 2, planTaskStepsSince)
 
 	apitest.WriteBrowserDocument(t, documents, plan, schemaVersionSteps)
-	named := apitest.WantStatus(t, "name the version of what the browser wrote", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan+"/versions", map[string]any{
+	named := apitest.WantStatus(t, "name the version of what the browser wrote", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan+"/versions", map[string]any{
 		"summary": "The plan as the browser left it",
 	}, "alice"), http.StatusCreated)
 	if version := apitest.DecodeBody[model.Version](t, named); version.Number != 4 {

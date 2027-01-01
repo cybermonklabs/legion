@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch whoami` says when a token that was held to one project has lost it, and which writes
-  Dispatch refuses it. To such a token that writes as a service it said that it may write wherever a
-  token that names no project may.
-time: 2026-12-31T03:30:00Z
-custom:
-    Issue: INFRA-9351

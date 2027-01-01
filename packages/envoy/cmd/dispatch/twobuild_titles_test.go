@@ -40,7 +40,7 @@ func TestTwoReleasesStoreATwoLineTitleOnceForEachEdit(t *testing.T) {
 			sides = start()
 		}
 		writer := sides[edit.writer]
-		waitForSettlementOwed(t, builds.database, artifactID, false)
+		waitForSettled(t, builds, artifactID)
 		var watching []*documentSocket
 		for _, side := range sides {
 			socket := openDocumentSocket(t, side.process, artifactID, side.page)
@@ -55,7 +55,7 @@ func TestTwoReleasesStoreATwoLineTitleOnceForEachEdit(t *testing.T) {
 			continue
 		}
 		want += "\n" + edit.line + "\n"
-		waitForSettlementOwed(t, builds.database, artifactID, false)
+		waitForSettled(t, builds, artifactID)
 		number, stored := latestVersionOf(t, sides[current].process, artifactID)
 		if number != before+1 || strings.ReplaceAll(stored, "a\nb", "a&#10;b") != want {
 			t.Errorf("%q leaves version %d after %d, reading\n%s\nwant one version more, reading\n%s", edit.line, number, before, stored, want)

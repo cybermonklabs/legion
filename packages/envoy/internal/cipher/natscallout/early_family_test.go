@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -28,12 +29,12 @@ func TestEarlyFamilyCallout(t *testing.T) {
 	}
 	listenerWritten := []string{
 		"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>",
-		"notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake",
+		"notifications.legion.*.wake", "private.*.notifications.legion.*.wake",
 	}
 	now := time.Now()
 	inventory := fixtureInventory(t)
 	_, userKey := testnats.User(t)
-	issue := func(t *testing.T, deps Deps, services []config.NATSService, req Request) natsgrant.Permissions {
+	issue := func(t *testing.T, deps Deps, services []config.NATSService, req Request) []string {
 		t.Helper()
 		req.Received = now
 		decision, err := Decide(t.Context(), deps, services, req)
@@ -41,9 +42,9 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		req.UserNkey = userKey
 		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
-		return natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny}
+		return deniedPublishes(user)
 	}
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		phases := []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased}
 		if kind == config.NATSOperator {
 			phases = append(phases, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld)
@@ -52,42 +53,44 @@ func TestEarlyFamilyCallout(t *testing.T) {
 			t.Run(string(kind)+"/"+string(phase), func(t *testing.T) {
 				entry := config.NATSService{Kind: kind, Account: inCluster(listenerAccount), AllProjects: true}
 				switch kind {
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
 					entry.MachineID = "example-machine"
 				case config.NATSEdgeListener:
 					entry.MachineID, entry.AllProjects, entry.Projects = "example-machine", false, []string{"INFRA"}
 				case config.NATSProofFrontier:
 					entry.AllProjects, entry.Projects = false, []string{"INFRA"}
 				}
-				grant := issue(t, Deps{
+				denied := issue(t, Deps{
 					Hold: protectedHold(t, phase),
 					ServiceToken: serviceTokens(map[string]platformToken{
 						"listed": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 					}),
 				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 				switch kind {
-				case config.NATSEdgeListener:
-					for _, family := range slices.Concat(families, listenerWritten) {
-						require.True(t, natsgrant.PassesFamily(grant, family), "%s publishes on %s", kind, family)
-					}
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
-					require.Subset(t, grant.PublishDeny, families)
-					for _, family := range listenerWritten {
-						require.NotContains(t, grant.PublishDeny, family, "%s's deny of %s", kind, family)
-					}
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+					require.Subset(t, denied, families)
 				default:
-					for _, family := range slices.Concat(families, listenerWritten) {
-						require.NotContains(t, grant.PublishDeny, family, "%s's deny of %s", kind, family)
+					var own []string
+					if kind == config.NATSEdgeListener {
+						own = []string{"notifications.envoy.hold.barrier"}
 					}
+					for _, family := range families {
+						require.Equal(t, slices.Contains(own, family), slices.Contains(denied, family), "%s's deny of %s", kind, family)
+					}
+				}
+				for _, family := range listenerWritten {
+					require.NotContains(t, denied, family)
 				}
 			})
 		}
 	}
 	t.Run("session and ClickHouse", func(t *testing.T) {
 		s := newSession(t, "ses_family", time.Hour)
-		require.Empty(t, issue(t, Deps{Introspect: introspector(s)}, nil, s.request(t, "example-nonce")).PublishDeny)
+		require.Empty(t, issue(t, Deps{Introspect: introspector(s)}, nil, s.request(t, "example-nonce")))
 		issuer, public := newIssuer(t)
 		token, _ := clickHouseJWT(t, issuer, now, now.Add(time.Hour))
-		require.Empty(t, issue(t, Deps{ClickHouseIssuer: public}, nil, Request{User: natscred.ClickHouseUser, Password: token, Received: now}).PublishDeny)
+		require.Empty(t, issue(t, Deps{ClickHouseIssuer: public}, nil, Request{User: natscred.ClickHouseUser, Password: token, Received: now}))
 	})
 }
+
+func deniedPublishes(user *jwt.UserClaims) []string { return user.Pub.Deny }

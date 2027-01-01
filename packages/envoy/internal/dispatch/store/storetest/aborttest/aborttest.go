@@ -5,14 +5,11 @@
 package aborttest
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -131,35 +127,4 @@ func RequireBackendGone(t testing.TB, q Querier, backend uint32) {
 		}
 		return len(pids), len(pids) == 0
 	})
-}
-
-// SlowRollbacks holds each rollback that a connection opened with config sends for by before it goes
-// out, and returns the count of the rollbacks it held. A rollback whose bound is shorter than by
-// closes its connection.
-func SlowRollbacks(t testing.TB, config *pgxpool.Config, by time.Duration) *atomic.Int64 {
-	held := &atomic.Int64{}
-	dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
-	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		return &slowRollbackConn{Conn: conn, hold: func() {
-			held.Add(1)
-			testwait.Span(t, by, "a rollback's bound is a real deadline on its connection, which no fake clock moves and no state shows before it passes, so the rollback itself must take this long")
-		}}, nil
-	}
-	return held
-}
-
-type slowRollbackConn struct {
-	net.Conn
-	hold func()
-}
-
-func (c *slowRollbackConn) Write(sent []byte) (int, error) {
-	if bytes.Contains(sent, []byte("rollback")) {
-		c.hold()
-	}
-	return c.Conn.Write(sent)
 }

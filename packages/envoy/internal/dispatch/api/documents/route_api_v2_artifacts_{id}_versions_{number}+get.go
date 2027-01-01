@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -35,13 +34,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "versions", Kind: core.KindBytesForAPI, Key: "{number}",
 		Query: artifactVersionV2Query{},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: ArtifactVersionText{},
+			Status: http.StatusOK, Response: core.ArtifactVersionText{},
 			Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},
 		},
-		IDs: documentkit.V2DocumentIDs(),
+		IDs: core.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.VersionMissingRefusal, FileStoreDownRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.VersionMissingRefusal, core.FileStoreDownRefusal,
 			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},

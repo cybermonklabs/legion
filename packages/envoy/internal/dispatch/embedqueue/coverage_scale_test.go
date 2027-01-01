@@ -279,7 +279,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	}
 	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
-	if err := storetest.MigrateWithout(ctx, database, upkeepSwitch); err != nil {
+	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate %s: %v", name, err)
 	}
 	mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)

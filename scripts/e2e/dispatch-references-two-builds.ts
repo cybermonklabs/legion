@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 type Answer = { status: number; body: string };
 type Reader = { name: string; headers: Record<string, string> };
-type RouteForm = { route: string; form: string; path: string; added?: string };
+type RouteForm = { route: string; form: string; path: string };
 
 const cfg = JSON.parse(readFileSync(process.env.COMPARE_MANIFEST as string, "utf8"));
 const agentToken = process.env.COMPARE_AGENT_TOKEN;
@@ -46,7 +46,6 @@ for (const key of cfg.issues) {
       route: "GET /api/v2/issues/{key}/references",
       form: `${key} relation=${rel}`,
       path: `/api/v2/issues/${key}/references?relation=${rel}`,
-      added: `"relation":"${rel}",`,
     });
   }
 }
@@ -233,16 +232,12 @@ function judge(i: number, baseRes: Answer, headRes: Answer) {
         firstDiff("base", baseRes.body, "head", headRes.body)
     );
   }
-  const headBody =
-    req.added !== undefined && !baseRes.body.includes(req.added)
-      ? headRes.body.replaceAll(req.added, "")
-      : headRes.body;
-  if (baseRes.body !== headBody) {
+  if (baseRes.body !== headRes.body) {
     return failed(
       i,
       where +
         `base and head answers differ (status=${baseRes.status})\n` +
-        firstDiff("base", baseRes.body, "head", headBody)
+        firstDiff("base", baseRes.body, "head", headRes.body)
     );
   }
   if (!initial) return;

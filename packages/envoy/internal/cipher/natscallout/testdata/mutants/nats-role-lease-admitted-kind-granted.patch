@@ -3,9 +3,9 @@
 # must fail: TestEveryAdmittedKindRefusesTheRoleLeaseKeys
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -173,7 +173,9 @@
- 	case config.NATSBrokerWake:
- 		return natsgrant.BrokerWake()
+@@ -256,7 +256,9 @@
+ 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
+ 		return grant
  	case config.NATSDaemon:
 -		return natsgrant.Daemon()
 +		grant := natsgrant.Daemon()

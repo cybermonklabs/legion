@@ -49,8 +49,8 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 		testserver.AwaitBroadcastDeliveries(t, source, broadcast)
 		return []oldText{
-			{"a document version", "/api/v2/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
-			{"a document's current text", "/api/v2/artifacts/" + current + "?include=text", "markdown_tree", text, pmdoc.DisplayLatest},
+			{"a document version", "/api/v1/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
+			{"a document's current text", "/api/v1/artifacts/" + current + "/text", "markdown_tree", text, pmdoc.DisplayLatest},
 			{"a broadcast", "/api/v1/broadcasts/" + broadcast, "body_tree", body, pmdoc.DisplayBody},
 		}
 	}

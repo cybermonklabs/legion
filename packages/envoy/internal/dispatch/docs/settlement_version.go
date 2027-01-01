@@ -21,7 +21,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
-	s.serviceSeams.runBeforeSettleVersionRender(room, st.read, reused)
+	if s.beforeSettleVersionRender != nil {
+		s.beforeSettleVersionRender(room, st.read, reused)
+	}
 	if !reused {
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
@@ -33,7 +35,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		staged, err = st.stageVersionReadAgain(ctx)
 	}
 	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
-		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(err))
+		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken())
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -85,7 +87,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
-	st.reconciliation.logWritten(s, room)
+	st.reconciliation.logCopiedBlocks(s.logger, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
 	}
@@ -157,7 +159,6 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			settled:          &st.reconciliation.sources,
 			closedIssue:      st.issueClosed,
 			settlement:       true,
-			places:           st.places,
 			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
 			staged:           &st.staged,
@@ -189,7 +190,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !versioning {
-		if err := s.endWithoutVersion(ctx, tx, room, st.versioned, st.credit.versionActor(), &st.places); err != nil {
+		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
 			return false, err
 		}
 	}

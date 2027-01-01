@@ -97,16 +97,19 @@ func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
-type alone struct{}
+type alone struct{ owners *Owners }
 
-func Alone() Submitter { return alone{} }
+func Alone(owners *Owners) Submitter { return alone{owners: owners} }
 
-func (alone) Submit(ctx context.Context, t Task) (Done, error) {
+func (a alone) Submit(ctx context.Context, t Task) (Done, error) {
 	for reroutes := 0; ; reroutes++ {
 		if err := ctx.Err(); err != nil {
 			return Done{}, err
 		}
 		if err := checkTask(&t); err != nil {
+			return Done{}, err
+		}
+		if err := checkFactOwner(a.owners, t.Fact); err != nil {
 			return Done{}, err
 		}
 		keys := lockOrder(t.Keys)

@@ -2,15 +2,11 @@ import type { KeyboardEvent } from "react";
 
 type BaseUIKeyboardEvent = KeyboardEvent & { preventBaseUIHandler: () => void };
 
-export function isSendKey(event: Pick<KeyboardEvent, "ctrlKey" | "key" | "metaKey">): boolean {
-  return event.key === "Enter" && (event.ctrlKey || event.metaKey);
-}
-
 export function passSendKey<Event extends BaseUIKeyboardEvent>(
   onKeyDown: ((event: Event) => void) | undefined
 ): (event: Event) => void {
   return (event) => {
-    if (isSendKey(event)) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventBaseUIHandler();
       cancelAfterPage(event);
     }

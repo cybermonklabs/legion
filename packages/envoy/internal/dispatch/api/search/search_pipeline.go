@@ -17,13 +17,10 @@ type searchPipelineInputs struct {
 	HedgeIdentity       string        `json:",omitempty"`
 	KeepWarmInterval    time.Duration `json:",omitempty"`
 	KeepWarmIdentity    string        `json:",omitempty"`
-	OneKeywordList      bool          `json:",omitempty"`
-	OneListRestricted   bool          `json:",omitempty"`
 }
 
 func SearchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
-	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion,
-		OneKeywordList: deps.SearchOneKeywordList, OneListRestricted: deps.SearchOneListRestricted}
+	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion}
 	if deps.Embedder != nil {
 		inputs.EmbedderIdentity = deps.Embedder.Identity()
 	}

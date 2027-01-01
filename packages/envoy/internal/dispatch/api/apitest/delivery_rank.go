@@ -67,5 +67,7 @@ func RankOrderIssues(t *testing.T, handler http.Handler, database *store.Store, 
 
 func PatchRankOrderIssue(t *testing.T, handler http.Handler, key string, body map[string]any) {
 	t.Helper()
-	ChangeIssue(t, handler, key, body, "alice")
+	if response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("PATCH %s %v: %d %s", key, body, response.Code, response.Body.String())
+	}
 }

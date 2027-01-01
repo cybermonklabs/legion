@@ -26,7 +26,6 @@ import {
   selectEditorText,
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
-import { expectView, viewPanel } from "./issue-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -480,7 +479,10 @@ for (const state of crossDocumentLandingStates) {
       await (await searchHit(page, "must show its quote")).click();
       await expect(page).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
       if (!state.holdIssuePageCode) {
-        await expectView(page, "Spec");
+        await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
       }
 
       const sheet = page.getByTestId("margin-sheet");
@@ -509,11 +511,11 @@ const hiddenEditorJourneys = [
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
-      const conversation = viewPanel(page, "All");
+      const conversation = page.getByRole("tabpanel", { name: "Conversation" });
       await expect(conversation).toBeVisible();
       return async () => {
         await conversation.getByRole("link", { name: "Open in document" }).click();
-        await expect(viewPanel(page, "Spec")).toBeVisible();
+        await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
       };
     },
   },
@@ -1018,7 +1020,7 @@ test("every item link lands on exactly one marked card, and a reply link marks i
     await expect(marked(page)).toHaveAttribute("data-turn", `comment:${resolvedRoot.id}`);
 
     const hits = await search("quadrant");
-    const hit = (hits.items ?? []).find((result) => result.id === found.id);
+    const hit = (hits.results ?? []).find((result) => result.id === found.id);
     expect(hit?.href).toBe(`/issues/${issue.key}/comments/${found.id}`);
     await navigateInApp(page, hit?.href ?? "");
     if (isPhone) {
@@ -1057,15 +1059,12 @@ test("a past version's comment link marks its quote where the answer carried no 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const taken = await serveWithoutDisplayTrees(page);
+    await serveWithoutDisplayTrees(page);
     await page.goto(
       `/issues/${issue.key}/artifact/spec?v=1&comment=${encodeURIComponent(comment.id)}`
     );
     const versionView = page.getByRole("region", { name: "Document version 1" });
     await expect(versionView.locator(`[data-id="${comment.id}"]`)).toHaveText("quoted words");
-    expect([...taken], "the version's reading was taken out").toContain(
-      `/api/v1/artifacts/${issue.primary_artifact_id}/versions/1 markdown_tree`
-    );
     await expect(
       page.getByText("Text changed. The selected range no longer exists in this document.")
     ).toHaveCount(0);

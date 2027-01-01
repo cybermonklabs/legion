@@ -31,10 +31,10 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	return false
 }
 
-func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder, keyed string, keep bus.Keep) *keyedRepeat {
+func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
 	if request.ConnectedOnly {
 		refuseConnectedRoleMiss(w, record, item.Role)
-		return nil
+		return
 	}
 	var result roles.Resolution
 	if holder == "" {
@@ -44,31 +44,31 @@ func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter,
 		result, err = resolveRoleHolderFromLeaders(ctx, d, item.Role)
 		if err != nil {
 			refuseRoleClaimRead(w, record, item.Role, err)
-			return nil
+			return
 		}
 	}
-	return handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keyed, keep, result)
+	handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
 }
 
-func resolveMarkedKeepSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, keyed string, keep bus.Keep) (roles.Resolution, *keyedRepeat, bool) {
+func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, bool) {
 	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 	if err != nil {
 		refuseRoleClaimRead(w, record, item.Role, err)
-		return roles.Resolution{}, nil, false
+		return roles.Resolution{}, false
 	}
 	targetHoldsRole := result.Holder == target
 	switch {
 	case targetHoldsRole && result.State == roles.Live:
 		item.HolderEpoch = envelopeHolderEpoch(result.HolderEpoch)
-		return result, nil, true
+		return result, true
 	case request.ConnectedOnly && targetHoldsRole:
 		refuseConnectedRoleStopped(w, record, item.Role)
 	case request.ConnectedOnly:
 		refuseConnectedRoleMiss(w, record, item.Role)
 	default:
-		return roles.Resolution{}, handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keyed, keep, result), false
+		handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
 	}
-	return roles.Resolution{}, nil, false
+	return roles.Resolution{}, false
 }
 
 const connectedRoleSendRefusalSuffix = ", and a send that asks for a running session keeps nothing"
@@ -140,58 +140,41 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 	return keepFor, false
 }
 
-func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, keyed string, keep bus.Keep, result roles.Resolution) *keyedRepeat {
+func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
 	if result.State != roles.Live {
-		handed, repeat, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
+		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
 			checkFinishedBody: d.stampedTooLarge,
-			optedOut:          optedOutOfHandoff(request.MessageBody), msgID: keyed,
+			optedOut:          optedOutOfHandoff(request.MessageBody),
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
-			return nil
-		}
-		if answerStoredHandoff(ctx, r, w, d, record, item, sender, request.ExpectsReply, repeat) {
-			return nil
-		}
-		if repeat != nil {
-			return repeat
+			return
 		}
 		if handed != nil {
-			record.accept(w, handoffSendResponse(*item, request.ExpectsReply, handed.TargetSession, false))
-			return nil
-		}
-		if !roleKeepable(item.Role, result) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"no session holds the role, and no session can claim it: "+roles.ClaimRefusal(item.Role), "role")
-			return nil
+			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
+			return
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)
-			return nil
+			return
 		}
 	}
 	if err := d.keptForwardTooLarge(*item); err != nil {
 		record.refuseBusUnavailable(w, err)
-		return nil
+		return
 	}
 	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
-		return nil
-	}
-	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
-	return nil
-}
-
-func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	if err := keptRoleAdmissionTooLarge(d.client, item.Role, *item, keep); err != nil {
-		charge.keepFailed(err)
-		record.refuseBusUnavailable(w, err)
 		return
 	}
 	charge.woke()
+	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
+}
+
+func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {

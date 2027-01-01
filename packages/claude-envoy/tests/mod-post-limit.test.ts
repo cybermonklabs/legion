@@ -156,7 +156,7 @@ async function startMod() {
     await until("the start of the next turn", () =>
       events.some((event) => event.kind === "turn-start" && event.turnId === "after"),
     )
-    return events.filter(({ kind }) => !["session-id", "hello", "model"].includes(kind))
+    return events.filter((event) => event.kind !== "hello" && event.kind !== "model")
   }
   return { posted, refused, step, toolResult, turnOf }
 }

@@ -22,6 +22,13 @@ const StreamIdentityMetadataKey = "envoy_stream_id"
 
 const NotificationStream = "ENVOY_NOTIFICATIONS"
 
+func StreamIdentity(info *jetstream.StreamInfo) string {
+	if info == nil {
+		return ""
+	}
+	return info.Config.Metadata[StreamIdentityMetadataKey]
+}
+
 const (
 	CutoverDone       = "done"
 	CutoverRolledBack = "rolled_back"
@@ -152,9 +159,26 @@ func (r Record) abandonedUntil(name string) (time.Time, bool) {
 }
 
 const (
-	SessionFamily  = "session"
-	DispatchFamily = "dispatch"
+	SessionFamily      = "session"
+	DispatchFamily     = "dispatch"
+	daemonFamilyPrefix = "daemon/"
 )
+
+func DaemonFamily(project string) (string, error) {
+	family := daemonFamilyPrefix + project
+	if err := CheckStoreFamily(family); err != nil {
+		return "", err
+	}
+	return family, nil
+}
+
+func CheckStoreFamily(family string) error {
+	if !storeFamily(family) {
+		return fmt.Errorf("%w: %q is none of %s, %s or %s<project>, with a project that is not empty and holds no '/', white space or control character",
+			ErrInvalidFamily, family, SessionFamily, DispatchFamily, daemonFamilyPrefix)
+	}
+	return nil
+}
 
 type StoreState struct {
 	Key          string   `json:"key"`
@@ -222,6 +246,7 @@ var (
 	ErrKeyTooLong         = errors.New("consumer name is too long, maximum allowed is 255")
 	ErrBusy               = errors.New("consumer names: another process's operation is in flight")
 	ErrSentinelFamily     = errors.New("consumer names: the sentinel names another store's family")
+	ErrInvalidFamily      = errors.New("consumer names: no store keeps that family")
 	ErrUnexpectedConsumer = errors.New("consumer names: the consumer is not as its family creates it")
 )
 
@@ -360,7 +385,7 @@ func (s StoreState) check(key, family string) error {
 		return fmt.Errorf("its key is %q, not %q", s.Key, key)
 	}
 	if !storeFamily(s.Family) {
-		return fmt.Errorf("its family %q is neither %s nor %s", s.Family, SessionFamily, DispatchFamily)
+		return fmt.Errorf("its family %q is none of %s, %s or %s<project>", s.Family, SessionFamily, DispatchFamily, daemonFamilyPrefix)
 	}
 	if s.Family != family {
 		return fmt.Errorf("%w: it names the family %q, not %q", ErrSentinelFamily, s.Family, family)
@@ -377,7 +402,11 @@ func (s StoreState) check(key, family string) error {
 }
 
 func storeFamily(family string) bool {
-	return family == SessionFamily || family == DispatchFamily
+	if family == SessionFamily || family == DispatchFamily {
+		return true
+	}
+	project, ok := strings.CutPrefix(family, daemonFamilyPrefix)
+	return ok && project != "" && !strings.ContainsFunc(project, func(r rune) bool { return r == '/' || unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 func Admit(state StoreState) error {
@@ -388,6 +417,23 @@ func Admit(state StoreState) error {
 }
 
 const maxFixedNameKey = 253
+
+const durableKeyPrefix = "durable."
+
+// DurableKey spells a record key used by deployed grants and older selection-bucket backups.
+func DurableKey(durable string) string {
+	var key strings.Builder
+	key.WriteString(durableKeyPrefix)
+	for i := range len(durable) {
+		switch c := durable[i]; {
+		case c == '-' || c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9'):
+			key.WriteByte(c)
+		default:
+			fmt.Fprintf(&key, "=%02X", c)
+		}
+	}
+	return key.String()
+}
 
 func CheckKey(logical string) error {
 	if logical == "" || refusedNameChars(logical) {
@@ -423,4 +469,11 @@ func freshSuffix() string {
 		}
 	}
 	return string(suffix[:])
+}
+
+func LogicalOf(physical string) string {
+	if i := strings.LastIndexByte(physical, '~'); i >= 0 {
+		return physical[:i]
+	}
+	return physical
 }

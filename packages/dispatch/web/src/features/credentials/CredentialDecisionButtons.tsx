@@ -1,13 +1,15 @@
 import { Button } from "@legion/design/ui";
+import type { UseMutationResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { apiErrorMessage } from "../../api/client";
+import type { StateResponse } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
-export interface DecisionButton {
+export interface ApprovalButton {
   readonly error: Error | null;
   readonly isError: boolean;
   readonly isPending: boolean;
@@ -19,8 +21,8 @@ export function CredentialDecisionButtons({
   deny,
   submitGuard,
 }: {
-  approve?: DecisionButton;
-  deny: DecisionButton;
+  approve?: ApprovalButton;
+  deny: UseMutationResult<StateResponse | null, Error, void>;
   submitGuard: SubmitGuard;
 }): ReactNode {
   const deciding = approve?.isPending === true || deny.isPending;

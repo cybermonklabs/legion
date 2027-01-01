@@ -177,7 +177,10 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 			})
 			_, pairs := newWindow(t, f, controllerSpec(t, "omp"))
 			read++
-			checkWorkerPaneOverlays(t, pairs, f.stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleController])...)
+			want := "PI_CONFIG_FILES=" + strings.Join(slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleController]), ":")
+			if !slices.Contains(pairs, want) {
+				t.Errorf("the controller's pairs = %q, want %q: it is in no experiment", pairs, want)
+			}
 		})
 	}
 	if read != 2 {

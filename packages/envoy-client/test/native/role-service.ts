@@ -1,7 +1,7 @@
 import {
   type CanonicalScope,
   type HeartbeatRefusal,
-  type RoleHolderState,
+  type RoleLeaseHolder,
   type RoleMailCopy,
   type RoleRefuseRequest,
   tokenAnswerContextId,
@@ -14,7 +14,6 @@ import { decodeAnswer } from "./role-mail-runs/calls";
 import { type Hold, RoleService } from "./role-orders/service";
 
 const LIVE_MS = 300_000;
-const GONE_MS = 3_600_000;
 const HOP_MS = 10;
 
 export type Verb = RoleRequest["verb"] | "heartbeat" | "end";
@@ -49,18 +48,33 @@ interface Listener {
 }
 
 class Mailbox extends RoleService {
-  readonly #state: (session: string, process: string) => RoleHolderState;
+  readonly #clock: NativeClock;
+  readonly #live: (session: string, process: string) => boolean;
   context = "";
   mail: { readonly copy: RoleMailCopy; readonly about: string }[] = [];
   gapAt: number | null = null;
 
-  constructor(state: (session: string, process: string) => RoleHolderState) {
+  constructor(clock: NativeClock, live: (session: string, process: string) => boolean) {
     super();
-    this.#state = state;
+    this.#clock = clock;
+    this.#live = live;
   }
 
-  override stateOf({ session, process }: Hold): RoleHolderState {
-    return this.#state(session, process);
+  protected override isLive(hold: Hold): boolean {
+    return (
+      this.#live(hold.session, hold.process) &&
+      (!hold.handedBack || this.#clock.now() - hold.at <= LIVE_MS)
+    );
+  }
+
+  protected override holderOf(hold: Hold): RoleLeaseHolder {
+    return {
+      session: hold.session,
+      client_instance_id: hold.process,
+      holder_state: this.#live(hold.session, hold.process) ? "live" : "gone",
+      last_seen: null,
+      handed_back: hold.handedBack,
+    };
   }
 }
 
@@ -95,7 +109,7 @@ export class CaseService {
     const key = `${project}/${role}`;
     let known = this.#roles.get(key);
     if (known === undefined) {
-      known = new Mailbox((session, process) => this.#stateOf(session, process));
+      known = new Mailbox(this.#clock, (session, process) => this.isLive(session, process));
       known.epoch += BigInt(this.#roles.size) * 1_000_000n;
       this.#roles.set(key, known);
     }
@@ -136,7 +150,7 @@ export class CaseService {
 
   push(role: string, project = "ACME", epoch?: bigint): void {
     const { hold, context } = this.role(role, project);
-    if (hold === undefined || !this.isLive(hold.session, hold.process)) return;
+    if (hold === undefined) return;
     for (const listener of this.#listeners) {
       const rights = listener.rights();
       if (
@@ -165,23 +179,9 @@ export class CaseService {
     for (const role of this.#roles.values()) role.loseLeases();
   }
 
-  handBack(role: string): void {
-    this.role(role).handBack(this.#clock.now());
-  }
-
-  goesAway(session: string, process = "other"): void {
-    this.#beats.delete(session + process);
-  }
-
   isLive(session: string, process: string): boolean {
-    return this.#stateOf(session, process) === "live";
-  }
-
-  #stateOf(session: string, process: string): RoleHolderState {
-    const beatAt = this.#beats.get(session + process) ?? Number.NEGATIVE_INFINITY;
-    const age = this.#clock.now() - beatAt;
-    if (age > GONE_MS) return "gone";
-    return age > LIVE_MS ? "unresponsive" : "live";
+    const at = this.#beats.get(session + process);
+    return at !== undefined && this.#clock.now() - at <= LIVE_MS;
   }
 
   beat(session: string, process: string): void {

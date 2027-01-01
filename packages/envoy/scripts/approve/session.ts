@@ -155,12 +155,11 @@ async function approve(): Promise<void> {
 async function approveThenRevoked(): Promise<void> {
   const { artifact, version } = state();
   const route = await approveRoute();
-  const path = `/api/v2/artifacts/${artifact}/reviews`;
-  const review = { state: "approved", version };
-  const first = await described(await proxied(route, "POST", path, review));
+  const path = `/api/v1/artifacts/${artifact}/versions/${version}/reviews`;
+  const first = await described(await proxied(route, "POST", path, { state: "approved" }));
   const revoke = setting("APPROVE_CHECK_REVOKE_COMMAND");
   const ran = Bun.spawnSync(["bash", "-c", revoke], { stdout: "pipe", stderr: "pipe" });
-  const second = await described(await proxied(route, "POST", path, review));
+  const second = await described(await proxied(route, "POST", path, { state: "approved" }));
   say({
     step: "approve-then-revoked",
     first: { status: first.status, code: first.code },
@@ -192,7 +191,7 @@ async function main(): Promise<void> {
       const { artifact } = state();
       return say({
         step: "reviews",
-        ...(await described(await box("GET", `/api/v2/artifacts/${artifact}/reviews`))),
+        ...(await described(await box("GET", `/api/v1/artifacts/${artifact}/reviews`))),
       });
     }
     case "comments": {

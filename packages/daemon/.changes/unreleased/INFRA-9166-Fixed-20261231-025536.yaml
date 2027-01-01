@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The worker image's source pointers for its patched Git (`/opt/legion/virtual-git/source.txt`) and GNU tar, in `/usr/share/doc/legion/THIRD_PARTY_NOTICES`, name the Legion commit they were built from.
-  They no longer point to the image's `org.opencontainers.image.revision` label, which an image built `FROM` the worker image clears or replaces.
-  The build stops if `LEGION_REVISION` is not the 40 lower-case hex digits of a commit.
-time: 2026-12-31T02:55:36Z
-custom:
-    Issue: INFRA-9166

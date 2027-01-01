@@ -4,14 +4,12 @@ import type { Unavailable } from "./records";
 const TOLD_AFTER_MS = 60_000;
 
 export interface StatusLine {
-  readonly of: "listener" | "places" | "records";
-  readonly session: string;
-  readonly outage: number;
+  readonly of: string;
   readonly isOver: boolean;
 }
 
 export interface RecordsOutageOptions {
-  readonly show: (text: string, isOver: boolean, outage: number) => void;
+  readonly show: (text: string, isOver: boolean) => void;
   readonly stopping: () => boolean;
   readonly removalLoses?: string;
   readonly now?: () => number;
@@ -62,7 +60,7 @@ export function recordsOutage({
   let began: number | undefined;
   let endedAt = Number.NEGATIVE_INFINITY;
   let told: string | undefined;
-  let outage: number | undefined;
+  let wasTold = false;
   let closed = false;
   let opening = false;
   let last: { readonly answer: Unavailable; readonly place: string } | undefined;
@@ -92,8 +90,8 @@ export function recordsOutage({
       return;
     }
     told = advice;
-    outage ??= began;
-    show(outageText(last.answer, last.place, advice), false, outage);
+    wasTold = true;
+    show(outageText(last.answer, last.place, advice), false);
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
     const since = Math.max(askedAt, endedAt);
@@ -126,11 +124,10 @@ export function recordsOutage({
       began = undefined;
       last = undefined;
       opening = false;
-      const over = outage;
-      if (over === undefined || stopping()) return;
+      if (!wasTold || stopping()) return;
       told = undefined;
-      outage = undefined;
-      show(RESTORED, true, over);
+      wasTold = false;
+      show(RESTORED, true);
     },
     sessionChanged() {
       told = undefined;

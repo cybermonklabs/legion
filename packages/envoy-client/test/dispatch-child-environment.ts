@@ -9,7 +9,6 @@ interface DispatchServerSettings {
   readonly token: string;
   readonly port: number;
   readonly webDist: string;
-  readonly natsUrl?: string | undefined;
   readonly identity?: DispatchIdentity | undefined;
 }
 
@@ -32,9 +31,7 @@ export function dispatchServerEnvironment(
           DISPATCH_IDENTITY: "header:X-Dispatch-User",
           DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
         }),
-    ...(settings.natsUrl === undefined
-      ? { DISPATCH_NATS_DISABLED: "1" }
-      : { NATS_URLS: settings.natsUrl }),
+    DISPATCH_NATS_DISABLED: "1",
     DISPATCH_LISTEN_HOST: "127.0.0.1",
     DISPATCH_PORT: String(settings.port),
     DISPATCH_SERVER_URL: `http://127.0.0.1:${settings.port}`,

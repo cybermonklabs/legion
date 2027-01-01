@@ -1,0 +1,12 @@
+The owner ends the mark once it has started the agent.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -230,7 +230,7 @@
+     val store = x.knows.get(p)
+     val isIts = op.mark.st != "missing" and op.mark.id == r.id
+     if (op.at == 1) {
+-      if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
++      if (Set("running", "started").contains(r.st) and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
+       else if (isOwed(r)) drop(noteStray(setRecord(x, op.s, { ...r, isOver: true }), op.s), p)
+       else if (r.st == "running" or r.isOver) drop(x, p)
+       else if (isIts and op.mark.st == "ended")

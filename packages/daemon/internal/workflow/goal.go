@@ -124,7 +124,7 @@ func (e *Engine) goalCheckDue(ctx context.Context, tx pgx.Tx, fact intake.GoalCh
 	if !goalOpen(*issue, e.designOpened(gates)) {
 		return intake.Result{}, e.endGoalCheck(ctx, tx, fact.Issue)
 	}
-	pending, err := e.store.GoalCheckNoticePending(ctx, tx, issue.Key, goal.Opening)
+	pending, err := e.store.GoalCheckNoticePending(ctx, tx, issue.Key, goal.Opening, 0)
 	if err != nil {
 		return intake.Result{}, err
 	}

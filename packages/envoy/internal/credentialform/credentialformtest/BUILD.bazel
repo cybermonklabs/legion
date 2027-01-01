@@ -1,9 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "credentialformtest",
-    srcs = ["credentialformtest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/credentialform/credentialformtest",
-    visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/credentialform"],
-)

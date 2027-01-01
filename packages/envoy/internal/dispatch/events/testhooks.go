@@ -45,6 +45,12 @@ func (h *horizonHooks) beforeOwnRunAwaitedForTest() {
 
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
+func (s *Stream[T]) SubscriberCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.subscribers)
+}
+
 // DialForTest has the relay's listener connect through dial. Call it before the first Subscribe, as
 // each hook below that replaces what the relay runs on.
 func (r *EventStreamRelay) DialForTest(dial func(ctx context.Context) (*pgx.Conn, error)) {
@@ -56,20 +62,14 @@ func (r *EventStreamRelay) ClockForTest(c clock.Clock) { r.clock = c }
 
 // AroundReadForTest runs around before each read of the log and what it returns, where not nil, once
 // the read has ended, its retries included.
-func (r *EventStreamRelay) AroundReadForTest(around func() (ended func())) {
-	r.hooks.aroundRead = around
-}
+func (r *EventStreamRelay) AroundReadForTest(around func() (ended func())) { r.aroundRead = around }
 
 // AroundPageForTest runs before each page read, after any reset check, and its returned function
 // runs after the page read.
-func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) {
-	r.hooks.aroundPage = around
-}
+func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) { r.aroundPage = around }
 
 // AfterReadForTest runs after once each read has ended, with the horizon and the gap it left.
-func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) {
-	r.hooks.afterRead = after
-}
+func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) { r.afterRead = after }
 
 // WindowForTest is how long the relay coalesces notifications before it reads.
 func (r *EventStreamRelay) WindowForTest() time.Duration { return r.window() }
@@ -94,22 +94,21 @@ func (r *EventStreamRelay) EndHeldForTest() bool {
 }
 
 // RelayStateForTest is what the relay is doing: whether a start is under way and how many starts
-// have read the log, whether a read ahead runs, whether a generation runs and, where one does, its
-// subscribers and the last event it published.
+// have read the log, whether a generation runs and, where one does, its subscribers and the last
+// event it published.
 type RelayStateForTest struct {
-	Starting     bool
-	StartsRead   int
-	Running      bool
-	Subscribers  int
-	Published    int64
-	ReadingAhead bool
+	Starting    bool
+	StartsRead  int
+	Running     bool
+	Subscribers int
+	Published   int64
 }
 
 // StateForTest reads the relay's state in one step.
 func (r *EventStreamRelay) StateForTest() RelayStateForTest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	state := RelayStateForTest{Starting: r.starting != nil, StartsRead: r.startsRead, ReadingAhead: r.readingAhead}
+	state := RelayStateForTest{Starting: r.starting != nil, StartsRead: r.startsRead}
 	if g := r.generation; g != nil {
 		state.Running, state.Subscribers, state.Published = true, g.stream.SubscriberCount(), g.cursor
 	}

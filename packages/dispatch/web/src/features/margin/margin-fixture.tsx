@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -22,16 +21,7 @@ export const specArtifact: Artifact = {
   ref_key: "CORE-1/spec",
   session_id: null,
   slug: "spec",
-  versions: [
-    {
-      authors: [],
-      created_at: "2026-09-09T00:00:00Z",
-      named: false,
-      number: 1,
-      size: 40,
-      summary: null,
-    },
-  ],
+  versions: [],
 };
 
 export const issue: IssueDetails = {
@@ -146,11 +136,12 @@ export function CommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
-    <Button
+    <button
       onClick={() => navigate(buildIssuePath({ id: "comment-1", key: "CORE-1", kind: "comment" }))}
+      type="button"
     >
       Open comment
-    </Button>
+    </button>
   );
 }
 
@@ -158,11 +149,12 @@ export function SameCommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
-    <Button
+    <button
       onClick={() => navigate(documentItemPath(specArtifact, { id: "comment-1", kind: "comment" }))}
+      type="button"
     >
       Open the same comment
-    </Button>
+    </button>
   );
 }
 
@@ -208,15 +200,16 @@ export function ReportEmptyLayoutButton({
   const { registerDocument, setBlockPlacements, setMarkPlacements } = useMargin();
 
   return (
-    <Button
+    <button
       onClick={() => {
         registerDocument(stubDocumentBridge(artifactId));
         setMarkPlacements(new Map());
         setBlockPlacements(new Map());
       }}
+      type="button"
     >
       Report layout
-    </Button>
+    </button>
   );
 }
 
@@ -234,11 +227,8 @@ const PX_PER_REM = 16;
 
 const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
-const REDUCED_MOTION_CLAUSE = "(prefers-reduced-motion: reduce)";
-
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
-    if (clause.trim() === REDUCED_MOTION_CLAUSE) return false;
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
     const [, bound, range, value, unit] = match;

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -27,9 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).putTaskLaunchExecution, Resource: "launch-execution", Kind: core.KindSingletonForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:launch-execution",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
-			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
-			core.ProjectNotCoveredRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
+			core.RunReportMissingRefusal, core.RunReportConflictRefusal},
 	}
 })
 
@@ -56,10 +53,10 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
+		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject, input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			return nil, legionkit.ErrReportMissing
+			return nil, core.ErrReportMissing
 		case errors.Is(err, workflowstore.ErrTaskExecutionAuthority):
 			return nil, core.Errorf(apicode.RunReportForbidden, "%s", err)
 		case errors.Is(err, workflowstore.ErrTaskScopeInput):
@@ -69,7 +66,7 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, workflowstore.ErrTaskExecutionConflict), errors.Is(err, workflowstore.ErrTaskScopeConflict):
 			return nil, core.Errorf(apicode.RunReportConflict, "%s", err)
 		case err != nil:
-			return nil, legionkit.TaskWriteError(err)
+			return nil, core.TaskWriteError(err)
 		}
 		// The receipt echoes the scope evidence at PostgreSQL's precision, so an exact replay
 		// compares equal; Dispatch keeps the launch's own session with the stored copy.

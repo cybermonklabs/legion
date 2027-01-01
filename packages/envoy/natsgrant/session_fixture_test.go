@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,18 +12,14 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var updateSessionFixture = flag.Bool("update", false, "rewrite the session grants in packages/contracts/fixtures from natsgrant")
+var updateSessionFixture = flag.Bool("update", false, "rewrite packages/contracts/fixtures/session-grant.json from natsgrant.Session")
 
-const (
-	sessionFixturePath       = "../../contracts/fixtures/session-grant.json"
-	nativeSessionFixturePath = "../../contracts/fixtures/native-session-grant.json"
-)
+const sessionFixturePath = "../../contracts/fixtures/session-grant.json"
 
 const sessionFixtureID = "ses_fixture_placeholder"
 
 type sessionFixture struct {
 	SessionID     string   `json:"session_id"`
-	ContextID     string   `json:"context_id,omitempty"`
 	Publish       []string `json:"publish"`
 	Subscribe     []string `json:"subscribe"`
 	PublishDeny   []string `json:"publish_deny,omitempty"`
@@ -45,35 +40,21 @@ func renderSessionFixture(t *testing.T, fixture sessionFixture) []byte {
 func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 	grant, err := natsgrant.Session(sessionFixtureID)
 	require.NoError(t, err)
-	requireSessionFixture(t, sessionFixturePath, "packages/envoy-client/test/nats-server.ts (sessionGrantConfig)", sessionFixture{SessionID: sessionFixtureID,
-		Publish: grant.Publish, Subscribe: grant.Subscribe, PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny})
-}
-
-func TestTheNativeSessionGrantFixtureIsNatsgrantNativeSession(t *testing.T) {
-	const sessionID = "00000000-0000-7000-8000-000000000000"
-	contextID := strings.Repeat("0", 64)
-	grant, err := natsgrant.NativeSession(sessionID, contextID)
-	require.NoError(t, err)
-	requireSessionFixture(t, nativeSessionFixturePath, "packages/envoy/nativeclient/wire_live_test.go and packages/envoy-client/src/__tests__/native-roles-hub.test.ts",
-		sessionFixture{SessionID: sessionID, ContextID: contextID, Publish: grant.Publish, Subscribe: grant.Subscribe,
-			PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny})
-}
-
-func requireSessionFixture(t *testing.T, path, readers string, want sessionFixture) {
-	t.Helper()
+	want := sessionFixture{SessionID: sessionFixtureID, Publish: grant.Publish, Subscribe: grant.Subscribe,
+		PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny}
 	rendered := renderSessionFixture(t, want)
 	if *updateSessionFixture {
-		require.NoError(t, os.WriteFile(path, rendered, 0o644))
+		require.NoError(t, os.WriteFile(sessionFixturePath, rendered, 0o644))
 	}
 	var committed sessionFixture
-	readJSON(t, path, &committed)
-	require.NotEmpty(t, committed.Publish, "%s holds no publish list, so it says nothing about the grant", path)
-	rewrite := "write it again with `go test -run " + t.Name() + " ./natsgrant/ -update`"
+	readJSON(t, sessionFixturePath, &committed)
+	require.NotEmpty(t, committed.Publish, "%s holds no publish list, so it says nothing about the grant", sessionFixturePath)
+	const rewrite = "write it again with `go test -run TestTheSessionGrantFixtureIsNatsgrantSession ./natsgrant/ -update`"
 	require.Equal(t, want, committed,
-		"%s is not what natsgrant builds for %q: "+rewrite+", and run the tests that read it: %s",
-		path, want.SessionID, readers)
-	raw, err := os.ReadFile(path)
+		"%s is not natsgrant.Session(%q): "+rewrite+", and run the Bun rows that read it (packages/envoy-client/test/nats-server.ts, sessionGrantConfig)",
+		sessionFixturePath, sessionFixtureID)
+	raw, err := os.ReadFile(sessionFixturePath)
 	require.NoError(t, err)
 	require.Equal(t, string(rendered), string(raw),
-		"%s holds the grant but not the bytes the -update run writes: "+rewrite, path)
+		"%s holds the grant but not the bytes the -update run writes: "+rewrite, sessionFixturePath)
 }

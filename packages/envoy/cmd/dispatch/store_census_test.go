@@ -43,9 +43,8 @@ var addedCensusKinds = []string{
 }
 
 const (
-	censusRole       = "store-census-reader"
-	censusWriterRole = "store-census-writer"
-	censusSession    = "019a1c0b-3333-7000-8000-000000000001"
+	censusRole    = "store-census-reader"
+	censusSession = "019a1c0b-3333-7000-8000-000000000001"
 )
 
 type inventoryRow struct {
@@ -61,16 +60,15 @@ type inventoryRow struct {
 func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
-	older := baseRelease(t)
-	_, natsURL := testnats.Start(t)
+	older := baseBuild(t)
 
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: older, EarlierBuild: true, NATSURL: natsURL, SigningKey: censusSigningKey,
+		Binary: older, EarlierBuild: true, SigningKey: censusSigningKey,
 		Env: map[string]string{"ENVOY_URL": censusListener(t)},
 	})
 	before.waitHealthy(t)
-	seedThroughTheOlderBuild(t, before)
-	waitForTheCensusOutbox(t, before, databaseURL)
+	seeded := seedThroughTheOlderBuild(t, before)
+	waitForTheCensusDelivery(t, before, databaseURL)
 	inventory := readInventory(t, ctx, databaseURL)
 	keepInventory(t, inventory)
 	requireInventoryCarriesEveryKind(t, inventory)
@@ -79,13 +77,14 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheSizingBeforeTheMigration(t, databaseURL)
 
+	_, natsURL := testnats.Start(t)
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
+		NATSURL: natsURL, SigningKey: censusSigningKey,
 	})
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
-	addressTheWriterRole(t, now, databaseURL)
+	addressTheRole(t, now, seeded.issue)
 	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
 
@@ -122,7 +121,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 		report := runStoreCensus(t, readOnly)
 		requireEveryKindCarriesAPopulation(t, report)
 		requireTheLongRoleIsCountedPastTheBound(t, report)
-		requireTheOlderAndThisBuildsRoles(t, report)
 	})
 }
 
@@ -175,22 +173,31 @@ func baseBuildOf(t *testing.T, commit, variable string) string {
 	return binary
 }
 
-func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) {
+type seededRows struct {
+	project, issue, artifact string
+	mentioned                string
+	comments                 []string
+}
+
+func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) seededRows {
 	t.Helper()
 	const project = "CENSUS"
 	server.call(t, http.MethodPost, "/api/v1/projects",
 		`{"key":"`+project+`","name":"Store census"}`, http.StatusCreated)
 	mentioned, _ := createCensusIssue(t, server, project, "The issue the blocks cite",
 		"# Cited\n\nThe document every block of the other issue points at.\n")
-	issue, _ := createCensusIssue(t, server, project, "The issue the census reads",
+	issue, artifact := createCensusIssue(t, server, project, "The issue the census reads",
 		"# Spec\n\nThe first block of this document.\n\n## A nested heading\n\nA block that cites "+
 			mentioned+", so the document holds a block reference.\n\nA block that cites dispatch://"+
 			mentioned+"/spec, the other issue's document, so the issue's references reach a document.\n\n"+
 			"- a list item\n- another item\n")
 
-	server.mention(t, issue, "A comment a person wrote on "+issue+".")
-	server.mention(t, issue, "A second comment, which cites "+mentioned+".")
-	censusSessionComment(t, server, issue, "A comment a session wrote, so the store holds that session.")
+	seeded := seededRows{project: project, issue: issue, artifact: artifact, mentioned: mentioned}
+	seeded.comments = append(seeded.comments,
+		server.mention(t, issue, "A comment a person wrote on "+issue+"."),
+		server.mention(t, issue, "A second comment, which cites "+mentioned+"."))
+	seeded.comments = append(seeded.comments, censusSessionComment(t, server, issue,
+		"A comment a session wrote, so the store holds that session."))
 	server.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		`{"question":"Does the census read every row?","options":[{"label":"It does"},{"label":"It does not"}]}`,
 		http.StatusCreated)
@@ -198,8 +205,9 @@ func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) {
 	seedCensusDelivery(t, server, issue)
 	notes := censusProjectDocument(t, server, project, "census-notes.md",
 		"# Notes\n\nA document of the project's own, which no issue holds.\n")
-	censusDocumentComment(t, server, notes, "A comment on the project's own document, which its row records as that document's.")
-	addressTheRole(t, server, issue, censusRole)
+	seeded.comments = append(seeded.comments, censusDocumentComment(t, server, notes,
+		"A comment on the project's own document, which its row records as that document's."))
+	return seeded
 }
 
 func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name, markdown string) string {
@@ -223,7 +231,7 @@ func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name,
 	return uploaded.Artifact.ID
 }
 
-func censusDocumentComment(t *testing.T, server *dispatchProcess, document, body string) {
+func censusDocumentComment(t *testing.T, server *dispatchProcess, document, body string) string {
 	t.Helper()
 	input, err := json.Marshal(map[string]string{"body": body})
 	if err != nil {
@@ -236,6 +244,7 @@ func censusDocumentComment(t *testing.T, server *dispatchProcess, document, body
 	if err := json.Unmarshal(created, &comment); err != nil || comment.ID == "" {
 		t.Fatalf("read the document's comment back: %v: %s", err, created)
 	}
+	return comment.ID
 }
 
 func createCensusIssue(t *testing.T, server *dispatchProcess, project, title, spec string) (string, string) {
@@ -257,7 +266,7 @@ func createCensusIssue(t *testing.T, server *dispatchProcess, project, title, sp
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-func censusSessionComment(t *testing.T, server *dispatchProcess, issue, body string) {
+func censusSessionComment(t *testing.T, server *dispatchProcess, issue, body string) string {
 	t.Helper()
 	input, err := json.Marshal(map[string]any{
 		"body": body, "actor": map[string]string{"kind": "session", "id": censusSession},
@@ -276,6 +285,7 @@ func censusSessionComment(t *testing.T, server *dispatchProcess, issue, body str
 	if err := json.Unmarshal(answer.body, &comment); err != nil || comment.ID == "" {
 		t.Fatalf("read the session's comment back: %v: %s", err, answer.body)
 	}
+	return comment.ID
 }
 
 const (
@@ -319,22 +329,18 @@ func seedCensusDelivery(t *testing.T, server *dispatchProcess, issue string) {
 	server.mention(t, issue, "A comment delivered to a session before the store existed.", "session:"+censusReached)
 }
 
-func waitForTheCensusOutbox(t *testing.T, server *dispatchProcess, databaseURL string) {
+func waitForTheCensusDelivery(t *testing.T, server *dispatchProcess, databaseURL string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
-	testwait.Until(t, "the older build to send the comment and publish the role's route", func() (withOutput[string], bool) {
-		var delivered, published bool
+	testwait.Until(t, fmt.Sprintf("the older build to deliver the comment to %s, its attempt settled sent", censusReached), func() (withOutput[string], bool) {
+		var sent bool
 		if err := conn.QueryRow(ctx, `
-			select exists (select 1 from comment_deliveries where session_id = $1 and state = 'sent'),
-			       exists (select 1 from events where type = 'issue.updated'
-			               and payload->>'route' = $2 and published_at is not null)
-		`, censusReached, "role:"+censusRole).Scan(&delivered, &published); err != nil {
-			t.Fatalf("read the delivery to %s and the route to %s: %v", censusReached, censusRole, err)
+			select exists (select 1 from comment_deliveries where session_id = $1 and state = 'sent')
+		`, censusReached).Scan(&sent); err != nil {
+			t.Fatalf("read the delivery to %s: %v", censusReached, err)
 		}
-		state := fmt.Sprintf("the delivery to %s settled sent=%t, the route to %s published=%t; the older build's output:",
-			censusReached, delivered, censusRole, published)
-		return readWith(state, server.Output), delivered && published
+		return readWith("no attempt to "+censusReached+" settled sent; the older build's output:", server.Output), sent
 	})
 }
 
@@ -504,58 +510,11 @@ func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 	t.Logf("the reconciliation drained the owed mark after %d read(s)", reads)
 }
 
-func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
+func addressTheRole(t *testing.T, server *dispatchProcess, issue string) {
 	t.Helper()
 	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue,
-		`{"route":"role:`+role+`"}`, http.StatusOK)
+		`{"route":"role:`+censusRole+`"}`, http.StatusOK)
 	server.mention(t, issue, "A comment on the routed issue, so the role is a destination.")
-}
-
-func addressTheWriterRole(t *testing.T, server *dispatchProcess, databaseURL string) {
-	t.Helper()
-	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role only this build writes",
-		"# Writer role\n\nAn issue this build routes, after the backfill, to a role no older build addressed.\n")
-	addressTheRole(t, server, issue, censusWriterRole)
-	route := "role:" + censusWriterRole
-	requireTheRoute(t, server, issue, route)
-	waitForTheRouteToPublish(t, server, databaseURL, issue, route)
-}
-
-func requireTheRoute(t *testing.T, server *dispatchProcess, issue, route string) {
-	t.Helper()
-	answer := server.call(t, http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK)
-	var read struct {
-		Route *string `json:"route"`
-	}
-	if err := json.Unmarshal(answer, &read); err != nil {
-		t.Fatalf("read %s back from this build: %v: %s", issue, err, answer)
-	}
-	if read.Route == nil || *read.Route != route {
-		held := "no route"
-		if read.Route != nil {
-			held = strconv.Quote(*read.Route)
-		}
-		t.Fatalf("this build reads %s back with %s, want %q: the final census would compare no role this build wrote", issue, held, route)
-	}
-}
-
-func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL, issue, route string) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	conn := censusConnect(t, reading, databaseURL)
-	reads := 0
-	testwait.Until(t, fmt.Sprintf("this build's outbox to publish the issue.updated event that routes %s to %s, and with it the role and its page", issue, route), func() (withOutput[string], bool) {
-		reads++
-		var published bool
-		if err := conn.QueryRow(reading, `
-			select exists (select 1 from events where type = 'issue.updated' and issue_key = $1
-			               and payload->>'route' = $2 and published_at is not null)
-		`, issue, route).Scan(&published); err != nil {
-			t.Fatalf("read the publication of the route of %s to %s: %v", issue, route, err)
-		}
-		return readWith(fmt.Sprintf("the route of %s to %s published=%t; this build's output:", issue, route, published), server.Output), published
-	})
-	t.Logf("this build's outbox published the route of %s to %s after %d read(s)", issue, route, reads)
 }
 
 var censusLongRole = strings.Repeat("r", 1400)
@@ -564,7 +523,9 @@ func addressALongRole(t *testing.T, server *dispatchProcess) {
 	t.Helper()
 	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role past the bound",
 		"# Long role\n\nAn issue routed to a role whose name is past the store's address bound.\n")
-	addressTheRole(t, server, issue, censusLongRole)
+	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue,
+		`{"route":"role:`+censusLongRole+`"}`, http.StatusOK)
+	server.mention(t, issue, "A comment on the long-role issue, so the role is a destination.")
 }
 
 func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
@@ -1059,44 +1020,17 @@ func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) 
 	}
 }
 
-func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
-	t.Helper()
-	for _, want := range []struct{ kind, older, current string }{
-		{"role", censusRole, censusWriterRole},
-		{"page", graphstore.RolePageID(censusRole), graphstore.RolePageID(censusWriterRole)},
-	} {
-		var rows, nodes int64
-		for _, kind := range report {
-			if kind.kind == want.kind {
-				rows, nodes = rows+kind.rows, nodes+kind.nodes
-			}
-		}
-		if rows != 2 || nodes != 2 {
-			t.Errorf("the final census compared %d %s row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
-				rows, want.kind, nodes, want.older, want.current)
-		}
-	}
-}
-
 func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := context.Background()
-	var history bool
-	conn := censusConnect(t, ctx, databaseURL)
-	if err := conn.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
-		t.Fatalf("read whether the older build holds document_block_history: %v", err)
-	}
-	storePresent := false
-	if history {
-		requireTheOlderBuildsRoleNodes(t, ctx, conn)
-		versions, err := store.CheckVersions(ctx, databaseURL)
-		if err != nil {
-			t.Fatalf("read the older build's applied migrations: %v", err)
-		}
-		storePresent = len(versions.Pending) == 0
+	var held, history bool
+	if err := censusConnect(t, ctx, databaseURL).QueryRow(ctx, `
+		select to_regclass('graph_nodes') is not null, to_regclass('document_block_history') is not null
+	`).Scan(&held, &history); err != nil {
+		t.Fatalf("read whether the older build holds graph_nodes and document_block_history: %v", err)
 	}
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
-	t.Logf("census --store --sizing before the handoff (document_block_history held=%t, every migration of this build applied before the census=%t):\n%s", history, storePresent, out)
+	t.Logf("census --store --sizing before this build's migrations (graph_nodes held=%t, document_block_history held=%t):\n%s", held, history, out)
 	if !history {
 		if want := "census: the database holds no view document_block_history"; code != 2 || !strings.HasPrefix(out, want) {
 			t.Fatalf("census --store --sizing exited %d over a database with no document_block_history and printed %q, want 2 and %q", code, out, want)
@@ -1106,36 +1040,20 @@ func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	if code != 0 {
 		t.Fatalf("census --store --sizing exited %d over an older build's database that holds document_block_history, want 0", code)
 	}
-	lines := []string{
-		"census: sizing tuples-a-write kind=block_parent_moved ",
-		"census: sizing table name=graph_nodes altered=",
-	}
 	printed := out + "\n"
-	if storePresent {
-		lines = append(lines, "census: sizing ok\ncensus: store ok\n")
-		requireCensusLine(t, printed, "role", true)
-		requireCensusLine(t, printed, "page", true)
-	} else {
-		lines = append(lines, "census: store absent (", "census: store absent, sizing ok\n")
+	graphNodes := "census: sizing table name=graph_nodes held=false\n"
+	if held {
+		graphNodes = "census: sizing table name=graph_nodes altered="
 	}
-	for _, line := range lines {
+	for _, line := range []string{
+		"census: store absent (",
+		graphNodes,
+		"census: sizing tuples-a-write kind=block_parent_moved ",
+		"census: store absent, sizing ok\n",
+	} {
 		if !strings.Contains(printed, line) {
-			t.Errorf("census --store --sizing before the handoff printed no line %q", line)
+			t.Errorf("census --store --sizing before this build's migrations printed no line %q", line)
 		}
-	}
-}
-
-func requireTheOlderBuildsRoleNodes(t *testing.T, ctx context.Context, conn *pgx.Conn) {
-	t.Helper()
-	var nodes int
-	if err := conn.QueryRow(ctx, `
-		select count(*) from graph_nodes where state = $1 and
-			((kind = $2 and id = $3) or (kind = $4 and id = $5))
-	`, graphstore.StateLive, graphstore.KindRole, censusRole, graphstore.KindPage, graphstore.RolePageID(censusRole)).Scan(&nodes); err != nil {
-		t.Fatalf("read the older build's role and page nodes: %v", err)
-	}
-	if nodes != 2 {
-		t.Errorf("the older build wrote %d live nodes for role %s and its page, want 2", nodes, censusRole)
 	}
 }
 

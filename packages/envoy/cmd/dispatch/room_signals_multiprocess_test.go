@@ -155,9 +155,10 @@ func TestSignalsReachTheRoomsRole(t *testing.T) {
 		"DISPATCH_ROLES":             "api",
 		"DISPATCH_TEST_SETTLE_DELAY": time.Hour.String(),
 	}, map[string]string{
-		"DISPATCH_ROLES":             "rooms",
-		"DISPATCH_TEST_SETTLE_DELAY": time.Hour.String(),
-		"DISPATCH_TEST_ROOM_REREAD":  "off",
+		"DISPATCH_ROLES":                 "rooms",
+		"DISPATCH_TEST_SETTLE_DELAY":     time.Hour.String(),
+		"DISPATCH_TEST_ROOM_REREAD":      "off",
+		"DISPATCH_TEST_ROOM_DROP_LEGACY": strings.Join(legacyRoomStateChannels, ","),
 	})
 	project := uniqueProjectKey(t, "ROLE")
 	pair.a.createProject(t, project, "Signals between the roles")
@@ -203,13 +204,13 @@ func TestAServerThatComesBackRereadsIdleRooms(t *testing.T) {
 	pair.a.createProject(t, project, "An idle room learns what it missed")
 	room := openRolesSignalRoom(t, pair, project, rolesSignalClose)
 	setProcessRoomFaults(t, pair.a, processRoomFaults{DropSent: []string{"signal"}})
-	setProcessRoomFaults(t, pair.b, processRoomFaults{RereadOff: true})
+	setProcessRoomFaults(t, pair.b, processRoomFaults{DropLegacy: legacyRoomStateChannels, RereadOff: true})
 	pair.proxy(pair.b).Cut()
 
 	started := time.Now()
 	room.commit(t, pair, room.issue, room.artifactID)
 	room.requireUnchanged(t, "while its process had no bus and no reread")
-	setProcessRoomFaults(t, pair.b, processRoomFaults{})
+	setProcessRoomFaults(t, pair.b, processRoomFaults{DropLegacy: legacyRoomStateChannels})
 	pair.proxy(pair.b).Restore()
 	room.requireReached(t, pair, started, "its change was asked for with the bus cut")
 }

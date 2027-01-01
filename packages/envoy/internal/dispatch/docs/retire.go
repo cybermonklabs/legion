@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -127,10 +126,11 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	return Retirement{
-		Event: event, SupersededApproval: superseded,
-		Signals: handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRetired}),
-	}, nil
+	signals, err := announceDocumentRetired(ctx, tx, artifactID)
+	if err != nil {
+		return Retirement{}, err
+	}
+	return Retirement{Event: event, SupersededApproval: superseded, Signals: signals}, nil
 }
 
 func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {

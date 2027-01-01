@@ -23,16 +23,13 @@ func (c *Client) lineFits(msg *nats.Msg, reply replyShape) error {
 	total := MessageBytes(msg)
 	replyBytes := 0
 	if reply != noReply {
-		replyBytes = inboxPrefixBytes(c.inboxPrefix) + int(reply)
+		prefix := len(nats.InboxPrefix) - len(".")
+		if c.inboxPrefix != "" {
+			prefix = len(c.inboxPrefix)
+		}
+		replyBytes = prefix + int(reply)
 	}
 	return protocolLineFits(msg.Subject, replyBytes, total-len(msg.Data), total)
-}
-
-func inboxPrefixBytes(prefix string) int {
-	if prefix == "" {
-		return len(nats.InboxPrefix) - len(".")
-	}
-	return len(prefix)
 }
 
 func protocolLineFits(subject string, replyBytes, headerBytes, totalBytes int) error {

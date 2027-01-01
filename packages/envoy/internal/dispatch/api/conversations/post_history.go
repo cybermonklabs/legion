@@ -248,38 +248,26 @@ func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	window, ok := historyWindow(w, r)
-	if !ok {
-		return
-	}
-	s.writePostHistory(w, r, refs.ItemComment, window)
+	s.writePostHistory(w, r, refs.ItemComment)
 }
 
 func (s *Server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
-	window, ok := historyWindow(w, r)
-	if !ok {
-		return
-	}
 	if _, ok := s.readableMessageThread(w, r); !ok {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemMessage, window)
+	s.writePostHistory(w, r, refs.ItemMessage)
 }
 
-func historyWindow(w http.ResponseWriter, r *http.Request) (postHistoryWindow, bool) {
+func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	before, err := core.ParseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, err.Error())
-		return postHistoryWindow{}, false
+		return
 	}
 	window := postHistoryWindow{limit: contracts.PostHistoryPageLimit}
 	if !before.IsZero() {
 		window.before = &postHistoryPosition{at: before}
 	}
-	return window, true
-}
-
-func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, window postHistoryWindow) {
 	read, _, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

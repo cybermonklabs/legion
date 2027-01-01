@@ -58,8 +58,8 @@ export const DIFFERING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-calls.ts",
-        'store: mailbox.store ?? "" }) > sendAt;',
-        'store: mailbox.store ?? "" }) > sendAt && sendAt < 0;',
+        "    elsewhereUntil(elsewhere, { kind, store }) > sendAt;\n",
+        "    elsewhereUntil(elsewhere, { kind, store }) > sendAt && sendAt < 0;\n",
       ],
     ],
     expects: /^end: the end of the list waits for something else/,
@@ -69,8 +69,8 @@ export const DIFFERING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        "  if (mailbox_id === undefined || mailbox_id === naming?.store) return;",
-        "  if (mailbox_id === undefined || mailbox_id === naming?.store || turn.now > 0) return;",
+        "  if (mailbox_id === undefined || (",
+        "  if (mailbox_id === undefined || turn.now > 0 || (",
       ],
     ],
     expects: /^calls: no read (asks at once which mailbox|of another mailbox goes at once)/,

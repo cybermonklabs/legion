@@ -71,16 +71,19 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 			first, through, defaultCopy, keepTimeCopy, otherCopy)
 	}
 
-	cfg := listenerDeliveryHandlerConfig{client: client, roleKeepDrains: newRoleKeepGuards()}
-	walk := beginKeptWalk(t, cfg)
-	if walk.end.Sequence != through {
-		t.Fatalf("the newest kept message is at %d, want the last notice at %d", walk.end.Sequence, through)
+	end, _, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
 	}
-	if err := walkKeptCopies(ctx, cfg, walk, first); err != nil {
+	if end.Sequence != through {
+		t.Fatalf("the newest kept message is at %d, want the last notice at %d", end.Sequence, through)
+	}
+	walk, err := walkKeptCopies(ctx, client, first, end)
+	if err != nil {
 		t.Fatalf("walk the kept copies from %d through %d: %v", first, through, err)
 	}
-	if walk.through != through {
-		t.Errorf("the walk ended at %d, want the last notice at %d", walk.through, through)
+	if walk.end != end {
+		t.Errorf("the walk ended at %+v, want the last notice at %+v", walk.end, end)
 	}
 	lanes := map[string]map[time.Duration][]uint64{}
 	for laneRole, byKeep := range walk.lanes {

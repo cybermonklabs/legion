@@ -434,16 +434,14 @@ export function ListDrawing({
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
         <Unavailable page={page}>
-          <Button
+          <button
+            className={`font-medium underline ${tokens.link}`}
             {...retryPress}
-            pending={unavailable.retrying}
-            presentation="retry"
             ref={retryRef}
-            surface={page ? "page" : "app"}
-            variant="inline"
+            type="button"
           >
             {unavailable.retrying ? "Retrying…" : "Retry"}
-          </Button>
+          </button>
         </Unavailable>
       )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}

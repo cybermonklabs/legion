@@ -59,13 +59,13 @@ func TestAPruneBetweenTwoPagesOfACatchUpReadsTheCursorAsLost(t *testing.T) {
 			if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			horizon, err := safeHorizon(t.Context(), run.deps)
+			safe, err := run.deps.Horizon.SafeOrAwait(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
 			narrow := run.sched
 			narrow.page = 1
-			_, next, err := passPage(t.Context(), run.deps, narrow, horizon, passAt, true)
+			_, next, err := passPage(t.Context(), run.deps, narrow, safe, passAt, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,7 @@ func TestAPruneBetweenTwoPagesOfACatchUpReadsTheCursorAsLost(t *testing.T) {
 			}
 			run.at = run.at.Add(catchUp.running)
 			for page := next; page.more; {
-				if _, page, err = passPage(t.Context(), run.deps, narrow, horizon, passAt, page.unfed); err != nil {
+				if _, page, err = passPage(t.Context(), run.deps, narrow, safe, passAt, page.unfed); err != nil {
 					t.Fatal(err)
 				}
 			}

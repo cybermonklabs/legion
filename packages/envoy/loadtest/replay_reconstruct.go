@@ -396,11 +396,15 @@ func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) 
 			continue
 		}
 		g.Go(func() error {
-			listing, ok, err := orUnavailable(f, artifactsFile(specs[i].Key), func() ([]listedArtifact, error) {
-				return f.artifacts(gctx, specs[i].Key)
-			})
+			k := specs[i].Key
+			body, ok, err := f.cachedOrUnavailable(gctx, filepath.Join("artifacts", k+".json"), "/api/v1/issues/{key}/artifacts",
+				"/api/v1/issues/"+url.PathEscape(k)+"/artifacts")
 			if err != nil || !ok {
 				return err
+			}
+			var listing []listedArtifact
+			if err := json.Unmarshal(body, &listing); err != nil {
+				return fmt.Errorf("%s artifacts: %w", k, err)
 			}
 			for _, la := range listing {
 				if la.Primary {
@@ -680,25 +684,6 @@ type servedBlock struct {
 	} `json:"table"`
 }
 
-type servedDocument struct {
-	Kind          string        `json:"kind"`
-	LatestVersion int           `json:"latest_version"`
-	Blocks        []servedBlock `json:"blocks"`
-}
-
-func (d servedDocument) isStored() bool { return d.Kind == "file" || d.Kind == "image" }
-
-func readServedDocument(body []byte) (servedDocument, error) {
-	var doc servedDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return doc, err
-	}
-	if doc.Blocks == nil && !doc.isStored() {
-		return doc, errors.New("no blocks in " + trunc(body))
-	}
-	return doc, nil
-}
-
 func buildBlockMap(version int, markdown string, served []servedBlock) (*replayBlockMap, int) {
 	bm := &replayBlockMap{Version: version, Blocks: []replayBlock{}}
 	bad := 0
@@ -721,21 +706,20 @@ func buildBlockMap(version int, markdown string, served []servedBlock) (*replayB
 	return bm, bad
 }
 
-func orUnavailable[T any](f *replayFetcher, rel string, read func() (T, error)) (T, bool, error) {
-	var none T
+func (f *replayFetcher) cachedOrUnavailable(ctx context.Context, rel, route, path string) ([]byte, bool, error) {
 	bad := filepath.Join(f.raw, rel+".unavailable")
 	if _, err := os.Stat(bad); err == nil {
-		return none, false, nil
+		return nil, false, nil
 	}
-	got, err := read()
+	body, err := f.cached(ctx, rel, route, path)
 	var se *httpStatusError
 	if errors.As(err, &se) && se.status != http.StatusUnauthorized && se.status != http.StatusForbidden {
-		return none, false, writeFileAtomic(bad, []byte(strconv.Itoa(se.status)+"\n"))
+		return nil, false, writeFileAtomic(bad, []byte(strconv.Itoa(se.status)+"\n"))
 	}
-	return got, err == nil, err
+	return body, err == nil, err
 }
 
-func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, texts map[string]string) (int, error) {
+func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, byID map[string]listedArtifact, texts map[string]string) (int, error) {
 	stateDocs := map[string]*replayArtifact{}
 	for i := range st.Issues {
 		for j := range st.Issues[i].Artifacts {
@@ -757,21 +741,26 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 	g.SetLimit(f.conc)
 	for _, id := range ids {
 		g.Go(func() error {
-			rel := filepath.Join("blocks", id+".json")
-			body, ok, err := orUnavailable(f, rel, func() ([]byte, error) {
-				return f.cached(gctx, rel, "/api/v2/artifacts/{id}?include=blocks", "/api/v2/artifacts/"+url.PathEscape(id)+"?include=blocks")
-			})
+			body, ok, err := f.cachedOrUnavailable(gctx, filepath.Join("blocks", id+".json"), "/api/v1/artifacts/{id}/blocks",
+				"/api/v1/artifacts/"+url.PathEscape(id)+"/blocks")
 			if err != nil || !ok {
 				return refused(err)
 			}
-			served, err := readServedDocument(body)
-			if err != nil {
-				return notOfV2(rel, err)
+			la, listed := byID[id]
+			if !listed {
+				meta, ok, err := f.cachedOrUnavailable(gctx, filepath.Join("artifact", id+".json"), "/api/v1/artifacts/{id}",
+					"/api/v1/artifacts/"+url.PathEscape(id))
+				if err != nil || !ok {
+					return refused(err)
+				}
+				if err := json.Unmarshal(meta, &la); err != nil {
+					return fmt.Errorf("artifact %s: %w", id, err)
+				}
 			}
-			if served.isStored() {
-				return refused(nil)
+			cur := 0
+			for _, v := range la.Versions {
+				cur = max(cur, v.Number)
 			}
-			cur := served.LatestVersion
 			var markdown string
 			if a := stateDocs[id]; a != nil && a.TextPath != "" && cur == a.Version && a.TextVersion == a.Version {
 				markdown = texts[id]
@@ -782,7 +771,11 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 				}
 				markdown = string(b)
 			}
-			bm, bad := buildBlockMap(cur, markdown, served.Blocks)
+			var served []servedBlock
+			if err := json.Unmarshal(body, &served); err != nil {
+				return fmt.Errorf("artifact %s blocks: %w", id, err)
+			}
+			bm, bad := buildBlockMap(cur, markdown, served)
 			outOfRange.Add(int64(bad))
 			mu.Lock()
 			st.BlockMaps[id] = bm

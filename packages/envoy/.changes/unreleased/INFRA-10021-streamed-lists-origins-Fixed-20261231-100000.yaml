@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, the list of issues and the list of a project's documents still arrive in blocks for people who do not see every agent. Each block leaves out where a hidden agent works, so the server no longer collects the whole list first.
-time: 2026-12-31T10:00:00Z
-custom:
-  Issue: INFRA-10021

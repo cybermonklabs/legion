@@ -32,11 +32,11 @@ const (
 )
 
 type Attempt struct {
-	read    Read
-	mu      sync.Mutex
-	sent    bool
-	failed  bool
-	failure Failure
+	read   Read
+	mu     sync.Mutex
+	sent   bool
+	failed bool
+	cause  string
 }
 
 type Held struct {
@@ -48,7 +48,7 @@ type Held struct {
 	settled bool
 	kept    bool
 	failed  bool
-	failure Failure
+	cause   string
 }
 
 type frame struct {
@@ -108,17 +108,17 @@ func (f frame) note(err error) {
 		f.held.note(err)
 		return
 	}
-	f.attempt.fail(failureOf(err))
+	f.attempt.fail(Cause(err.Error()))
 }
 
-func (a *Attempt) fail(met Failure) {
+func (a *Attempt) fail(cause string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failed {
 		return
 	}
 	a.failed = true
-	a.failure = met
+	a.cause = cause
 }
 
 func Hold(ctx context.Context) (context.Context, *Held) {
@@ -138,14 +138,14 @@ func (h *Held) note(err error) {
 	case !h.settled:
 		if !h.failed {
 			h.failed = true
-			h.failure = failureOf(err)
+			h.cause = Cause(err.Error())
 		}
 	case h.kept:
-		h.passOn(failureOf(err))
+		h.passOn(Cause(err.Error()))
 	}
 }
 
-func (h *Held) fail(met Failure) {
+func (h *Held) fail(cause string) {
 	h.reached.Store(true)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -153,19 +153,19 @@ func (h *Held) fail(met Failure) {
 	case !h.settled:
 		if !h.failed {
 			h.failed = true
-			h.failure = met
+			h.cause = cause
 		}
 	case h.kept:
-		h.passOn(met)
+		h.passOn(cause)
 	}
 }
 
-func (h *Held) passOn(met Failure) {
+func (h *Held) passOn(cause string) {
 	if h.parent != nil {
-		h.parent.fail(met)
+		h.parent.fail(cause)
 		return
 	}
-	h.attempt.fail(met)
+	h.attempt.fail(cause)
 }
 
 func (h *Held) Keep() {
@@ -180,10 +180,10 @@ func (h *Held) Keep() {
 	h.settled = true
 	h.kept = true
 	if h.failed {
-		h.passOn(h.failure)
+		h.passOn(h.cause)
 	}
 	h.failed = false
-	h.failure = Failure{}
+	h.cause = ""
 }
 
 func (h *Held) Drop() {
@@ -197,7 +197,7 @@ func (h *Held) Drop() {
 	}
 	h.settled = true
 	h.failed = false
-	h.failure = Failure{}
+	h.cause = ""
 }
 
 func (h *Held) Reached() bool {
@@ -205,23 +205,12 @@ func (h *Held) Reached() bool {
 }
 
 func (a *Attempt) Outcome() (sent, failed bool, cause string) {
-	sent, failed, failure := a.met()
-	return sent, failed, failure.Cause
-}
-
-// Failure is the first failure that the attempt met, and empty where it met none.
-func (a *Attempt) Failure() Failure {
-	_, _, failure := a.met()
-	return failure
-}
-
-func (a *Attempt) met() (sent, failed bool, failure Failure) {
 	if a == nil {
-		return false, false, Failure{}
+		return false, false, ""
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.sent, a.failed, a.failure
+	return a.sent, a.failed, a.cause
 }
 
 func Cause(value string) string {
@@ -234,27 +223,23 @@ func Cause(value string) string {
 	return head + marker
 }
 
-// Recorder records the newest attempt of a read, with the failure that ended one that did not succeed.
-type Recorder func(ctx context.Context, read Read, succeeded bool, failure Failure) error
+type Recorder func(ctx context.Context, read Read, succeeded bool, cause string) error
 
 func Finish(caller context.Context, attempt *Attempt, record Recorder, logger *slog.Logger) {
 	if record == nil || attempt == nil || caller.Err() != nil {
 		return
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
 	read := attempt.read
-	sent, failed, failure := attempt.met()
+	sent, failed, cause := attempt.Outcome()
 	if !sent && !failed {
 		return
 	}
-	if failed {
-		logger.Warn(failedLine, "read", read, "kind", failure.Kind, "cause", failure.Cause)
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(caller), recordTimeout)
 	defer cancel()
-	if err := record(ctx, read, !failed, failure); err != nil {
+	if err := record(ctx, read, !failed, cause); err != nil {
+		if logger == nil {
+			logger = slog.Default()
+		}
 		logger.Error("dispatch: the newest attempt of a GitHub read was not recorded; GET /healthz names the one before it", "read", read, "error", err)
 	}
 }

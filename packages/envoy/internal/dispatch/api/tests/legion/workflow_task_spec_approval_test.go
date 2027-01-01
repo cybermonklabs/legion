@@ -15,12 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
-	t.Parallel()
 	parent := testserver.NewTaskWorkflowRig(t)
 	project := core.LegionProjectOfForTest(parent.Issue.Key)
 	child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create a child that may cite its ancestor",
@@ -108,7 +106,6 @@ func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 }
 
 func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
-	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
@@ -212,7 +209,6 @@ func TestFrozenApprovedVersionHigherApprovalDoesNotReleaseCitedDraft(t *testing.
 }
 
 func TestFrozenApprovedVersionRequestedSpecV3UnversionedTask(t *testing.T) {
-	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
@@ -273,9 +269,9 @@ func TestAnApprovedRequirementChangeHoldsNoTaskAndAsksNoPlanVersion(t *testing.T
 	}
 	start("needs")
 	start("other")
-	read := func() legionkit.IssueWorkflowSnapshotForTest {
+	read := func() core.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	before := read()

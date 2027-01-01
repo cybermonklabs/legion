@@ -3,11 +3,15 @@ package access
 import (
 	"cmp"
 	"context"
+
 	"encoding/json"
 	"errors"
+
 	"io"
+
 	"math/rand/v2"
 	"net/http"
+
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -18,8 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -35,7 +38,7 @@ const (
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *core.LiveSocket {
 	ctx, cancel := context.WithCancel(ctx)
-	return &core.LiveSocket{
+	socket := &core.LiveSocket{
 		Conn:       conn,
 		Ctx:        accesslog.EndsWithItsClient(ctx),
 		Cancel:     cancel,
@@ -48,6 +51,8 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		Subs:       map[string]*core.LiveSub{},
 		Clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
+	socket.Shut.Open()
+	return socket
 }
 
 type LiveSocketReadKey struct{}
@@ -139,7 +144,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.Log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
-	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer, HandshakeTimeout: docs.UpgradeWriteWait}
+	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -151,11 +156,10 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.Deps.LiveSocketClock)
 	socket.Caller = actor
 	socket.Read, _ = r.Context().Value(LiveSocketReadKey{}).(core.LiveSocketRead)
-	socket.Hooks = s.LiveSocketHooks
-	socket.Shut.AfterAgeStarts(aged)
+	socket.BeforePick = s.LiveWriterBeforePick
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
 	if retired {
-		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.ClipShown(build))
+		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.CloseUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}
@@ -178,11 +182,12 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	readerDone := make(chan struct{})
-	var writer duty.Work
-	writer.Go(func() {
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
 		defer socket.Ended()
 		socket.Write(r.Context(), s.Lifetime.Done(), pings, aged.C(), readerDone)
-	})
+	}()
 
 	var readErr error
 	for {
@@ -198,7 +203,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.liveSocketFrame(socket, data)
 	}
 	close(readerDone)
-	writer.Wait()
+	<-writerDone
 	if errors.Is(readErr, gws.ErrReadLimit) {
 		socket.EndReads(core.LiveSocketCloseWait)
 		_, _ = io.Copy(io.Discard, conn.NetConn())

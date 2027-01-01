@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -37,6 +37,8 @@ const (
 )
 
 var DefaultNow = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+
+var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
 var system = model.Actor{Kind: "system", ID: "deliverytest"}
 
@@ -148,7 +150,7 @@ func (f Fixture) Summary() string {
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	spec = spec.withDefaults()
 	second := spec.Project + "X"
-	if !text.IsProjectKey(spec.Project) || !text.IsProjectKey(second) {
+	if !projectKey.MatchString(spec.Project) || !projectKey.MatchString(second) {
 		return Fixture{}, fmt.Errorf("project %q must be a project key of at most nine characters, so %q is one too", spec.Project, second)
 	}
 	lower := strings.ToLower(spec.Project)

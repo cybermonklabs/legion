@@ -97,7 +97,8 @@ func TestASenderThatWaitedForAnotherSendReadsItsResult(t *testing.T) {
 			waiting := f.waiting
 			second := make(chan error, 1)
 			cfg := f.config()
-			cfg.atWaitsRead(0, func(_ context.Context, _ store.Queryer, read func() ([]WaitingPair, error)) ([]WaitingPair, error) {
+			recheck := cfg.AskWaitsOn
+			cfg.AskWaitsOn = func(ctx context.Context, q store.Queryer, ask, login string, now time.Time) (bool, error) {
 				go func() {
 					_, err := NewSender(f.config()).sendDue(f.ctx, waiting)
 					second <- err
@@ -107,8 +108,8 @@ func TestASenderThatWaitedForAnotherSendReadsItsResult(t *testing.T) {
 					checkTest(t, err)
 					return n, n == 1
 				})
-				return read()
-			})
+				return recheck(ctx, q, ask, login, now)
+			}
 			_, err := NewSender(cfg).sendDue(f.ctx, waiting)
 			checkTest(t, err)
 			checkTest(t, testwait.Receive(t, "the second sender's pass", second))

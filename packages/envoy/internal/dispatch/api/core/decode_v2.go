@@ -9,6 +9,7 @@ import (
 	"mime"
 
 	"net/http"
+	"net/url"
 
 	"reflect"
 	"slices"
@@ -31,6 +32,8 @@ const (
 	DefaultListLimit = 50
 	MaxListLimit     = 200
 )
+
+type QueryFilter[T any] = routing.QueryFilter[T]
 
 const QueryNone = "none"
 
@@ -89,6 +92,14 @@ func V2Query[T any](r *http.Request) T {
 	return query
 }
 
+func V2QueryValues(r *http.Request) url.Values {
+	decoded, ok := DecodedV2(r)
+	if !ok {
+		panic(fmt.Sprintf("v2QueryValues: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
+	}
+	return decoded.Values
+}
+
 func V2Body[T any](r *http.Request) T {
 	body, ok := V2BodyArm(r).(T)
 	if !ok {
@@ -113,6 +124,14 @@ func V2BodyBytes(r *http.Request) []byte {
 	return decoded.Raw
 }
 
+func v2Upload(r *http.Request) *UploadFile {
+	decoded, ok := DecodedV2(r)
+	if !ok || !decoded.BodyRead {
+		panic(fmt.Sprintf("v2Upload: the decoder read no upload of %s %s", r.Method, r.Pattern))
+	}
+	return decoded.File
+}
+
 func RequestSession(r *http.Request) string {
 	return strings.TrimSpace(RequestSessionSent(r))
 }
@@ -131,7 +150,7 @@ func (request *V2Request) SessionSent() string {
 	return ""
 }
 
-func (route ApiRoute) V2Bound() bool {
+func (route ApiRoute) v2Bound() bool {
 	return route.Version == ApiV2 && route.Decoded()
 }
 
@@ -409,7 +428,7 @@ func (schema QuerySchema) Field(key string) (QueryField, bool) {
 }
 
 // QueryRefusal is a query the query model refuses: the code and the message the decoder answers
-// it with (ReadQuery), the refusal errorf makes of them.
+// it with (readQuery), the refusal errorf makes of them.
 type QueryRefusal struct {
 	Code    apicode.Code
 	Message string

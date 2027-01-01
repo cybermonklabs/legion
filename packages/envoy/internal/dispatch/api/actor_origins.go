@@ -7,20 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	stored := route.Shape.Opaque != "" && route.Shape.Response == nil
-	deliveries := answersDeliveries(route)
-	tagsCut := route.Method == http.MethodGet && (deliveries || route.Shape.Opaque == "" && answerTypes(route)[reflect.TypeFor[model.Actor]()])
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, admitted := core.AdmittedCallerOf(r)
 		if !admitted {
@@ -28,33 +26,22 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 			return
 		}
 		r = core.RequestWithViewer(r, caller)
-		r = r.WithContext(access.WithReaders(r.Context()))
 		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
-		asked := r
-		if tagsCut {
-			asked = s.askedByNoTag(r)
-		}
-		next(answer, asked)
+		next(answer, r)
 		if answer.held != nil {
-			s.writeWithoutHiddenAgents(answer, r, deliveries, tagsCut)
-			requestkit.ReleaseAnswer(answer.held)
+			s.writeWithoutHiddenOrigins(answer, r)
+			releaseAnswer(answer.held)
 		}
 	}
 }
 
-func (s *server) writeWithoutHiddenAgents(answer *originWriter, r *http.Request, deliveries, tagsCut bool) {
+func (s *server) writeWithoutHiddenOrigins(answer *originWriter, r *http.Request) {
 	ctx, header := r.Context(), answer.Header()
 	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
-	if err == nil && deliveries {
-		body, err = s.withoutHiddenReasons(ctx, header, body)
-	}
 	if err != nil {
 		header.Del("Content-Length")
 		header.Del("ETag")
 		s.WriteHandlerError(answer.ResponseWriter, r, fmt.Errorf("read the agents that the answer names: %w", err))
-		return
-	}
-	if tagsCut && answer.status == http.StatusOK && s.answeredByTagOfCut(answer.ResponseWriter, r, body) {
 		return
 	}
 	answer.ResponseWriter.WriteHeader(answer.status)
@@ -72,47 +59,49 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	if len(placed) == 0 {
 		return body, nil
 	}
-	readers, unread := s.hidingReaders(ctx)
-	if len(readers) == 0 {
+	viewer, unread := s.RequestViewer(ctx)
+	if access.SeesEveryRow(viewer) {
 		return body, nil
 	}
-	failed := []error{unread}
-	hides := make([]func(contracts.DispatchWorkflowActor) bool, len(readers))
-	for index, reader := range readers {
-		hidden, unasked := s.HiddenAgents(ctx, reader, placed)
-		hides[index], failed = hidden, append(failed, unasked)
-	}
-	if err := errors.Join(failed...); err != nil {
-		s.WarnOriginsUnread(ctx, err)
+	hides, unasked := s.hiddenAgents(ctx, viewer, placed)
+	if err := errors.Join(unread, unasked); err != nil {
+		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the origins of agents, since it could not be read which of them its caller sees",
+			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		header.Del("ETag")
 	}
 	header.Del("Content-Length")
-	return agents.HideOrigins(func(agent contracts.DispatchWorkflowActor) bool {
-		return slices.ContainsFunc(hides, func(hidden func(contracts.DispatchWorkflowActor) bool) bool { return hidden(agent) })
-	}), nil
+	return agents.HideOrigins(hides), nil
 }
 
-func (s *server) hidingReaders(ctx context.Context) ([]model.Viewer, error) {
-	gate, err := s.RequestViewer(ctx)
-	var hiding []model.Viewer
-	held := map[string]bool{}
-	for _, reader := range append([]model.Viewer{gate}, access.KeptReaders(ctx)...) {
-		if access.SeesEveryRow(reader) {
-			continue
-		}
-		if sight := string(access.VisibilityArgument(reader)); !held[sight] {
-			held[sight] = true
-			hiding = append(hiding, reader)
+// hiddenAgents tells which of agents viewer does not see: each that names a project hidden from
+// viewer, and by one question for all the others each that the list of agents hides, since an agent
+// can work in more projects than the one it names. Where the question fails, it hides all that it
+// asked for and answers the failure too.
+func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
+	own := func(agent contracts.DispatchWorkflowActor) bool { return agent.ID != "" && agent.ID == viewer.Session }
+	namesHidden := func(agent contracts.DispatchWorkflowActor) bool {
+		return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
+	}
+	var asked []string
+	for _, agent := range agents {
+		if agent.ID != "" && !own(agent) && !namesHidden(agent) {
+			asked = append(asked, agent.ID)
 		}
 	}
-	return hiding, err
+	slices.Sort(asked)
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), slices.Compact(asked), viewer)
+	return func(agent contracts.DispatchWorkflowActor) bool {
+		return !own(agent) && (namesHidden(agent) || !seen[agent.ID])
+	}, err
 }
 
+// originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
+// of a file, which every route that serves one sends as an attachment, and the answer of a route
+// that declares nothing but stored bytes.
 type originWriter struct {
 	http.ResponseWriter
 	ctx    context.Context
 	stored bool
-	passes bool
 	status int
 	held   *bytes.Buffer
 }
@@ -122,15 +111,14 @@ func (w *originWriter) decide(status int) {
 		return
 	}
 	w.status = status
-	gate, read := core.ViewerFrom(w.ctx)
-	hides := func(reader model.Viewer) bool { return !access.SeesEveryRow(reader) }
+	viewer, read := core.ViewerFrom(w.ctx)
 	switch {
-	case read && !hides(gate) && !slices.ContainsFunc(access.KeptReaders(w.ctx), hides), !requestkit.CompressibleAnswer(w.Header()):
+	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
 		return
-	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
+	case w.stored && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return
 	}
-	w.held = requestkit.HoldAnswer()
+	w.held = holdAnswer()
 }
 
 func (w *originWriter) WriteHeader(status int) {
@@ -172,7 +160,5 @@ func (w *originWriter) FlushError() error {
 func (w *originWriter) Flush() {
 	_ = w.FlushError()
 }
-
-func (w *originWriter) PassBlocks() { w.passes = true }
 
 func (w *originWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

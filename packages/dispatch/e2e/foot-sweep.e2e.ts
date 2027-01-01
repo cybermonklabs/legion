@@ -2,6 +2,21 @@
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
  *  margin of asks, a transcript the relay replays and a long Inbox document */
 import {
+  type FakeSession,
+  listedSession,
+  seedUnreadReply,
+  setLiveSessions,
+  setSessionLive,
+} from "./agents";
+import {
+  createAsk,
+  createIssue,
+  createMessage,
+  listIssues,
+  seedAgentStreamConversations,
+} from "./api";
+import { expectTimeout } from "./expect-timeout";
+import {
   discardPending,
   dismissBanner,
   openWithFloats,
@@ -9,6 +24,9 @@ import {
   refuseChanges,
   reloadWithBanner,
   routeFloats,
+  seedFillers,
+  seedRefusedMove,
+  seedRefusedMoves,
   updateBanner,
 } from "./foot-floats";
 import {
@@ -23,24 +41,8 @@ import {
   type SidewaysReading,
   sampleFootRest,
 } from "./foot-probe";
-import {
-  AFTER_CODE,
-  AGENT_TITLES,
-  agentsSeed,
-  CODE_LINES,
-  CONVERSATION_MESSAGES,
-  heldFootSeed,
-  inboxSeed,
-  LIVE_SESSION,
-  listsSeed,
-  liveSeed,
-  MARGIN_WORDS,
-  marginSeed,
-  reviewCorpus,
-  stickySeed,
-} from "./foot-sweep.seeds";
 import { inboxPane, selectedRow } from "./inbox-pane";
-import { APPROVAL_FOOT, inboxAt } from "./inbox-pane-scroll";
+import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
@@ -50,11 +52,10 @@ import {
   routeRows,
   waitForRouteSettled,
 } from "./review-routes";
+import { seedReviewRoutes } from "./review-seed";
 import { settledValue } from "./settled";
-import { type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
+import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
-
-test.use({ seededByBlock: true });
 
 type Size = { readonly width: number; readonly height: number };
 
@@ -146,22 +147,27 @@ async function readEverySize(
 
 const ROUTES_PER_ROW = 2;
 
+const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
+
 for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
   // If this test fails because it is brittle, delete it.
   test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
-    blockState,
     browser,
   }) => {
-    const includeVideo = routes.includes(issueFileVideoRoute);
-    const { refused, review } = await blockState(reviewCorpus(includeVideo));
+    const seed = await seedReviewRoutes({
+      boundMs: expectTimeout,
+      includeVideo: routes.includes(issueFileVideoRoute),
+    });
+    const refused = (await listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
+    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      await routeFloats(page, refused);
+      await routeFloats(page, refused.key);
       for (const route of routes) {
         await page.setViewportSize(ROUTE_SIZES[0]);
-        await openWithFloats(page, refused, route.path(review));
+        await openWithFloats(page, refused.key, route.path(seed));
         for (const size of ROUTE_SIZES) {
           await page.setViewportSize(size);
           await waitForRouteSettled(page, route, listedRequests(page));
@@ -199,6 +205,48 @@ async function sweepSurface(page: Page, refusedKey: string, surface: Surface): P
   await readEverySize(page, surface.name, [], { sizes });
 }
 
+const agent = {
+  actor: { id: "e2e-foot-sweep", kind: "session" as const },
+  as: "agent" as const,
+};
+
+const MARGIN_WORDS = [
+  "alpha",
+  "bravo",
+  "charlie",
+  "delta",
+  "echo",
+  "foxtrot",
+  "golf",
+  "hotel",
+  "india",
+  "juliet",
+  "kilo",
+  "lima",
+];
+
+async function seedMarginIssue(): Promise<string> {
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${MARGIN_WORDS.map(
+      (word) => `The ${word} part holds one line of the review, long enough to wrap on a phone.`
+    ).join("\n\n")}\n`,
+    title: "Margin review",
+  });
+  for (const word of MARGIN_WORDS) {
+    await createAsk(
+      issue.key,
+      {
+        anchor: { artifact: "spec", quote: word },
+        options: [{ label: "Keep" }, { label: "Drop" }],
+        question: `Keep ${word}?`,
+      },
+      agent
+    );
+  }
+  return issue.key;
+}
+
 function tableControls(page: Page) {
   return {
     select: (key: string) => page.getByRole("checkbox", { name: `Select ${key}`, exact: true }),
@@ -214,26 +262,27 @@ function tableControls(page: Page) {
 
 async function withTable(
   browser: Browser,
-  { refused, other }: { readonly refused: string; readonly other: string },
   read: (page: Page, refused: string, other: string) => Promise<void>
 ): Promise<void> {
+  const refused = await seedRefusedMove();
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  await seedFillers();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await routeFloats(page, refused);
+    await routeFloats(page, refused.key);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await read(page, refused, other);
+    await read(page, refused.key, other.key);
   } finally {
     await context.close();
   }
 }
 
 test("the floats leave the foot of the issues table clear with the selection bar hidden @foot", async ({
-  blockState,
   browser,
 }) => {
-  await withTable(browser, await blockState(listsSeed), async (page, refused) => {
+  await withTable(browser, async (page, refused) => {
     const { select, toolbar, toStart } = tableControls(page);
     await readEverySize(page, "issues-table", ["banner"]);
     await toStart();
@@ -251,10 +300,9 @@ test("the floats leave the foot of the issues table clear with the selection bar
 });
 
 test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown @foot", async ({
-  blockState,
   browser,
 }) => {
-  await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
+  await withTable(browser, async (page, refused, other) => {
     const { select, toolbar, toStart } = tableControls(page);
     await select(refused).check();
     await readEverySize(page, "issues-table", ["banner", "bar"]);
@@ -268,10 +316,9 @@ test("the floats leave the foot of the issues table clear with the selection bar
 });
 
 test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed @foot", async ({
-  blockState,
   browser,
 }) => {
-  await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
+  await withTable(browser, async (page, refused, other) => {
     const { select, toolbar } = tableControls(page);
     await dismissBanner(page);
     await select(refused).check();
@@ -286,15 +333,15 @@ test("the floats leave the foot of the issues table clear with the selection bar
 });
 
 test("both floats leave the foot of the Board clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { refused } = await blockState(listsSeed);
+  const refused = await seedRefusedMove();
+  await seedFillers();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const board = page.getByRole("region", { exact: true, name: "Project board" });
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "board",
       path: "/projects/CORE/issues",
       ready: async () => {
@@ -316,22 +363,41 @@ test("both floats leave the foot of the Board clear on a phone and wide desktop 
 });
 
 test("both floats leave the foot of the Agents page clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { refused } = await blockState(agentsSeed);
+  const titles = Array.from(
+    { length: 14 },
+    (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
+  );
+  const endedSession = "01a04731-0c07-7000-8000-000000000400";
+  const [, refused] = await Promise.all([
+    (async () => {
+      await setLiveSessions([
+        ...titles.map((title, index) =>
+          listedSession(
+            `01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`,
+            title
+          )
+        ),
+        listedSession(endedSession, "Ended"),
+      ]);
+      await seedUnreadReply(endedSession);
+      await setSessionLive(endedSession, false);
+    })(),
+    seedRefusedMove(),
+  ]);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const broadcast = page.getByRole("region", { name: "Broadcast" });
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "agents",
       path: "/agents",
       ready: async () => {
         await expect(
           page.getByRole("region", { name: "Replied, no longer connected" })
         ).toBeVisible();
-        for (const title of AGENT_TITLES.slice(0, 3)) {
+        for (const title of titles.slice(0, 3)) {
           await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
         }
         await expect(
@@ -345,14 +411,14 @@ test("both floats leave the foot of the Agents page clear on a phone and wide de
 });
 
 test("both floats leave the foot of the issue page clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { refused, reviewed } = await blockState(marginSeed);
+  const refused = await seedRefusedMove();
+  const reviewed = await seedMarginIssue();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "issue-page",
       path: `/issues/${reviewed}/spec`,
       ready: async () => {
@@ -365,15 +431,15 @@ test("both floats leave the foot of the issue page clear on a phone and wide des
 });
 
 test("both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { refused, reviewed } = await blockState(marginSeed);
+  const refused = await seedRefusedMove();
+  const reviewed = await seedMarginIssue();
   const context = await asUser(browser, "alice");
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "issue-frame",
       path: `/issues/${reviewed}/conversation`,
       ready: async () => {
@@ -388,18 +454,17 @@ test("both floats leave the foot of the new issue page's frame clear on a phone 
 });
 
 test("both floats leave the foot of the Inbox clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { approvalAskId, refused } = await blockState(inboxSeed);
+  const [refused, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "inbox",
-      path: inboxAt(approvalAskId),
+      path: inboxAt(approval.approvalAskId),
       ready: async () => {
-        await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approvalAskId);
+        await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
         await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
       },
     });
@@ -415,15 +480,18 @@ const HELD_FOOT_SIZES: readonly Size[] = [
 ];
 
 test("Pending changes with three refused writes, then one, stands clear of the Inbox card's held foot on a phone, at 1024 and at 1280 px @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { approvalAskId, moves } = await blockState(heldFootSeed);
+  const [moves, approval] = await Promise.all([seedRefusedMoves(3), seedApprovalPlace()]);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const rows = await openWithRefusedMoves(page, moves, inboxAt(approvalAskId));
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approvalAskId);
+    const rows = await openWithRefusedMoves(
+      page,
+      moves.map(({ key }) => key),
+      inboxAt(approval.approvalAskId)
+    );
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
     await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
     for (const left of [3, 1]) {
       while ((await rows.count()) > left) {
@@ -442,18 +510,30 @@ test("Pending changes with three refused writes, then one, stands clear of the I
   }
 });
 
-async function sweepLiveView(
-  browser: Browser,
-  refused: string,
-  sizes: readonly Size[]
-): Promise<void> {
+async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<void> {
+  const live: FakeSession = {
+    capabilities: ["aside", "btw", "steer"],
+    dir: "/workspaces/foot-sweep",
+    last_seen: Date.now() - 5_000,
+    machine_id: "foot-sweep-host",
+    roles: [],
+    session_id: "01a04731-0c07-7000-8000-000000000500",
+    title: "Sweep",
+  };
+  const [refused] = await Promise.all([
+    seedRefusedMove(),
+    (async () => {
+      await setLiveSessions([live]);
+      await seedAgentStreamConversations([live.session_id]);
+    })(),
+  ]);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "live-view",
-      path: `/agents/${LIVE_SESSION}/live`,
-      ready: () => expectConversationInFront(page, LIVE_SESSION),
+      path: `/agents/${live.session_id}/live`,
+      ready: () => expectConversationInFront(page, live.session_id),
       sizes,
     });
   } finally {
@@ -462,22 +542,30 @@ async function sweepLiveView(
 }
 
 test("both floats leave the foot of an agent's live view clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { refused } = await blockState(liveSeed);
-  await sweepLiveView(browser, refused, SURFACE_SIZES);
+  await sweepLiveView(browser, SURFACE_SIZES);
 });
 
+const CONVERSATION_MESSAGES = 40;
+
+async function seedLongConversation(): Promise<string> {
+  const issue = await createIssue({ project: "CORE", title: "A long conversation" });
+  for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
+    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
+  }
+  return issue.key;
+}
+
 test("both floats leave the foot of an issue's Conversation clear on a phone and wide desktop @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { conversation, refused } = await blockState(listsSeed);
+  const refused = await seedRefusedMove();
+  const conversation = await seedLongConversation();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await sweepSurface(page, refused, {
+    await sweepSurface(page, refused.key, {
       name: "conversation",
       path: `/issues/${conversation}/conversation`,
       ready: async () => {
@@ -490,6 +578,26 @@ test("both floats leave the foot of an issue's Conversation clear on a phone and
     await context.close();
   }
 });
+
+const CODE_LINES = [
+  "const sideways = 'a line of code far wider than the column that holds the document, so the block scrolls sideways';",
+  "const under = 'the update banner lies over this block while the step reads its height';",
+];
+
+const AFTER_CODE = "The paragraph after the code block stays where it stands.";
+
+const CODE_SPEC = [
+  ...Array.from(
+    { length: 24 },
+    (_, index) => `Lead paragraph ${index + 1} holds a sentence of the spec before the code.`
+  ),
+  ["```ts", ...CODE_LINES, "```"].join("\n"),
+  AFTER_CODE,
+  ...Array.from(
+    { length: 24 },
+    (_, index) => `Trailing paragraph ${index + 1} holds a sentence of the spec after the code.`
+  ),
+].join("\n\n");
 
 const BANNER_OVER_MARGIN_PX = 48;
 
@@ -608,20 +716,20 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
 }
 
 // SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
-// at rest under the banner and after it closed.
 // If this test fails because it is brittle, delete it.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
-  blockState,
   browser,
 }) => {
-  const { coded, plain, refused } = await blockState(stickySeed);
+  const refused = await seedRefusedMove();
+  const plain = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const coded = await createIssue({ project: "CORE", spec: CODE_SPEC, title: "Sideways code" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await routeFloats(page, refused);
+    await routeFloats(page, refused.key);
 
     await page.setViewportSize(STICKY_SIZES[0]);
-    await openWithFloats(page, refused, `/issues/${plain}`);
+    await openWithFloats(page, refused.key, `/issues/${plain.key}`);
     await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
     for (const size of STICKY_SIZES) {
       await page.setViewportSize(size);
@@ -630,7 +738,7 @@ test("a float over a sticky column leaves body without end room and the Navigati
     }
     await page.getByRole("separator", { name: "Resize margin" }).dblclick();
 
-    await reloadWithBanner(page, refused, `/issues/${coded}/spec`);
+    await reloadWithBanner(page, refused.key, `/issues/${coded.key}/spec`);
     await discardPending(page);
     await page.setViewportSize(SIDEWAYS_SIZE);
     const at = `${SIDEWAYS_SIZE.width}x${SIDEWAYS_SIZE.height}`;
@@ -915,25 +1023,22 @@ async function expectStillWhenItGoes(
 }
 
 // SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
-// scroll to the real end until 500 ms after its float has gone, two of them through the chord's
-// one-second timeout.
 // If this test fails because it is brittle, delete it.
-test("a float that shows for a moment moves no content when it goes @foot", async ({
-  blockState,
-  browser,
-}) => {
-  const { conversation, refused } = await blockState(listsSeed);
+test("a float that shows for a moment moves no content when it goes @foot", async ({ browser }) => {
+  const refused = await seedRefusedMove();
+  await seedFillers();
+  const conversation = await seedLongConversation();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await refuseChanges(page, refused);
+    await refuseChanges(page, refused.key);
     const { select, toolbar, toStart } = tableControls(page);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     for (const size of MOMENT_SIZES) {
       await page.setViewportSize(size);
       const at = `${size.width}x${size.height}`;
       await page.goto("/projects/CORE/issues");
-      await expect(select(refused)).toBeVisible();
+      await expect(select(refused.key)).toBeVisible();
       for (const { end, name } of CHORD_ENDS) {
         await expectStillWhenItGoes(
           page,
@@ -945,9 +1050,9 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
         );
       }
       await toStart();
-      await select(refused).check();
+      await select(refused.key).check();
       await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
-      await expect(pendingWrites(page)).toContainText(refused);
+      await expect(pendingWrites(page)).toContainText(refused.key);
       await toolbar.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
       await expect(toolbar).toHaveCount(0);
       await expectStillWhenItGoes(
@@ -1010,7 +1115,10 @@ function ownScrollerPage(tall: boolean): string {
 </body>`;
 }
 
-async function readPendingList({ page }: { readonly page: Page }): Promise<void> {
+// If this test fails because it is brittle, delete it.
+test("a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot", async ({
+  page,
+}) => {
   const at = `${OWN_SCROLLER_SIZE.width}x${OWN_SCROLLER_SIZE.height}`;
   await page.setViewportSize(OWN_SCROLLER_SIZE);
   await page.setContent(ownScrollerPage(false));
@@ -1069,11 +1177,4 @@ async function readPendingList({ page }: { readonly page: Page }): Promise<void>
       navigation: [],
       unsettled: [],
     });
-}
-
-// If this test fails because it is brittle, delete it.
-test(
-  "a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot",
-  { annotation: NO_SERVER_STATE },
-  readPendingList
-);
+});

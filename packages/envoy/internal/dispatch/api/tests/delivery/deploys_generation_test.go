@@ -12,23 +12,46 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
+type generationDeploy struct {
+	apitest.ObservedDeploy
+	Generation        *int64  `json:"generation"`
+	ImageDigest       *string `json:"image_digest"`
+	ConfigFingerprint *string `json:"config_fingerprint"`
+}
+
 var deployVersions = []string{"v1", "v2"}
 
-func postGenerationDeploy(t *testing.T, handler http.Handler, version string, body map[string]any, status int) (apitest.GenerationDeploy, string) {
+func postGenerationDeploy(t *testing.T, handler http.Handler, version string, body map[string]any, status int) (generationDeploy, string) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/deploys", body, "alice")
 	if response.Code != status {
 		t.Fatalf("POST /api/%s/deploys %v: HTTP %d, want %d: %s", version, body, response.Code, status, response.Body)
 	}
 	if status != http.StatusOK && status != http.StatusCreated {
-		return apitest.GenerationDeploy{}, response.Body.String()
+		return generationDeploy{}, response.Body.String()
 	}
 	if version == "v1" {
 		return apitest.DecodeBody[struct {
-			Deploy apitest.GenerationDeploy `json:"deploy"`
+			Deploy generationDeploy `json:"deploy"`
 		}](t, response).Deploy, ""
 	}
-	return apitest.DecodeBody[apitest.GenerationDeploy](t, response), ""
+	return apitest.DecodeBody[generationDeploy](t, response), ""
+}
+
+func currentGenerationDeploys(t *testing.T, handler http.Handler, version string) []generationDeploy {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/deploys?repo=acme%2Fwidgets", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/%s/deploys: %d %s", version, response.Code, response.Body)
+	}
+	if version == "v1" {
+		return apitest.DecodeBody[struct {
+			Deploys []generationDeploy `json:"deploys"`
+		}](t, response).Deploys
+	}
+	return apitest.DecodeBody[struct {
+		Items []generationDeploy `json:"items"`
+	}](t, response).Items
 }
 
 func generationBody(program, commit string, generation int64, fingerprint string) map[string]any {
@@ -112,7 +135,7 @@ func TestARollbackRecordsADistinctDeploy(t *testing.T) {
 				t.Fatalf("the rollback is %+v, want a deploy of its own of %s", rollback, apitest.AfterMergeC1)
 			}
 			for _, read := range deployVersions {
-				current := apitest.CurrentGenerationDeploys(t, rig.Handler, read)
+				current := currentGenerationDeploys(t, rig.Handler, read)
 				if len(current) != 1 || current[0].ID != rollback.ID || current[0].Generation == nil || *current[0].Generation != 2 ||
 					current[0].ImageDigest == nil || *current[0].ImageDigest != digest ||
 					current[0].ConfigFingerprint == nil || *current[0].ConfigFingerprint != "config-back" {

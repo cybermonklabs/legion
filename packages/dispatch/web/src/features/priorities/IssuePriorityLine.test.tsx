@@ -8,12 +8,11 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
-import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Issue, PrioritiesV2, PriorityRow } from "../../api/types";
+import type { Issue, Priorities, PriorityRow } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -45,15 +44,19 @@ function priority(id: string, title: string): PriorityRow {
   };
 }
 
-const body = prioritiesAnswer([
-  priority("evals-now", "Evals collecting data now"),
-  priority("rocq-lean", "Rocq and Lean speed work restarted"),
-  priority("oss-verify", "OSS Verify: curl, TLS and Rustls"),
-]);
+const body: Priorities = {
+  priorities: [
+    priority("evals-now", "Evals collecting data now"),
+    priority("rocq-lean", "Rocq and Lean speed work restarted"),
+    priority("oss-verify", "OSS Verify: curl, TLS and Rustls"),
+  ],
+  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+};
 
 const REVISION = 41;
 
-function renderLine(advances: Issue["advances"], closed = false, read: PrioritiesV2 = body) {
+function renderLine(advances: Issue["advances"], closed = false, read: Priorities = body) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(read);
   const patchIssue = answerIssuePatches();
   patchIssue.mockResolvedValue({} as never);
@@ -288,11 +291,12 @@ test("a close writes the revision the draft was drawn from, though the issue was
 
 test("a tick past the most priorities an issue advances is refused in the picker and written nowhere", async () => {
   const user = userEvent.setup();
-  const many = prioritiesAnswer(
-    Array.from({ length: MAX_ISSUE_ADVANCES + 1 }, (_, index) =>
+  const many: Priorities = {
+    ...body,
+    priorities: Array.from({ length: MAX_ISSUE_ADVANCES + 1 }, (_, index) =>
       priority(`p-${index + 1}`, `Priority ${index + 1}`)
-    )
-  );
+    ),
+  };
   const own = Array.from({ length: MAX_ISSUE_ADVANCES }, (_, index) => ({
     id: `p-${index + 1}`,
     inherited: false,

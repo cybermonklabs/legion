@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -82,7 +83,7 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 		var readAt time.Time
 		reads := 0
 		seam := testserver.AcceptReceiptSeam{
-			AgentPublisher: conversations.NewAgentPublishRecorder(),
+			AgentPublisher: api.NewAgentPublishRecorder(),
 			Read: func(_ context.Context, session, message string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
 				reads++
 				if session != "s1" || message != messageID || attempt != 1 || gotKey != key || gotToken != token {

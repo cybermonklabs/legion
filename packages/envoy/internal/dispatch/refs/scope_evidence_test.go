@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
@@ -70,7 +69,6 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

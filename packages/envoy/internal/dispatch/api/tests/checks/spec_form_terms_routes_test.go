@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -230,7 +229,7 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"# Verification\n\n## Glossary\n\n- "+apitest.TermLine("valve", "A part that closes a pipe.")+"\n")
 	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
 		t.Helper()
-		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, conversationkit.TermsUnheld(), documents, specform.ActRequest)
+		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, core.TermsUnheld(), documents, specform.ActRequest)
 		if err != nil {
 			t.Fatalf("judge %s: %v", what, err)
 		}

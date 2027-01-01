@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -98,7 +97,7 @@ func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	}
 	inputs := make([]string, len(markdowns))
 	for index, markdown := range markdowns {
-		input, err := unescapedJSON(struct {
+		input, err := exchangeJSON(struct {
 			Name     string `json:"name"`
 			Markdown string `json:"markdown"`
 		}{names[index], markdown})
@@ -177,14 +176,4 @@ func engineEntityNames(t *testing.T) []string {
 		t.Fatalf("engine %s answer: %v", kind, err)
 	}
 	return names
-}
-
-func unescapedJSON(value any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }

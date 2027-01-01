@@ -175,7 +175,7 @@ export function ThreadShortRow({
               <ThreadMarkCheckbox
                 marked={marked}
                 onMark={onMark}
-                pressLabel
+                pressSquare
                 row={row}
                 thread={thread}
               />

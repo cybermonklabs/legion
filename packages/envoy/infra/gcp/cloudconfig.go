@@ -49,7 +49,6 @@ type listener struct {
 	image      string
 	seedSecret string
 	env        []string
-	alarms     *HubListenerAlarmsArgs
 }
 
 type cloudConfig struct {
@@ -309,15 +308,7 @@ func (v vm) natsUnit() string {
 }
 
 func (v vm) listenerUnit() string {
-	var run []string
-	if v.listener.alarms != nil {
-		run = []string{
-			"--log-driver", "gcplogs",
-			"--label", vmListenerLogLabel + "=" + v.hostname,
-			"--log-opt", "labels=" + vmListenerLogLabel,
-		}
-	}
-	run = append(run, "--env-file", listenerEnvPath)
+	run := []string{"--env-file", listenerEnvPath}
 	for _, e := range v.listener.env {
 		run = append(run, "-e", e)
 	}

@@ -2413,7 +2413,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		must(t, err)
 		copyID, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
-		moveKeptClaims(t, tx, catchUp, copyID)
+		must(t, records.MoveKeptClaims(ctx, tx, catchUp, copyID))
 	})
 
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -2517,16 +2517,8 @@ func (r *catchUpDrop) retry(row OutboxRow) {
 func (r *catchUpDrop) moveClaims(from, to int64) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		moveKeptClaims(r.t, tx, from, to)
+		must(r.t, r.records.MoveKeptClaims(context.Background(), tx, from, to))
 	})
-}
-
-func moveKeptClaims(t *testing.T, tx pgx.Tx, from, to int64) {
-	t.Helper()
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		_, err := tx.Exec(context.Background(), "update "+table+" set claimed_by = $2 where claimed_by = $1", from, to)
-		must(t, err)
-	}
 }
 
 func (r *catchUpDrop) told(id int64) {

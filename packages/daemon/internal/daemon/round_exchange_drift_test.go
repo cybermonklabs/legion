@@ -200,7 +200,7 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 				rig.driftsBy(reasons...)
 				rig.tick()
 				for _, role := range roles {
-					rig.awaitInRound(role, podUpdateRound)
+					rig.awaitAsked(role, podUpdateRound)
 				}
 				for _, role := range roles {
 					rig.signal(role, "a1b2c3d")

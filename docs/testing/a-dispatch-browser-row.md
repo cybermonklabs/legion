@@ -24,8 +24,7 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
   Where a row must add it after the load, `untilRoutesSeeRequests(page)` (`e2e/held-press.ts`)
   waits until the page's own requests reach its routes, and `holdRequests` waits that way itself.
 
-- Dispatch answers a send once it has saved the message, and its relay sends the message to the session.
-  A message on an issue waits up to a second for that before it is answered; a comment and a direct message from the browser do not wait.
+- Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
   A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
   A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
 

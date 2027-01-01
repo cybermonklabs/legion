@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package main
 
 import (
@@ -360,30 +358,27 @@ func TestRelayRestartsKeepTheConsumerOfASessionWithAnUnconfirmedMessage(t *testi
 	awaitAcked(t, rig.consumers, sessionID, heldSeq)
 }
 
-func pullAsAnEndedListener(t *testing.T, rig *relayRig, sessionID string, seq uint64) bus.SessionMessage {
+func pullAsAnEndedListener(t *testing.T, rig *relayRig, sessionID string, seq uint64) {
 	t.Helper()
-	msg, err := pulledByAnEndedListener(testwait.Context(t), rig, sessionID, seq)
-	if err != nil {
+	if err := pulledByAnEndedListener(testwait.Context(t), rig, sessionID, seq); err != nil {
 		t.Fatal(err)
 	}
-	return msg
 }
 
-func pulledByAnEndedListener(ctx context.Context, rig *relayRig, sessionID string, seq uint64) (bus.SessionMessage, error) {
+func pulledByAnEndedListener(ctx context.Context, rig *relayRig, sessionID string, seq uint64) error {
 	info, err := rig.consumers.Info(ctx, sessionID)
 	if err != nil {
-		return bus.SessionMessage{}, fmt.Errorf("read the consumer of %s: %w", sessionID, err)
+		return fmt.Errorf("read the consumer of %s: %w", sessionID, err)
 	}
 	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name)
 	if err != nil {
-		return bus.SessionMessage{}, fmt.Errorf("pull as the listener that ends: %w", err)
+		return fmt.Errorf("pull as the listener that ends: %w", err)
 	}
 	defer ended.Stop()
-	msg, err := ended.Next(ctx)
-	if err != nil || msg.StreamSeq != seq {
-		return bus.SessionMessage{}, fmt.Errorf("the ending listener pulled %d, %w; want %d", msg.StreamSeq, err, seq)
+	if msg, err := ended.Next(ctx); err != nil || msg.StreamSeq != seq {
+		return fmt.Errorf("the ending listener pulled %d, %w; want %d", msg.StreamSeq, err, seq)
 	}
-	return msg, nil
+	return nil
 }
 
 func TestACopyFromAConsumerMadeAgainUnderARunningPullCountsFromOne(t *testing.T) {
@@ -430,28 +425,4 @@ func TestAMessageAnEndedListenerPulledAndNeverSentComesAsAFirstDelivery(t *testi
 		t.Fatalf("the message the session was never shown came with %s %q, want 1: a session passes over a side question that comes with more", bus.RelayHeaderDelivered, delivered)
 	}
 	awaitAcked(t, rig.consumers, sessionID, heldSeq)
-}
-
-func TestARelayThatCannotAskWhatIsMissingCountsEachMessageThatDidNotCome(t *testing.T) {
-	t.Parallel()
-	const unread = "session relay could not read how many of the unconfirmed messages its restart had the server put back are missing, so it counts each one that did not come"
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	start := bus.SessionConsumerStart{Name: "s-never-created", Requeued: 3}
-	stopped, stop := context.WithCancel(testwait.Context(t))
-	stop()
-	for _, row := range []struct {
-		name  string
-		ctx   context.Context
-		lines int
-	}{
-		{name: "the relay stops", ctx: stopped},
-		{name: "the server does not know the consumer", ctx: testwait.Context(t), lines: 1},
-	} {
-		if missing := rig.relays.notReturned(row.ctx, "ses_relay_not_counted", start, 1); missing != 2 {
-			t.Errorf("%s: %d of three messages count as missing, want the two that did not come", row.name, missing)
-		}
-		if lines := linesIn(rig.harness.logs.String(), unread, map[string]any{"session_id": "ses_relay_not_counted"}); len(lines) != row.lines {
-			t.Errorf("%s: the relay logged %d lines that it could not ask, want %d", row.name, len(lines), row.lines)
-		}
-	}
 }

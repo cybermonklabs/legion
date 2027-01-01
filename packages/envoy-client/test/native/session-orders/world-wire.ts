@@ -1,8 +1,4 @@
-import type {
-  HeartbeatMailRequest,
-  SessionListResult,
-  SessionMailPage,
-} from "@legion/contracts/envoy-native";
+import type { HeartbeatMailRequest, SessionMailPage } from "@legion/contracts/envoy-native";
 import { heartbeatFence, heartbeatMail, type SessionRequest } from "../../../src/native/session";
 import { SESSION, sees } from "../session-judge/context";
 import { UNNAMED } from "../session-judge/dropped";
@@ -141,6 +137,7 @@ function hear(world: World, way: Way, frame: Delivery, isDamaged = false): void 
     world.take({
       kind: "heartbeat",
       fence: way.fence,
+      regular: true,
       ...(mail === undefined ? {} : { mail }),
     });
     return;
@@ -151,10 +148,7 @@ function hear(world: World, way: Way, frame: Delivery, isDamaged = false): void 
   hearAnswer(world, way, answer);
 }
 
-type Answer =
-  | Extract<SessionAnswer, { readonly refusal: unknown }>["refusal"]
-  | SessionListResult
-  | "no list";
+type Answer = Extract<SessionAnswer, { readonly refusal: unknown }>["refusal"] | "no list";
 
 /** @internal The library hears this answer to a call that reaches no store. */
 export function answersWith(world: World, i: number, answer: Answer): void {
@@ -164,11 +158,10 @@ export function answersWith(world: World, i: number, answer: Answer): void {
   if (way.kind !== "request" || way.verb === "heartbeat") throw new Error("no such call is out");
   const request_id = idOf(way.call);
   const noList = { status: "no_list", last_write: null } as const;
-  const heard = answer === "no list" ? noList : answer;
   hearAnswer(
     world,
     way,
-    "status" in heard ? { request_id, result: heard } : { request_id, refusal: heard }
+    answer === "no list" ? { request_id, result: noList } : { request_id, refusal: answer }
   );
   world.settle();
 }

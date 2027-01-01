@@ -1483,7 +1483,7 @@ test("a list whose rows come after it opens in a low window shows the first one 
   await page.setViewportSize({ height: 664, width: 390 });
   await createProject({ key: "CORE", name: "Core" });
   const people = Promise.withResolvers<void>();
-  await page.route(/\/api\/v2\/users(?:\?|$)/u, async (route) => {
+  await page.route(/\/api\/v1\/users(?:\?|$)/u, async (route) => {
     await people.promise;
     await route.continue();
   });
@@ -1494,13 +1494,8 @@ test("a list whose rows come after it opens in a low window shows the first one 
   const side = 65;
   const height = Math.ceil(drawn.height + 2 * side);
   await resizeTo(page, { height, width: 390 });
-  await button.evaluate(async (node: HTMLElement, above) => {
-    const from = window.scrollY;
-    const scrolled = new Promise((settled) =>
-      window.addEventListener("scroll", settled, { once: true })
-    );
+  await button.evaluate((node: HTMLElement, above) => {
     window.scrollBy(0, node.getBoundingClientRect().top - above);
-    if (window.scrollY !== from) await scrolled;
     node.focus({ preventScroll: true });
   }, side);
   await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
@@ -1892,7 +1887,6 @@ interface PickList {
   readonly value: () => Promise<string>;
   readonly word: string;
   readonly left: readonly (string | RegExp)[];
-  readonly key?: string;
   readonly picked: RegExp;
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
@@ -2173,9 +2167,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       name: "the List's Priority of a row",
       trigger: listPriority,
       value: shown(listPriority),
-      word: "p",
-      left: ["P00", "P11", "P22", "P33"],
-      key: "1",
+      word: "p1",
+      left: ["P1"],
       picked: /^P1$/,
     },
     {
@@ -2187,9 +2180,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: cardPriority,
       value: shown(cardPriority),
-      word: "p",
-      left: ["P00", "P11", "P22", "P33"],
-      key: "2",
+      word: "p2",
+      left: ["P2"],
       picked: /^P2$/,
     },
     {
@@ -2236,9 +2228,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),
-      word: "p",
-      left: ["P00", "P11", "P22", "P33"],
-      key: "0",
+      word: "p0",
+      left: ["P0"],
       picked: /^P0$/,
     },
     {
@@ -2276,7 +2267,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Documents",
-      name: "the Spec view's Version",
+      name: "the Spec tab's Version",
       reach: async () => {
         await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },
@@ -2609,12 +2600,9 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         await expect(entered, `${at}: "${list.word}" left other options than its own`).toHaveText(
           list.left
         );
-        const pick = list.key ?? "Enter";
-        await page.keyboard.press(pick);
+        await page.keyboard.press("Enter");
         await expect
-          .poll(list.value, {
-            message: `${at}: ${pick} did not pick an option "${list.word}" left`,
-          })
+          .poll(list.value, { message: `${at}: Enter did not pick the option "${list.word}" left` })
           .toMatch(list.picked);
         if (list.focusAfterPick !== null) {
           await expect(
@@ -5502,7 +5490,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
       asSession()
     );
   }
-  const listBar = page.getByRole("toolbar", { includeHidden: true, name: "Selected issues" });
+  const listBar = page.getByRole("toolbar", { name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
   const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] [role="checkbox"]`);

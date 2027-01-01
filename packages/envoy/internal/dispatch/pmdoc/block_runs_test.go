@@ -88,16 +88,15 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 		name   string
 		doc    *Node
 		trials int
-		corpus bool
 	}
 	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7364, 1))}
 	var sources []source
 	for _, size := range []int{1, 20_000, 60_000} {
-		sources = append(sources, source{fmt.Sprintf("a generated document of %d bytes", size), generatedDocument(t, size), 60, false})
+		sources = append(sources, source{fmt.Sprintf("a generated document of %d bytes", size), generatedDocument(t, size), 60})
 	}
 	for _, corpus := range corpusMarkdown(t) {
 		if doc, err := Parse(corpus.markdown); err == nil && len(doc.Children) > 0 {
-			sources = append(sources, source{corpus.name, doc, 4, true})
+			sources = append(sources, source{corpus.name, doc, 4})
 		}
 	}
 	tally := newSpliceTally()
@@ -105,7 +104,7 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 	for index, source := range sources {
 		tally.countDocument()
 		attempts += source.trials
-		if source.corpus {
+		if index >= 3 {
 			tally.countDocument()
 			attempts += source.trials
 		}
@@ -129,7 +128,7 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 				t.Errorf("%s: the runs %v write %d blocks for %d edits", name, runs, written, len(edits))
 			}
 			tally.count(edits[len(edits)-1], false, assertSpliceIsWhole(t, name, markdown, offsets, layout, before, after, runs))
-			if source.corpus {
+			if index >= 3 {
 				prefix := fmt.Sprintf("runs-context-%d-%d-", index, trial)
 				wrap := func(doc *Node) *Node {
 					wrapped := cloneNode(doc)

@@ -78,7 +78,7 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, so docs_norace_unloadable_test runs it (BUILD.bazel).
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -272,7 +272,6 @@ type rebuildCaptureStore struct {
 	rebuilds int
 
 	beforeRebuild func()
-	taken         func() error
 }
 
 func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -321,9 +320,6 @@ func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room str
 	if s.beforeRebuild != nil {
 		s.beforeRebuild()
 	}
-	if s.taken != nil {
-		tx = &takeAnswerTx{Tx: tx, taken: s.taken}
-	}
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
 }
 
@@ -331,8 +327,6 @@ type takeAnswerTx struct {
 	pgx.Tx
 	taken func() error
 }
-
-func (tx *takeAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx *takeAnswerTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	row := tx.Tx.QueryRow(ctx, sql, args...)
@@ -381,7 +375,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // alone under the race detector its heap reaches 1.19 GB, and with the detector's shadow of it that is about three times as much, so docs_norace_unloadable_test runs it (BUILD.bazel).
+//nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
 func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -677,7 +671,7 @@ func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.
 				}
 				return standing
 			}
-			held.afterSourceRead = func(RebuildSource) {
+			held.afterSourceRead = func() {
 				before := owner()
 				test.giveUp(ctx, service, before)
 				if after := owner(); before.Owner != service.processID || after.Owner != "" || after.Fence != before.Fence {
@@ -833,7 +827,7 @@ func TestARebuildJudgesItsOwnerAgainUnderTheDocumentsLock(t *testing.T) {
 			backends, rebuilt := make(chan uint32, 1), make(chan error, 1)
 			go func() {
 				rebuilt <- joinedWrite(service, func(ctx context.Context) error {
-					backends <- store.BackendPID(ledgerFrom(ctx).tx)
+					backends <- ledgerFrom(ctx).tx.Conn().PgConn().PID()
 					_, _, err := service.RebuildDocument(ctx, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 					return err
 				})

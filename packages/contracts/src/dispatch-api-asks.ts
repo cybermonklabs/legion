@@ -59,18 +59,6 @@ export const TEXT_REWRITE_STATES = ["rewriting", "rewritten", "failed"] as const
 
 export const TEXT_REWRITE_BY = ["person"] as const;
 
-const blockRewriteReceiptSchema = /* @__PURE__ */ lazySchema("blockRewriteReceiptSchema", () =>
-  z
-    .strictObject({
-      block_id: z.string(),
-      run_at: z.string(),
-      saved: z.string(),
-      snapshot: z.string(),
-      unchanged: z.boolean().optional(),
-    })
-    .readonly()
-);
-
 export const textRewriteFields = /* @__PURE__ */ lazySchema("textRewriteFields", () => ({
   state: z.enum(TEXT_REWRITE_STATES),
   by: z.enum(TEXT_REWRITE_BY),
@@ -78,7 +66,6 @@ export const textRewriteFields = /* @__PURE__ */ lazySchema("textRewriteFields",
   original: TextWordingSchema,
   reason: z.string().optional(),
   instructions: z.string().optional(),
-  block_receipt: blockRewriteReceiptSchema.optional(),
 }));
 
 export const TextRewriteSchema = /* @__PURE__ */ lazySchema("TextRewriteSchema", () =>
@@ -313,7 +300,6 @@ export const WrittenAskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(
             agent_answer: z.boolean().optional(),
             question_message: z.string().optional(),
             original: TextWordingSchema.optional(),
-            block_receipt: blockRewriteReceiptSchema.optional(),
           })
           .optional(),
       })

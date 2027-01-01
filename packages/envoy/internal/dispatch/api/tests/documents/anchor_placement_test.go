@@ -906,7 +906,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", "") })
 		peer.Barrier(t)
-		rig.Post(t, "name a version of the document", "/api/v2/artifacts/"+rig.Spec+"/versions",
+		rig.Post(t, "name a version of the document", "/api/v1/artifacts/"+rig.Spec+"/versions",
 			map[string]any{"summary": "Named before the settlement"})
 
 		rig.RequireComment(t, "after a named version written before the settlement", comment.ID,
@@ -945,7 +945,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 				peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", held) })
 				peer.Barrier(t)
-				rig.Post(t, "name a version of the document", "/api/v2/artifacts/"+rig.Spec+"/versions",
+				rig.Post(t, "name a version of the document", "/api/v1/artifacts/"+rig.Spec+"/versions",
 					map[string]any{"summary": "Named before the settlement"})
 
 				if half.quote == "Alpha" {
@@ -1060,7 +1060,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 
 		broken.FailNextLoad(rig.Spec)
 		rebuilt := rig.Post(t, "rebuild the document from its latest version",
-			"/api/v2/artifacts/"+rig.Spec+"/rebuilds", map[string]any{})
+			"/api/v1/artifacts/"+rig.Spec+"/rebuild", map[string]any{})
 		if !strings.Contains(rebuilt.Body.String(), `"source_version":`) {
 			t.Fatalf("the rebuild answered %s, want the report of a rebuild from the latest version", rebuilt.Body.String())
 		}

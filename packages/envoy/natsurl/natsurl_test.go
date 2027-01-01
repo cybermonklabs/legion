@@ -28,10 +28,6 @@ func TestCheck(t *testing.T) {
 		{"a blank first entry, then a ws URL and a later URL with a user name and no scheme", []string{" ", "ws://host:4222", "tail@host:4223"}, 3, TailReason},
 		{"empty entries only", []string{"", " "}, 0, ""},
 		{"an opaque ws first URL, then a later URL with no scheme whose path stops parsing", []string{"ws:opaque://x", "host:4223/%25zz?x=1"}, 2, HandshakeReason},
-		{"a nats URL, then a ws one", []string{"nats://127.0.0.1:4222", "ws://127.0.0.1:8080"}, 2, MixedReason},
-		{"a URL with no scheme, then a wss one", []string{"host:4222", "", "WSS://host"}, 3, MixedReason},
-		{"a wss URL, one with no scheme, then a tls one", []string{"wss://host", "host:80", "tls://host:4222"}, 3, MixedReason},
-		{"a ws URL, a wss one and one with no scheme", []string{"ws://host", "wss://host", "host:80"}, 0, ""},
 		{"a websocket host that stops parsing once decoded", []string{"ws://host%25zz:4222/nats"}, 1, HandshakeHostReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

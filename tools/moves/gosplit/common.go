@@ -7,8 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
-	"go/build/constraint"
-	"go/format"
 	"go/token"
 	"io"
 	"os"
@@ -149,17 +147,15 @@ func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
 	var out []spec
 	for _, s := range file.Imports {
 		p, _ := strconv.Unquote(s.Path.Value)
-		text := string(src[fset.PositionFor(s.Pos(), false).Offset:fset.PositionFor(s.End(), false).Offset])
+		end := s.End()
 		if s.Comment != nil {
-			for _, c := range s.Comment.List {
-				text += " " + c.Text
-			}
+			end = s.Comment.End()
 		}
 		name := ""
 		if s.Name != nil {
 			name = s.Name.Name
 		}
-		out = append(out, spec{path: p, name: name, text: text})
+		out = append(out, spec{path: p, name: name, text: string(src[fset.Position(s.Pos()).Offset:fset.Position(end).Offset])})
 	}
 	return out
 }
@@ -207,30 +203,7 @@ func importBlock(specs []spec, local string) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	block, err := format.Source([]byte("import (\n" + b.String() + ")\n"))
-	if err != nil {
-		fail("format the import declaration: " + err.Error())
-	}
-	return string(block)
-}
-
-func buildConstraint(file *ast.File) string {
-	for _, g := range file.Comments {
-		for _, c := range g.List {
-			if c.Pos() < file.Package && constraint.IsGoBuild(c.Text) {
-				return c.Text
-			}
-		}
-	}
-	return ""
-}
-
-func partHeader(tags, pkg string) string {
-	clause := "package " + pkg + "\n"
-	if tags == "" {
-		return clause
-	}
-	return tags + "\n\n" + clause
+	return "import (\n" + b.String() + ")\n"
 }
 
 func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {

@@ -1,28 +1,12 @@
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, DisplayTree } from "../../../api/types";
+import type { Actor } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
-import { plainHeadlineText, useMarkdownHeadline } from "../../refs/markdown-engine";
-import { WHOLE_TEXT } from "../../refs/task-comments";
-import type { TextSource } from "../../refs/text-references";
-import type { StepTaskRows } from "../../steps/steps-model";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { NodeActor } from "../tree-names";
-import { type PlanEntry, type PlanStep, stands } from "./tree-views";
+import { stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
-
-export interface ViewStep extends PlanStep {
-  readonly runs: StepTaskRows | undefined;
-  readonly source: TextSource | undefined;
-  readonly text: string;
-  readonly tree: DisplayTree | undefined;
-}
-
-export interface PlanHands {
-  readonly hrefOf: (stepId: string) => string;
-  readonly onOpen: (stepId: string) => void;
-}
 
 export interface ViewHands {
   readonly tree: AssembledTree;
@@ -30,8 +14,6 @@ export interface ViewHands {
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
-  readonly plan?: PlanHands;
-  readonly planEntries: readonly PlanEntry<ViewStep>[];
 }
 
 const ViewContext = createContext<ViewHands | null>(null);
@@ -44,43 +26,35 @@ export function useView(): ViewHands {
   return hands;
 }
 
-const PAIR_BASE = "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0";
+const PAIR_BASE =
+  "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0 @min-[960px]/view:gap-x-8";
 
-export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[960px]/view:gap-x-8`;
+export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]`;
 
-export const COLUMNS_WIDE_FIRST =
-  "@min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @min-[960px]/view:gap-x-8";
-
-export const PAIR_WIDE_FIRST = `${PAIR_BASE} ${COLUMNS_WIDE_FIRST}`;
+export const PAIR_WIDE_FIRST = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]`;
 
 export const PAIR_SECOND = "flex min-w-0 flex-col gap-3 pl-6 @min-[960px]/view:pl-0";
 
 export const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair";
 
-type DataPart = Readonly<Record<`data-view-${string}`, string>>;
-
-interface LinkProps {
-  readonly label?: string;
-  readonly className: string;
-  readonly children: ReactNode;
-}
-
-export function PressLink({
-  href,
-  onPress,
+export function OpenLink({
+  id,
   label,
   className,
   children,
-  ...part
-}: LinkProps & {
-  readonly href: string;
-  readonly onPress: () => void;
-} & DataPart): ReactNode {
+}: {
+  readonly id: string;
+  readonly label?: string;
+  readonly className: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { onOpen, hrefOf } = useView();
   return (
     <a
       aria-label={label}
       className={className}
-      href={href}
+      data-view-open={id}
+      href={hrefOf?.(id) ?? `#${rowDomId(id)}`}
       onClick={(event) => {
         if (
           event.button !== 0 ||
@@ -92,24 +66,11 @@ export function PressLink({
           return;
         }
         event.preventDefault();
-        onPress();
+        onOpen(id);
       }}
-      {...part}
     >
       {children}
     </a>
-  );
-}
-
-export function OpenLink({ id, ...link }: LinkProps & { readonly id: string }): ReactNode {
-  const { onOpen, hrefOf } = useView();
-  return (
-    <PressLink
-      data-view-open={id}
-      href={hrefOf?.(id) ?? `#${rowDomId(id)}`}
-      onPress={() => onOpen(id)}
-      {...link}
-    />
   );
 }
 
@@ -164,10 +125,6 @@ function BulletMark({
   );
 }
 
-const BULLET_LINK = "grid h-[22px] w-5 place-items-center rounded-full hover:bg-page-guide";
-
-const LINE = "grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1";
-
 export function Item({
   row,
   children,
@@ -175,14 +132,14 @@ export function Item({
 }: {
   readonly row: TreeRow;
   readonly children: ReactNode;
-} & DataPart): ReactNode {
+} & Readonly<Record<`data-view-${string}`, string>>): ReactNode {
   const { tree } = useView();
   return (
-    <div className={LINE} {...part}>
+    <div className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1" {...part}>
       <OpenLink
-        className={BULLET_LINK}
+        className="grid h-[22px] w-5 place-items-center rounded-full hover:bg-page-guide"
         id={row.id}
-        label={VIEW_WORDS.open(firstLineIn(tree, row, 60))}
+        label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
       >
         <BulletMark
           hollow={isProposalKind(row.kind) && row.state === "proposed"}
@@ -191,57 +148,6 @@ export function Item({
         />
       </OpenLink>
       <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
-
-export function StepItem({
-  step,
-  children,
-}: {
-  readonly step: ViewStep;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { plan } = useView();
-  const words = plainHeadlineText(useMarkdownHeadline(step.tree, 60, WHOLE_TEXT, step.text));
-  if (plan === undefined) return null;
-  return (
-    <div className={LINE} data-view-step={step.id}>
-      <PressLink
-        className={BULLET_LINK}
-        data-view-open-step={step.id}
-        href={plan.hrefOf(step.id)}
-        label={VIEW_WORDS.openStep(words || step.id)}
-        onPress={() => plan.onOpen(step.id)}
-      >
-        <span aria-hidden className="block size-[7px] rounded-xs bg-page-step" />
-      </PressLink>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
-
-const NOTHING_SHAPE = {
-  check: "rotate-45 rounded-xs",
-  step: "rounded-xs",
-} as const;
-
-export function NothingYet({
-  of,
-  words,
-  ...part
-}: {
-  readonly of: keyof typeof NOTHING_SHAPE;
-  readonly words: string;
-} & DataPart): ReactNode {
-  return (
-    <div className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-1">
-      <span aria-hidden className="grid h-[22px] w-5 place-items-center">
-        <span className={`block size-[7px] border-2 border-page-bullet ${NOTHING_SHAPE[of]}`} />
-      </span>
-      <span className="text-sm leading-prose text-page-waiting-text" {...part}>
-        {words}
-      </span>
     </div>
   );
 }

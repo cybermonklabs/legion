@@ -14,7 +14,6 @@ const RELOAD_COMES_WITHIN_MS = 30_000;
 
 const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
-const INBOX_PANE = "#inbox-pane";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
 const NATIVE_MODAL = "dialog[open]";
@@ -51,10 +50,6 @@ interface Page {
 
 type Phase = "typing" | "sent" | "Escape" | "Tab" | "lost" | "lost, Tab leaves";
 
-interface KeySend {
-  made: boolean;
-}
-
 interface Typing {
   readonly document: string;
   readonly field: Element;
@@ -63,7 +58,6 @@ interface Typing {
   readonly place: HTMLElement | undefined;
   cursor: LeftCursor | undefined;
   phase: Phase;
-  send?: KeySend;
 }
 
 interface KeptHold {
@@ -115,7 +109,6 @@ let typing: Typing | undefined;
 let heldKeys: HeldKeys | undefined;
 const listeners = new Set<() => void>();
 const leavers = new Set<() => void>();
-let keySend: KeySend | undefined;
 let ownReload: ReturnType<typeof setTimeout> | undefined;
 let drawing: ReturnType<typeof setInterval> | undefined;
 let lastPlace: HTMLElement | undefined;
@@ -154,21 +147,13 @@ function wentElsewhere(text: Element): boolean {
   return then !== undefined && now.address !== then.address && now.entry !== then.entry;
 }
 
-function textAround(element: Element): Element | null {
-  return element.closest(EDITOR) ?? element.closest(INBOX_PANE);
-}
-
-function placeOf(text: Element): HTMLElement | undefined {
-  const shown = `[${DOCUMENT_PLACE}]`;
-  return text.closest<HTMLElement>(shown) ?? text.querySelector<HTMLElement>(shown) ?? undefined;
-}
-
 function typingAt(field: Element | null): Typing | undefined {
   if (field === null || !takesText(field)) return undefined;
   const box = field.closest(LINK_BOX);
-  const text = box ?? textAround(field);
+  const text = box ?? field.closest(EDITOR);
   if (text === null) return undefined;
-  const place = box === null ? placeOf(text) : lastPlace;
+  const place =
+    box === null ? (text.closest<HTMLElement>(`[${DOCUMENT_PLACE}]`) ?? undefined) : lastPlace;
   if (box === null && place === undefined) return undefined;
   lastPlace = place;
   if (!pages.has(text)) pages.set(text, pageNow());
@@ -204,28 +189,10 @@ function leftByThePerson(at: Typing): boolean {
   );
 }
 
-function awaitsItsAnswer({ document, field, phase, place, send, text }: Typing): boolean {
-  return (
-    phase === "sent" &&
-    send?.made === true &&
-    !field.isConnected &&
-    place?.isConnected === true &&
-    place.getAttribute(DOCUMENT_PLACE) === document &&
-    pages.get(text)?.address === pageNow().address
-  );
-}
-
-function withoutItsText(at: Typing): Typing {
-  if (at.field === at.text) return at;
-  const nowhere = document.createElement("div");
-  pages.set(nowhere, pageNow());
-  return { ...at, field: nowhere, text: nowhere };
-}
-
 export function held(): boolean {
   if (typing === undefined || holdsCursor(typing)) return false;
   if (leftByThePerson(typing)) {
-    setTyping(awaitsItsAnswer(typing) ? withoutItsText(typing) : undefined);
+    setTyping(undefined);
     return false;
   }
   if (!isLost(typing)) typing.phase = "lost";
@@ -255,47 +222,21 @@ function theBrowsersOwn(event: KeyboardEvent): boolean {
   );
 }
 
-const NOTHING = (): void => {};
-
-function sentNothing(send: KeySend): void {
-  if (typing?.phase !== "sent" || typing.send !== send) return;
-  if (typing.field.isConnected || awaitsItsAnswer(typing)) typing.phase = "typing";
-}
-
-function sendOfThisKey(field: Element): KeySend {
-  const send: KeySend = { made: false };
-  keySend = send;
-  setTimeout(() => {
-    if (keySend === send) keySend = undefined;
-    const stays = field instanceof HTMLTextAreaElement && field.isConnected && !field.readOnly;
-    if (stays && !send.made) sentNothing(send);
-  }, 0);
-  return send;
-}
-
-export function sendMade(): () => void {
-  const send = keySend;
-  if (send === undefined) return NOTHING;
-  send.made = true;
-  return () => sentNothing(send);
-}
-
 function readTheKey(event: KeyboardEvent, modified: boolean): void {
   const { key } = event;
   const leaves = !modified && (key === "Escape" || key === "Tab") ? key : undefined;
-  const sent = typing?.phase === "sent" ? typing : undefined;
+  const sent = typing?.phase === "sent" ? typing.field : undefined;
   setTyping(typingAt(document.activeElement));
   if (typing === undefined) return;
   if (!modified && leaves === undefined) pages.set(typing.text, pageNow());
   if (leaves !== undefined) {
     typing.phase = leaves;
     readAfterTheAct();
-  } else if (typing.field === sent?.field) {
+  } else if (
+    typing.field === sent ||
+    (typing.field !== typing.text && key === "Enter" && !inputMethodKey(event))
+  ) {
     typing.phase = "sent";
-    typing.send = sent.send;
-  } else if (typing.field !== typing.text && key === "Enter" && !inputMethodKey(event)) {
-    typing.phase = "sent";
-    typing.send = sendOfThisKey(typing.field);
   }
 }
 
@@ -384,7 +325,7 @@ function onPress(event: MouseEvent): void {
   pressing = true;
   const lost = held();
   if (!(event.target instanceof Element)) return;
-  const text = textAround(event.target);
+  const text = event.target.closest(EDITOR);
   if (text !== null) pages.set(text, pageNow());
   if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
   const { field, place } = typing;
@@ -415,7 +356,7 @@ function onFocus({ target }: Event): void {
 }
 
 function onScrolledByHand(): void {
-  if (typing?.cursor?.inView) typing.cursor = { ...typing.cursor, inView: false };
+  if (typing?.cursor?.inView && held()) typing.cursor = { ...typing.cursor, inView: false };
 }
 
 function onFocusLost({ relatedTarget }: FocusEvent): void {
@@ -451,13 +392,6 @@ export function onLeaving(leave: () => void): () => void {
   return () => {
     leavers.delete(leave);
   };
-}
-
-export function holdThroughOwnBack(): void {
-  const stepped = (): void => {
-    if (typing !== undefined) pages.set(typing.text, pageNow());
-  };
-  window.addEventListener("popstate", stepped, { capture: true, once: true });
 }
 
 export function keepHoldOverReload(): void {

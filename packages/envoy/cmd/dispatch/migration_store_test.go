@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package main
 
 import (
@@ -49,13 +47,13 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 					requireConfiguredPoolCapacity(t, database.Pool, int32(shared))
 					for _, row := range []struct {
 						name string
-						open func() (configuredPool, error)
+						open func() (*pgxpool.Pool, error)
 						want int32
 					}{
-						{"rooms", func() (configuredPool, error) { return database.Pool.Rooms() }, 2},
-						{"room appends", func() (configuredPool, error) { return database.Pool.RoomAppends() }, 3},
-						{"event horizon", func() (configuredPool, error) { return database.Pool.Horizon() }, 3},
-						{"compaction", func() (configuredPool, error) { return database.Pool.Compaction() }, 3},
+						{"rooms", database.Pool.Rooms, 2},
+						{"room appends", database.Pool.RoomAppends, 3},
+						{"event horizon", database.Pool.Horizon, 3},
+						{"compaction", database.Pool.Compaction, 3},
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							pool, err := row.open()
@@ -78,13 +76,11 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 	}
 }
 
-type configuredPool interface {
+func requireConfiguredPoolCapacity(t *testing.T, pool interface {
 	Acquire(context.Context) (*pgxpool.Conn, error)
 	Config() *pgxpool.Config
 	Stat() *pgxpool.Stat
-}
-
-func requireConfiguredPoolCapacity(t *testing.T, pool configuredPool, want int32) {
+}, want int32) {
 	t.Helper()
 	if cfg, stat := pool.Config(), pool.Stat(); cfg.MaxConns != want || stat.MaxConns() != want {
 		t.Fatalf("MaxConns: config=%d actual=%d, want %d", cfg.MaxConns, stat.MaxConns(), want)

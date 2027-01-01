@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package main
 
 import (
@@ -150,7 +148,7 @@ func runtimeResultsReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := cirecord.OpenReader(t.Context(), conn, js)
+		reader, err := cirecord.OpenReader(conn, js)
 		if err != nil {
 			t.Fatal(err)
 		}

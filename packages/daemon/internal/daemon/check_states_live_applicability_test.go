@@ -15,11 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -528,25 +525,24 @@ func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePu
 	}
 	client := daemonDispatchClient(cfg, transport, "")
 	const generation = 1
-	plan := report.PlanWrite{
-		Generation: new(int64(generation)), Source: new("default"),
-		Tasks: []report.PlanTaskInput{{ID: "default", Steps: []string{"implementer"}}},
+	plan := dispatch.PlanWrite{
+		Generation: generation, Source: "default",
+		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"implementer"}}},
 	}
 	if err := client.PutPlan(ctx, issue.key, uuid.NewString(), plan); err != nil {
 		r.fail("acceptance-fixture", "write the plan of %s: %v", issue.key, err)
 	}
 	for _, pull := range pulls {
 		id, now, passed := uuid.NewString(), time.Now(), "passed"
-		step := record.StepRecord{
+		write := dispatch.StepWrite{
 			Task: "default", Step: 1, Kind: "step", Role: "acceptance", Type: "review", Generation: generation,
-			StartedAt: &now, EndedAt: &now, Result: &passed, EndCommit: &pull.pull.head,
-			StepPullRequest: &record.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
+			StartedAt: &now, EndedAt: &now, Result: &passed,
+			StepPullRequest: &dispatch.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
 		}
-		if err := client.PutStep(ctx, issue.key, id, report.StepWrite{StepRun: stepRunOf(step)}); err != nil {
+		if err := client.PutStep(ctx, issue.key, id, write); err != nil {
 			r.fail("acceptance-fixture", "write acceptance for %s#%d: %v", pull.repo, pull.pull.number, err)
 		}
-		commits, _ := stepCommitsOf(step)
-		if err := client.PutStepCommits(ctx, issue.key, id, commits); err != nil {
+		if err := client.PutStepCommits(ctx, issue.key, id, write, dispatch.StepCommits{EndCommit: pull.pull.head}); err != nil {
 			r.fail("acceptance-fixture", "write accepted head for %s#%d: %v", pull.repo, pull.pull.number, err)
 		}
 	}

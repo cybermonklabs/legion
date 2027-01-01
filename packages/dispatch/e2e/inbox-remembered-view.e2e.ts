@@ -33,7 +33,6 @@ import {
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
 import { inboxRead } from "./pick-writes";
-import { openSignOut } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -185,7 +184,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
 
 async function switchLogin(page: Page, login: string, next: string): Promise<void> {
   const signIn = page.getByRole("link", { name: "Sign in with Google" });
-  await (await openSignOut(page)).click();
+  await page.getByRole("button", { exact: true, name: "Sign out" }).click();
   await expect(signIn).toBeVisible();
   const destination = await signIn.getAttribute("href");
   expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
@@ -200,7 +199,7 @@ async function switchLogin(page: Page, login: string, next: string): Promise<voi
     { times: 1 }
   );
   await signIn.click();
-  await expect(page.getByText(`Signed in as ${login}`, { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { exact: true, name: login })).toBeVisible();
 }
 
 // SLOW(>=2s): switch real accounts in one browser, then open the same account in a fresh browser.
@@ -228,7 +227,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await switchLogin(page, "bob", "/");
     await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
     expect(viewOf(page).group).toBeNull();
-    await expect(sibling.getByText("Signed in as bob", { exact: true })).toBeVisible();
+    await expect(sibling.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
     await expect.poll(() => viewOf(sibling).group).toBeNull();
     await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBeNull();
     await chooseView(page, "Group by", "none");
@@ -236,7 +235,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await expect.poll(() => viewOf(page).group).toBe("none");
     await switchLogin(page, "alice", "/");
     await expect.poll(() => viewOf(page).group).toBe("project");
-    await expect(sibling.getByText("Signed in as alice", { exact: true })).toBeVisible();
+    await expect(sibling.getByRole("link", { exact: true, name: "alice" })).toBeVisible();
     await expect.poll(() => viewOf(sibling).group).toBe("project");
     await sibling.close();
 
@@ -305,7 +304,7 @@ test("a bare Inbox with an automatic item restores the other login's saved view"
     expect(viewOf(inbox).group).toBeNull();
 
     await switchLogin(signInTab, "bob", "/");
-    await expect(inbox.getByText("Signed in as bob", { exact: true })).toBeVisible();
+    await expect(inbox.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
     await expect.poll(() => viewOf(inbox).group).toBe("none");
     await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBeNull();
   } finally {

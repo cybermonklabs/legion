@@ -127,13 +127,23 @@ func (s *stack) call(t *testing.T, method, path string, body, answer any) int {
 	return response.StatusCode
 }
 
-type brokerHub struct{ natsURL, adminSeed string }
+type brokerStack struct {
+	natsURL   string
+	adminSeed string
+	listener  *listenertest.Listener
+}
 
-func startBrokerHub(t *testing.T, machine string, admits natscallout.Deps, users ...testnats.StaticUser) brokerHub {
+func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps) *brokerStack {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
+	listenerSeed, listenerKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	url := testnats.StartWithCallout(t, keys, append(users, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})...)
+	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
+	url := testnats.StartWithCallout(t, keys,
+		testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	)
+	bustest.ProvisionURL(t, url, 1, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine})
 	if err != nil {
 		t.Fatalf("build the protected-consumer inventory: %v", err)
@@ -151,21 +161,7 @@ func startBrokerHub(t *testing.T, machine string, admits natscallout.Deps, users
 	if err := service.Ready(testwait.Context(t)); err != nil {
 		t.Fatalf("the auth service's readiness: %v", err)
 	}
-	return brokerHub{natsURL: url, adminSeed: adminSeed}
-}
-
-type brokerStack struct {
-	brokerHub
-	listener *listenertest.Listener
-}
-
-func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps) *brokerStack {
-	t.Helper()
-	listenerSeed, listenerKey := testnats.User(t)
-	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
-	hub := startBrokerHub(t, machine, admits, testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe})
-	bustest.ProvisionURL(t, hub.natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(hub.adminSeed)))
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: hub.natsURL, MachineID: machine, Token: id.New(), PublicURL: true, Unprovisioned: true, Env: []string{
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: id.New(), PublicURL: true, Unprovisioned: true, Env: []string{
 		bus.NkeySeedEnvVar + "=" + listenerSeed,
 		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
 		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + writeFile(t, "account-token", "the listener's own account token"),
@@ -176,7 +172,7 @@ func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.Trad
 			t.Logf("the listener's log:\n%s", listener.Output.String())
 		}
 	})
-	return &brokerStack{brokerHub: hub, listener: listener}
+	return &brokerStack{natsURL: url, adminSeed: adminSeed, listener: listener}
 }
 
 func tradesWith(t *testing.T, brokerURL string) []string {

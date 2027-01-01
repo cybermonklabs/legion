@@ -519,7 +519,7 @@ func TestARunWhoseContextEndsWritesNothing(t *testing.T) {
 
 func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	dispatch.spec = documents()
+	dispatch.specStatus = http.StatusNotFound
 	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 
 	data := model.data(t)

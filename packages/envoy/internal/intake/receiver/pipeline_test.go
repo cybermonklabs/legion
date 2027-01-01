@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
@@ -25,12 +25,12 @@ func TestABufferedPipelinedRequestKeepsItsOriginalTimeBudget(t *testing.T) {
 	rig := newRouteRig(t, func(c *receiver.Config) {
 		c.Clock = fake
 		c.GitHubBound = 300 * time.Millisecond
-		c.Other = &recordingQueue{put: func(context.Context, delivery.Message) error {
+		c.Store = &recordingStore{publish: func(context.Context, *nats.Msg) (bool, error) {
 			fake.Advance(200 * time.Millisecond)
-			return nil
+			return false, nil
 		}}
 	})
-	server.Ready(rig.handler, rig.receiver.RefusedByServer, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedByServer, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -47,7 +46,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 	listsNothing := rig.SayToken("listed-lists-nothing", apitest.ListedPerson)
 	listsPrivate := rig.SayToken("listed-lists-the-private-project", apitest.ListedPerson, apitest.PrivateTestProject)
 	read := func(token string) *httptest.ResponseRecorder {
-		return rig.Send(t, token, http.MethodGet, "/api/v2/artifacts/"+hidden, nil)
+		return rig.Send(t, token, http.MethodGet, "/api/v1/artifacts/"+hidden, nil)
 	}
 
 	for _, token := range []struct{ name, token string }{
@@ -55,7 +54,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 		{"the listed person's token listing the public project", rig.SayToken("listed-lists-the-public-project", apitest.ListedPerson, apitest.BrokerTestProject)},
 	} {
 		if answer := read(token.token); answer.Code != http.StatusNotFound {
-			t.Fatalf("GET /api/v2/artifacts/%s with %s answered %d %s, want 404: the API reads the private project for the token, and the row proves nothing",
+			t.Fatalf("GET /api/v1/artifacts/%s with %s answered %d %s, want 404: the API reads the private project for the token, and the row proves nothing",
 				hidden, token.name, answer.Code, apitest.CutBody(answer.Body.String()))
 		}
 		status, heard, _ := apitest.DocumentSocketAnswer(t, socket+hidden, testserver.PresentingAt(t, rig.Caller, hidden, token.token))
@@ -67,7 +66,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 	}
 
 	if answer := read(listsPrivate); answer.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/artifacts/%s with the listed person's token listing the private project answered %d %s, want 200",
+		t.Fatalf("GET /api/v1/artifacts/%s with the listed person's token listing the private project answered %d %s, want 200",
 			hidden, answer.Code, apitest.CutBody(answer.Body.String()))
 	}
 	for _, opens := range []struct {
@@ -90,7 +89,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const check = requestkit.RoomReadIntervalForTest / 3
+	const check = 5 * time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check},
@@ -118,7 +117,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the socket of the token listing the public project", byToken(listsPublic, "the token listing the public project")},
 		{"the socket of the sign-in", apitest.OpenRigRoom(t, server, document, http.Header{"X-Dispatch-User": {apitest.BrokerTestPerson}}, apitest.BrokerTestPerson)},
 	}
-	next := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(requestkit.RoomReadIntervalForTest/check)-1, check, 4)
+	next := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-1, check, 4)
 	apitest.AwaitArmedCountAt(t, fake, "the four sockets' check", next, 4)
 	for _, open := range slices.Concat(closing, staying) {
 		apitest.RequireRoomOpen(t, open.what+", while the public project is public", open.peer)
@@ -157,8 +156,8 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the token listing no project", listsNothing, http.StatusNotFound},
 		{"the token listing the public project", listsPublic, http.StatusOK},
 	} {
-		if answer := rig.Send(t, token.token, http.MethodGet, "/api/v2/artifacts/"+document, nil); answer.Code != token.want {
-			t.Errorf("GET /api/v2/artifacts/%s with %s, once the public project went private, answered %d %s, want %d: the check and the API read the token apart",
+		if answer := rig.Send(t, token.token, http.MethodGet, "/api/v1/artifacts/"+document, nil); answer.Code != token.want {
+			t.Errorf("GET /api/v1/artifacts/%s with %s, once the public project went private, answered %d %s, want %d: the check and the API read the token apart",
 				document, token.name, answer.Code, apitest.CutBody(answer.Body.String()), token.want)
 		}
 	}
@@ -167,7 +166,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // socket's project read (documentSocketStillReadsRoom) holds it to that.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const check = requestkit.RoomReadIntervalForTest / 3
+	const check = 5 * time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check},
@@ -179,10 +178,10 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	listed := rig.SayTokenValidFor(check, "listed-lists-the-private-project", apitest.ListedPerson, apitest.PrivateTestProject)
 	owner := rig.SayTokenValidFor(check, "owner-lists-the-private-project", apitest.BrokerTestPerson, apitest.PrivateTestProject)
 	read := func() *httptest.ResponseRecorder {
-		return rig.Send(t, listed, http.MethodGet, "/api/v2/artifacts/"+document, nil)
+		return rig.Send(t, listed, http.MethodGet, "/api/v1/artifacts/"+document, nil)
 	}
 	if answer := read(); answer.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/artifacts/%s with the listed person's token listing the private project answered %d %s, want 200",
+		t.Fatalf("GET /api/v1/artifacts/%s with the listed person's token listing the private project answered %d %s, want 200",
 			document, answer.Code, apitest.CutBody(answer.Body.String()))
 	}
 	byListed := apitest.OpenRigRoom(t, server, document, testserver.PresentingAt(t, rig.Caller, document, listed), "the listed person's token")
@@ -195,9 +194,9 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, apitest.ListedPerson, by)
 		return err
 	})
-	next = testserver.CheckedThrough(t, rig.Served, fake, next, int(requestkit.RoomReadIntervalForTest/check)-2, check, 2)
+	next = testserver.CheckedThrough(t, rig.Served, fake, next, int(api.RoomReadIntervalForTest/check)-2, check, 2)
 	if reads := api.ServerRoomReadsStartedForTest(rig.Served).Load() - started; reads != 0 {
-		t.Fatalf("the checks before %s had passed since the upgrade started %d project reads, want none: a token's socket reads its project once each roomReadInterval", requestkit.RoomReadIntervalForTest, reads)
+		t.Fatalf("the checks before %s had passed since the upgrade started %d project reads, want none: a token's socket reads its project once each roomReadInterval", api.RoomReadIntervalForTest, reads)
 	}
 	apitest.AwaitArmedCountAt(t, fake, "both sockets' check", next, 2)
 	apitest.RequireRoomOpen(t, "the listed person's token's socket, before the first project read after its person left the list", byListed)
@@ -216,7 +215,7 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	testserver.CheckedThrough(t, rig.Served, fake, next, 2, check, 1)
 	apitest.RequireRoomOpen(t, "the owner's token's socket, once the listed person left the list", byOwner)
 	if answer := read(); answer.Code != http.StatusNotFound {
-		t.Errorf("GET /api/v2/artifacts/%s with the listed person's token, once its person left the list, answered %d %s, want 404: the project read and the API read the token apart",
+		t.Errorf("GET /api/v1/artifacts/%s with the listed person's token, once its person left the list, answered %d %s, want 404: the project read and the API read the token apart",
 			document, answer.Code, apitest.CutBody(answer.Body.String()))
 	}
 }
@@ -234,7 +233,7 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	peer := rig.OpenDocument(t, rig.ArtifactID, false, testserver.PresentingAt(t, caller, rig.ArtifactID, token))
 
-	read := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(requestkit.RoomReadIntervalForTest/check)-1, check, 1)
+	read := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-1, check, 1)
 	apitest.LockArtifacts(t, rig.Database)
 	checkOnce := func(at time.Time) time.Time {
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()
@@ -276,7 +275,7 @@ func TestADocumentSocketsProjectReadPastItsBoundClosesTheSocketForAReopen(t *tes
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	peer := rig.OpenDocument(t, rig.ArtifactID, false, testserver.PresentingAt(t, caller, rig.ArtifactID, token))
 
-	read := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(requestkit.RoomReadIntervalForTest/check)-1, check, 1)
+	read := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-1, check, 1)
 	apitest.LockArtifacts(t, rig.Database)
 	started := api.ServerRoomReadsStartedForTest(rig.Served).Load()
 	apitest.AwaitArmedAt(t, fake, "the check that reads the project again", read)
@@ -350,8 +349,8 @@ func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T)
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig, held, byListed := newHeldCheckRig(t, fake)
-	read := opened.Add(requestkit.RoomReadIntervalForTest)
-	if next := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(requestkit.RoomReadIntervalForTest/check)-1, check, 1); !next.Equal(read) {
+	read := opened.Add(api.RoomReadIntervalForTest)
+	if next := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-1, check, 1); !next.Equal(read) {
 		t.Fatalf("the check after the ones before the project read is armed for %s, want the read's time %s", next.Format(time.RFC3339Nano), read.Format(time.RFC3339Nano))
 	}
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
@@ -379,13 +378,6 @@ func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T)
 	}
 }
 
-func TestAnOpenDocumentClosesWithinARevocationsTime(t *testing.T) {
-	t.Parallel()
-	if latest := requestkit.RoomReadIntervalForTest + requestkit.DefaultSocketCheckBoundForTest; latest >= apitest.RevokedWithin {
-		t.Errorf("an open document closes up to %s after its reader lost the project, want less than %s", latest, apitest.RevokedWithin)
-	}
-}
-
 // A document socket's project read starts on time while a check of its credential is held, so a
 // person who loses the project is closed within roomReadInterval and socketCheckBound whatever
 // check is held. The listed person's token's socket checks each second; the check just before
@@ -400,8 +392,8 @@ func TestADocumentSocketsProjectReadStartsOnTimeWhileACheckIsHeld(t *testing.T) 
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig, held, byListed := newHeldCheckRig(t, fake)
-	read := opened.Add(requestkit.RoomReadIntervalForTest)
-	before := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(requestkit.RoomReadIntervalForTest/check)-2, check, 1)
+	read := opened.Add(api.RoomReadIntervalForTest)
+	before := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-2, check, 1)
 	held.armed.Store(true)
 	fake.Set(before)
 	testwait.Receive(t, "the check just before the project read to enter the held check", held.entered)

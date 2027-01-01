@@ -70,7 +70,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -81,9 +81,9 @@
           }
         },
         "content": {
-          "application/problem+json": {
+          "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
             }
           }
         }
@@ -104,11 +104,6 @@
             "schema": {
               "$ref": "#/components/schemas/WorkflowWait"
             }
-          },
-          "application/problem+json": {
-            "schema": {
-              "$ref": "#/components/schemas/Problem"
-            }
           }
         }
       },
@@ -124,14 +119,14 @@
           }
         },
         "content": {
-          "application/problem+json": {
+          "application/json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }
@@ -190,7 +185,6 @@
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
-      "RUN_REPORT_NOT_FOUND": 404,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,

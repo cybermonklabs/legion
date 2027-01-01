@@ -40,8 +40,6 @@ as a reason. A target whose own build failed keeps the verdict's failure class, 
 spawn's exit and whether its class is infrastructure, from which the reader names no member,
 as from a spawn a signal ended. The recorded out-of-memory kill counts (--oom-kills, from
 oom-kills.json) go in as oom_kills. A count it could not read is null; a rise in either marks the file.
-The global names include each checkout file that .bazelrc, or a file it imports, names as an
-option value, such as the --downloader_config file.
 Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
 the targets that depend on //:tree. The file keeps comparable failure records, named paths
 for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
@@ -174,14 +172,9 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if err != nil {
 		legDefect("%v", err)
 	}
-	shared, unfound, sharedErr := executedInputs(in.executed, in.tools)
+	shared, sharedErr := executedInputs(in.executed, in.tools)
 	if sharedErr != nil {
 		legDefect("%v", sharedErr)
-	} else if files, missing := checkoutFiles(in.workspace, shared); len(missing) == 0 {
-		files = append(files, unfound...)
-		slices.Sort(files)
-		files = slices.Compact(files)
-		file.ExecutedFiles = &files
 	}
 	rules, rulesErr := readRules(in.rules)
 	if rulesErr != nil {
@@ -215,7 +208,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			legDefect("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
 		}
 		if !ok || len(missing) > 0 || sharedErr != nil {
-			legDefect("%s%s", t.Label, mergebot.LeftOutUnread)
+			legDefect("%s is left out, as the files it reads did not read whole", t.Label)
 			continue
 		}
 		target := t.failedTarget(inputs)
@@ -252,16 +245,9 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if err != nil {
 		legDefect("%v", err)
 	}
-	rcNames, rcDirs, err := bazelrcFileNames(in.workspace)
-	if err != nil {
-		legDefect("%v", err)
-	}
-	file.GlobalNames = append(append(slices.Clone(globalNames), names...), rcNames...)
+	file.GlobalNames = append(slices.Clone(globalNames), names...)
 	slices.Sort(file.GlobalNames)
 	file.GlobalNames = slices.Compact(file.GlobalNames)
-	file.GlobalDirs = append(file.GlobalDirs, rcDirs...)
-	slices.Sort(file.GlobalDirs)
-	file.GlobalDirs = slices.Compact(file.GlobalDirs)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
 	file.LegDefects = &legDefects
@@ -272,7 +258,6 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
-	file.InfrastructureExit = verdict.InfrastructureExit
 	return file
 }
 
@@ -312,8 +297,8 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 		}
 	}
 	for _, t := range verdict.Targets {
-		if mark := t.failedTarget(nil).BuildFailureMark(); mark != "" {
-			return mark
+		if why := t.failedTarget(nil).UnknownBuildFailure(); why != "" {
+			return fmt.Sprintf("%s failed to build %s", t.Label, why)
 		}
 	}
 	return ""
@@ -394,13 +379,6 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	data, err := json.Marshal(file)
 	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
-	}
-	if file.ExecutedFiles != nil {
-		file.ExecutedFiles = nil
-		data, err = json.Marshal(file)
-		if err != nil || len(data)+len("\n") <= limit {
-			return data, file, err
-		}
 	}
 	copied := false
 	if slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
@@ -514,34 +492,34 @@ func labelPaths(labels []string) []string {
 	return paths
 }
 
-func executedInputs(executed, tools string) (paths, missing []string, err error) {
+func executedInputs(executed, tools string) ([]string, error) {
 	b, err := os.ReadFile(executed)
 	if err != nil {
-		return nil, nil, fmt.Errorf("ci-executed.json is unreadable: %v", err)
+		return nil, fmt.Errorf("ci-executed.json is unreadable: %v", err)
 	}
-	var list struct{ Files, Data, Tools, Missing []string }
+	var list struct{ Files, Data, Tools []string }
 	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
+		return nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
 	}
 	if len(list.Files) == 0 {
-		return nil, nil, errors.New("ci-executed.json lists no file ci.yaml executes")
+		return nil, errors.New("ci-executed.json lists no file ci.yaml executes")
 	}
-	paths = append(slices.Clone(list.Files), list.Data...)
+	paths := append(slices.Clone(list.Files), list.Data...)
 	if len(list.Tools) > 0 {
 		if tools == "" {
-			return nil, nil, errors.New("ci-executed.json lists tools, and no query names their inputs")
+			return nil, errors.New("ci-executed.json lists tools, and no query names their inputs")
 		}
 		b, err := os.ReadFile(tools)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the tools' query is unreadable: %v", err)
+			return nil, fmt.Errorf("the tools' query is unreadable: %v", err)
 		}
 		toolPaths := labelPaths(strings.Split(string(b), "\n"))
 		if len(toolPaths) == 0 {
-			return nil, nil, errors.New("the tools' query names no file")
+			return nil, errors.New("the tools' query names no file")
 		}
 		paths = append(paths, toolPaths...)
 	}
-	return paths, list.Missing, nil
+	return paths, nil
 }
 
 func checkoutFiles(workspace string, paths []string) (files, missing []string) {
@@ -717,102 +695,4 @@ func moduleFileNames(workspace string) ([]string, error) {
 		}
 	}
 	return names, nil
-}
-
-func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
-	seen := map[string]bool{".bazelrc": true}
-	queue := []string{".bazelrc"}
-	for len(queue) > 0 {
-		file := queue[0]
-		queue = queue[1:]
-		b, err := os.ReadFile(filepath.Join(workspace, file))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s is unreadable: %v", file, err)
-		}
-		for _, line := range strings.Split(string(b), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 || strings.HasPrefix(fields[0], "#") {
-				continue
-			}
-			for _, field := range fields[1:] {
-				if strings.HasPrefix(field, "#") {
-					break
-				}
-				var values []string
-				if !strings.HasPrefix(field, "-") {
-					values = append(values, field)
-				}
-				for rest, ok := field, true; ok; {
-					if _, rest, ok = strings.Cut(rest, "="); ok {
-						values = append(values, rest)
-					}
-				}
-				for _, value := range values {
-					value = strings.Trim(value, `"'`)
-					p, ok := checkoutFileNamed(workspace, value)
-					if !ok {
-						if pkg, ok := checkoutPackageLabeled(workspace, value); ok {
-							dirs = append(dirs, pkg)
-						}
-						continue
-					}
-					if seen[p] {
-						continue
-					}
-					seen[p] = true
-					names = append(names, path.Base(p))
-					if fields[0] == "import" || fields[0] == "try-import" {
-						queue = append(queue, p)
-					}
-				}
-			}
-		}
-	}
-	return names, dirs, nil
-}
-
-func checkoutPackageLabeled(workspace, value string) (string, bool) {
-	if rest := strings.TrimLeft(value, "@"); strings.HasPrefix(rest, "//") {
-		value = rest
-	}
-	rest, ok := strings.CutPrefix(value, "//")
-	if !ok {
-		return "", false
-	}
-	pkg, _, _ := strings.Cut(rest, ":")
-	if pkg == "" || !filepath.IsLocal(pkg) || path.Clean(pkg) != pkg {
-		return "", false
-	}
-	for _, build := range []string{"BUILD.bazel", "BUILD"} {
-		if info, err := os.Stat(filepath.Join(workspace, pkg, build)); err == nil && info.Mode().IsRegular() {
-			return pkg, true
-		}
-	}
-	return "", false
-}
-
-func checkoutFileNamed(workspace, value string) (string, bool) {
-	value = strings.TrimPrefix(value, "%workspace%/")
-	if rest := strings.TrimLeft(value, "@"); strings.HasPrefix(rest, "//") {
-		value = rest
-	}
-	if rest, ok := strings.CutPrefix(value, "//"); ok {
-		pkg, name, ok := strings.Cut(rest, ":")
-		if !ok {
-			return "", false
-		}
-		value = path.Join(pkg, name)
-	}
-	if value == "" || !filepath.IsLocal(value) {
-		return "", false
-	}
-	p := path.Clean(value)
-	info, err := os.Stat(filepath.Join(workspace, p))
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	return p, true
 }

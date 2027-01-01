@@ -32,6 +32,10 @@ const SUBJECTS: Listed = {
     "FanoutLossSubjectMaxBytes",
     fanout.FANOUT_LOSS_SUBJECT_MAX_BYTES,
   ],
+  FANOUT_MAIL_SUBJECT_MAX_BYTES: [
+    "FanoutMailSubjectMaxBytes",
+    fanout.FANOUT_MAIL_SUBJECT_MAX_BYTES,
+  ],
 };
 const VALUES: Listed = {
   FANOUT_ROW_MAX_BYTES: ["FanoutRowMaxBytes", fanout.FANOUT_ROW_MAX_BYTES],
@@ -42,7 +46,6 @@ const VALUES: Listed = {
   FANOUT_LOSS_MAX_BYTES: ["FanoutLossMaxBytes", fanout.FANOUT_LOSS_MAX_BYTES],
 };
 const TABLES = [
-  "FANOUT_BUCKET",
   "FANOUT_LOSS_STORES",
   "FANOUT_BEHIND_REASONS",
   "FANOUT_STOP_CAUSES",
@@ -107,10 +110,7 @@ export function renderEnvoyNativeFanoutGo(): string {
 func Fanout${kind}Key(${params}) (string, error) { return ${call} }`;
     })
     .join("\n\n");
-  const body = `// FanoutBucket holds fan-out's stored values. Generated from FANOUT_BUCKET.
-const FanoutBucket = ${JSON.stringify(fanout.FANOUT_BUCKET)}
-
-${constants("// The numbers of fan-out's slices and the bounds of its values' parts.", SIZES)}
+  const body = `${constants("// The numbers of fan-out's slices and the bounds of its values' parts.", SIZES)}
 ${constants(
   "// The longest key that fan-out's key functions make, and the longest subject of each of fan-out's\n// keys, its bucket's $KV. prefix included.",
   SUBJECTS

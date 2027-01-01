@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -48,8 +47,11 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		StreamSeq: 40, StoredAt: time.Now().Add(-100 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: "dispatch-30"}
 	var given record.IntakeFailure
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var err error
-		given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 21, record.GiveUpBound, "the handler failed", time.Now().Add(-98*time.Hour))
+		failure, err := records.NoteFailure(ctx, tx, message, 21, "the handler failed", time.Now().Add(-99*time.Hour))
+		if err != nil {
+			return err
+		}
+		given, _, err = records.GiveUpIntakeMessage(ctx, tx, project, failure.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-98*time.Hour))
 		return err
 	}); err != nil {
 		t.Fatalf("give up %s's old event: %v", child, err)

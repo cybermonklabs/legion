@@ -1,10 +1,6 @@
 package natsgrant
 
-import (
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
-)
+import "github.com/sjawhar/envoy/listenerwire/native"
 
 const (
 	heartbeatVerb     = "heartbeat"
@@ -13,48 +9,45 @@ const (
 )
 
 const (
-	// CatchupHeartbeats permits duplicate receipt during a replica's initial unqueued interval.
+	// CatchupHeartbeats is the subject of every session's heartbeat to the read service, to which each
+	// of its replicas subscribes, for a time after its start and after each loss of its connection with no
+	// queue, and else in the queue CatchupQueue.
 	CatchupHeartbeats = native.CatchupPrefix + heartbeatVerb + ".session.*.*"
-	// CatchupQueue keeps each non-heartbeat request on one replica.
+	// CatchupQueue is the queue in which the read service's replicas share the heartbeats.
 	CatchupQueue = "envoy-catchup"
-	// CatchupStoreInbox is separate from every session and operator reply address.
+	// CatchupStoreInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's storage
+	// login, under which the server confirms its writes.
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
-	// CatchupAnswerInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's answering
-	// login, under which the server says when that login ends (LoginSubject).
-	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 )
 
-// CatchupStore grants leader reads without store administration or reply publication.
-// A request of its can name a barrier key as the reply, the reach that Edge describes: the server stores
-// only its own answer there, and the barrier's reader refuses that.
+// CatchupStore is the grant of the read service's storage login, the catchup-store kind. Publish: the
+// keys of the presence bucket, and the direct get of the one key at which the service keeps a record of
+// itself; a stream message get would name its key in the body, where no grant can hold it to that key.
+// Subscribe: its own inbox. It publishes on no reply address itself, but the server sends the answer to
+// its write or get to the reply address that the request names, unless that is one that the server
+// reserves for itself, such as those under _R_. and $JS.
 func CatchupStore() Permissions {
-	publish := []string{
-		kvSubjects + native.PresenceBucket + ".>",
-		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
-		kvSubjects + topology.SessionRecordsBucket + ".>",
-		native.SessionListPrefix + "*",
-		native.DeadLetterPrefix + "*.*",
-		"notifications.envoy.notice.>",
-	}
-	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket} {
-		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
-	}
 	return built(Permissions{
-		Publish:     publish,
-		PublishDeny: []string{kvSubjects + native.PresenceBucket + ".hold.barrier", kvSubjects + topology.SessionRecordsBucket + ".hold.barrier"},
-		Subscribe:   []string{CatchupStoreInbox + ".>"},
+		Publish: []string{
+			kvSubjects + native.PresenceBucket + ".>",
+			jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
+		},
+		Subscribe: []string{CatchupStoreInbox + ".>"},
 	})
 }
 
-// CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
-// It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
+// CatchupAnswer is the grant of the read service's answering login, the catchup-answer kind. Publish:
+// the read service's replies to each session's contexts and no other reply, since a program can take a
+// message on its inbox for a stream's confirmation. No store keeps a subject of them. The service works
+// out the address of each answer, since a request that crosses a service import names an address of the
+// server's own in place of the session's. Subscribe: the heartbeats, in CatchupQueue and with no queue.
+// The server refuses every other queue only because of the entry that names one. The entry with no queue
+// is for the heartbeat alone, because a second copy of one writes the same key on no condition. Another
+// call of the service has its entry with CatchupQueue alone, until its own text shows that two replicas may
+// run it. The login makes no request, so it has no inbox.
 func CatchupAnswer() Permissions {
-	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
-	for _, verb := range []string{"list", "mail", "receipt", "refuse", "read"} {
-		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
-	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
-		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
+		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue},
 	})
 }

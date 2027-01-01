@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func trailerLegion(t *testing.T) string {
@@ -514,8 +513,8 @@ func TestGitWrapperInstallsAPanesTrailers(t *testing.T) {
 func TestGitWrapperFindsTheSubcommandThePodsWrapperFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range fixturegit.Subcommands() {
-		if got := workspace.GitSubcommand(tc.Args); got != tc.Sub {
-			t.Errorf("workspace.GitSubcommand(%q) = %d, want %d", tc.Args, got, tc.Sub)
+		if got := gitSubcommand(tc.Args); got != tc.Sub {
+			t.Errorf("gitSubcommand(%q) = %d, want %d", tc.Args, got, tc.Sub)
 		}
 	}
 }

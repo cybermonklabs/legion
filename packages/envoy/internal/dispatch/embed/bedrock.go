@@ -24,10 +24,22 @@ const (
 )
 
 type BedrockClient struct {
-	bedrock *bedrockruntime.Client
+	bedrock  *bedrockruntime.Client
+	model    string
+	endpoint string
 }
 
-func NewBedrock(ctx context.Context) (*BedrockClient, error) {
+type BedrockOption func(*BedrockClient)
+
+func WithModel(model string) BedrockOption {
+	return func(c *BedrockClient) { c.model = model }
+}
+
+func WithBaseEndpoint(url string) BedrockOption {
+	return func(c *BedrockClient) { c.endpoint = url }
+}
+
+func NewBedrock(ctx context.Context, opts ...BedrockOption) (*BedrockClient, error) {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithLogger(logging.LoggerFunc(files.LogSDK)))
 	if err != nil {
 		return nil, fmt.Errorf("embed: load AWS configuration: %w", err)
@@ -35,16 +47,24 @@ func NewBedrock(ctx context.Context) (*BedrockClient, error) {
 	if cfg.Region == "" {
 		return nil, errors.New("embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config")
 	}
-	return NewBedrockWithConfig(cfg), nil
+	return NewBedrockWithConfig(cfg, opts...), nil
 }
 
-func NewBedrockWithConfig(cfg aws.Config) *BedrockClient {
-	return &BedrockClient{bedrock: bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
+func NewBedrockWithConfig(cfg aws.Config, opts ...BedrockOption) *BedrockClient {
+	c := &BedrockClient{model: BedrockModel}
+	for _, opt := range opts {
+		opt(c)
+	}
+	c.bedrock = bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
+		if c.endpoint != "" {
+			o.BaseEndpoint = aws.String(c.endpoint)
+		}
 		o.HTTPClient = awsbody.Client(o.HTTPClient)
-	})}
+	})
+	return c
 }
 
-func (c *BedrockClient) Identity() string { return BedrockModel }
+func (c *BedrockClient) Identity() string { return c.model }
 
 func (c *BedrockClient) Limits() Limits {
 	return Limits{
@@ -83,7 +103,7 @@ func (c *BedrockClient) Embed(ctx context.Context, texts []string, inputType Inp
 	}
 	contentType := aws.String("application/json")
 	out, err := c.bedrock.InvokeModel(ctx, &bedrockruntime.InvokeModelInput{
-		ModelId:     aws.String(BedrockModel),
+		ModelId:     aws.String(c.model),
 		Body:        body,
 		ContentType: contentType,
 		Accept:      contentType,

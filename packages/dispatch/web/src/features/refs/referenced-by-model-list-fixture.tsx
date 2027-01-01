@@ -57,8 +57,7 @@ const retriesOf = (list: HTMLElement) =>
   );
 
 const footerRetryOf = (list: HTMLElement) =>
-  list.querySelector<HTMLButtonElement>(':scope > ul ~ * button[data-design-inline="retry"]') ??
-  undefined;
+  list.querySelector<HTMLButtonElement>('button[data-design-inline="retry"]') ?? undefined;
 
 function showMoreOf(list: HTMLElement): HTMLButtonElement | undefined {
   const inline = list.querySelector<HTMLButtonElement>('button[data-design-inline="show-more"]');
@@ -77,7 +76,7 @@ const LINE = "Referenced by unavailable.";
 function partOf(child: Element): string {
   const text = child.textContent ?? "";
   if (child.tagName === "UL") return "the rows";
-  if (child.matches("ul ~ *") && child.querySelector('[data-design-inline="retry"]') !== null) {
+  if (child.querySelector('button[data-design-inline="retry"]') !== null) {
     return `Retry in Show more's place: ${text}`;
   }
   if (text.startsWith(LINE)) return `the line: ${text}`;

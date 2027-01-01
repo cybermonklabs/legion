@@ -39,10 +39,16 @@ func Defaults() Settings {
 	})
 }
 
-func ControllerStart() Settings {
+func ControllerDefaults() Settings {
 	s := Defaults()
 	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	s.Wait = shimwire.MemoryGuardControllerWaitDefault * time.Second
+	return s
+}
+
+func ControllerRolesDirStart() Settings {
+	s := Defaults()
+	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	return s
 }
 

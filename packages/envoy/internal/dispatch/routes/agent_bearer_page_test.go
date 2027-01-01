@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package routes
 
 import (
@@ -28,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -394,7 +391,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
-		const projectInterval = requestkit.RoomReadIntervalForTest
+		const projectInterval = 15 * time.Second
 		rig := newAgentBearerRigWithCheck(t, fake, projectInterval)
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)
@@ -762,7 +759,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		BrokerURL:      broker.Server.URL,
 		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:        []string{agentBearerOrigin},
-		Replay:         dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)),
+		Replay:         dpopreplay.NewDPoPProofs(database.Pool),
 		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		Now: now,

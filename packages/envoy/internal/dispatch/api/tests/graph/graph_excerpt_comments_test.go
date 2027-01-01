@@ -13,8 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -250,8 +249,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						target := "/api/v1/references?" + mode.query.Encode()
 						var answer struct {
 							Edges []struct {
-								Node    model.GraphNode                   `json:"node"`
-								Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
+								Node    model.GraphNode               `json:"node"`
+								Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
 							} `json:"edges"`
 						}
 						response := apitest.TreesRequest(t, handler, target, true)
@@ -270,7 +269,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						if mode.piece {
 							markdown = pmdoc.PieceMarkdown(markdown)
 						}
-						want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayBody, nil))
+						want := apitest.SameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayBody))
 						if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 							t.Fatalf("read %d: body tree is %s, want its unchanged drawing %s", read, got, want)
 						}

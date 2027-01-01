@@ -1,4 +1,3 @@
-import { sameEnds, selectionEnds } from "../../components/selection-ends";
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   acrossTheBox,
@@ -22,10 +21,25 @@ const CORRECTION_SCROLL_MS = 250;
 
 const STILL_PX = 1;
 
-export function refocusWhenSettled(
-  refocus: (theReaderActed: boolean) => void,
-  drawn?: HTMLElement
-): () => void {
+type SelectionPoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
+
+function selectionNow(): SelectionPoints | null {
+  const selection = document.getSelection();
+  if (selection === null) return null;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  return { anchorNode, anchorOffset, focusNode, focusOffset };
+}
+
+function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): boolean {
+  return (
+    a?.anchorNode === b?.anchorNode &&
+    a?.anchorOffset === b?.anchorOffset &&
+    a?.focusNode === b?.focusNode &&
+    a?.focusOffset === b?.focusOffset
+  );
+}
+
+export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): () => void {
   const diagrams = mermaidDrawsWaiting();
   if (!diagrams && drawn === undefined) return () => {};
   let done = false;
@@ -41,8 +55,6 @@ export function refocusWhenSettled(
     if (drawn === undefined) return 0;
     return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
   };
-  const heightOfTheDocument = (): number => drawn?.getBoundingClientRect().height ?? 0;
-  let height = heightOfTheDocument();
   let left = whereTheReaderIs(carryingBox());
   let leftAcross = acrossTheBox(carryingBox());
   let stood = whereTheDocumentStands();
@@ -52,7 +64,7 @@ export function refocusWhenSettled(
     leftAcross = acrossTheBox(box);
     stood = whereTheDocumentStands();
   };
-  let thePagesSelection = selectionEnds();
+  let thePagesSelection = selectionNow();
   const stop = () => {
     if (done) return;
     done = true;
@@ -107,8 +119,7 @@ export function refocusWhenSettled(
       stop();
       return;
     }
-    const grewByItself = !theReaderActed && heightOfTheDocument() !== height;
-    if (correcting !== undefined || frame !== undefined || grewByItself) {
+    if (correcting !== undefined || frame !== undefined) {
       remember(box);
       return;
     }
@@ -117,7 +128,7 @@ export function refocusWhenSettled(
   const selected = () => {
     if (drawn === undefined) return;
     const selection = document.getSelection();
-    if (selection === null || sameEnds(selection, thePagesSelection)) return;
+    if (selection === null || sameSelection(selection, thePagesSelection)) return;
     const { anchorNode, focusNode } = selection;
     if (
       (anchorNode !== null && drawn.contains(anchorNode)) ||
@@ -134,17 +145,17 @@ export function refocusWhenSettled(
       const box = carryingBox();
       const from = whereTheReaderIs(box);
       const fromAcross = acrossTheBox(box);
-      const selectedBefore = selectionEnds();
+      const selectedBefore = selectionNow();
       if (drawn !== undefined) thePageWillScroll(box);
-      refocus(theReaderActed);
+      refocus();
       if (
         drawn !== undefined &&
         (whereTheReaderIs(box) !== from || acrossTheBox(box) !== fromAcross)
       ) {
         thePageLeftIt(box);
       }
-      const selectedAfter = selectionEnds();
-      if (!sameEnds(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
+      const selectedAfter = selectionNow();
+      if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
       corrected(box);
     });
   };
@@ -160,8 +171,9 @@ export function refocusWhenSettled(
   corrected(carryingBox());
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
+    let height = drawn.getBoundingClientRect().height;
     sizes = new ResizeObserver(() => {
-      const drawnHeight = heightOfTheDocument();
+      const drawnHeight = drawn.getBoundingClientRect().height;
       if (drawnHeight === height) return;
       height = drawnHeight;
       moving();

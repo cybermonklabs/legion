@@ -39,6 +39,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var last intake.DispatchConsumerPosition
+	var lastHold uint64
 	haveLast := false
 	var heldSince, warnedAt time.Time
 	wasHeld := false
@@ -82,7 +83,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			continue
 		}
 		position.HoldVersion = hold
-		if haveLast && position == last {
+		if haveLast && position == last && hold == lastHold {
 			continue
 		}
 		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%s:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.CoveredThrough, position.Idle)
@@ -90,7 +91,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue
 		}
-		last, haveLast = position, true
+		last, lastHold, haveLast = position, hold, true
 	}
 }
 

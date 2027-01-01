@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -301,7 +302,7 @@ func TestAWaitForADirectSendRecordInABlockTheServerCannotOpenGoesOnToItsEndRead(
 	block := startUnopenableBlock(t)
 	block.requireUnreadAnswers(t)
 	const wait, poll = time.Second, 25 * time.Millisecond
-	ctx, fake, end := directSendWait(t, wait)
+	fake := clocktest.New(time.Now())
 	reads := bustest.StartUnreadableReads(t, block.url)
 	registry := metrics.New()
 	client, err := bus.Connect([]string{reads.URL()}, bus.WithClock(fake), bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
@@ -314,7 +315,10 @@ func TestAWaitForADirectSendRecordInABlockTheServerCannotOpenGoesOnToItsEndRead(
 			fake.Advance(poll)
 		}
 	})
-	at, eventID, err := client.DirectSendReceivedAt(ctx, unopenableSendSession, block.message, 1, uuid.NewString(), rand.Text())
+	ctx, cancel := fake.WithTimeout(testwait.Context(t), wait)
+	defer cancel()
+	end := fake.Now().Add(wait)
+	at, eventID, err := client.DirectSendReceivedAt(storedWaitDeadline{Context: ctx, clock: fake, end: end}, unopenableSendSession, block.message, 1, uuid.NewString(), rand.Text())
 	if got := bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter); !errors.Is(err, bus.ErrUnreadableSubject) || !at.IsZero() || eventID != "" || got != 1 {
 		t.Errorf("the wait for a record in a block the server cannot open answered %v, %q, %v with %s of its %s left and %d counted; want bus.ErrUnreadableSubject from its end read, counted once", at, eventID, err, end.Sub(fake.Now()), wait, got)
 	}

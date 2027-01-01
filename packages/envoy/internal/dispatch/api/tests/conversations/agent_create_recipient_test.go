@@ -6,12 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -205,41 +203,21 @@ func TestUnassignedConflictIsRefusedForAnExistingExternalIssue(t *testing.T) {
 func TestAgentReadsThePeopleDirectory(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	for _, path := range []string{"/api/v1/people", "/api/v2/users"} {
-		if response := apitest.AgentRequest(t, handler, http.MethodGet, path, nil, "agent-token"); response.Code != http.StatusOK {
-			t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
-		}
+	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "agent-token")
+	if response.Code != http.StatusOK {
+		t.Fatalf("people: %d %s", response.Code, response.Body.String())
 	}
 	if _, err := database.Pool.Exec(context.Background(), `insert into people (email, name) values ('sam.one@example.com','Sam One'), ('sam.two@example.com','Sam Two')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, directory := range []struct {
-		path, email string
-		people      func(*httptest.ResponseRecorder) []map[string]any
-	}{
-		{"/api/v1/people", "email", func(r *httptest.ResponseRecorder) []map[string]any {
-			return apitest.DecodeBody[[]map[string]any](t, r)
-		}},
-		{"/api/v2/users", "login", func(r *httptest.ResponseRecorder) []map[string]any {
-			return apitest.DecodeBody[core.PageForTest[map[string]any]](t, r).Items
-		}},
-	} {
-		t.Run(directory.path, func(t *testing.T) {
-			response := apitest.AgentRequest(t, handler, http.MethodGet, directory.path, nil, "agent-token")
-			if response.Code != http.StatusOK {
-				t.Fatalf("people after sign-ins: %d %s", response.Code, response.Body.String())
-			}
-			requirePeopleDirectory(t, directory.people(response), directory.email)
-			anonymous := apitest.DispatchRequest(t, handler, http.MethodGet, directory.path, nil, "")
-			if anonymous.Code != http.StatusUnauthorized {
-				t.Fatalf("anonymous people: %d %s", anonymous.Code, anonymous.Body.String())
-			}
-		})
+	response = apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "agent-token")
+	if response.Code != http.StatusOK {
+		t.Fatalf("people after sign-ins: %d %s", response.Code, response.Body.String())
 	}
-}
-
-func requirePeopleDirectory(t *testing.T, people []map[string]any, emailMember string) {
-	t.Helper()
+	var people []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &people); err != nil {
+		t.Fatal(err)
+	}
 	if len(people) == 0 {
 		t.Fatal("people directory is empty")
 	}
@@ -248,7 +226,7 @@ func requirePeopleDirectory(t *testing.T, people []map[string]any, emailMember s
 		if len(person) != 2 {
 			t.Fatalf("directory entry: %#v", person)
 		}
-		email, ok := person[emailMember].(string)
+		email, ok := person["email"].(string)
 		if !ok {
 			t.Fatalf("email missing: %#v", person)
 		}
@@ -267,5 +245,9 @@ func requirePeopleDirectory(t *testing.T, people []map[string]any, emailMember s
 	}
 	if len(found) != 2 {
 		t.Fatalf("people with shared first name = %#v", people)
+	}
+	anonymous := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "")
+	if anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous people: %d %s", anonymous.Code, anonymous.Body.String())
 	}
 }

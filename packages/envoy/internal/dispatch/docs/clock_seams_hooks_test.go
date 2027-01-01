@@ -62,9 +62,10 @@ func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t 
 	service := newSeamService(t, deps)
 	project := "DOC"
 	var created model.Artifact
+	var written WrittenText
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
-		created, _, err = CreateDocument(ctx, service, NewArtifact{
+		created, written, err = CreateDocument(ctx, service, NewArtifact{
 			Project: &project, RefPrefix: project, Slug: "asking-md", Name: "asking-md.md",
 			CreatedBy: model.Actor{Kind: "user", ID: "alice"},
 		}, "# Asks\n\n:::ask{#ship urgency=\"med\"}\nShip it?\n:::\n")
@@ -72,8 +73,8 @@ func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t 
 	}); err != nil {
 		t.Fatalf("create the document: %v", err)
 	}
-	if owed, err := settlementPending(context.Background(), database.Pool, created.ID); err != nil || !owed {
-		t.Fatalf("the create of the document holding an ask block left a pending-settlement row = %t, %v: this test is for one that owes a settlement", owed, err)
+	if !written.OwesSettlement {
+		t.Fatal("CreateDocument answered that the document holding an ask block owes no settlement: this test is for one that owes one")
 	}
 	started := make(chan struct{}, 1)
 	service.beforeSettleStart = func(room string) {

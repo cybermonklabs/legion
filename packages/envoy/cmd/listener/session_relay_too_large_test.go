@@ -82,7 +82,8 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		window.require(t, rig.consumers, sessionID)
 		marker, _ := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 1), marker)
-		expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+		expireReceiptWait(t, fake)
+		fake.AwaitArmedAt(t, "the silent session's pause backoff", fake.Now().Add(relayPauseFirst))
 		requireOnePause(t, rig, sessionID)
 	})
 
@@ -94,7 +95,8 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		window.require(t, rig.consumers, sessionID)
 		large, largeSeq := storeSized(t, rig, agent, limit-64)
 		requireFrames(t, standIn.receive(t, 1), noticeEventOf(t, rig, largeSeq))
-		expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+		expireReceiptWait(t, fake)
+		fake.AwaitArmedAt(t, "the unanswered notice's pause backoff", fake.Now().Add(relayPauseFirst))
 		requireOnePause(t, rig, sessionID)
 		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 		if err != nil {

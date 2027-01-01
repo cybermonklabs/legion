@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release
 	t.Cleanup(release)
 	if binary != "" {
 		ceiling := serverCeilingOf(t, databaseURL)
-		share, err := poolBudget(ceiling)
+		share, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
 		if share > 0 || err != nil {
 			if reads, _ := listsSetting(t, binary, "DISPATCH_TEST_POOL_BUDGET"); !reads {
 				requireRoomAtProductionSizes(t, databaseURL, binary, processes)
@@ -44,7 +45,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release
 func serverPoolBudget(t *testing.T, databaseURL string) int {
 	t.Helper()
 	ceiling := serverCeilingOf(t, databaseURL)
-	budget, err := poolBudget(ceiling)
+	budget, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
 	if err != nil {
 		t.Fatalf("this test would run Dispatch processes against a Postgres too small for the suite's smallest "+
 			"pools: %v.", err)
@@ -178,7 +179,10 @@ func listsSetting(t *testing.T, binary, name string) (listed, read bool) {
 	t.Helper()
 	cached, ok := settingsListings.Load(binary)
 	if !ok {
-		out, err := dispatchCommand(t, binary, nil, "settings").Output()
+		command := exec.Command(binary, "settings")
+		command.Dir = t.TempDir()
+		command.Env = []string{"HOME=" + command.Dir}
+		out, err := command.Output()
 		cached, _ = settingsListings.LoadOrStore(binary, settingsListing{text: string(out), read: err == nil})
 	}
 	listing := cached.(settingsListing)

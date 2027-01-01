@@ -26,12 +26,7 @@ import (
 
 func joinPage(t *testing.T, serverURL, artifactID string, page *crdt.Doc) *docstest.Peer {
 	t.Helper()
-	return joinPageOf(t, serverURL, artifactID, schemapage.Query(), page)
-}
-
-func joinPageOf(t *testing.T, serverURL, artifactID, query string, page *crdt.Doc) *docstest.Peer {
-	t.Helper()
-	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + query
+	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, page)
 }
 
@@ -104,11 +99,7 @@ func TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives(t *testing.T) {
 				t.Fatalf("rebuild the document: %v", err)
 			}
 
-			query := schemapage.Query()
-			if test.readOnly {
-				query = "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-			}
-			peer := joinPageOf(t, server.URL, artifactID, query, page)
+			peer := joinPage(t, server.URL, artifactID, page)
 			answered := testwait.Until(t, "the room to answer the page or to close it", func() (bool, bool) {
 				select {
 				case <-peer.Ended:
@@ -119,11 +110,6 @@ func TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives(t *testing.T) {
 					return false, false
 				}
 			})
-			if answered && test.readOnly {
-				if scope, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err == nil && scope != "readonly" {
-					t.Fatalf("the server admitted the page %q, want it to read only", scope)
-				}
-			}
 			if answered && !test.readOnly {
 				admitPage(t, peer)
 				if err := peer.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page, nil))); err != nil {

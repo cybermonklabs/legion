@@ -133,7 +133,7 @@ class MergeTest(unittest.TestCase):
                                 capture_output=True, text=True)
         return result, directory
 
-    def comparison_step(self, directory, helper, merge, base, **changes):
+    def comparison_step(self, directory, helper, merge, base):
         steps = yaml.safe_load(WORKFLOW_FILE.read_text())["jobs"]["ci"]["steps"]
         step, = [step for step in steps if step.get("name") == "Find the comparison base"]
         command = "python3 -I .github/scripts/ci-merge.py checkout"
@@ -143,7 +143,7 @@ class MergeTest(unittest.TestCase):
         temp, written = directory.parent / f"{directory.name}.temp", directory.parent / f"{directory.name}.env"
         temp.mkdir()
         env = self.event(CI_MERGE=merge, CI_MERGE_BASE=base, GITHUB_EVENT_NAME="pull_request", PR_BASE_REF="main",
-                         PR_BASE=self.base, PUSH_HEAD="", RUNNER_TEMP=str(temp), GITHUB_ENV=str(written)) | changes
+                         PR_BASE=self.base, PUSH_HEAD="", RUNNER_TEMP=str(temp), GITHUB_ENV=str(written))
         run = step["run"].replace(command, f"python3 -I {shlex.quote(str(script))} checkout")
         result = subprocess.run(["bash", "-c", run], cwd=directory, env=env, capture_output=True, text=True)
         return result, written.read_text() if written.exists() else ""
@@ -280,29 +280,6 @@ class MergeTest(unittest.TestCase):
                 self.assertEqual(f"{self.merge} {self.base}", result.stdout.strip())
                 self.assertEqual(self.merge, self.head_of(tested))
                 self.assertEqual("false", self.git(tested, "rev-parse", "--is-shallow-repository"))
-
-    def test_one_job_chooses_the_merge_itself_as_prepare_packages_would(self):
-        tip = self.advance("later.txt", "later\n")
-        _, chosen, _ = self.choose(2)
-        result, tested = self.checkout("", "", LEGION_ONE_JOB="true", GITHUB_RUN_ATTEMPT="2")
-        self.assertEqual(0, result.returncode, result.stderr)
-        # The step reads the tested pair from the one line on stdout.
-        self.assertEqual(f"{chosen['merge']} {tip}\n", result.stdout)
-        self.assertIn(f"merged into main at {tip}: {chosen['merge']}", result.stderr)
-        self.assertEqual(chosen["merge"], self.head_of(tested))
-        self.assertEqual("later\n", (tested / "later.txt").read_text())
-        result, written = self.comparison_step(self.clone(1), SCRIPT.read_text(), "", "",
-                                               LEGION_ONE_JOB="true", GITHUB_RUN_ATTEMPT="2")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn(f"TESTED_SHA={chosen['merge']}\n", written)
-        self.assertIn(f"LEGION_BASE_SHA={tip}\n", written)
-        for changes in ({"LEGION_ONE_JOB": "true", "GITHUB_RUN_ATTEMPT": "1"}, {"GITHUB_RUN_ATTEMPT": "2"},
-                        {"LEGION_ONE_JOB": "false", "GITHUB_RUN_ATTEMPT": "2"}):
-            with self.subTest(changes=changes):
-                result, tested = self.checkout("", "", **changes)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(f"{self.merge} {self.base}", result.stdout.strip())
-                self.assertEqual(self.merge, self.head_of(tested))
 
     def test_a_job_refuses_another_commit_than_the_github_merge(self):
         result, tested = self.checkout("", "", PR_HEAD=self.base)

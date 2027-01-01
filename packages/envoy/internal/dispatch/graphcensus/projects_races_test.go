@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testing.T) {
@@ -45,7 +44,6 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
@@ -96,7 +94,6 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 
 func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	database := storetest.Open(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})

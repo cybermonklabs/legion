@@ -14,7 +14,6 @@ import { needsYouCards } from "./editor";
 import { listOf, listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
-import { viewPanel } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -38,7 +37,7 @@ async function nameDefaultFromSettings(settings: Page, from: string, login: stri
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}`);
   await page.getByRole("tab", { name: "Conversation" }).click();
-  return viewPanel(page, "All").getByTestId(`ask-${askId}`);
+  return page.locator("#issue-conversation-panel").getByTestId(`ask-${askId}`);
 }
 
 // SLOW(>=2s): two browser contexts and three pages, then two live moves, each of which both open

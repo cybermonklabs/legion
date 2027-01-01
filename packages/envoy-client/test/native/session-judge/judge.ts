@@ -1,5 +1,5 @@
 import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
-import { beatSent, heartbeatFacts, regularSent } from "./beats";
+import { beatSent, heartbeatFacts } from "./beats";
 import { sentFacts } from "./calls";
 import { connectedFacts, disconnectedFacts } from "./connection";
 import { deliveryFacts, losses, mailMissing } from "./delivery";
@@ -25,7 +25,6 @@ import {
   readsRest,
   silentChangeFaults,
   toldFaults,
-  toldReceiptFaults,
 } from "./standstill";
 import { hostNamed } from "./taking";
 import { beatText, textOf } from "./text";
@@ -83,8 +82,8 @@ export class Judge extends Sides {
     this.turns((facts) => disconnectedFacts(facts, now));
   }
 
-  startsAnew(host: Host, now: number): void {
-    this.turns((facts) => restartFacts(facts, host, now));
+  startsAnew(host: Host): void {
+    this.turns((facts) => restartFacts(facts, host));
   }
 
   newRights(): void {
@@ -127,15 +126,10 @@ export class Judge extends Sides {
     this.turns((facts) => beatSent(facts, beat, now));
   }
 
-  regular(now: number): void {
-    this.turns((facts) => regularSent(facts, now));
-  }
-
-  /** @internal Once the end has gone out, no answer that still comes is taken in, saved or told, and that of a heartbeat is one. */
   beaten(mail: HeartbeatMail | undefined, beat?: number, now = 0): void {
     const log = mail?.state === "known" ? mail.log_id : undefined;
     const hears = (facts: Facts) => confirmedBy(heartbeatFacts(facts, mail, beat, now), mail);
-    this.parts((facts) => (facts.ending?.isOut ? [facts] : namedIn(facts, log, hears)));
+    this.parts((facts) => namedIn(facts, log, hears));
   }
 
   listsIn(stores: ListStores, seen: Seen): void {
@@ -251,26 +245,13 @@ export class Judge extends Sides {
     this.plays((facts) => placedFacts(facts, seq, level, seen));
   }
 
-  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. `isListWithHost` says
-   * that the host has not answered a save or the question for its whole list. */
-  silent(isSilent: boolean, seen: Seen, isConnected = true, isListWithHost = false): void {
+  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. */
+  silent(isSilent: boolean, seen: Seen, isConnected = true): void {
     if (isSilent === this.plain.isSilent)
       this.fail("silence: the host hears twice that its mail stands still, or that it moves again");
     this.plays((facts) => ({
       facts: { ...facts, isSilent },
-      faults: isSilent && isConnected ? toldFaults(facts, seen, isListWithHost) : [],
-    }));
-  }
-
-  /** @internal The same for the receipts and the refusals. */
-  receiptsSilent(isSilent: boolean, seen: Seen, isConnected = true): void {
-    if (isSilent === this.plain.isReceiptSilent)
-      this.fail(
-        "silence: the host hears twice that its receipts stand still, or that they have an answer again"
-      );
-    this.plays((facts) => ({
-      facts: { ...facts, isReceiptSilent: isSilent },
-      faults: isSilent && isConnected ? toldReceiptFaults(facts, seen) : [],
+      faults: isSilent && isConnected ? toldFaults(facts, seen) : [],
     }));
   }
 

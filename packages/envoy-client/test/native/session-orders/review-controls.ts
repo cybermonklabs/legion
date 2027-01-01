@@ -23,8 +23,13 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        '  state.hostQuestion !== undefined || state.news.some(({ holds }) => holds === "list");',
-        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined);',
+        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds }) => holds === "list") ||\n  [',
+        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined) ||\n  [',
+      ],
+      [
+        "follows.ts",
+        '    state.hostQuestion !== undefined ||\n    state.news.some(({ holds }) => holds === "list") ||\n',
+        '    state.hostQuestion !== undefined ||\n    state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined) ||\n',
       ],
     ],
     expects: /^follows: an owed sign-in waits for an unrelated save/,
@@ -65,7 +70,7 @@ export const REVIEW_CONTROLS: readonly Control[] = [
   },
   {
     name: "66 a new connection forgets the copies that it drops",
-    edits: [["mailbox.ts", "    reach: higher(reachOf(state), lastCopy(state)),\n", ""]],
+    edits: [["mailbox.ts", "    reach: higher(state.reach, lastCopy(state)),\n", ""]],
     expects: /^calls: a new reading omits the highest dropped copy from reach/,
   },
   {

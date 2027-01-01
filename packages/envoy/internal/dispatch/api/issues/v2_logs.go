@@ -34,9 +34,6 @@ func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read cor
 	for _, id := range read.Ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
-	for _, kind := range read.ExcludeTypes {
-		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
-	}
 	writeReaderScopes(hash, who, basis.scopes)
 	return s.ListETag(hash, trees)
 }
@@ -55,7 +52,6 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	generation := s.ListAnswerGeneration()
 	basis, err := s.IssueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -74,7 +70,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
 	if !limited {
-		kept = s.ListAnswerKeyFor(r, generation, eventFeedV2Route, key, "")
+		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return

@@ -1113,9 +1113,7 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 func windowsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, case when q.id is null then e.covers else q.covers end
-		from embeddings e full join embedding_queue q using (kind, id)
-		where kind = $1 and split_part(id, '#', 1) = $2
+		select id, covers from embeddings where kind = $1 and split_part(id, '#', 1) = $2
 	`, kind, ownerKey)
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, ownerKey, err)
@@ -1139,9 +1137,7 @@ func windowsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[s
 func windowTextsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, coalesce(q.text_snapshot, e.text_snapshot)
-		from embeddings e full join embedding_queue q using (kind, id)
-		where kind = $1 and split_part(id, '#', 1) = $2
+		select id, text_snapshot from embeddings where kind = $1 and split_part(id, '#', 1) = $2
 	`, kind, ownerKey)
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, ownerKey, err)

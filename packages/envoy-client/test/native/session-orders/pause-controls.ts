@@ -50,14 +50,8 @@ export const PAUSE_CONTROLS: readonly Control[] = [
         "      ...heard(pace, turn.now),\n      ...(isOpen",
         "      ...pace,\n      ...(isOpen",
       ],
-      [
-        "session.ts",
-        '...(lanes.receipt.hold === "repair" ? [] : [lanes.receipt])',
-        "...[lanes.receipt]",
-      ],
-      ["session-waits.ts", 'before.hold === "repair" ? heard(before, now) : before', "before"],
     ],
-    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
+    expects: /^silence: the host hears of a standstill, and nothing has stood still/,
     isAlone: true,
   },
   {
@@ -69,7 +63,7 @@ export const PAUSE_CONTROLS: readonly Control[] = [
         "  if (isLower && !isOpen && !isClosed(pace, turn.now))\n",
       ],
     ],
-    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
+    expects: /^silence: the host hears of a standstill, and nothing has stood still/,
     isAlone: true,
   },
   {

@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 )
 
 var ErrNoIssue = errors.New("dispatch holds no issue with this key")
@@ -18,10 +16,6 @@ var ErrNoIssue = errors.New("dispatch holds no issue with this key")
 var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 
 const maxDispatchAnswer = 1 << 20
-
-const specSlug = "spec"
-
-const documentKind = "doc"
 
 type Dispatch struct {
 	BaseURL string
@@ -36,37 +30,31 @@ type Issue struct {
 }
 
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
+	base := issueURL(d.BaseURL, key)
 	var row struct {
 		Key    string `json:"key"`
 		Title  string `json:"title"`
 		Status string `json:"status"`
 	}
-	if err := d.readIssue(ctx, d.at(IssuePath(key)), key, &row); err != nil {
+	if err := d.readIssue(ctx, base, key, &row); err != nil {
 		return Issue{}, err
 	}
 	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status}
 
-	var documents struct {
-		Items []struct {
-			Slug     string  `json:"slug"`
-			Kind     string  `json:"kind"`
-			Markdown *string `json:"markdown"`
-		} `json:"items"`
+	var doc struct {
+		Markdown *string `json:"markdown"`
 	}
-	if err := d.readIssue(ctx, d.at(SpecPath(key)), key, &documents); err != nil {
-		return Issue{}, fmt.Errorf("read the spec: %w", err)
-	}
-	if documents.Items == nil {
-		return Issue{}, errors.New("dispatch's spec answer contains no list of documents")
-	}
-	for _, document := range documents.Items {
-		if document.Slug != specSlug || document.Kind != documentKind {
-			continue
-		}
-		if document.Markdown == nil {
+	switch status, err := d.get(ctx, base+"/artifacts/spec/text", &doc); {
+	case err != nil:
+		return Issue{}, err
+	case status == http.StatusOK:
+		if doc.Markdown == nil {
 			return Issue{}, errors.New("dispatch's spec answer contains no markdown")
 		}
-		issue.Spec, issue.HasSpec = *document.Markdown, true
+		issue.Spec, issue.HasSpec = *doc.Markdown, true
+	case status == http.StatusNotFound, status == http.StatusBadRequest:
+	default:
+		return Issue{}, fmt.Errorf("dispatch answered %d for the spec of issue %s", status, key)
 	}
 	return issue, nil
 }
@@ -75,37 +63,24 @@ func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
 	var row struct {
 		Assignee string `json:"assignee"`
 	}
-	if err := d.readIssue(ctx, d.at(IssuePath(key)), key, &row); err != nil {
+	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), key, &row); err != nil {
 		return "", err
 	}
 	return row.Assignee, nil
 }
 
-// IssuePath is the path and query of the judge's read of an issue's own fields.
-func IssuePath(key string) string {
-	return "/api/v2/issues/" + url.PathEscape(key) + "?exclude=artifacts"
+func issueURL(baseURL, key string) string {
+	return strings.TrimSuffix(baseURL, "/") + "/api/v1/issues/" + url.PathEscape(key)
 }
-
-// SpecPath is the path and query of the judge's read of the text of an issue's spec.
-func SpecPath(key string) string {
-	return "/api/v2/issues/" + url.PathEscape(key) + "/artifacts?slug=" + specSlug + "&include=text"
-}
-
-// AskPath is the path of the judge's read of an ask.
-func AskPath(id string) string {
-	return "/api/v2/asks/" + url.PathEscape(id)
-}
-
-func (d Dispatch) at(path string) string { return strings.TrimSuffix(d.BaseURL, "/") + path }
 
 func (d Dispatch) readIssue(ctx context.Context, endpoint, key string, into any) error {
-	switch status, code, err := d.get(ctx, endpoint, into); {
+	switch status, err := d.get(ctx, endpoint, into); {
 	case err != nil:
 		return err
-	case status == http.StatusNotFound && code == "ISSUE_NOT_FOUND":
+	case status == http.StatusNotFound:
 		return fmt.Errorf("%w: %s", ErrNoIssue, key)
 	case status != http.StatusOK:
-		return fmt.Errorf("dispatch answered %d with the code %q for issue %s", status, code, key)
+		return fmt.Errorf("dispatch answered %d for issue %s", status, key)
 	}
 	return nil
 }
@@ -120,36 +95,39 @@ type Ask struct {
 }
 
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
+	endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v1/asks/" + url.PathEscape(id)
 	var row struct {
-		ID       string  `json:"id"`
-		IssueKey *string `json:"issue_key"`
-		State    string  `json:"state"`
-		Question string  `json:"question"`
-		Options  []struct {
-			Label string `json:"label"`
-		} `json:"options"`
-		Answer *struct {
-			User     string   `json:"user"`
-			Selected []string `json:"selected"`
-			Text     *string  `json:"text"`
-		} `json:"answer"`
+		Ask struct {
+			ID       string  `json:"id"`
+			IssueKey *string `json:"issue_key"`
+			State    string  `json:"state"`
+			Question string  `json:"question"`
+			Options  []struct {
+				Label string `json:"label"`
+			} `json:"options"`
+			Answer *struct {
+				User     string   `json:"user"`
+				Selected []string `json:"selected"`
+				Text     *string  `json:"text"`
+			} `json:"answer"`
+		} `json:"ask"`
 	}
-	switch status, code, err := d.get(ctx, d.at(AskPath(id)), &row); {
+	switch status, err := d.get(ctx, endpoint, &row); {
 	case err != nil:
 		return Ask{}, err
-	case status == http.StatusNotFound && code == "ASK_NOT_FOUND":
+	case status == http.StatusNotFound:
 		return Ask{}, fmt.Errorf("%w: %s", ErrNoAsk, id)
 	case status != http.StatusOK:
-		return Ask{}, fmt.Errorf("dispatch answered %d with the code %q for ask %s", status, code, id)
+		return Ask{}, fmt.Errorf("dispatch answered %d for ask %s", status, id)
 	}
-	ask := Ask{ID: row.ID, State: row.State, Question: row.Question}
-	if row.IssueKey != nil {
-		ask.IssueKey = *row.IssueKey
+	ask := Ask{ID: row.Ask.ID, State: row.Ask.State, Question: row.Ask.Question}
+	if row.Ask.IssueKey != nil {
+		ask.IssueKey = *row.Ask.IssueKey
 	}
-	for _, option := range row.Options {
+	for _, option := range row.Ask.Options {
 		ask.Options = append(ask.Options, option.Label)
 	}
-	if answer := row.Answer; answer != nil {
+	if answer := row.Ask.Answer; answer != nil {
 		ask.AnsweredBy, ask.Selected = answer.User, answer.Selected
 		if answer.Text != nil {
 			ask.Text = *answer.Text
@@ -158,10 +136,10 @@ func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 	return ask, nil
 }
 
-func (d Dispatch) get(ctx context.Context, endpoint string, into any) (status int, code string, err error) {
+func (d Dispatch) get(ctx context.Context, endpoint string, into any) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, "", fmt.Errorf("the judge's Dispatch read could not be built: %w", err)
+		return 0, fmt.Errorf("the judge's Dispatch read could not be built: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
 	commit := d.Commit
@@ -170,24 +148,24 @@ func (d Dispatch) get(ctx context.Context, endpoint string, into any) (status in
 	}
 	request.Header.Set("User-Agent", "envoy-broker-judge/"+commit)
 	if d.HTTP == nil {
-		return 0, "", errors.New("the judge's Dispatch transport is not configured")
+		return 0, errors.New("the judge's Dispatch transport is not configured")
 	}
 	answer, err := d.HTTP.Do(request)
 	if err != nil {
-		return 0, "", fmt.Errorf("dispatch did not answer: %w", err)
+		return 0, fmt.Errorf("dispatch did not answer: %w", err)
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(answer.Body, maxDispatchAnswer))
-		return answer.StatusCode, dispatchread.RefusalCode(body), nil
+		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, maxDispatchAnswer))
+		return answer.StatusCode, nil
 	}
 	bounded := &io.LimitedReader{R: answer.Body, N: maxDispatchAnswer + 1}
 	decoder := json.NewDecoder(bounded)
 	if err := decoder.Decode(into); err != nil {
-		return answer.StatusCode, "", fmt.Errorf("dispatch's answer could not be read: %w", err)
+		return answer.StatusCode, fmt.Errorf("dispatch's answer could not be read: %w", err)
 	}
 	if err := decoder.Decode(new(struct{})); !errors.Is(err, io.EOF) || bounded.N == 0 {
-		return answer.StatusCode, "", errors.New("dispatch's answer is too large or contains trailing data")
+		return answer.StatusCode, errors.New("dispatch's answer is too large or contains trailing data")
 	}
-	return answer.StatusCode, "", nil
+	return answer.StatusCode, nil
 }

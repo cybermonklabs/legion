@@ -100,7 +100,7 @@ func TestTheConversionCarriesTheApprovalAcrossTheShapedPointersItGivesAnAsk(t *t
 	if !strings.Contains(markdown, opener) {
 		t.Fatalf("the approved spec reads\n%s\nwant its ask opening %q", markdown, opener)
 	}
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+uploaded.issueKey+"/artifacts", map[string]any{
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+uploaded.issueKey+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md",
 		"content":      strings.Replace(markdown, opener, opener+` shaped="dispatch://`+uploaded.issueKey+`/spec#b-r1 dispatch://`+uploaded.issueKey+`/spec#b-r2"`, 1),
 		"precondition": apitest.UploadBase(t, handler, uploaded.specID),

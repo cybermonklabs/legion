@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { IDEMPOTENCY_KEY_HEADER, type OpenAsk } from "@legion/contracts";
-import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
+import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
@@ -11,12 +10,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
 import { routeAnswer } from "../../test/route-answers";
-import { AT, UUID } from "./dispatch-command-surface-responses";
+import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = dispatchEntry();
 const ROUTE = "/api/v1/delivery-rank";
-const LIST = "/api/v2/projects/CORE/issues";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
 const makeDirectory = temporaryDirectories("dispatch-next-issue");
@@ -33,17 +31,25 @@ interface RecordedRequest {
 let home: string;
 let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
-let issues: ListedIssue[];
+let issues: IssueSummary[];
 let asks: OpenAsk[];
+let blockers: Map<string, string>;
 let failures: Map<string, { status: number; body: unknown }>;
 let answer: unknown;
 let status: number;
-let afterListPage: (() => void) | undefined;
 
-type ListedIssue = Pick<IssueListItemV2, "key" | "eligible" | "blocked_by" | "open_asks">;
-
-function listed(key: string, held: Partial<ListedIssue> = {}): ListedIssue {
-  return { key, eligible: true, blocked_by: [], open_asks: 0, ...held };
+function summary(key: string, priority = 1, rank = "a", blockedBy: string[] = []): IssueSummary {
+  return {
+    ...issueBody(key),
+    priority,
+    resolved_priority: priority,
+    priority_from: null,
+    rank,
+    blocked_by: blockedBy,
+    needs: blockedBy,
+    open_asks: 0,
+    route_status_reason: null,
+  };
 }
 
 function openAsk(key: string): OpenAsk {
@@ -84,12 +90,12 @@ beforeEach(() => {
   requireHostTools("bun");
   home = makeDirectory();
   requests = [];
-  issues = [listed("CORE-1")];
+  issues = [summary("CORE-1")];
   asks = [];
+  blockers = new Map();
   failures = new Map();
   answer = ranked(["CORE-1"]);
   status = 200;
-  afterListPage = undefined;
   server = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
@@ -107,16 +113,18 @@ beforeEach(() => {
       });
       const failure = failures.get(target.pathname);
       if (failure !== undefined) return Response.json(failure.body, { status: failure.status });
-      if (request.method === "GET" && target.pathname === LIST) {
-        const offset = Number(target.searchParams.get("offset"));
-        const limit = Number(target.searchParams.get("limit"));
-        const items = issues.slice(offset, offset + limit);
-        const page = { items, total: issues.length, limit, offset };
-        afterListPage?.();
-        return Response.json(page);
+      if (request.method === "GET" && target.pathname === "/api/v1/issues") {
+        return Response.json(issues);
       }
       if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
         return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
+      }
+      if (request.method === "GET" && target.pathname.startsWith("/api/v1/issues/")) {
+        const key = target.pathname.slice("/api/v1/issues/".length);
+        const blockerStatus = blockers.get(key);
+        if (blockerStatus !== undefined) {
+          return Response.json({ ...issueBody(key), status: blockerStatus });
+        }
       }
       if (request.method === "POST" && target.pathname === ROUTE) {
         return Response.json(answer, { status });
@@ -183,14 +191,17 @@ function expectRankRequest(keys: string[]): void {
 }
 
 describe("dispatch next-issue through the real CLI", () => {
-  test("uses the server order and leaves out issues that wait on an ask or a blocker", async () => {
+  test("uses the server order, excludes waiting issues, and reads each missing blocker once", async () => {
     issues = [
-      listed("CORE-1"),
-      listed("CORE-2", { open_asks: 9 }),
-      listed("CORE-3", { eligible: false, blocked_by: ["OTHER-1"] }),
-      listed("CORE-4"),
-      listed("CORE-5", { blocked_by: ["OTHER-2"] }),
-      listed("CORE-6", { eligible: false }),
+      summary("CORE-1", 3, "a"),
+      { ...summary("CORE-2", 0, "b"), open_asks: 9 },
+      summary("CORE-3", 1, "c", ["OTHER-1"]),
+      summary("CORE-4", 0, "d"),
+      summary("CORE-5", 2, "e", ["OTHER-2"]),
+      summary("CORE-6", 1, "f", ["OTHER-1"]),
+      summary("CORE-7", 3, "g", ["CORE-1"]),
+      summary("CORE-8", 1, "h", ["CORE-9", "OTHER-2"]),
+      summary("CORE-10", 2, "i", ["CORE-9"]),
     ];
     asks = [
       openAsk("CORE-4"),
@@ -199,20 +210,28 @@ describe("dispatch next-issue through the real CLI", () => {
         owner: { document: { project: "CORE", slug: "runbook", name: "Runbook" } },
       },
     ];
-    const order = ["CORE-5", "CORE-2", "CORE-1"];
+    blockers = new Map([
+      ["OTHER-1", "testing"],
+      ["OTHER-2", "done"],
+      ["CORE-9", "done"],
+    ]);
+    const order = ["CORE-8", "CORE-5", "CORE-2", "CORE-10", "CORE-1"];
     answer = ranked(order);
 
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expect(result.stdout.trim().split("\n")).toEqual(order);
-    expectRankRequest(["CORE-1", "CORE-2", "CORE-5"]);
+    expectRankRequest(["CORE-1", "CORE-2", "CORE-5", "CORE-8", "CORE-10"]);
     expect(
       requests
         .filter((request) => request.method === "GET")
         .map(({ path, query }) => ({ path, query }))
     ).toEqual([
-      { path: LIST, query: { status: "todo", limit: "200", offset: "0" } },
+      { path: "/api/v1/issues", query: { project: "CORE", status: "todo" } },
       { path: "/api/v1/asks/open", query: { project: "CORE" } },
+      { path: "/api/v1/issues/OTHER-1", query: { referenced_by_count: "none" } },
+      { path: "/api/v1/issues/OTHER-2", query: { referenced_by_count: "none" } },
+      { path: "/api/v1/issues/CORE-9", query: { referenced_by_count: "none" } },
     ]);
   });
 
@@ -248,7 +267,10 @@ describe("dispatch next-issue through the real CLI", () => {
     expect(json ? result.stderr : result.stdout).toContain("No todo issue in CORE");
     if (json) expect(JSON.parse(result.stdout)).toEqual({ order: [] });
     expect(rankRequests()).toEqual([]);
-    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v1/asks/open"]);
+    expect(requests.map((request) => request.path)).toEqual([
+      "/api/v1/issues",
+      "/api/v1/asks/open",
+    ]);
   });
 
   test("an empty todo listing exits 0 and reads the project asks once", async () => {
@@ -256,11 +278,14 @@ describe("dispatch next-issue through the real CLI", () => {
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("No todo issue in CORE");
-    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v1/asks/open"]);
+    expect(requests.map((request) => request.path)).toEqual([
+      "/api/v1/issues",
+      "/api/v1/asks/open",
+    ]);
   });
 
   test("more than 2000 candidates reach the server in one request and preserve its refusal", async () => {
-    issues = Array.from({ length: 2001 }, (_, index) => listed(`CORE-${index + 1}`));
+    issues = Array.from({ length: 2001 }, (_, index) => summary(`CORE-${index + 1}`));
     status = 400;
     answer = {
       code: "CAP_EXCEEDED",
@@ -273,31 +298,21 @@ describe("dispatch next-issue through the real CLI", () => {
     expectRankRequest(issues.map((issue) => issue.key));
   });
 
-  test.each(["/api/v1/asks/open", LIST])("a refusal from %s stops the read", async (path) => {
-    failures.set(path, {
-      status: 404,
-      body: { code: "NOT_FOUND", error: "The issue is not readable." },
-    });
-    const result = await run(["--project", "CORE"]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toContain("NOT_FOUND");
-    expect(result.stdout).toContain("The issue is not readable.");
-    expect(rankRequests()).toEqual([]);
-  });
-
-  test("reads the list again when two issues change places between its pages", async () => {
-    issues = Array.from({ length: 201 }, (_, at) =>
-      listed(`CORE-${at + 1}`, { eligible: at === 200 })
-    );
-    answer = ranked(["CORE-201"]);
-    afterListPage = () => {
-      afterListPage = undefined;
-      issues = [...issues.slice(200), ...issues.slice(1, 200), ...issues.slice(0, 1)];
-    };
-    const result = await run(["--project", "CORE"]);
-    expect(result.code).toBe(0);
-    expectRankRequest(["CORE-201"]);
-  });
+  test.each(["/api/v1/asks/open", "/api/v1/issues/OTHER-1"])(
+    "a refusal from %s stops the read",
+    async (path) => {
+      issues = [summary("CORE-1", 1, "a", ["OTHER-1"])];
+      failures.set(path, {
+        status: 404,
+        body: { code: "NOT_FOUND", error: "The issue is not readable." },
+      });
+      const result = await run(["--project", "CORE"]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("NOT_FOUND");
+      expect(result.stdout).toContain("The issue is not readable.");
+      expect(rankRequests()).toEqual([]);
+    }
+  );
 
   test("a rank 503 stays a read refusal with no write advice or extra POST", async () => {
     status = 503;

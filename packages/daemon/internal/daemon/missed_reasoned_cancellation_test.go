@@ -127,8 +127,9 @@ func TestTheBootsRefillKeepsTheNewerRowOfAChildThePassReadAgain(t *testing.T) {
 	w, client := missedCancellationBoard(t, missedReasonedCancelEvent())
 	for i, summary := range client.listed {
 		if summary.Key == writeChild {
-			const doneBeforeTheCancellation, noCancellation = 2, 0
-			summary.LastSeq, summary.CancelledCloseSeq = doneBeforeTheCancellation, noCancellation
+			// The listing shows the child done at 2, before the reasoned cancellation at 3 and the
+			// edit at 4 that the read of the child (client.issues) shows.
+			summary.LastSeq, summary.CancelledCloseSeq = 2, 0
 			client.listed[i] = summary
 		}
 	}

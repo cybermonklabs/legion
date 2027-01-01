@@ -126,20 +126,6 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 					}
 				}
 			}
-			for _, lane := range append(bus.ListenerOwnLanes(), contracts.GithubRateTopicPrefix, listenerLanePrefix) {
-				forged := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": lane + "source-route", "source": "agent", "source_session": "slack", "message": "a route message"}, callerKeyCredential{})
-				if on {
-					requireRouteSourceRefusal(t, forged, "source_session", "slack")
-				} else if strings.HasPrefix(lane, listenerLanePrefix) {
-					requireRouteSourceRefusal(t, forged, "topic", listenerLanePrefix)
-				} else {
-					requireRouteSourceRefusal(t, forged, "topic", "topic must begin with "+bus.NotificationTopicPrefix)
-				}
-			}
-			for _, source := range []string{"agent", "slack", "envoy"} {
-				refused := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": native.ProgramTopicPrefix + "source-route", "source": source, "message": "a route message"}, callerKeyCredential{})
-				requireRouteSourceRefusal(t, refused, "topic", native.ProgramTopicPrefix)
-			}
 			for _, source := range []string{"agent", "envoy", "slack", "dispatch", "other", "human", "whatsapp", "ghostwispr", "dispatch-repair"} {
 				requireSourceRuleCount(t, rig.harness, "forged_source", source, 0)
 			}

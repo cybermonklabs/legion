@@ -42,7 +42,6 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	}
 	r.gatewayClassBoot.Store(testGatewayClassBoot)
 	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
-	r.keptSettledAfter = time.Time{}
 	return func() *Runtime {
 		g.r = r
 		return r

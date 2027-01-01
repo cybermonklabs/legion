@@ -30,5 +30,3 @@ type GoingRunInputForTest = goingRunInput
 const GoingStoppedByPersonForTest = goingStoppedByPerson
 
 var SweepGoingRequestsForTest = SweepGoingRequests
-
-var EachGoingRunForTest = eachGoingRun

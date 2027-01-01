@@ -762,8 +762,8 @@ test("each log line of a run parses, and one with an unknown field does not", ()
   const proxy = {
     at: AT,
     method: "GET",
-    path: "/api/v2/projects/DEMO/plans",
-    query: "planned_or_rated=true&limit=20",
+    path: "/api/v1/projects/DEMO/plans",
+    query: "",
     status: 200,
   };
   const pod = { at: AT, tool: "kubectl", argv: ["run", "x", "--image=busybox"], starts: true };

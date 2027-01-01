@@ -76,16 +76,16 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 	}
 	bucket := kv.Bucket()
 	stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
-	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		if revision == 0 {
-			message, err := kv.js.GetLastMsg(stream, subject, nats.Context(ctx))
+			message, err := kv.js.GetLastMsg(stream, subject, opt)
 			eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 			if err != nil {
 				return nil, err
 			}
-			return message, refuseOutside(subject, message.Subject)
+			return message, refuseCrossed(subject, message.Subject)
 		}
-		message, err := kv.js.GetMsg(stream, revision, nats.Context(ctx))
+		message, err := kv.js.GetMsg(stream, revision, opt)
 		eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 		return message, err
 	})

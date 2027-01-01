@@ -58,7 +58,7 @@ const server = Bun.serve({
     if (pathname === `/api/v1/asks/${ASK_ID}` && request.method === "GET") {
       return Response.json({ ask, replies: [], edits: [], answers: [], followers: [] });
     }
-    if (pathname === `/api/v2/asks/${ASK_ID}/state` && request.method === "PUT") {
+    if (pathname === `/api/v1/asks/${ASK_ID}/answer` && request.method === "POST") {
       if (refusal !== null) {
         return Response.json(
           { code: refusal.code, error: refusal.error },
@@ -134,9 +134,9 @@ async function run(argv: readonly string[]): Promise<{
   return { code, stdout, stderr };
 }
 
-function written(): { readonly path: string; readonly body: unknown }[] {
+function posted(): { readonly path: string; readonly body: unknown }[] {
   return requests
-    .filter((recorded) => recorded.method !== "GET")
+    .filter((recorded) => recorded.method === "POST")
     .map(({ path, body }) => ({ path, body }));
 }
 
@@ -161,13 +161,12 @@ describe("dispatch answer", () => {
     expect(code).toBe(0);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/asks/${ASK_ID}`,
-      `PUT /api/v2/asks/${ASK_ID}/state`,
+      `POST /api/v1/asks/${ASK_ID}/answer`,
     ]);
-    expect(written()).toEqual([
+    expect(posted()).toEqual([
       {
-        path: `/api/v2/asks/${ASK_ID}/state`,
+        path: `/api/v1/asks/${ASK_ID}/answer`,
         body: {
-          state: "answered",
           selected: ["Hold"],
           text: "Hold until the Monday freeze lifts.",
           expected_edited_at: EDITED,
@@ -196,9 +195,8 @@ describe("dispatch answer", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(written().map(({ body }) => body)).toEqual([
+    expect(posted().map(({ body }) => body)).toEqual([
       {
-        state: "answered",
         selected: [],
         text: "Ask the release manager.",
         expected_edited_at: null,
@@ -228,7 +226,7 @@ describe("dispatch answer", () => {
     expect(stdout).toContain(
       `read it again with dispatch read --ref dispatch://DSP-1/ask/${ASK_ID} and answer what it asks now`
     );
-    expect(written()).toHaveLength(1);
+    expect(posted()).toHaveLength(1);
   });
 
   test("a 409 ASK_EDITED on a project document's ask names the read of it on that document", async () => {
@@ -244,7 +242,7 @@ describe("dispatch answer", () => {
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/asks/${ASK_ID}`,
       "GET /api/v1/artifacts/artifact-notes",
-      `PUT /api/v2/asks/${ASK_ID}/state`,
+      `POST /api/v1/asks/${ASK_ID}/answer`,
     ]);
   });
 
@@ -255,8 +253,7 @@ describe("dispatch answer", () => {
       "this request's credential does not hold the person scope, which this route requires",
     ],
     [400, "INVALID_ANSWER", "selected answers must be ask option labels"],
-    [404, "ASK_NOT_FOUND", `no ask has the id ${ASK_ID}`],
-    [409, "ASK_ANSWERED", "ask is already answered"],
+    [409, "ASK_CLOSED", "ask is already answered"],
     [409, "ASK_RESOLVED", "ask is already resolved"],
     [409, "ISSUE_CLOSED", "issue is closed"],
   ])(
@@ -268,7 +265,7 @@ describe("dispatch answer", () => {
 
       expect(result.code).toBe(1);
       expect(result.stdout).toBe(`${code}: ${error}\n`);
-      expect(written()).toHaveLength(1);
+      expect(posted()).toHaveLength(1);
     }
   );
 
@@ -304,7 +301,7 @@ describe("dispatch answer", () => {
       "The person reviews that version on the document's page in Dispatch, which answers the request."
     );
     expect(stdout).not.toContain("dispatch review");
-    expect(written()).toEqual([]);
+    expect(posted()).toEqual([]);
   });
 
   test("a reference that names another issue than the ask's is refused before any write", async () => {
@@ -320,7 +317,7 @@ describe("dispatch answer", () => {
 
     expect(code).toBe(2);
     expect(stdout).toContain(`names ask ${ASK_ID} on DSP-2, but it is on DSP-1`);
-    expect(written()).toEqual([]);
+    expect(posted()).toEqual([]);
   });
 
   test.each([

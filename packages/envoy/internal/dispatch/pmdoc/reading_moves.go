@@ -35,7 +35,7 @@ func (m *readingMoves) counting() *readingMoves {
 }
 
 func (r *readings) readingMovesCounted(part *readingPart, share int, caps []readingCap, liveFree, nextFree map[int]int) *readingMoves {
-	m := &readingMoves{readingMeter: readingMeter{left: share, readingCounts: r.readingCounts}, r: r, part: part, caps: caps}
+	m := &readingMoves{readingMeter: readingMeter{left: share, walks: r.walks}, r: r, part: part, caps: caps}
 	if !m.chargeProduct(len(caps), 2) || !m.charge(len(part.live)) || !m.charge(len(part.next)) {
 		return m
 	}
@@ -126,15 +126,21 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 		}
 	}
 	if !chainChoice {
-		if r.dropsPreset() {
+		if r.unrestricted {
 			preset = nil
-		} else {
-			r.tracePreset(part, preset)
+		} else if r.trace != nil {
+			pairs := 0
+			for _, y := range preset {
+				if y >= 0 {
+					pairs++
+				}
+			}
+			r.emit(readingEvent{kind: readingEventPreset, part: part, count: pairs})
 		}
 		*left = strict.left
 		set, ok := r.searchFrom(part, nil, r.scopeFor(part).candidates, preset, left)
 		if ok && set.found && len(caps) > 0 {
-			r.traceCapped(part, len(caps))
+			r.emit(readingEvent{kind: readingEventCapped, part: part, count: len(caps)})
 		}
 		return set, ok
 	}
@@ -211,7 +217,7 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 		return refuse()
 	}
 	if len(caps) > 0 {
-		r.traceCapped(part, len(caps))
+		r.emit(readingEvent{kind: readingEventCapped, part: part, count: len(caps)})
 	}
 	*left = strict.left
 	return set, true

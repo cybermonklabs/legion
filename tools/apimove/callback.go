@@ -168,7 +168,7 @@ func (f *fragmentRewrite) ownerOf(expr ast.Expr) *decl {
 }
 
 func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
-	if !f.serverMethods() || f.p.home() == "core" {
+	if !f.serverMethods() {
 		return
 	}
 	callee := f.ownerOf(call.Fun)
@@ -252,18 +252,8 @@ func (f *fragmentRewrite) forwardCoreCallback(id *ast.Ident, obj *types.Func) {
 }
 
 func (f *fragmentRewrite) forwardingClosure(sig *types.Signature, skip int, receiverType string, body func(string, []string) string) string {
-	return forwardingClosure(sig, skip, "*"+receiverType, f.typeName, body)
-}
-
-// forwardingClosure writes a function with the parameters of sig from skip on, after a server of
-// receiverType. The parameters keep the names of sig, where the body can use them.
-func forwardingClosure(sig *types.Signature, skip int, receiverType string, typeName func(types.Type) string, body func(string, []string) string) string {
-	const recv = "s"
-	taken := map[string]bool{"": true, "_": true, recv: true}
-	// The body starts with the package of the server that it makes: a parameter of that name hides it.
-	pkg, _, _ := strings.Cut(body(recv, nil), ".")
-	taken[pkg] = true
-	params := []string{recv + " " + receiverType}
+	recv := "apiMoveServer"
+	params := []string{recv + " *" + receiverType}
 	var args, results []string
 	for i := skip; i < sig.Params().Len(); i++ {
 		t := sig.Params().At(i).Type()
@@ -272,16 +262,12 @@ func forwardingClosure(sig *types.Signature, skip int, receiverType string, type
 			t = t.(*types.Slice).Elem()
 			prefix, suffix = "...", "..."
 		}
-		arg := sig.Params().At(i).Name()
-		if taken[arg] {
-			arg = "arg" + strconv.Itoa(i-skip)
-		}
-		taken[arg] = true
-		params = append(params, arg+" "+prefix+typeName(t))
+		arg := "arg" + strconv.Itoa(i-skip)
+		params = append(params, arg+" "+prefix+f.typeName(t))
 		args = append(args, arg+suffix)
 	}
 	for i := range sig.Results().Len() {
-		results = append(results, typeName(sig.Results().At(i).Type()))
+		results = append(results, f.typeName(sig.Results().At(i).Type()))
 	}
 	result, ret := "", ""
 	if len(results) > 0 {
@@ -289,6 +275,10 @@ func forwardingClosure(sig *types.Signature, skip int, receiverType string, type
 		ret = "return "
 	}
 	return "func(" + strings.Join(params, ", ") + ")" + result + " { " + ret + body(recv, args) + " }"
+}
+
+func (f *fragmentRewrite) retainingMethodIdentity() bool {
+	return f.d.file.name == "handler_errors.go" && f.d.name() == "init"
 }
 
 func (f *fragmentRewrite) routeFile() bool {

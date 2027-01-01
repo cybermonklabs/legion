@@ -22,15 +22,13 @@ const Popup = lazy<ComponentType<TooltipPopupProps>>(async () => {
 const OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 150;
 
-/** Keep the focusable trigger mounted while the popup loads. */
+/** A tooltip on a plain, focusable span. Keep the trigger mounted while its popup loads. */
 export function DeferredTooltip({
   children,
   label,
-  shortcut,
 }: {
   readonly children: ReactElement<ComponentPropsWithRef<"span">>;
   readonly label: string;
-  readonly shortcut?: string;
 }) {
   const enabled = useTooltipsOn();
   const id = useId();
@@ -121,7 +119,6 @@ export function DeferredTooltip({
               popupRef={setPopup}
               id={id}
               label={label}
-              shortcut={shortcut}
               onPointerEnter={() => window.clearTimeout(timer.current)}
               onPointerLeave={leave}
             />

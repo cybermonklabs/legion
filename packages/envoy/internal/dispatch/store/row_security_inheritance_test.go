@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
@@ -41,7 +39,6 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})

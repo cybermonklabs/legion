@@ -36,29 +36,18 @@ function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-function Row({ children }: { children: ReactNode }): ReactNode {
+function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
   return (
     <li className={`min-w-0 rounded-lg border p-3 break-words ${pageLineBorder} ${pagePaperBg}`}>
-      {children}
+      <div className={`min-w-0 font-medium ${pageInkText}`} data-collaborator="">
+        {name}
+      </div>
+      <div
+        className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${pageMutedText}`}
+      >
+        {detail}
+      </div>
     </li>
-  );
-}
-
-function RowName({ children }: { children: ReactNode }): ReactNode {
-  return (
-    <div className={`min-w-0 font-medium ${pageInkText}`} data-collaborator="">
-      {children}
-    </div>
-  );
-}
-
-function RowDetail({ children }: { children: ReactNode }): ReactNode {
-  return (
-    <div
-      className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${pageMutedText}`}
-    >
-      {children}
-    </div>
   );
 }
 
@@ -71,12 +60,12 @@ function Worked({
 }): ReactNode {
   const worked = reasons ?? [];
   return (
-    <RowDetail>
+    <>
       {worked.length === 0 ? null : (
         <span {...pageChrome}>{worked.map((reason) => REASON_WORDS[reason]).join(", ")}</span>
       )}
       {lastAt === null ? null : <Timestamp at={lastAt} />}
-    </RowDetail>
+    </>
   );
 }
 
@@ -142,35 +131,43 @@ export function IssueCollaboratorList({
               const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
               return (
                 <section aria-label={word} className="space-y-2" key={role}>
-                  <h3 className={`text-xs font-semibold ${pageQuietText}`} {...pageChrome}>
+                  <h3
+                    className={`text-xs font-semibold uppercase ${pageQuietText}`}
+                    {...pageChrome}
+                  >
                     {word}
                   </h3>
                   <ul className="space-y-2">
                     {entries.map((agent) => (
-                      <Row key={agent.session_id}>
-                        <RowName>
+                      <Row
+                        detail={
+                          <>
+                            <span>
+                              <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
+                              <Timestamp at={agent.legion.started_at} />
+                            </span>
+                            {agent.legion.replaced_by === null ? null : (
+                              <span data-replaced-by={agent.legion.replaced_by}>
+                                <span {...pageChrome}>
+                                  {CONTROL_LABELS.collaborator_replaced_by}
+                                </span>{" "}
+                                <AgentName
+                                  inline
+                                  sessionId={agent.legion.replaced_by}
+                                  storedTitle={titles.get(agent.legion.replaced_by)}
+                                />
+                              </span>
+                            )}
+                          </>
+                        }
+                        key={agent.session_id}
+                        name={
                           <AgentName
                             sessionId={agent.session_id}
                             storedTitle={agent.title ?? undefined}
                           />
-                        </RowName>
-                        <RowDetail>
-                          <span>
-                            <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
-                            <Timestamp at={agent.legion.started_at} />
-                          </span>
-                          {agent.legion.replaced_by === null ? null : (
-                            <span data-replaced-by={agent.legion.replaced_by}>
-                              <span {...pageChrome}>{CONTROL_LABELS.collaborator_replaced_by}</span>{" "}
-                              <AgentName
-                                inline
-                                sessionId={agent.legion.replaced_by}
-                                storedTitle={titles.get(agent.legion.replaced_by)}
-                              />
-                            </span>
-                          )}
-                        </RowDetail>
-                      </Row>
+                        }
+                      />
                     ))}
                   </ul>
                 </section>
@@ -190,12 +187,13 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_others}</SectionHeading>
           <ul className="space-y-2" ref={otherPages.list}>
             {sections.others.slice(0, otherPages.drawn).map((agent) => (
-              <Row key={agent.session_id}>
-                <RowName>
+              <Row
+                detail={<Worked lastAt={agent.last_at} reasons={agent.reasons} />}
+                key={agent.session_id}
+                name={
                   <AgentName sessionId={agent.session_id} storedTitle={agent.title ?? undefined} />
-                </RowName>
-                <Worked lastAt={agent.last_at} reasons={agent.reasons} />
-              </Row>
+                }
+              />
             ))}
           </ul>
           <ListMoreControl more={otherPages.more(sections.others.length)} />
@@ -206,10 +204,11 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_people}</SectionHeading>
           <ul className="space-y-2" ref={peoplePages.list}>
             {sections.people.slice(0, peoplePages.drawn).map((person) => (
-              <Row key={person.login}>
-                <RowName>{person.login}</RowName>
-                <Worked lastAt={person.last_at} reasons={person.reasons} />
-              </Row>
+              <Row
+                detail={<Worked lastAt={person.last_at} reasons={person.reasons} />}
+                key={person.login}
+                name={person.login}
+              />
             ))}
           </ul>
           <ListMoreControl more={peoplePages.more(sections.people.length)} />

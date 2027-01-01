@@ -237,10 +237,13 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 			rec.Unread++
 			continue
 		}
-		got, err := readDocumentText(a.callRetry(ctx, http.MethodGet, documentTextPath(local), who{}, nil))
-		if err != nil {
+		res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(local)+"/text", who{}, nil)
+		var got struct {
+			Markdown string `json:"markdown"`
+		}
+		if !res.ok() || json.Unmarshal(res.body, &got) != nil {
 			rec.Unread++
-			rr.lg.Printf("replay: base text of document %s not read: %v", logged, err)
+			rr.lg.Printf("replay: base text of document %s not read: status %d %s %v", logged, res.status, res.errorCode(), res.err)
 			continue
 		}
 		rec.Read++
@@ -445,9 +448,10 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 			if from != 0 {
 				start = from
 			}
-			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), transport: res.err != nil,
+			tolerated := !res.ok() && r.Tolerate != 0 && res.status == r.Tolerate && res.err == nil
+			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
 				connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - start), connWait: res.connWait})
-			if !res.ok() {
+			if !res.ok() && !tolerated {
 				ok = false
 				continue
 			}
@@ -517,6 +521,9 @@ func (s *replayActionState) observe(body []byte) {
 		LastSeq  *int64          `json:"last_seq"`
 		EditedAt json.RawMessage `json:"edited_at"`
 		Token    string          `json:"token"`
+		Ask      *struct {
+			EditedAt json.RawMessage `json:"edited_at"`
+		} `json:"ask"`
 	}
 	if json.Unmarshal(body, &r) != nil {
 		return
@@ -529,21 +536,23 @@ func (s *replayActionState) observe(body []byte) {
 	if r.Token != "" {
 		s.token = r.Token
 	}
-	if len(r.EditedAt) > 0 {
+	if r.Ask != nil && len(r.Ask.EditedAt) > 0 {
+		s.editedAt = r.Ask.EditedAt
+	} else if len(r.EditedAt) > 0 && s.editedAt == nil {
 		s.editedAt = r.EditedAt
 	}
 }
 
 func responseField(body []byte, field string) string {
-	for name := range strings.SplitSeq(field, ".") {
-		var m map[string]json.RawMessage
-		if json.Unmarshal(body, &m) != nil {
-			return ""
-		}
-		body = m[name]
+	if field == "id" {
+		return idOf(body)
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return ""
 	}
 	var s string
-	_ = json.Unmarshal(body, &s)
+	_ = json.Unmarshal(m[field], &s)
 	return s
 }
 

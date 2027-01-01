@@ -58,7 +58,7 @@ func (s *readingSearch) poolClasses() (size int, ok, classed bool) {
 	siblings := 0
 	for row := range s.pooled {
 		rows.visit()
-		if r.reversesPooled() {
+		if r.reversePooled {
 			row = len(s.pooled) - 1 - row
 		}
 		i := s.pooled[row]

@@ -225,18 +225,17 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 	case errors.Is(err, errLateFrameUnsettled):
 		outcome = outcomeLateFrameUnsettled
 	case errors.Is(err, errStoredCopyUnread):
-		rec.write(status, outcomeStoredCopyUnreadable, slog.String("error", err.Error()))
-		return
+		outcome = outcomeStoredCopyUnreadable
 	case errors.Is(err, bus.ErrStreamFull):
 		outcome = outcomeStreamFull
 	case status == http.StatusRequestEntityTooLarge:
 		outcome = outcomeTooLarge
 	case status == http.StatusBadRequest:
 		outcome = outcomeInvalidRequest
-	case earlierAttemptInProcess(err):
-		outcome = outcomeEarlierAttemptInProcess
 	case status == http.StatusForbidden:
 		outcome = outcomePublishDenied
+	case earlierAttemptInProcess(err):
+		outcome = outcomeEarlierAttemptInProcess
 	case errors.Is(err, errListenerStopping):
 		outcome = outcomeListenerStopping
 	case notSent(err):
@@ -249,8 +248,8 @@ func (rec *requestRecord) refuseRoleClaimUnreadable(w http.ResponseWriter, role 
 	rec.write(writeRoleClaimUnreadable(w, role, err), outcomeRoleClaimUnreadable)
 }
 
-func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
-	writeRoleHolderError(w, role, result, held)
+func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution) {
+	writeRoleHolderError(w, role, result)
 	outcome := outcomeRoleUnclaimed
 	if result.State == roles.Lapsed {
 		outcome = outcomeRoleLapsed
@@ -259,20 +258,20 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 	rec.write(http.StatusNotFound, outcome)
 }
 
-func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
+func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
 	code := ""
 	if rec.handedOver() {
 		code = listenerwire.CodeRoleNotKept
 	}
-	rec.refuseNothingKept(w, role, result, held, noSourceSessionNotKept, code)
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, code)
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, nil, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
+	rec.refuseNothingKept(w, role, result, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
 }
 
-func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, held []string, why, code string) {
-	refusal := roleHolderRefusal(role, result, held)
+func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, why, code string) {
+	refusal := roleHolderRefusal(role, result)
 	refusal.Error += why
 	refusal.Code = code
 	writeJSON(w, http.StatusNotFound, refusal)
@@ -288,14 +287,14 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 
 func (rec *requestRecord) handedOver() bool { return rec.credential == credentialRolePass }
 
-func (rec *requestRecord) write(status int, outcome requestOutcome, details ...slog.Attr) {
+func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.writeRoleSend()
 	rec.logged = true
 	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {
 		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
 	}
-	attrs := make([]slog.Attr, 0, 16+len(details))
+	attrs := make([]slog.Attr, 0, 16)
 	attrs = append(attrs,
 		slog.String("request_id", rec.requestID),
 		slog.String("route", rec.route),
@@ -308,7 +307,6 @@ func (rec *requestRecord) write(status int, outcome requestOutcome, details ...s
 		slog.String("source_session", sourceSession),
 		slog.String("outcome", string(outcome)),
 		slog.Int("status", status))
-	attrs = append(attrs, details...)
 	if rec.laneKey == "target_session" {
 		attrs = append(attrs, slog.String("role", rec.role))
 	}

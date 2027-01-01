@@ -115,40 +115,29 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 	return differences
 }
 
-func compareStream(store topology.Store, held heldConfig) (comparison[nats.StreamConfig], error) {
-	deployed, err := legacyConfig[nats.StreamConfig](held.Config)
+func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
+	declared := store.Config()
+	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	if store.CarriesStreamID() {
-		if err := bus.AnsweredByLeader(held.Cluster, deployed.Replicas); err != nil {
-			return comparison[nats.StreamConfig]{}, err
-		}
-	}
-	declared := declaredFor(store, deployed)
-	keys, err := keyDifferences(streamRules, held.Config, declared.Metadata)
+	keys, err := keyDifferences(streamRules, held, declared.Metadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	fields := streamFields(declared, deployed)
-	for i := range fields {
-		if store.CarriesStreamID() && fields[i].name == metadataPrefix+bus.StreamIDMetadataKey {
-			fields[i].declared = "a fresh identity"
-		}
-	}
-	return comparison[nats.StreamConfig]{held: held.Config, deployed: deployed, fields: fields, keys: keys}, nil
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
 }
 
-func compareConsumer(consumer topology.Consumer, held heldConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
-	deployed, err := legacyConfig[nats.ConsumerConfig](held.Config)
+func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
+	deployed, err := legacyConfig[nats.ConsumerConfig](held)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	keys, err := keyDifferences(consumerRules, held.Config, consumer.Config.Metadata)
+	keys, err := keyDifferences(consumerRules, held, consumer.Config.Metadata)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	return comparison[nats.ConsumerConfig]{held: held.Config, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
+	return comparison[nats.ConsumerConfig]{held: held, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
 }
 
 type field[C any] struct {

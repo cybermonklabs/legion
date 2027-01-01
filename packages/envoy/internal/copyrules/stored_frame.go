@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -90,8 +89,3 @@ func (f StoredFrame) Lane() string { return f.lane }
 
 // Envelope extracts the readable fields from the admitted frame.
 func (f StoredFrame) Envelope() contracts.Envelope { return f.frame.Envelope() }
-
-// Text reads what the admitted frame says of projects, from the frame that the door read.
-func (f StoredFrame) Text() frameprojects.Text {
-	return frameprojects.ReadFrame(f.data, f.frame, f.err)
-}

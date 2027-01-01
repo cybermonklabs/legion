@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -21,8 +20,8 @@ type issueReferenceCounts struct {
 }
 
 type referenceDisclosureRow struct {
-	Row            ReferenceLinkRead `json:"row"`
-	AlsoReferences bool              `json:"also_references"`
+	Row            core.ReferenceLinkRead `json:"row"`
+	AlsoReferences bool                   `json:"also_references"`
 }
 
 func referenceDisclosureKey(node model.GraphNode) string {
@@ -143,9 +142,9 @@ func referenceDisclosurePage(read refs.References, direction string, limit, offs
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index, link := range links {
 			row := &items[index].Row
-			*row = ReferenceLinkRead{Node: link.Node, Name: link.Name, Kinds: link.Kinds, Via: link.Via}
+			*row = core.ReferenceLinkRead{Node: link.Node, Name: link.Name, Kinds: link.Kinds, Via: link.Via}
 			items[index].AlsoReferences = alsoReferences[referenceDisclosureKey(link.Node)]
-			graphkit.RegisterGraphText(reader, link.Node, "", &row.NameTree, link.Name, core.BlockTreeSource{})
+			core.RegisterGraphText(reader, link.Node, "", &row.NameTree, link.Name, core.BlockTreeSource{})
 		}
 	})
 	return core.Page[referenceDisclosureRow]{Items: items, Total: total, Limit: limit, Offset: offset}

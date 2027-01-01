@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,12 +69,6 @@ type delivery struct {
 	found                time.Time
 }
 
-type recipient struct {
-	waiting    map[string]bool
-	checked    bool
-	membership error
-}
-
 const oneDelivery = `ask_id = $1 and login = $2 and endpoint = $3 and found_at = $4`
 
 func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, error) {
@@ -99,11 +92,11 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 		return time.Time{}, fmt.Errorf("read due push deliveries: %w", err)
 	}
 	if len(due) != 0 {
-		people := make(map[string]*recipient)
+		people := make(map[string]*waitingForPerson)
 		var logins []string
 		for _, d := range due {
 			if people[d.login] == nil {
-				people[d.login] = &recipient{waiting: make(map[string]bool)}
+				people[d.login] = &waitingForPerson{pairs: make(map[string]WaitingPair)}
 				if pairs == nil {
 					logins = append(logins, d.login)
 				}
@@ -115,17 +108,14 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 				return time.Time{}, fmt.Errorf("read waiting asks for due push deliveries: %w", err)
 			}
 		}
-		for _, pair := range pairs {
-			if p := people[pair.Login]; p != nil {
-				p.waiting[pair.AskID] = true
-			}
-		}
+		populateWaiting(people, pairs)
 		for _, d := range due {
 			if err := ctx.Err(); err != nil {
 				return time.Time{}, err
 			}
 			p := people[d.login]
-			if p.waiting[d.ask] && !d.found.Before(s.cfg.Clock.Now().Add(-deliveryAge)) &&
+			_, waiting := p.pairs[d.ask]
+			if waiting && !d.found.Before(s.cfg.Clock.Now().Add(-deliveryAge)) &&
 				!p.checked && s.cfg.ConfirmMembership != nil {
 				p.checked = true
 				p.membership = s.confirm(ctx, d.login)
@@ -171,7 +161,7 @@ func (s *Sender) confirm(ctx context.Context, login string) error {
 	return err
 }
 
-func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) error {
+func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPerson) error {
 	c, err := s.claim(ctx, d, person)
 	if err != nil || c == nil {
 		return err
@@ -203,7 +193,7 @@ type registration struct {
 
 type deviceKeys struct{ p256dh, auth string }
 
-func (s *Sender) claim(ctx context.Context, d delivery, person *recipient) (*claimed, error) {
+func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson) (*claimed, error) {
 	var c *claimed
 	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		var registered registration
@@ -244,26 +234,26 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *recipient) (*cla
 			return err
 		}
 		now := s.cfg.Clock.Now()
+		pair, ok := person.pairs[d.ask]
 		if d.found.Before(now.Add(-deliveryAge)) || s.cfg.ConfirmMembership == nil && (lastRequest == nil || lastRequest.Before(now.Add(-lastRequestAge))) {
 			return deleteDelivery(ctx, tx, d)
 		}
-		if !person.waiting[d.ask] {
+		if !ok {
 			return deferDelivery(ctx, tx, d, now)
 		}
 		if person.membership != nil {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
-		waiting, err := s.cfg.WaitingPairs(ctx, tx, []string{d.login}, now)
-		if err != nil {
-			return fmt.Errorf("read what waits for the push's recipient: %w", err)
-		}
-		at := slices.IndexFunc(waiting, func(pair WaitingPair) bool { return pair.AskID == d.ask })
-		if at < 0 {
-			return deferDelivery(ctx, tx, d, s.cfg.Clock.Now())
-		}
-		prepared := s.prepare(d, waiting[at], waiting, origin, registered.keys)
+		prepared := s.prepare(d, pair, person, origin, registered.keys)
 		if prepared == nil {
 			return s.failed(ctx, tx, d, attempts, false)
+		}
+		stillWaiting, err := s.cfg.AskWaitsOn(ctx, tx, d.ask, d.login, s.cfg.Clock.Now())
+		if err != nil {
+			return fmt.Errorf("recheck the push delivery's waiting ask: %w", err)
+		}
+		if !stillWaiting {
+			return deferDelivery(ctx, tx, d, s.cfg.Clock.Now())
 		}
 		err = tx.QueryRow(ctx, `
 			update push_deliveries set next_attempt_at = $5
@@ -280,7 +270,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *recipient) (*cla
 	return c, err
 }
 
-func (s *Sender) prepare(d delivery, pair WaitingPair, waiting []WaitingPair, origin string, keys deviceKeys) *claimed {
+func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson, origin string, keys deviceKeys) *claimed {
 	refused := func() *claimed {
 		s.logDelivery(d, http.StatusBadRequest)
 		return nil
@@ -291,7 +281,7 @@ func (s *Sender) prepare(d delivery, pair WaitingPair, waiting []WaitingPair, or
 	key, keyErr := base64.RawURLEncoding.DecodeString(keys.p256dh)
 	secret, authErr := base64.RawURLEncoding.DecodeString(keys.auth)
 	id, idErr := uuid.Parse(d.ask)
-	payload, payloadErr := s.payload(pair, waiting, origin, d.found)
+	payload, payloadErr := s.payload(pair, person, origin, d.found)
 	if keyErr != nil || authErr != nil || idErr != nil || payloadErr != nil {
 		return refused()
 	}

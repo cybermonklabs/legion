@@ -7,16 +7,15 @@ import {
   type PlanRating,
   type PlanRecord,
   PROJECT_KEY_RULE,
+  type ProjectPlans,
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
-  type FakeDispatchCall,
   type FakeDispatchServer,
   fakeDispatchFetch,
   startFakeDispatch,
 } from "../../test/fake-dispatch";
-import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -44,13 +43,11 @@ function defaultPlan(issue: string, id: string): PlanRecord {
   };
 }
 
-const ratedOncePlan = defaultPlan("INFRA-12", "6b1f0c3e-2d4a-5e8b-9c7d-1a2b3c4d5e6f");
 const ratedOnce: FinishedIssue = {
   issue: "INFRA-12",
   title: "Retry failed webhook deliveries",
   closed_at: "2026-11-16T12:00:00Z",
-  plan: ratedOncePlan,
-  plans: [ratedOncePlan],
+  plan: defaultPlan("INFRA-12", "6b1f0c3e-2d4a-5e8b-9c7d-1a2b3c4d5e6f"),
   ratings: [
     {
       rating: 4,
@@ -63,8 +60,6 @@ const ratedOnce: FinishedIssue = {
   ended_at: "2026-11-16T12:00:00Z",
   duration_seconds: 5400,
   failed_steps: 1,
-  attempts: 5,
-  failures: 1,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 2,
   experiment: null,
@@ -87,13 +82,7 @@ const ownerPlan: PlanRecord = {
       attesters: [{ task: "web", place: 2 }],
     },
     { ...emptyTaskBrief, id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
-    {
-      ...emptyTaskBrief,
-      id: "web",
-      steps: ["implementer:web", "tester"],
-      needs: ["api"],
-      attesters: [],
-    },
+    { ...emptyTaskBrief, id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
   ],
 };
 
@@ -102,26 +91,21 @@ const unrated: FinishedIssue = {
   title: "Document the retry",
   closed_at: "2026-11-15T08:00:00Z",
   plan: ownerPlan,
-  plans: [ownerPlan],
   ratings: [],
   started_at: "2026-11-15T06:55:00Z",
   ended_at: "2026-11-15T07:57:05Z",
   duration_seconds: 3725,
   failed_steps: 0,
-  attempts: 3,
-  failures: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
   variant: null,
 };
 
-const ratedThricePlan = defaultPlan("INFRA-13", "7c2a1d4f-3e5b-5f9c-8d1e-2b3c4d5e6f70");
 const ratedThrice: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-13",
-  plan: ratedThricePlan,
-  plans: [ratedThricePlan],
+  plan: defaultPlan("INFRA-13", "7c2a1d4f-3e5b-5f9c-8d1e-2b3c4d5e6f70"),
   closed_at: "2026-11-17T09:00:00Z",
   ratings: [
     {
@@ -147,8 +131,6 @@ const ratedThrice: FinishedIssue = {
   ended_at: "2026-11-17T08:55:00Z",
   duration_seconds: 18480,
   failed_steps: 0,
-  attempts: 6,
-  failures: 0,
   fixes: 0,
 };
 
@@ -157,29 +139,21 @@ const neverRan: FinishedIssue = {
   title: "Closed by hand",
   closed_at: "2026-11-14T08:00:00Z",
   plan: null,
-  plans: [],
   ratings: [],
   started_at: null,
   ended_at: null,
   duration_seconds: null,
   failed_steps: 0,
-  attempts: 0,
-  failures: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
   variant: null,
 };
 
-const uncountedPlan = {
-  ...defaultPlan("INFRA-10", "8d3b2e5a-4f6c-5a0d-9e2f-3c4d5e6f7a81"),
-  generation: 2,
-};
 const uncountedTime: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-10",
-  plan: uncountedPlan,
-  plans: [uncountedPlan],
+  plan: { ...defaultPlan("INFRA-10", "8d3b2e5a-4f6c-5a0d-9e2f-3c4d5e6f7a81"), generation: 2 },
   closed_at: "2026-11-14T09:00:00Z",
   ratings: [
     {
@@ -193,28 +167,22 @@ const uncountedTime: FinishedIssue = {
   ended_at: "2026-11-14T08:55:00Z",
   duration_seconds: null,
   failed_steps: 2,
-  attempts: 3,
-  failures: 2,
   fixes: 0,
 };
 
-const otherProjectPlan: PlanRecord = {
-  id: "2b4d6f8a-0c1e-5a3b-9d5f-7a9b1c3d5e7f",
-  issue: "ACME-3",
-  generation: 1,
-  source: "owner",
-  artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
-  version: 1,
-  tasks: [
-    { ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] },
-  ],
-};
 const otherProject: FinishedIssue = {
   issue: "ACME-3",
   title: "Rotate the signing key",
   closed_at: "2026-11-13T17:00:00Z",
-  plan: otherProjectPlan,
-  plans: [otherProjectPlan],
+  plan: {
+    id: "2b4d6f8a-0c1e-5a3b-9d5f-7a9b1c3d5e7f",
+    issue: "ACME-3",
+    generation: 1,
+    source: "owner",
+    artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+    version: 1,
+    tasks: [{ ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
+  },
   ratings: [
     {
       rating: 2,
@@ -227,8 +195,6 @@ const otherProject: FinishedIssue = {
   ended_at: "2026-11-13T16:40:00Z",
   duration_seconds: 9300,
   failed_steps: 3,
-  attempts: 4,
-  failures: 3,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
@@ -243,46 +209,11 @@ const config = {
 };
 
 function plansPath(project: string): string {
-  return `/api/v2/projects/${project}/plans`;
+  return `/api/v1/projects/${project}/plans`;
 }
 
-const DECLARED = ["limit", "offset", "from", "to", "planned_or_rated"];
-
-type Finished = readonly FinishedIssue[] | null;
-
-function servingPlans(projects: Readonly<Record<string, Finished>>) {
-  return ({ url }: FakeDispatchCall): Response => {
-    const { pathname, searchParams: query } = url;
-    const project = Object.keys(projects).find((key) => plansPath(key) === pathname);
-    if (project === undefined)
-      return Response.json(
-        { code: "NO_ROUTE", error: `no route for ${pathname}` },
-        { status: 404 }
-      );
-    const undeclared = [...query.keys()].find((key) => !DECLARED.includes(key));
-    if (undeclared !== undefined)
-      return Response.json(
-        {
-          code: "INVALID_QUERY",
-          error: `this route does not declare the query key "${undeclared}"`,
-        },
-        { status: 400 }
-      );
-    const kept = (projects[project] ?? []).filter(
-      (issue) =>
-        query.get("planned_or_rated") !== "true" ||
-        issue.plan !== null ||
-        (issue.ratings ?? []).length > 0
-    );
-    const page = pageOf(kept, url);
-    return Response.json(projects[project] === null ? { ...page, items: null } : page);
-  };
-}
-
-async function readPlans(args: Record<string, unknown>, finished: Finished) {
-  const dispatch = fakeDispatchFetch({
-    handler: servingPlans({ INFRA: finished }),
-  });
+async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
+  const dispatch = fakeDispatchFetch({ routes: { [plansPath("INFRA")]: answer } });
   const result = await executeDispatchTool({
     tool: "dispatch_plans",
     args,
@@ -306,13 +237,7 @@ function defaultHeader(project: string, listed: number, planned: number, finishe
   return `${project}: ${listed} of ${planned} finished issues with a plan or a rating; ${finished} finished in all; --since <RFC 3339 time> prints every finished issue closed since then`;
 }
 
-const LISTED = "planned_or_rated=true&limit=20";
-const COUNTED = "limit=1";
-const PAGE = "limit=200&offset=0";
-
-function defaultReads(project = "INFRA", to = ""): string[] {
-  return [LISTED, COUNTED].map((query) => `GET ${plansPath(project)}?${to}${query}`);
-}
+const DEFAULT_QUERY = "planned_or_rated=true&limit=20";
 
 function finishedRun(issue: FinishedIssue, first: number, count: number): FinishedIssue[] {
   return Array.from({ length: count }, (_, place) => ({
@@ -327,18 +252,40 @@ function finishedRun(issue: FinishedIssue, first: number, count: number): Finish
 describe("dispatch plans", () => {
   // If this test fails because it is brittle, delete it.
   test("with no since, it asks for the 20 newest finished issues with a plan or a rating, and prints Dispatch's counts", async () => {
+    const planned = finishedRun(ratedOnce, 125, 20);
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: planned,
+      total: 25,
+      finished_total: 3567,
+    };
+
+    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
+
+    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
+    const lines = result.text.split("\n");
+    expect(lines[0]).toBe(defaultHeader("INFRA", 20, 25, 3567));
+    expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
+      planned.map((issue) => issue.issue)
+    );
+    expect(result.details).toEqual({ project: "INFRA", issues: planned });
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a Dispatch that answers every finished issue and no count still prints the 20 newest with a plan or a rating, and counts them", async () => {
     const planned = finishedRun(ratedOnce, 125, 25);
     const unplanned = finishedRun(neverRan, 99, 10);
-    const finished = [
-      ...planned.slice(0, 1),
+    const issues = [
+      planned[0],
       ...unplanned.slice(0, 5),
       ...planned.slice(1),
       ...unplanned.slice(5),
     ];
+    const answer: ProjectPlans = { project: "INFRA", issues };
 
-    const { result, requests } = await readPlans({ project: "INFRA" }, finished);
+    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
 
-    expect(requests).toEqual(defaultReads());
+    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
     const lines = result.text.split("\n");
     expect(lines[0]).toBe(defaultHeader("INFRA", 20, 25, 35));
     expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
@@ -349,13 +296,14 @@ describe("dispatch plans", () => {
 
   test("an explicit since prints every finished issue of its window, those with no plan too, under the plain header", async () => {
     const issues = [...finishedRun(ratedOnce, 125, 25), neverRan];
+    const answer: ProjectPlans = { project: "INFRA", issues };
 
     const { result, requests } = await readPlans(
       { project: "INFRA", since: "2026-11-01T00:00:00Z" },
-      issues
+      answer
     );
 
-    expect(requests).toEqual([`GET ${plansPath("INFRA")}?from=2026-11-01T00%3A00%3A00Z&${PAGE}`]);
+    expect(requests).toEqual(["GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z"]);
     const lines = result.text.split("\n");
     expect(lines[0]).toBe("INFRA: 26 finished issues");
     expect(lines).toHaveLength(27);
@@ -365,49 +313,34 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues });
   });
 
-  test("an explicit since prints every issue of a window longer than one page", async () => {
-    const issues = finishedRun(neverRan, 400, 201);
-
-    const { result, requests } = await readPlans(
-      { project: "INFRA", since: "2026-11-01T00:00:00Z" },
-      issues
-    );
-
-    const lines = result.text.split("\n");
-    expect(lines[0]).toBe("INFRA: 201 finished issues");
-    expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
-      issues.map((issue) => issue.issue)
-    );
-    expect(result.details).toEqual({ project: "INFRA", issues });
-    expect(requests.map((request) => request.replace(/^.*&/, ""))).toEqual([
-      "offset=0",
-      "offset=199",
-    ]);
-  });
-
   // If this test fails because it is brittle, delete it.
   test("a blank since, or one of spaces alone, asks for the 20 newest with a plan or a rating, under the default header", async () => {
     for (const since of ["", "   "]) {
-      const { result, requests } = await readPlans({ project: "INFRA", since }, [
-        ratedOnce,
-        neverRan,
-        unrated,
-      ]);
+      const answer: ProjectPlans = {
+        project: "INFRA",
+        issues: [ratedOnce, unrated],
+        total: 2,
+        finished_total: 40,
+      };
 
-      expect(requests, JSON.stringify(since)).toEqual(defaultReads());
+      const { result, requests } = await readPlans({ project: "INFRA", since }, answer);
+
+      expect(requests, JSON.stringify(since)).toEqual([
+        `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
+      ]);
       expect(result.text.split("\n")[0], JSON.stringify(since)).toBe(
-        defaultHeader("INFRA", 2, 2, 3)
+        defaultHeader("INFRA", 2, 2, 40)
       );
     }
   });
 
   // If this test fails because it is brittle, delete it.
   test("prints a header, then one line per finished issue, a rated one and an unrated one", async () => {
-    const issues: FinishedIssue[] = [ratedOnce, unrated];
+    const answer: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
 
-    const { result, requests } = await readPlans({ project: "INFRA" }, issues);
+    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
 
-    expect(requests).toEqual(defaultReads());
+    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
     expect(result.text).toBe(
       [
         defaultHeader("INFRA", 2, 2, 2),
@@ -420,25 +353,31 @@ describe("dispatch plans", () => {
 
   // If this test fails because it is brittle, delete it.
   test("an issue prints its three counts after its failed steps", async () => {
-    const issues: FinishedIssue[] = [
-      { ...ratedOnce, set_model_steps: { on: 3, off: 1, unknown: 0 } },
-      { ...unrated, set_model_steps: { on: 2, off: 1, unknown: 2 } },
-    ];
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: [
+        { ...ratedOnce, set_model_steps: { on: 3, off: 1, unknown: 0 } },
+        { ...unrated, set_model_steps: { on: 2, off: 1, unknown: 2 } },
+      ],
+    };
 
-    const { result } = await readPlans({ project: "INFRA" }, issues);
+    const { result } = await readPlans({ project: "INFRA" }, answer);
 
     const lines = result.text.split("\n");
     expect(lines[1]).toEndWith(" time 1h30m failed steps 1 on set model 3 off 1 unknown 0 fixes 2");
     expect(lines[2]).toEndWith(
       " ratings none time 1h2m failed steps 0 on set model 2 off 1 unknown 2 fixes 0"
     );
-    expect(result.details).toEqual({ project: "INFRA", issues });
+    expect(result.details).toEqual({ project: "INFRA", issues: answer.issues });
   });
 
   test("an answer with no set_model_steps prints - for each of the three counts", async () => {
     const { set_model_steps: _counts, ...older } = unrated;
 
-    const { result } = await readPlans({ project: "INFRA" }, [older as FinishedIssue]);
+    const { result } = await readPlans(
+      { project: "INFRA" },
+      { project: "INFRA", issues: [older as FinishedIssue] }
+    );
 
     expect(result.text.split("\n")[1]).toEndWith(
       " ratings none time 1h2m failed steps 0 on set model - off - unknown - fixes 0"
@@ -448,9 +387,12 @@ describe("dispatch plans", () => {
   // If this test fails because it is brittle, delete it.
   test("an issue a Dispatch that counts no fixes answers ends at its three counts", async () => {
     const { fixes: _counted, ...noCount } = ratedOnce;
-    const issues: FinishedIssue[] = [noCount as FinishedIssue, { ...unrated, fixes: 0 }];
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: [noCount as FinishedIssue, { ...unrated, fixes: 0 }],
+    };
 
-    const { result } = await readPlans({ project: "INFRA" }, issues);
+    const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 2, 2, 2),
@@ -461,31 +403,6 @@ describe("dispatch plans", () => {
       project: "INFRA",
       issues: [noCount, { ...unrated, fixes: 0 }],
     });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("an answer that leaves its total out prints the words for it in the total's place", async () => {
-    const answers = servingPlans({ INFRA: [ratedOnce] });
-    const dispatch = fakeDispatchFetch({
-      handler: async (call) => {
-        const { total: _left, ...page } = await (await answers(call)).json();
-        return Response.json(page);
-      },
-    });
-    const result = await executeDispatchTool({
-      tool: "dispatch_plans",
-      args: { project: "INFRA" },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      fetchImpl: dispatch.fetchImpl,
-    });
-
-    expect(result.text.split("\n")[0]).toStartWith(
-      "INFRA: 1 of left out by Dispatch finished issues with a plan or a rating; "
-    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -512,7 +429,10 @@ describe("dispatch plans", () => {
       ["variant", " variant planning/b", ""],
     ] as const) {
       const { [member]: _left, ...kept } = drawn;
-      const { result } = await readPlans({ project: "INFRA" }, [kept as FinishedIssue]);
+      const { result } = await readPlans(
+        { project: "INFRA" },
+        { project: "INFRA", issues: [kept as FinishedIssue] }
+      );
 
       expect(result.text.split("\n")[1], member).toBe(whole.replace(part, printed));
     }
@@ -521,9 +441,9 @@ describe("dispatch plans", () => {
   // If this test fails because it is brittle, delete it.
   test("an issue in an experiment prints its variant on its line, and another prints none", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
-    const issues: FinishedIssue[] = [drawn, unrated];
+    const answer: ProjectPlans = { project: "INFRA", issues: [drawn, unrated] };
 
-    const { result } = await readPlans({ project: "INFRA" }, issues);
+    const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 2, 2, 2),
@@ -533,9 +453,9 @@ describe("dispatch plans", () => {
   });
 
   test("an issue with three ratings lists each in the order the retros ran, each reason one JSON string", async () => {
-    const issues: FinishedIssue[] = [ratedThrice];
+    const answer: ProjectPlans = { project: "INFRA", issues: [ratedThrice] };
 
-    const { result } = await readPlans({ project: "INFRA" }, issues);
+    const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 1, 1, 1),
@@ -546,33 +466,36 @@ describe("dispatch plans", () => {
   // If this test fails because it is brittle, delete it.
   test("each rating prints out of the most of the contract's scale", async () => {
     const [least, most] = [LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST];
-    const issues: FinishedIssue[] = [
-      {
-        ...ratedThrice,
-        ratings: [
-          {
-            rating: most,
-            reason: "The plan fit the first merge.",
-            step_id: "5a6b7c8d-9e0f-5a1b-8c2d-3e4f5a6b7c8d",
-            ended_at: "2026-11-17T05:10:00Z",
-          },
-          {
-            rating: least,
-            reason: "The plan sent the second merge back.",
-            step_id: "0b1c2d3e-4f5a-5b6c-9d7e-8f9a0b1c2d3e",
-            ended_at: "2026-11-17T07:00:00Z",
-          },
-          {
-            rating: least + 1,
-            reason: "The plan had no rollback step.",
-            step_id: "9f0a1b2c-3d4e-5f6a-8b7c-9d0e1f2a3b4c",
-            ended_at: "2026-11-17T08:55:00Z",
-          },
-        ],
-      },
-    ];
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: [
+        {
+          ...ratedThrice,
+          ratings: [
+            {
+              rating: most,
+              reason: "The plan fit the first merge.",
+              step_id: "5a6b7c8d-9e0f-5a1b-8c2d-3e4f5a6b7c8d",
+              ended_at: "2026-11-17T05:10:00Z",
+            },
+            {
+              rating: least,
+              reason: "The plan sent the second merge back.",
+              step_id: "0b1c2d3e-4f5a-5b6c-9d7e-8f9a0b1c2d3e",
+              ended_at: "2026-11-17T07:00:00Z",
+            },
+            {
+              rating: least + 1,
+              reason: "The plan had no rollback step.",
+              step_id: "9f0a1b2c-3d4e-5f6a-8b7c-9d0e1f2a3b4c",
+              ended_at: "2026-11-17T08:55:00Z",
+            },
+          ],
+        },
+      ],
+    };
 
-    const { result } = await readPlans({ project: "INFRA" }, issues);
+    const { result } = await readPlans({ project: "INFRA" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 1, 1, 1),
@@ -605,11 +528,12 @@ describe("dispatch plans", () => {
         step_id: "7e8f9a0b-1c2d-5e3f-8a4b-5c6d7e8f9a0b",
         ended_at: "2026-11-14T07:50:00Z",
       };
-      const issues: FinishedIssue[] = [
-        { ...neverRan, ended_at: "2026-11-14T07:50:00Z", ratings: [rating] },
-      ];
+      const answer: ProjectPlans = {
+        project: "INFRA",
+        issues: [{ ...neverRan, ended_at: "2026-11-14T07:50:00Z", ratings: [rating] }],
+      };
 
-      const { result } = await readPlans({ project: "INFRA" }, issues);
+      const { result } = await readPlans({ project: "INFRA" }, answer);
 
       const lines = result.text.split("\n");
       expect(lines, printed).toEqual([
@@ -624,13 +548,16 @@ describe("dispatch plans", () => {
   });
 
   test("the issues print in the order Dispatch answers them, newest closed first, not by key", async () => {
-    const issues: FinishedIssue[] = [
-      { ...neverRan, issue: "INFRA-12", closed_at: "2026-11-17T10:00:00Z" },
-      { ...neverRan, issue: "INFRA-9", closed_at: "2026-11-16T10:00:00Z" },
-      { ...neverRan, issue: "INFRA-11", closed_at: "2026-11-15T10:00:00Z" },
-    ];
+    const answer: ProjectPlans = {
+      project: "INFRA",
+      issues: [
+        { ...neverRan, issue: "INFRA-12", closed_at: "2026-11-17T10:00:00Z" },
+        { ...neverRan, issue: "INFRA-9", closed_at: "2026-11-16T10:00:00Z" },
+        { ...neverRan, issue: "INFRA-11", closed_at: "2026-11-15T10:00:00Z" },
+      ],
+    };
 
-    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, issues);
+    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 3 finished issues",
@@ -642,9 +569,9 @@ describe("dispatch plans", () => {
 
   // If this test fails because it is brittle, delete it.
   test("an issue with no time prints time -, and one Legion never ran prints plan none too", async () => {
-    const issues: FinishedIssue[] = [uncountedTime, neverRan];
+    const answer: ProjectPlans = { project: "INFRA", issues: [uncountedTime, neverRan] };
 
-    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, issues);
+    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 2 finished issues",
@@ -655,15 +582,20 @@ describe("dispatch plans", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a null list reads as an empty one: no issue, no rating, no task", async () => {
-    for (const empty of [[], null]) {
-      const { result } = await readPlans({ project: "INFRA" }, empty);
-
-      expect(result.text, JSON.stringify(empty)).toBe(defaultHeader("INFRA", 0, 0, 0));
-      expect(result.details, JSON.stringify(empty)).toEqual({ project: "INFRA", issues: [] });
-    }
-    const nulls: FinishedIssue[] = [
-      { ...unrated, ratings: null, plan: { ...ownerPlan, tasks: null } },
+    const empty: readonly ProjectPlans[] = [
+      { project: "INFRA", issues: [] },
+      { project: "INFRA", issues: null },
     ];
+    for (const answer of empty) {
+      const { result } = await readPlans({ project: "INFRA" }, answer);
+
+      expect(result.text, JSON.stringify(answer)).toBe(defaultHeader("INFRA", 0, 0, 0));
+      expect(result.details, JSON.stringify(answer)).toEqual({ project: "INFRA", issues: [] });
+    }
+    const nulls: ProjectPlans = {
+      project: "INFRA",
+      issues: [{ ...unrated, ratings: null, plan: { ...ownerPlan, tasks: null } }],
+    };
 
     const { result } = await readPlans({ project: "INFRA" }, nulls);
 
@@ -673,23 +605,23 @@ describe("dispatch plans", () => {
   });
 
   test("since and until ride as the read's query, and the default list's filter and limit ride without since", async () => {
-    const issues: FinishedIssue[] = [];
+    const answer: ProjectPlans = { project: "INFRA", issues: [] };
 
     const both = await readPlans(
       { project: "INFRA", since: "2026-11-01T00:00:00Z", until: "2026-11-17T00:00:00Z" },
-      issues
+      answer
     );
-    const sinceAlone = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, issues);
-    const untilAlone = await readPlans({ project: "INFRA", until: "2026-11-17T00:00:00Z" }, issues);
-    const neither = await readPlans({ project: "INFRA" }, issues);
+    const sinceAlone = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
+    const untilAlone = await readPlans({ project: "INFRA", until: "2026-11-17T00:00:00Z" }, answer);
+    const neither = await readPlans({ project: "INFRA" }, answer);
 
     expect(
       [both.requests, sinceAlone.requests, untilAlone.requests, neither.requests].flat()
     ).toEqual([
-      `GET ${plansPath("INFRA")}?from=2026-11-01T00%3A00%3A00Z&to=2026-11-17T00%3A00%3A00Z&${PAGE}`,
-      `GET ${plansPath("INFRA")}?from=2026-11-01T00%3A00%3A00Z&${PAGE}`,
-      ...defaultReads("INFRA", "to=2026-11-17T00%3A00%3A00Z&"),
-      ...defaultReads(),
+      "GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z&until=2026-11-17T00%3A00%3A00Z",
+      "GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z",
+      `GET /api/v1/projects/INFRA/plans?until=2026-11-17T00%3A00%3A00Z&${DEFAULT_QUERY}`,
+      `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
     ]);
   });
 
@@ -702,10 +634,11 @@ describe("dispatch plans", () => {
       ["2026-11-14T06:00:00Z", "2026-11-14T07:00:00Z", 3600],
       ["2026-11-14T06:00:00Z", "2026-11-15T07:01:01Z", 90061],
     ] as const) {
-      const issues: FinishedIssue[] = [
-        { ...unrated, started_at: start, ended_at: end, duration_seconds: seconds },
-      ];
-      const { result } = await readPlans({ project: "INFRA" }, issues);
+      const answer: ProjectPlans = {
+        project: "INFRA",
+        issues: [{ ...unrated, started_at: start, ended_at: end, duration_seconds: seconds }],
+      };
+      const { result } = await readPlans({ project: "INFRA" }, answer);
       lines.push((result.text.split("\n")[1] ?? "").replace(/.* time (\S+) .*/, "$1"));
     }
 
@@ -726,21 +659,17 @@ describe("dispatch plans on the command line", () => {
   });
 
   function dispatchServing(): FakeDispatchServer<unknown> {
+    const infra: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
+    const acme: ProjectPlans = { project: "ACME", issues: [otherProject] };
     const server = startFakeDispatch({
-      handler: servingPlans({
-        INFRA: [ratedOnce, unrated],
-        ACME: [otherProject],
-      }),
+      routes: { [plansPath("INFRA")]: infra, [plansPath("ACME")]: acme },
     });
     servers.push(server);
     return server;
   }
 
   function readsSince(server: FakeDispatchServer<unknown>, before: number): string[] {
-    return server.reads
-      .slice(before)
-      .map((url) => `GET ${url.pathname}${url.search}`)
-      .sort();
+    return server.reads.slice(before).map((url) => `${url.pathname}${url.search}`);
   }
 
   async function run(
@@ -800,62 +729,38 @@ describe("dispatch plans on the command line", () => {
 
         const { code, stdout } = await run(server, ["plans", "--project", project], session);
 
-        expect(readsSince(server, before), label).toEqual(defaultReads(project).sort());
+        expect(readsSince(server, before), label).toEqual([
+          `/api/v1/projects/${project}/plans?${DEFAULT_QUERY}`,
+        ]);
         expect(code, label).toBe(0);
         expect(stdout, label).toBe(`${printed.join("\n")}\n`);
       }
     }
   });
 
-  test("--since and --until ride as the read's query without the space around them, and a blank one is not sent", async () => {
+  test("--since and --until ride as the read's query, each alone or both, and neither when not given", async () => {
     const server = dispatchServing();
     const since = "2026-11-01T08:15:30Z";
     const until = "2026-11-17T06:30:45Z";
-    const [from, to] = ["from=2026-11-01T08%3A15%3A30Z&", "to=2026-11-17T06%3A30%3A45Z&"];
-    const cases: readonly [readonly string[], readonly string[]][] = [
-      [[], defaultReads()],
-      [["--since", since], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
-      [["--until", until], defaultReads("INFRA", to)],
-      [["--since", since, "--until", until], [`GET ${plansPath("INFRA")}?${from}${to}${PAGE}`]],
-      [["--since", ` ${since}\n`], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
-      [["--until", ` ${until}\n`], defaultReads("INFRA", to)],
-      [["--until", `\u0085${until}\u0085`], defaultReads("INFRA", to)],
-      [["--until", "\uFEFF"], defaultReads("INFRA", "to=%EF%BB%BF&")],
-      [["--until", ""], defaultReads()],
-      [["--since", since, "--until", "\n"], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
+    const cases: readonly [readonly string[], string][] = [
+      [[], `?${DEFAULT_QUERY}`],
+      [["--since", since], "?since=2026-11-01T08%3A15%3A30Z"],
+      [["--until", until], `?until=2026-11-17T06%3A30%3A45Z&${DEFAULT_QUERY}`],
+      [
+        ["--since", since, "--until", until],
+        "?since=2026-11-01T08%3A15%3A30Z&until=2026-11-17T06%3A30%3A45Z",
+      ],
     ];
-    for (const [bounds, reads] of cases) {
+    for (const [bounds, query] of cases) {
       const before = server.reads.length;
 
       const { code } = await run(server, ["plans", "--project", "INFRA", ...bounds]);
 
-      expect(readsSince(server, before), bounds.join(" ")).toEqual([...reads].sort());
+      expect(readsSince(server, before), bounds.join(" ")).toEqual([
+        `/api/v1/projects/INFRA/plans${query}`,
+      ]);
       expect(code, bounds.join(" ")).toBe(0);
     }
-  });
-
-  test("a window that Dispatch refuses names the flags of the two bounds, exit 1", async () => {
-    const server = startFakeDispatch({
-      handler: () =>
-        Response.json(
-          { code: "INVALID_QUERY", error: "from must be before to" },
-          {
-            status: 400,
-            headers: { "Content-Type": "application/problem+json" },
-          }
-        ),
-    });
-    servers.push(server);
-
-    const { code, stdout } = await run(server, [
-      ...["plans", "--project", "INFRA"],
-      ...["--since", "2026-11-17T00:00:00Z", "--until", "2026-11-01T00:00:00Z"],
-    ]);
-
-    expect(stdout).toBe(
-      "INVALID_QUERY: from must be before to; from is the value of --since, to the value of --until\n"
-    );
-    expect(code).toBe(1);
   });
 
   // If this test fails because it is brittle, delete it.

@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -51,6 +49,13 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	return pair
 }
 
+func newResidentProcessPair(t *testing.T) processPair {
+	t.Helper()
+	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	return pair
+}
+
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
 	return newSeededProcessPairTo(t, markdown, nil)
@@ -70,33 +75,18 @@ func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, servi
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
-	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = testHooksOn, time.Hour, logger, serviceClock
-	taskA := newSeamService(t, deps)
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
 	if residentA {
 		holdRoomsResident(t, taskA)
 	}
-	databaseB := storetest.SecondProcess(t, database)
-	gateB := newGatedAppends(databaseB, logger)
-	deps = testServiceDeps(databaseB)
-	deps.Persistence = gateB
-	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = testHooksOn, time.Hour, logger, serviceClock
-	taskB := newSeamService(t, deps)
-	testcleanup.Add(t, gateB.release)
-	waitForAnswers(t, taskA, taskB)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
+	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
 	return processPair{
 		database: database, artifactID: artifactID,
-		taskA: taskA, serverA: newTestServer(t, taskA),
-		taskB: taskB, serverB: newTestServer(t, taskB), gateB: gateB,
-	}
-}
-
-func waitForAnswers(t *testing.T, tasks ...*Service) {
-	t.Helper()
-	wait := roomWait(t)
-	for _, task := range tasks {
-		task.roomAnswerWait = func() time.Duration { return wait }
+		taskA: taskA, serverA: serverA,
+		taskB: taskB, serverB: serverB, gateB: gateB,
 	}
 }
 

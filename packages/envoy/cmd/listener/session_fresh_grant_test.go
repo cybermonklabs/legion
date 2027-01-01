@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -62,9 +61,9 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	})
 	t.Run("a refused read", func(t *testing.T) {
 		t.Setenv("NATS_NKEY_SEED", seed)
-		refused, _ := register(t, "ses_refused_read")
-		if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
-			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refused, refusal.NoGrant)
+		refusal, _ := register(t, "ses_refused_read")
+		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
+			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, refusedNoGrant)
 		}
 	})
 }

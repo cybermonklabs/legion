@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -37,7 +38,7 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	for role, process := range servers {
 		process.waitHealthy(t)
 		instances[role] = roleRegistryInstance(t, database, process)
-		started := process.startedJobs(t)
+		started := strings.Split(roleLogFields(t, process, roleJobsLog)["jobs"], ", ")
 		if runs := slices.Contains(started, jobs[jobVersionPass].name); runs != (role == "worker") {
 			t.Errorf("the %s process started the version pass: %t; its jobs: %q", role, runs, started)
 		}
@@ -129,7 +130,7 @@ func TestOnlyAProcessThatWouldRunTheVersionPassLogsItsDeferral(t *testing.T) {
 			SigningKey: multiprocessSigningKey, Env: map[string]string{"DISPATCH_VERSION_PASS": "off"},
 		})
 		process.waitHealthy(t)
-		started := process.startedJobs(t)
+		started := strings.Split(roleLogFields(t, process, roleJobsLog)["jobs"], ", ")
 		if slices.Contains(started, jobs[jobVersionPass].name) {
 			t.Errorf("the %s process started the version pass with DISPATCH_VERSION_PASS=off; its jobs: %q", role, started)
 		}

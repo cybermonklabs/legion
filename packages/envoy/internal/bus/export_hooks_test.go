@@ -5,8 +5,6 @@ package bus
 import (
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go"
 )
 
 func WithReconnectWaitTick(tick func()) ConnectOption {
@@ -33,7 +31,7 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
 }
 
-func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan struct{}, flushSettled func())) ConnectOption {
+func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
 }
 
@@ -46,8 +44,4 @@ func SetReplyWaitBegins(t testing.TB, client *Client, begins func()) {
 	t.Helper()
 	client.replyWaitBegins.Store(&begins)
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
-}
-
-func BeforeReportEndsLife(conn *nats.Conn, before func()) {
-	lifeOf(conn).reportTaken.Store(&before)
 }

@@ -4,17 +4,18 @@
 # must fail: TestAnExtraServersAnswerDoesNotStandInForAMissingOne
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -209,13 +209,16 @@
+@@ -209,6 +209,9 @@
  
  func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
- 	answers, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
-+	if len(answers) != len(r.o.Servers) {
-+		return nil, fmt.Errorf("%w: %d answers to the account list for %d declared servers", ErrPartial, len(answers), len(r.o.Servers))
+ 	raws, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
++	if len(raws) != len(r.o.Servers) {
++		return nil, fmt.Errorf("%w: %d answers to the account list for %d declared servers", ErrPartial, len(raws), len(r.o.Servers))
 +	}
- 	passes := make(map[string]pass, len(answers))
- 	answered := make([]string, 0, len(answers))
+ 	passes := make(map[string]pass, len(raws))
+ 	answered := make([]string, 0, len(raws))
  	var problems []string
- 	for _, a := range answers {
+@@ -220,7 +223,7 @@
+ 		}
  		name := a.Server.Name
  		answered = append(answered, name)
 -		if !slices.Contains(r.o.Servers, name) {
@@ -22,7 +23,7 @@
  			problems = append(problems, strconv.Quote(name)+" is no declared server")
  			continue
  		}
-@@ -235,7 +238,7 @@
+@@ -240,7 +243,7 @@
  	for _, server := range r.o.Servers {
  		p, ok := passes[server]
  		switch {

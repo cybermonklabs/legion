@@ -498,7 +498,7 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := sess.rename(testSessionID, "named", reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: reclaimedKey, EnrollmentID: "enr-kept"}); !ok {
+	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), reclaimedKey, "enr-kept", "named") {
 		t.Fatal("rename")
 	}
 	if got := sess.identity().EnrollmentID; got != "enr-kept" {
@@ -637,7 +637,7 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	default:
 	}
 
-	if _, ok := sess.rename(testSessionID, "named", reclaimed{RuntimeID: SessionRuntimeID(testSessionID)}); !ok {
+	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), nil, "", "named") {
 		t.Fatal("rename")
 	}
 	sess.wakeEnroll()
@@ -688,21 +688,25 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	r.fake.enrollGate = gate
 	r.fake.mu.Unlock()
 
-	startEnrollLoop(t, r.srv, sess)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go r.srv.enrollLoop(ctx, sess)
 
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.enrollArrivals >= 1
 	})
-	if _, ok := sess.rename(testSessionID, "named while enrolling",
-		reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: key, Revoke: []string{"enr-blocking"}, Blocking: true}); !ok {
+	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), key, "", "named while enrolling") {
 		t.Fatal("rename")
 	}
+	takeLapsed(sess, []string{"enr-blocking"}, true)
 	release()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
-	requireLastEnrollUnder(t, r.fake, SessionRuntimeID(testSessionID), testSessionID)
+	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
+		t.Fatalf("the session enrolled under %q, want its new name's runtime id", got)
+	}
 	_, deletes, _ := r.fake.snapshot()
 	if !slices.Contains(deletes, "enr-blocking") {
 		t.Fatalf("the blocking enrollment was never revoked (deletes %v); the stale enroll took its slot", deletes)
@@ -737,21 +741,25 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	r.fake.revokeFirstGate = gate
 	r.fake.mu.Unlock()
 
-	startEnrollLoop(t, r.srv, sess)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go r.srv.enrollLoop(ctx, sess)
 
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.revokeAttempts >= 1
 	})
-	if _, ok := sess.rename(testSessionID, "named while revoking",
-		reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: key, Revoke: []string{"enr-blocking"}, Blocking: true}); !ok {
+	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), key, "", "named while revoking") {
 		t.Fatal("rename")
 	}
+	takeLapsed(sess, []string{"enr-blocking"}, true)
 	open()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
-	requireLastEnrollUnder(t, r.fake, SessionRuntimeID(testSessionID), testSessionID)
+	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
+		t.Fatalf("the session enrolled under %q, want its new name's runtime id", got)
+	}
 	_, deletes, _ := r.fake.snapshot()
 	if !slices.Contains(deletes, "enr-blocking") {
 		t.Fatalf("the blocker was never revoked (deletes %v); the loop enrolled over it", deletes)

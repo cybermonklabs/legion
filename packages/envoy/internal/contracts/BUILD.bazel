@@ -47,7 +47,6 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/prtext",
         "//packages/envoy/listenerwire",
@@ -113,7 +112,6 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
-        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )

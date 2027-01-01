@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -23,20 +22,35 @@ type requestPart struct {
 	form   settingsForm
 }
 
-// OpenRequestPool opens a pool of up to size connections, which run as RequestRole and whose SQL requires a viewer.
+// OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
 // It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
-func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, int32(size))
+func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
+	request, _ := system.SharedParts()
+	return openRequestPool(ctx, system, asRequestRole, int32(request))
 }
 
 // OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
-	request, _ := system.Pool.SharedParts()
-	pool, err := OpenRequestPool(ctx, system.Pool, request)
+	pool, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		return nil, err
 	}
 	return system.RequestStore(pool), nil
+}
+
+// OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
+func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	return openRequestPool(ctx, system, asRequestRole, requestSizeForTest(system))
+}
+
+// OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
+func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	return openRequestPool(ctx, system, asOwnerForTest, requestSizeForTest(system))
+}
+
+func requestSizeForTest(system *Pool) int32 {
+	request, _ := system.SharedParts()
+	return min(int32(request), system.pool.Config().MaxConns)
 }
 
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
@@ -47,9 +61,6 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
-	if mode := config.ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeCacheStatement {
-		return nil, fmt.Errorf("store: a request pool sends each statement in one batch with its viewer, so it opens in the query mode %s alone, not %s", pgx.QueryExecModeCacheStatement, mode)
-	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
 	if form == asRequestRole {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
@@ -202,71 +213,15 @@ func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
 }
 
-func (p *Pool) routeTransaction(ctx context.Context, options pgx.TxOptions) (*Pool, *viewerSettings, TransactionViewerSource, error) {
-	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
-	carried, _ := ctx.Value(scopeKey{}).(*scope)
-	oneSnapshot := options.IsoLevel == pgx.RepeatableRead || options.IsoLevel == pgx.Serializable
-	if p.request != nil && oneSnapshot && carried != nil && !carried.system {
-		if source != nil {
-			return p, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, source, nil
-		}
-		if !carried.fixed {
-			return nil, nil, nil, ErrNoTransactionViewer
-		}
+func (s *viewerSettings) begins(options pgx.TxOptions) pgx.TxOptions {
+	if s != nil {
+		options.BeginQuery = s.beginQuery(options)
 	}
-	target, viewer, err := p.route(ctx)
-	if viewer == nil {
-		source = nil
-	}
-	return target, viewer, source, err
+	return options
 }
 
-var closedViewer, _ = Prepare(Viewer{})
-
-func (s *transactionState) runUnder(viewer *viewerSettings) {
-	if viewer == nil {
-		return
-	}
-	s.viewed = true
-	if viewer.form == asRequestRole {
-		s.role = &txRole{}
-	}
-}
-
-func (t *classedTx) takeViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {
-	if source != nil {
-		if err := t.resolveViewer(ctx, options, installed, source); err != nil {
-			return fmt.Errorf("store: resolve the transaction viewer: %w", err)
-		}
-	}
-	_, err := observeRequestViewer(ctx, t, beginText(options))
-	return err
-}
-
-func (t *classedTx) resolveViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {
-	viewerContext, viewer, err := source(ctx, t, options)
-	if err != nil {
-		return err
-	}
-	if viewerContext == nil {
-		return errors.New("store: the transaction viewer source returned no context")
-	}
-	if viewer == nil {
-		return ErrNoViewer
-	}
-	if err := errors.Join(ctx.Err(), viewerContext.Err()); err != nil {
-		return err
-	}
-	if viewer != installed.PreparedViewer {
-		started := time.Now()
-		err := installViewer(ctx, t, &viewerSettings{PreparedViewer: viewer, form: installed.form})
-		accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
-		if err != nil {
-			return err
-		}
-	}
-	t.state.viewerContext = viewerContext
-	return nil
+func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
+	return pool.BeginTx(ctx, settings.begins(options))
 }
 
 // CallersStatements excludes SQL that the store adds for viewer installation and owner-role switching.
@@ -278,21 +233,21 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements)
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
 	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
-	conn, err := checkedConn(ctx, p.pool)
-	if err != nil {
-		return nil, err
-	}
-	results := heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
+	results := p.pool.SendBatch(ctx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
 	}
-	return readObservation(results)
+	if err := readObservation(results); err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return results, nil
 }
 
 type viewedStatement interface {
@@ -310,25 +265,23 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 		}
 		return results, func(error) error { return results.Close() }, nil
 	}
-	tx, err := p.beginStatement(ctx, pgx.TxOptions{}, settings, sql)
+	tx, err := beginStatement(ctx, p.pool, pgx.TxOptions{}, settings, sql)
 	if err != nil {
 		return nil, nil, err
 	}
 	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
 }
 
-func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, viewer *viewerSettings, sql string) (pgx.Tx, error) {
-	conn, err := checkedConn(ctx, p.pool)
-	if err != nil {
-		return nil, err
-	}
-	state := &transactionState{readOnly: options.AccessMode == pgx.ReadOnly, release: func() {}}
-	state.runUnder(viewer)
-	tx, err := beginOn(ctx, conn, BeginOptions{TxOptions: options}.begins(viewer), state)
-	if err != nil || viewer == nil {
+func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
+	tx, err := beginOn(ctx, pool, options, settings)
+	if err != nil || settings == nil {
 		return tx, err
 	}
-	return observeRequestViewer(ctx, tx, sql)
+	if err := observeRequestViewer(ctx, tx, sql); err != nil {
+		rollbackBounded(ctx, tx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 func queues(args []any) bool {
@@ -354,11 +307,20 @@ type txStatement struct {
 func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
-const statementCommitTimeout = 5 * time.Second
+const (
+	statementCommitTimeout = 5 * time.Second
+	rollbackTimeout        = time.Second
+)
+
+func rollbackBounded(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
-		RollbackDetached(ctx, tx)
+		rollbackBounded(ctx, tx)
 		return failed
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)
@@ -444,11 +406,8 @@ func (p *Pool) execViewed(ctx context.Context, settings *viewerSettings, sql str
 }
 
 func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, batch *pgx.Batch) pgx.BatchResults {
-	if err := requireBatchRules(ctx, batch); err != nil {
-		return pgx.FailedBatchResults(batch, err)
-	}
 	if batch.Len() == 0 {
-		return &unnamedResults{}
+		return p.pool.SendBatch(ctx, batch)
 	}
 	results, err := p.sendViewed(ctx, settings, batch.QueuedQueries)
 	if err != nil {

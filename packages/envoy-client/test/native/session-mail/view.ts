@@ -212,12 +212,11 @@ export function serviceView(
   };
 }
 
-/** @internal How a `list` stands to the view: whether it hears `no_list`, and which gap a whole one brings. The first list after a move
- * brings none where it `reachesMove`: it counts from there, and the log is still the one of that time. */
+/** @internal How a `list` stands to the view: whether it hears `no_list`, and which gap a whole one brings. */
 export function listBasis(
   { record, current, wanted }: ServiceView,
   { base, whole, new_session }: SessionListChange,
-  reachesMove: boolean
+  isFirst: boolean
 ) {
   const isNone =
     current === undefined ||
@@ -232,6 +231,6 @@ export function listBasis(
   return {
     isNone,
     isNew,
-    isGapDue: isNone && whole && current?.ended !== true && !isNew && !reachesMove,
+    isGapDue: isNone && whole && current?.ended !== true && !isNew && !isFirst,
   };
 }

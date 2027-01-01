@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package mergewindow_test
 
 import (

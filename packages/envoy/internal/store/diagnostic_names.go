@@ -3,8 +3,6 @@ package store
 import (
 	"fmt"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/credentialform"
 )
 
 const (
@@ -12,10 +10,12 @@ const (
 	diagnosticListBytes = 512
 )
 
-// DiagnosticName is name for a diagnostic: its credentials masked, and at most its first 128 bytes.
-// It copies what it keeps, so a short diagnostic cannot pin a request-sized string.
+// DiagnosticName copies the retained text so a short diagnostic cannot pin a request-sized string.
 func DiagnosticName(name string) string {
-	return credentialform.MaskBound(name, diagnosticNameBytes)
+	if len(name) <= diagnosticNameBytes {
+		return strings.Clone(name)
+	}
+	return fmt.Sprintf("%s… (%d bytes)", strings.ToValidUTF8(name[:diagnosticNameBytes], ""), len(name))
 }
 
 // DiagnosticNames bounds the aggregate as well as its elements: an unbounded join would retain

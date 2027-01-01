@@ -8,11 +8,11 @@ import (
 )
 
 // templateMigrationClock is the clock the build of Open's template runs this tree's migration
-// runner on (templateLocking). WithTimeout and WithTimeoutCause end at deadline, the test binary's
+// runner on (Store.MigrateOn). WithTimeout and WithTimeoutCause end at deadline, the test binary's
 // give-up, or after the duration the runner asks for if that ends later (bound). WithDeadline ends
 // at the give-up regardless of the requested moment, or at once if the give-up has passed. The
 // runner's lock watch calls it for each reading before an attempt's cut (pgmigrate.Locking.ForRun).
-// templateLocking sets the run's retry budget to its lock_timeout, which lasts to the give-up, so
+// Store.MigrateOn sets the run's retry budget to its lock_timeout, which lasts to the give-up, so
 // that cut falls no earlier than the give-up and such a reading ends no later than the cut it asks
 // for. Under -timeout 0, none of these methods sets a deadline.
 // These bounds guard work that load on the machine only slows, such as pgmigrate's one-second

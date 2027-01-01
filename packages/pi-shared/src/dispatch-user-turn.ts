@@ -1,9 +1,6 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import {
-  type HandledIdentity,
-  SHOWN_BEFORE_UPDATE_REFUSAL,
-} from "@legion/envoy-client/host/identity";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   type Binding,
   createRecordProjection,
@@ -31,7 +28,8 @@ export function isTargetedPost<
 
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
-export { SHOWN_BEFORE_UPDATE_REFUSAL };
+export const SHOWN_BEFORE_UPDATE_REFUSAL =
+  "This message reached the agent's session before its plugin was updated, so it was not shown again. If the agent did not act on it, or you want it to act once more, send the words as a new message.";
 
 export const MOVED_COMMAND_REFUSAL =
   "The message was not sent: this session closed before the command ran.";

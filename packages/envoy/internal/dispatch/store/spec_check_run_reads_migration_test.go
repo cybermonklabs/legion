@@ -34,7 +34,8 @@ func runRunReadsDown(t *testing.T, store *Store) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runScript(context.Background(), store, string(down))
+	_, err = store.Pool.Exec(context.Background(), string(down))
+	return err
 }
 
 func runReadsVersionRecorded(t *testing.T, store *Store) bool {

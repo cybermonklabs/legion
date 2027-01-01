@@ -9,12 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *Server) aroundNewIssueSettings(read func(*http.Request) (core.NewIssueSettings, error)) func(*http.Request) (core.NewIssueSettings, error) {
-	set := s.Hooks.NewIssueOverride.Load()
-	if set == nil {
-		return read
+func (s *Server) newIssueOverride() (core.NewIssueSettings, bool) {
+	if set := s.Hooks.NewIssueOverride.Load(); set != nil {
+		return *set, true
 	}
-	return func(*http.Request) (core.NewIssueSettings, error) { return *set, nil }
+	return core.NewIssueSettings{}, false
 }
 
 type newIssueSettingsInput struct {

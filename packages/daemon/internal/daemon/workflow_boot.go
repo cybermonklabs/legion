@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/callerrecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -27,7 +26,8 @@ import (
 )
 
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run string, settings api.Settings) error {
-	w.selectedClaims = installSelectedClaimPublication(st, w.dispatchProject, w.projectID, w.clockNow, w)
+	w.selectedClaims = installSelectedClaimPublication(st, w.dispatchProject, w.projectID, w.clockNow)
+	w.selectedClaims.worker = w
 	var reset record.GateReset
 	var schemaVersion int64
 	startedAt := time.Now().UTC()
@@ -124,28 +124,23 @@ func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...ru
 	})
 }
 
-func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter, callers *callerrecord.Keeper) error {
-	if marks != nil {
-		if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
-			return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
-		}
+func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter) error {
+	if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
+		return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
 	}
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
 		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
 		runs: gatewayClassLaneOnly}
-	if callers != nil {
-		runner.callers = callers
-	}
 	running, cancel := context.WithCancel(ctx)
-	var done sync.WaitGroup
+	done := make(chan struct{})
 	w.gatewayClassLane.Store(runner)
-	done.Go(func() { runner.Run(pg.Worker(running, pg.ClassSupervise)) })
-	if callers != nil {
-		done.Go(func() { callers.Run(running) })
-	}
+	go func() {
+		defer close(done)
+		runner.Run(pg.Worker(running, pg.ClassSupervise))
+	}()
 	w.stopGatewayClassLane = sync.OnceFunc(func() {
 		cancel()
-		done.Wait()
+		<-done
 	})
 	return nil
 }
@@ -155,21 +150,19 @@ const replayAcquire = 30 * time.Second
 const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
 
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
-	var terminal, owed []supervise.Claim
-	var ids []string
+	var terminal []supervise.Claim
 	for _, c := range claims {
-		switch {
-		case stopsChildArchitect(c):
-			// The task observation tells nobody of a stopped architect, so its fact is owed in task custody too.
-			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))
-		case (c.State == supervise.StateReady || supervise.IsGone(c.State)) && c.Role != claim.RoleController:
-			terminal = append(terminal, c)
+		if (c.State != supervise.StateReady && c.State != supervise.StateFailed) || c.Role == claim.RoleController {
+			continue
 		}
+		terminal = append(terminal, c)
 	}
 	custody, err := w.terminalCustody(ctx, terminal, budget)
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
+	var owed []supervise.Claim
+	var ids []string
 	var observed int
 	for _, c := range terminal {
 		if custody[c.Token] {
@@ -201,22 +194,18 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(owed))
 	}
 	for _, c := range unapplied {
-		state := c.State
-		if stopsChildArchitect(c) {
-			state = architectStopped
-		}
-		if w.heldBack(terminalFact(c, state)) {
+		if w.heldBack(terminalFact(c, c.State)) {
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, state)
+		err := w.applyTerminal(fact, c, c.State)
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
 			return err
 		}
 		if err != nil {
-			w.terminalUnapplied(ctx, c, state, err)
+			w.terminalUnapplied(ctx, c, c.State, err)
 		}
 	}
 	return nil

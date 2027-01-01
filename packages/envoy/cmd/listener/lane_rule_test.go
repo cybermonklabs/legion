@@ -928,7 +928,9 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		frames := standIn.receive(t, 1)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, session)
 		before := rig.sessionConsumer(t, session)
-		backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+		expireReceiptWait(t, fake)
+		backoff := fake.Now().Add(relayPauseFirst)
+		fake.AwaitArmedAt(t, "the first pause backoff", backoff)
 		fake.Set(backoff)
 		probe := standIn.receive(t, 1)[0]
 		frames = append(frames, probe)

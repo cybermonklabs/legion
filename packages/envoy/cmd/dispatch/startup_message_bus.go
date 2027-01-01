@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
@@ -29,13 +28,14 @@ var outboxSendBuckets = func() []float64 {
 	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
 }()
 
-func (state *startupState) connectMessageBus() (closeNATS func()) {
-	var clients []natsExitClient
-	closeNATS = func() { closeNATSOnExit(clock.Real(), clients...) }
+func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
+	closeStream = func() {}
+	closeNATS = func() {}
 	returned := false
 	defer func() {
 		if !returned {
-			closeNATS()
+			defer closeNATS()
+			defer closeStream()
 		}
 	}()
 
@@ -50,8 +50,12 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		if runner.allows(jobOutboxPublisher) {
 			outboxDialed = state.startOutboxDial()
 		}
+		var extra []bus.ConnectOption
+		if boot.StreamKeepPeriod > 0 {
+			extra = append(extra, bus.WithKeepInterval(boot.StreamKeepPeriod))
+		}
 		var err error
-		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
+		natsClient, err = state.connectNATS("dispatch", append(extra, state.natsTries.First())...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -64,7 +68,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		clients = append(clients, natsExitClient{"publisher", natsClient.Close})
+		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 		if outboxDialed != nil {
@@ -75,7 +79,16 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				state.exitBoot()
 			}
 			replyPath = outbox.path
-			clients = append(clients, natsExitClient{"outbox", replyPath.Close})
+			closePublisher := closeNATS
+			closeNATS = func() {
+				outboxClosed := make(chan struct{})
+				go func() {
+					defer close(outboxClosed)
+					closeNATSOnExit(clk, "outbox", replyPath.Close)
+				}()
+				closePublisher()
+				<-outboxClosed
+			}
 		}
 	}
 
@@ -100,24 +113,9 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			clients = append(clients, natsExitClient{"agent-stream", closeConnection})
+			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", closeConnection) }
 			agentStream = source
 		}
-	}
-
-	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
-		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
-		if err != nil {
-			slog.Error("dispatch: connect the role service", "error", err)
-			state.exitBoot()
-		}
-		clients = append(clients, natsExitClient{"role-service", client.Close})
-		clk, logger := clock.Real(), slog.Default()
-		access := natsAccesses{{name: roleServiceReplies, right: client}}
-		access.awaitStart(state.ctx, clk)
-		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
-		state.natsAccess = access
-		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher core.AgentPublisher
@@ -135,7 +133,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
-	return closeNATS
+	return closeStream, closeNATS
 }
 
 func (state *startupState) openAgentStream(publisher *bus.Client) (source *agentstream.NATS, closeConnection func(), err error) {

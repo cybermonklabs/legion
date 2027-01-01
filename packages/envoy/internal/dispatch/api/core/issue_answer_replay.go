@@ -15,14 +15,37 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
+
+func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) ([]byte, error) {
+	if !ViewerHidesRows(ctx) {
+		return reply, nil
+	}
+	links := func(reply []byte, hides func(string) bool) ([]byte, error) {
+		sight := keptIssueSight{hides: hides}
+		reply, err := replaceMember(reply, "blocked_by", sight.keys)
+		if err != nil {
+			return nil, err
+		}
+		return replaceMember(reply, "needs", sight.keys)
+	}
+	var keys []string
+	if _, err := links(reply, func(key string) bool { keys = append(keys, key); return false }); err != nil {
+		return nil, err
+	}
+	hidden, err := HiddenIssueKeys(ctx, q, keys)
+	if err != nil || len(hidden) == 0 {
+		return reply, err
+	}
+	return links(reply, func(key string) bool { return hidden[key] })
+}
 
 func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	body, err := withoutKeptIssueEligibility(ctx, body)
@@ -68,10 +91,23 @@ func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
 }
 
 func withoutIssueEligibility(stored []byte) ([]byte, error) {
+	if !bytes.Contains(stored, []byte(`"eligible"`)) && !bytes.Contains(stored, []byte(`"unmet_blockers"`)) {
+		return stored, nil
+	}
 	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
 		return stored, nil
 	}
-	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	held := len(members)
+	delete(members, "eligible")
+	delete(members, "unmet_blockers")
+	if len(members) == held {
+		return stored, nil
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
 }
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
@@ -115,7 +151,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
-	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+needsMember+")", ".*") + ")$")
+	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
 
 func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
@@ -180,12 +216,7 @@ func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
 	if issue, err = replaceMember(issue, "priority_from", sight.key); err != nil {
 		return nil, err
 	}
-	for _, field := range []string{"unmet_blockers", BlockedByMember, needsMember} {
-		if issue, err = replaceMember(issue, field, sight.keys); err != nil {
-			return nil, err
-		}
-	}
-	return issue, nil
+	return replaceMember(issue, "unmet_blockers", sight.keys)
 }
 
 func (sight keptIssueSight) key(value []byte) ([]byte, error) {
@@ -319,7 +350,7 @@ type keptRefusalDetails struct {
 
 func (details keptRefusalDetails) saysOneNamedIssueIsNotFound() bool {
 	return len(details.named) == 1 && slices.ContainsFunc(
-		[]string{ParentNotFoundText, foldTargetNotFoundText, AdvancesIssueNotFoundText},
+		[]string{parentNotFoundText, foldTargetNotFoundText, advancesIssueNotFoundText},
 		func(text string) bool { return details.reason == fmt.Sprintf(text, details.named[0]) })
 }
 
@@ -352,7 +383,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	return details, nil
 }
 
-var IssueKeyInText = regexp.MustCompile(keyshape.IssueKeyShape)
+var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string
@@ -370,7 +401,7 @@ func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 		}
 		depth := decoder.StackDepth()
 		if within, read := decoder.StackIndex(depth); within != '{' || read%2 == 0 {
-			keys = append(keys, IssueKeyInText.FindAllString(token.String(), -1)...)
+			keys = append(keys, issueKeyInText.FindAllString(token.String(), -1)...)
 		} else if depth == 1 && slices.Contains(leftOut, token.String()) {
 			if err := decoder.SkipValue(); err != nil {
 				return nil, err

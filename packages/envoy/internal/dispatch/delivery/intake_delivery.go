@@ -45,12 +45,13 @@ type intakeDelivery struct {
 	sealedSignal    chan struct{}
 	settled         *atomic.Bool
 
-	deliveryHooks
-	tuning      *intakeTuning
-	missed      func(missed, after, at uint64)
-	lastStream  uint64
-	lastPending uint64
-	durable     string
+	beforeHandBackPublish atomic.Pointer[func()]
+	afterHandBackAdmitted atomic.Pointer[func()]
+	tuning                *intakeTuning
+	missed                func(missed, after, at uint64)
+	lastStream            uint64
+	lastPending           uint64
+	durable               string
 }
 
 type intakeMessage struct {
@@ -141,7 +142,9 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 	}
 	giveUp := context.AfterFunc(ctx, d.abandon)
 	defer giveUp()
-	d.tuning.runAfterStopArmed()
+	if armed := d.tuning.stopArmed.Load(); armed != nil {
+		(*armed)()
+	}
 	d.stopped.Do(func() {
 		draining, answered := callNATS(d.tuning, "drain the intake's subscription", func() (*natsgo.Subscription, error) {
 			return d.nats.DrainSubscription(d.sub)
@@ -272,13 +275,17 @@ func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool 
 }
 
 func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) bool {
-	d.runBeforeHandBackPublish()
+	if hook := d.beforeHandBackPublish.Load(); hook != nil {
+		(*hook)()
+	}
 	written, admitted := d.admitHandBack()
 	if !admitted {
 		d.tuning.log.Info(handBackSealed, "subject", msg.Subject)
 		return false
 	}
-	d.runAfterHandBackAdmitted()
+	if hook := d.afterHandBackAdmitted.Load(); hook != nil {
+		(*hook)()
+	}
 	callNATS(d.tuning, "hand a message back for redelivery", func() (struct{}, error) {
 		defer func() {
 			written()

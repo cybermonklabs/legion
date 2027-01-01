@@ -41,7 +41,6 @@ type FakeBrokerRig struct {
 type credentialRelay struct {
 	Route   string
 	Headers http.Header
-	Body    string
 }
 
 func (rig *FakeBrokerRig) RelaysSince(before int) []credentialRelay {
@@ -61,7 +60,7 @@ func NewFakeBrokerRig(t *testing.T) *FakeBrokerRig {
 		rig.LastBody = string(body)
 		key := r.Method + " " + r.URL.Path
 		rig.mu.Lock()
-		rig.relays = append(rig.relays, credentialRelay{Route: key, Headers: r.Header.Clone(), Body: string(body)})
+		rig.relays = append(rig.relays, credentialRelay{Route: key, Headers: r.Header.Clone()})
 		rig.mu.Unlock()
 		status, ok := rig.StatusByRoute[key]
 		if !ok {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,8 @@ import (
 )
 
 type metadataServer struct {
-	token string
+	minted atomic.Int32
+	token  string
 }
 
 func (m *metadataServer) serve(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +33,7 @@ func (m *metadataServer) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Metadata-Flavor", "Google")
 	switch r.URL.Path {
 	case "/computeMetadata/v1/instance/service-accounts/default/identity":
+		m.minted.Add(1)
 		_, _ = w.Write([]byte(m.token))
 	case "/computeMetadata/v1/instance/service-accounts/default/email":
 		_, _ = w.Write([]byte("dispatch@example-project.iam.gserviceaccount.com"))
@@ -71,7 +74,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 	defer listener.Close()
 	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
 
-	t.Run("a machine with a metadata server: the send for a role is made on the minted token, marked", func(t *testing.T) {
+	t.Run("a machine with a metadata server: the send for a role is made on the minted token, marked, and the token is kept", func(t *testing.T) {
 		metadata := &metadataServer{token: accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))}
 		server := httptest.NewServer(http.HandlerFunc(metadata.serve))
 		defer server.Close()
@@ -88,6 +91,9 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 		got := stand.taken()
 		if len(got) != 2 || got[0].authorization != "Bearer "+metadata.token || got[0].role != "reviewer" || got[1].authorization != "Bearer "+metadata.token {
 			t.Fatalf("the listener was called %+v, want two sends on the minted token, marked reviewer", got)
+		}
+		if n := metadata.minted.Load(); n != 1 {
+			t.Fatalf("the metadata server minted %d tokens for two sends, want 1, held for both", n)
 		}
 	})
 
@@ -119,7 +125,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 	})
 }
 
-func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testing.T) {
+func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t *testing.T) {
 	t.Run("a token refused 401 is dropped and a fresh one is presented on the second try", func(t *testing.T) {
 		first := accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))
 		second := accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(2*time.Hour))
@@ -157,9 +163,11 @@ func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testi
 		}
 	})
 
-	t.Run("a caller whose context ends stops waiting on its mint", func(t *testing.T) {
+	t.Run("concurrent callers share one mint, and a caller whose context ends stops waiting", func(t *testing.T) {
 		token := accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))
 		release := make(chan struct{})
+		var releasing sync.Once
+		open := func() { releasing.Do(func() { close(release) }) }
 		var minted atomic.Int32
 		metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			minted.Add(1)
@@ -168,7 +176,7 @@ func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testi
 			_, _ = w.Write([]byte(token))
 		}))
 		defer metadata.Close()
-		defer close(release)
+		defer open()
 		t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
 		client := New("http://listener.invalid", WithGoogleIdentity("envoy-listener"))
 		presented := func(ctx context.Context) (string, error) {
@@ -194,5 +202,48 @@ func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testi
 		if err := testwait.Receive(t, "the caller whose context ended during the mint to stop waiting", shortAnswer); !errors.Is(err, ErrAccountToken) {
 			t.Fatalf("a caller whose context ended during the mint = %v, want ErrAccountToken", err)
 		}
+		results := make(chan string, 3)
+		probes := make([]*probedContext, 3)
+		for caller := range probes {
+			probes[caller] = &probedContext{Context: context.Background(), probe: make(chan struct{})}
+			go func() {
+				got, err := presented(probes[caller])
+				if err != nil {
+					got = "error: " + err.Error()
+				}
+				results <- got
+			}()
+		}
+		testwait.Until(t, "the three callers to wait on the mint in flight", func() (int, bool) {
+			waiting := 0
+			for _, caller := range probes {
+				select {
+				case <-caller.probe:
+					waiting++
+				default:
+				}
+			}
+			return waiting, waiting == len(probes)
+		})
+		open()
+		for caller := range 3 {
+			if got := testwait.Receive(t, fmt.Sprintf("caller %d of the shared mint to answer once the mint is released", caller+1), results); got != "Bearer "+token {
+				t.Fatalf("a caller waiting on the shared mint got %q, want the minted token", got)
+			}
+		}
+		if n := minted.Load(); n != 1 {
+			t.Fatalf("the metadata server was asked %d times by four callers, want once", n)
+		}
 	})
+}
+
+type probedContext struct {
+	context.Context
+	probe chan struct{}
+	once  sync.Once
+}
+
+func (c *probedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.probe) })
+	return c.Context.Done()
 }

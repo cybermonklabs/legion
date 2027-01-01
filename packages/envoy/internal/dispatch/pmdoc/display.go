@@ -381,7 +381,7 @@ func displayClosingFence(directive *typedDirective, source []byte) string {
 	for stop < len(source) && source[stop] != '\n' && source[stop] != '\r' {
 		stop++
 	}
-	colons := text.ClosingColons(string(source[directive.closer:stop]))
+	colons := fenceColons(string(source[directive.closer:stop]))
 	if colons == 0 {
 		return ""
 	}
@@ -547,7 +547,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 }
 
 func parseDisplayDirectiveOpen(line string) (string, BlockValues, bool) {
-	colons := text.ColonRun(line)
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -566,7 +566,7 @@ func parseDisplayDirectiveOpen(line string) (string, BlockValues, bool) {
 		if !closed {
 			return "", nil, false
 		}
-		parsed, err := text.ParseDirectiveAttributes(inner, nil, 0)
+		parsed, err := parseDirectiveAttributes(inner, nil, 0)
 		if err != nil {
 			return "", nil, false
 		}

@@ -1,3 +1,4 @@
+["TestABlankPrivateNameRulesFileIsRefused"]	300
 ["TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted"]	300
 ["TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile"]	300
 ["TestAFileWhoseYAMLDoesNotParsePrintsNoneOfIt"]	300
@@ -69,7 +70,6 @@
 ["TestClaimFirstTurnBoundGolden"]	300
 ["TestConfigCheckAndTheBootLoadRefuseAWriterAudienceWithoutTheAccountOrOfAnotherForm"]	300
 ["TestConfigCheckTakesAWriterAudienceThatNoRoleReadableTokenCarries"]	300
-["TestConsumerNamesFixedOrAbsentAreAccepted"]	300
 ["TestControllerP0IsOffUnlessTheFileTurnsItOn"]	300
 ["TestDaemonKeyFilesNamesEachKeyTheDaemonRead"]	300
 ["TestDecodePrivateKey"]	300
@@ -179,7 +179,9 @@
 ["TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour"]	300
 ["TestPodUpdateRoundsKeys"]	300
 ["TestPrepushRepositoriesDefaultToNone"]	300
-["TestProductionCheckHoursIsReadForNothingWithOneWarning"]	300
+["TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment"]	300
+["TestProductionCheckHoursRefuses"]	300
+["TestProductionCheckHoursTakesAPositiveDecimalAndDefaultsToFourteenDays"]	300
 ["TestProjectExperimentsAskOhMyPiOnlyOfTheRolesTheyReach"]	300
 ["TestProjectExperimentsCarryTheFileOrderAndTheVariants"]	300
 ["TestProjectExperimentsDeclaredMapsTheMemoryBlockInFirst"]	300
@@ -218,6 +220,7 @@
 ["TestSettledRequestFallsBackToTheDefaultsRequest"]	300
 ["TestTestPostgresSettlesFromTheFile"]	300
 ["TestTheCheckAcrossKeysSeesEveryKeyItJudges"]	300
+["TestTheConsumerNamingModeIsTheFilesConsumerNames"]	300
 ["TestTheControllerKeyIsRefusedWhereTheDaemonCannotLaunchOne"]	300
 ["TestTheControllersPodIsSizedOnlyWhereTheDaemonLaunchesIt"]	300
 ["TestTheControllersServiceAccountIsReadOnlyWhereTheDaemonLaunchesIt"]	300

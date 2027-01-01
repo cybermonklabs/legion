@@ -1,10 +1,6 @@
 package leakguard
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
 func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 	t.Parallel()
@@ -151,13 +147,4 @@ func TestReadRepositoryAnswerLeavesAnOmittedForkFieldNil(t *testing.T) {
 	if err != nil || got.FullName != slug || got.Fork != nil {
 		t.Fatalf("ReadRepositoryAnswer(%s) = %+v, %v, want the repository name and no fork field", slug, got, err)
 	}
-}
-
-func readForkCapture(t *testing.T, name string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "fork-read", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -183,7 +182,7 @@ func requireBlockState(t *testing.T, document parentDocument, blockID, state, vi
 		{graphstore.AttributeState, node.State, states},
 		{graphstore.AttributeVisibility, node.Visibility, []string{node.Visibility}},
 	} {
-		current, held, err := graphstoretest.CurrentValue(ctx, document.database.Pool, BlockNodeKind, address, attribute.name)
+		current, held, err := graphstore.CurrentValue(ctx, document.database.Pool, BlockNodeKind, address, attribute.name)
 		if err != nil || !held || current != attribute.row {
 			t.Errorf("block %s's row reads %s %q and the log's newest is %q (held %t, %v)",
 				blockID, attribute.name, attribute.row, current, held, err)

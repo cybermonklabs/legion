@@ -29,7 +29,6 @@ import {
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
 import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
-import { pickDeliveryMode } from "./delivery-mode";
 import { dispatchJsonLogLine, wholeNumber } from "./dispatch-log-line";
 import {
   ClaudeHost,
@@ -520,7 +519,7 @@ function bashStarts(rig: LiveStopRig, host: Host): number {
 }
 
 async function send(page: Page, body: string): Promise<void> {
-  await pickDeliveryMode(page, "steer");
+  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
   const composer = page.getByTestId("agent-composer");
   await composer.locator("textarea").fill(body);
   await composer.getByRole("button", { exact: true, name: "Send" }).click();
@@ -1410,7 +1409,7 @@ async function sameTurns(head: Page, older: Page): Promise<void> {
         '[data-testid="agent-message-user"], [data-testid="agent-message-other"], [data-testid="agent-message-assistant"]'
       )
       .evaluateAll((rows) =>
-        rows.map((row): string => {
+        rows.map((row) => {
           const copy = row.cloneNode(true) as HTMLElement;
           for (const button of copy.querySelectorAll("button")) {
             if (button.textContent?.trim() === "Send again") button.parentElement?.remove();
@@ -1419,18 +1418,19 @@ async function sameTurns(head: Page, older: Page): Promise<void> {
             '[data-testid="agent-message-model"], [data-testid="agent-message-running"]'
           ))
             field.remove();
-          return copy.textContent?.trim() ?? "";
+          return copy.textContent?.trim();
         })
       );
-  let current: string[] = [];
-  let old: string[] = [];
+  let current: unknown;
+  let old: unknown;
   await until(
-    "the old SPA to render each turn of the new one once, in order and without marks",
+    "the new and old SPA to render the same conversation text without marks",
     UI_MS,
     async () => {
       [current, old] = await Promise.all([read(head), read(older)]);
-      return current.length > 0 &&
-        JSON.stringify(old.filter((text) => current.includes(text))) === JSON.stringify(current)
+      return Array.isArray(current) &&
+        current.length > 0 &&
+        JSON.stringify(current) === JSON.stringify(old)
         ? true
         : undefined;
     },
@@ -1495,12 +1495,8 @@ async function oldPage(proof: Proof): Promise<void> {
       : undefined
   );
   await banner.waitFor();
-  const last = "This turn appears after the update banner.";
-  await first.say(last);
-  await older.getByText(last, { exact: true }).waitFor();
-  await head.reload({ waitUntil: "domcontentloaded" });
-  await marks(head, [body]);
-  await head.getByText(last, { exact: true }).waitFor();
+  await first.say("This turn appears after the update banner.");
+  await older.getByText("This turn appears after the update banner.", { exact: true }).waitFor();
   await sameTurns(head, older);
   await older.getByTestId("agent-composer").getByRole("textbox").waitFor();
   await sawNoStop(older);
@@ -1515,7 +1511,7 @@ async function oldPage(proof: Proof): Promise<void> {
   expect(errors.length === 0, `the old SPA logged page errors: ${errors.join("; ")}`);
   await older.screenshot({ path: `${proof.rig.evidence}/checks/old-spa-update-banner.png` });
   note(
-    `old SPA received turn ${turn.id} and message.withdrawn for ${message.id}; every turn once and in order without Stop or marks, normal reload banner, no page errors`
+    `old SPA received turn ${turn.id} and message.withdrawn for ${message.id}; same conversation text without Stop or marks, normal reload banner, no page errors`
   );
 }
 

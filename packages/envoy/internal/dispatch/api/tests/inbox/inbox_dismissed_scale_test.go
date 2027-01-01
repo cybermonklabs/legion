@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 const (
@@ -39,11 +41,11 @@ const (
 func runDismissedScaleFirstPage(ctx context.Context, t *testing.T, shape *apitest.DismissedScaleShape) time.Duration {
 	t.Helper()
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodGet,
-		"/api/v2/me/threads"+dismissedNarrowingPage, nil)
+		"/api/v1/me/replies?kind=reply,agent&state=dismissed", nil)
 	page := decodeDismissedScaleReplies(t, response)
-	want := min(shape.DismissedReplies+shape.DismissedAgents, dismissedNarrowingLimit)
-	if len(page.Items) != want {
-		t.Fatalf("the first Dismissed page answered %d rows, want %d", len(page.Items), want)
+	want := min(shape.DismissedReplies+shape.DismissedAgents, inbox.MyRepliesDismissedPageForTest)
+	if len(page.Rows) != want {
+		t.Fatalf("the first Dismissed page answered %d rows, want %d", len(page.Rows), want)
 	}
 	return taken
 }
@@ -84,9 +86,9 @@ func timeDismissedScaleRequest(
 	return taken, response
 }
 
-func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) apitest.MyThreadsV2 {
+func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) displaymodel.MyRepliesResponse {
 	t.Helper()
-	var page apitest.MyThreadsV2
+	var page displaymodel.MyRepliesResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode the Inbox read: %v", err)
 	}

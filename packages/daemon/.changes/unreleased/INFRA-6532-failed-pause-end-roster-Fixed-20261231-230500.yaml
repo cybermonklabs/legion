@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A worker that gets its task while a pause stops it starts again after the resume also when the database does not take the write of its end.
-  Before, the resume's one task roster read gave the task to the worker that was ending, and the failed stop asked for no other read, so the worker stayed down until an unrelated roster read.
-time: 2026-12-31T23:05:00Z
-custom:
-  Issue: INFRA-6532

@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
@@ -91,7 +90,7 @@ func checkRepositoryStatus(status int, body []byte, repoFull, target string) err
 // answer "does not hold" (compareNotAvailable). GitHub documents 422 as "Validation failed, or the
 // endpoint has been spammed", so a throttled compare carries the status of a commit it does not
 // have, and only the body tells them apart.
-var ErrCompareNotFound = githubreads.OfKind(githubreads.NotFound, errors.New("GitHub cannot compare the pair"))
+var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 
 // CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.

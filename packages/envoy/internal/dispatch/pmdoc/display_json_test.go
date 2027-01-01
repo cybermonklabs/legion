@@ -17,36 +17,19 @@ import (
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	t.Parallel()
 	const markdown = "A **bold** line nothing else in this package reads.\n"
-	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
+	tree := DisplayJSON(markdown, DisplayLatest)
 	want, err := json.Marshal(ReadForDisplay(markdown, DisplayLatest).toDisplayJSON())
 	if err != nil {
 		t.Fatalf("encode the display read: %v", err)
 	}
 	if !bytes.Equal(tree, want) {
-		t.Errorf("DisplayJSONWithout =\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
+		t.Errorf("DisplayJSON =\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}
-	if again := DisplayJSONWithout(markdown, DisplayLatest, nil); &again[0] != &tree[0] {
+	if again := DisplayJSON(markdown, DisplayLatest); &again[0] != &tree[0] {
 		t.Errorf("a second read of the same text built the tree again")
 	}
-	if DisplayJSONWithout("", DisplayLatest, nil) != nil {
+	if DisplayJSON("", DisplayLatest) != nil {
 		t.Errorf("an empty text was read as a tree")
-	}
-}
-
-func TestDisplayJSONBoundedEmptyAndNegativeLimits(t *testing.T) {
-	t.Parallel()
-	for _, limit := range []int{0, 1} {
-		if got, fits := DisplayJSONBounded("", DisplayLatest, limit); !fits || got != nil {
-			t.Fatalf("empty text at limit %d: got %s, fits %v", limit, got, fits)
-		}
-	}
-	for _, markdown := range []string{"", "text"} {
-		if got, fits := DisplayJSONBounded(markdown, DisplayLatest, -1); fits || got != nil {
-			t.Fatalf("negative limit with %q: got %s, fits %v", markdown, got, fits)
-		}
-	}
-	if got, fits := ReadForDisplay("text", DisplayLatest).DisplayJSONBounded(-1); fits || got != nil {
-		t.Fatalf("negative parsed-tree limit: got %s, fits %v", got, fits)
 	}
 }
 
@@ -118,7 +101,7 @@ func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
 
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
 	const markdown = "Only this child reads this display tree."
-	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
+	tree := DisplayJSON(markdown, DisplayLatest)
 	if len(tree) == 0 {
 		t.Fatal("the first display read returned no tree")
 	}

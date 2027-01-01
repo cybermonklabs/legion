@@ -4,7 +4,6 @@ import type { Host } from "./host";
 import type { Seen } from "./judge";
 import { OTHER_MAILBOX } from "./mailbox";
 import { NOTHING } from "./nothing";
-import { begins, CONNECTION } from "./standstill";
 import type { Ways } from "./ways";
 
 function saidFacts(
@@ -16,7 +15,6 @@ function saidFacts(
   isFromBefore = false
 ): Facts {
   if (word === "not-now") {
-    if (isGap && facts.gaps.has(name)) return facts;
     const known = facts.taken.get(name);
     const through = known?.link !== facts.link ? (facts.pageThrough?.seq ?? 0n) : 0n;
     const isGone =
@@ -27,10 +25,9 @@ function saidFacts(
     const isDropping =
       known !== undefined &&
       !isElsewhere &&
+      known.link !== facts.link &&
       known.store === facts.store &&
-      (known.link === facts.link
-        ? isFromBefore && facts.droppedThrough > 0
-        : !isGone || isFromBefore);
+      (!isGone || isFromBefore);
     return {
       ...facts,
       putOff: new Map(facts.putOff).set(name, now),
@@ -52,8 +49,7 @@ function saidFacts(
 }
 
 /** @internal The host puts off a copy from before the library left this mailbox, and nothing has shown it since. The library may know
- * its number still and begin the reading anew, or hold the "not now" for the message alone. The same holds for any copy while a
- * read from the start is owed: the library may begin that reading anew once more, and drop the page of a read that is out. */
+ * its number still and begin the reading anew, or hold the "not now" for the message alone. */
 export function saidIn(
   facts: Facts,
   name: string,
@@ -86,9 +82,8 @@ export function placedFacts(
   return { facts: { ...facts, passed, place: { store, seq } }, faults };
 }
 
-/** @internal Another program starts with what the host has saved. What the service has said to the one before is lost. It has no
- * connection yet, and its mail stands still from now on. */
-export function restartFacts(facts: Facts, { at, isAsked, topics }: Host, now: number): Facts {
+/** @internal Another program starts with what the host has saved. What the service has said to the one before is lost. */
+export function restartFacts(facts: Facts, { at, isAsked, topics }: Host): Facts {
   const { rights, place, passed, progress, causes, newest, link } = facts;
   const { confirmedList, gapsAtChange, lacking, lostLists, listStores } = facts;
   return {
@@ -104,7 +99,6 @@ export function restartFacts(facts: Facts, { at, isAsked, topics }: Host, now: n
     lostLists,
     listStores,
     gapsAtChange,
-    stands: begins(NOTHING.stands, CONNECTION, now),
     slept: { ...NOTHING.slept, isLost: isAsked },
     lacking: { open: lacking.saved, saved: lacking.saved, due: [] },
     logHeard: at?.logId,

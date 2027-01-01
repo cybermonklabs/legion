@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 )
 
@@ -69,11 +68,11 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	if next == nil || live == nil {
 		return nil, nil
 	}
-	comparedLive, liveOf, err := treeToCompare(live, "live")
+	comparedLive, liveOf, err := withoutAnchorMarks(live, "live")
 	if err != nil {
 		return nil, err
 	}
-	comparedNext, nextOf, err := treeToCompare(next, "uploaded")
+	comparedNext, nextOf, err := withoutAnchorMarks(next, "uploaded")
 	if err != nil {
 		return nil, err
 	}
@@ -96,19 +95,14 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	return stands, nil
 }
 
-func treeToCompare(tree *Node, document string) (*Node, func(*Node) *Node, error) {
-	compared := asReadBack(tree)
+func withoutAnchorMarks(tree *Node, document string) (*Node, func(*Node) *Node, error) {
+	compared := stripAnchorMarksShared(tree)
 	if compared == tree {
 		return tree, func(block *Node) *Node { return block }, nil
 	}
 	twins, err := twinBlocks(compared, tree)
 	if err != nil {
-		return nil, nil, fmt.Errorf("pmdoc: the %s document as its markdown reads back holds other blocks: %w", document, err)
-	}
-	for read, block := range twins {
-		if id := block.ID(); read.ID() != id {
-			read.SetID(id)
-		}
+		return nil, nil, fmt.Errorf("pmdoc: the %s document without its anchor marks holds other blocks: %w", document, err)
 	}
 	return compared, func(block *Node) *Node { return twins[block] }, nil
 }
@@ -125,75 +119,7 @@ func carryID(next, live *Node, named map[string]int) {
 }
 
 func UnchangedUploadedBlock(next, live *Node) bool {
-	return equalNodeMarks(asReadBack(next), asReadBack(live), unchangedWrittenAttrs, sameWrittenMark)
-}
-
-func asReadBack(tree *Node) *Node {
-	written := asWritten(tree)
-	if read := inlineAsReadBack(written, false); read != written {
-		return asWritten(read)
-	}
-	return written
-}
-
-func inlineAsReadBack(node *Node, onOneLine bool) *Node {
-	switch node.Type {
-	case "text":
-		return textAsReadBack(node)
-	case "hardbreak":
-		if onOneLine {
-			return &Node{Type: "text", Text: " "}
-		}
-		return node
-	case "heading":
-		onOneLine = HeadingLevel(node) > 2
-	case "table_header", "table_cell":
-		onOneLine = true
-	}
-	children, kept := node.Children, true
-	for index, child := range children {
-		read := inlineAsReadBack(child, onOneLine)
-		if read == child {
-			continue
-		}
-		if kept {
-			children, kept = slices.Clone(children), false
-		}
-		children[index] = read
-	}
-	if kept {
-		return node
-	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
-}
-
-func textAsReadBack(node *Node) *Node {
-	marks, kept := make([]Mark, 0, len(node.Marks)), true
-	for _, mark := range node.Marks {
-		switch {
-		case mark.Type == "link" && readsAsAddress(mark, node):
-			kept = false
-			continue
-		case mark.Type == "strong" && attrsOf[StrongAttrs](mark.Attrs.Core).Marker.Value() != "*":
-			mark.Attrs.Core, kept = StrongAttrs{Marker: Some("*")}, false
-		case mark.Type == "emphasis" && attrsOf[EmphasisAttrs](mark.Attrs.Core).Marker.Value() != "*":
-			mark.Attrs.Core, kept = EmphasisAttrs{Marker: Some("*")}, false
-		}
-		marks = append(marks, mark)
-	}
-	if kept {
-		return node
-	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks}
-}
-
-func readsAsAddress(mark Mark, node *Node) bool {
-	if writtenAsItsText(mark, []*Node{node}) {
-		return true
-	}
-	link := attrsOf[LinkAttrs](mark.Attrs.Core)
-	length, www := literalURL([]byte(node.Text), &literalDomains{from: -1, end: -1})
-	return length > 0 && length == len(node.Text) && !www && link.Href.Value() == node.Text && link.Title.Value() == ""
+	return equalNodeMarks(stripAnchorMarksShared(next), stripAnchorMarksShared(live), unchangedWrittenAttrs, sameWrittenMark)
 }
 
 func unchangedWrittenAttrs(n, o *Node) bool {

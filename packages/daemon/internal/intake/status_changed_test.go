@@ -375,19 +375,6 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 		{name: "a session's todo resumes only its own stop", actor: `{"kind":"session","id":"worker"}`,
 			payload: `{"key":"LEGION-1","status":"todo","changed":["status"]}`,
 			next:    TaskIssueLifecycle{SessionResume: true, Actor: "session:worker"}},
-		{name: "a person's explicit backlog", actor: `{"kind":"user","id":"operator"}`,
-			payload: `{"key":"LEGION-1","status":"backlog","changed":[],"status_rights":true}`,
-			next:    TaskIssueLifecycle{Parked: true, Actor: "user:operator"}},
-		{name: "the controller's explicit backlog", actor: `{"kind":"session","id":"controller"}`,
-			payload: `{"key":"LEGION-1","status":"backlog","changed":[],"status_role":"controller","status_rights":true}`,
-			next:    TaskIssueLifecycle{Parked: true, Actor: "controller"}},
-		{name: "a session's explicit backlog", actor: `{"kind":"session","id":"worker"}`,
-			payload: `{"key":"LEGION-1","status":"backlog","changed":[],"status_rights":true}`,
-			next:    TaskIssueLifecycle{Parked: true, Actor: "dispatch"}},
-		{name: "a backlog edit without stop rights", actor: `{"kind":"user","id":"operator"}`,
-			payload: `{"key":"LEGION-1","status":"backlog","changed":["title"],"status_rights":false}`},
-		{name: "a todo edit with stop rights", actor: `{"kind":"user","id":"operator"}`,
-			payload: `{"key":"LEGION-1","status":"todo","changed":[],"status_rights":true}`},
 		{name: "payload names another issue", actor: `{"kind":"user","id":"operator"}`,
 			payload: `{"key":"LEGION-2","status":"backlog","changed":["status"]}`,
 			refused: true},
@@ -433,7 +420,8 @@ func TestTaskIssueHintNamesAParentChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			hint, ours, err := taskIssueHint("LEGION", topic, raw, nil)
+			message := &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: topic, data: raw}
+			hint, ours, err := taskIssueHint("LEGION", message, nil)
 			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority}
 			if !ours || err != nil || hint != want {
 				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)

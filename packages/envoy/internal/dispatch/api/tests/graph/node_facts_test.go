@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func requireMessageFacts(t *testing.T, what string, node model.GraphNode, want apitest.NodeFacts) {
@@ -670,7 +669,7 @@ func TestAnActorThatDoesNotDecodeFailsTheRead(t *testing.T) {
 	}
 
 	for _, author := range []string{`"not an actor"`, `[1]`, `[{"kind": "user", "id": "alice"}]`} {
-		facts.SetAuthor(t, database.Pool, "comment", comment.ID, author)
+		exec("store comment author "+author, `update comments set author = $1::jsonb where id = $2`, author, comment.ID)
 		fails("a comment whose author is "+author, commentRef)
 	}
 	// The shape guard of artifact_versions.authors refuses both values, so they are stored with it

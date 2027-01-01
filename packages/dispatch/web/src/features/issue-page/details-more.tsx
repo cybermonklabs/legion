@@ -1,4 +1,3 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
   memo,
@@ -156,28 +155,19 @@ const PeopleRows = memo(function PeopleRows({
         }
         ref={subscribersRow}
       >
-        <PaletteScope name="page">
-          <span className="flex min-h-9 md:min-h-7">
-            <TextButton
-              aria-expanded={subscribersOpen}
-              onClick={() => setSubscribersOpen((open) => !open)}
-              ref={subscribersControl}
-              wrap
-              {...pageChrome}
-            >
-              <span className="flex items-center gap-2">
-                <span>
-                  {subscribers.counted
-                    ? `${PROPERTY_LABELS.subscribers}:`
-                    : PROPERTY_LABELS.subscribers}
-                </span>
-                {subscribers.counted ? (
-                  <span {...authorText}>{subscribers.rows.length}</span>
-                ) : null}
-              </span>
-            </TextButton>
+        <button
+          aria-expanded={subscribersOpen}
+          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
+          onClick={() => setSubscribersOpen((open) => !open)}
+          ref={subscribersControl}
+          type="button"
+          {...pageChrome}
+        >
+          <span>
+            {subscribers.counted ? `${PROPERTY_LABELS.subscribers}:` : PROPERTY_LABELS.subscribers}
           </span>
-        </PaletteScope>
+          {subscribers.counted ? <span {...authorText}>{subscribers.rows.length}</span> : null}
+        </button>
         {subscribersOpen ? (
           <>
             <SubscribedAgents
@@ -220,18 +210,16 @@ const PeopleRows = memo(function PeopleRows({
         )}
       </WideRow>
       <WideRow row="collaborators">
-        <PaletteScope name="page">
-          <span className="flex min-h-9 md:min-h-7">
-            <TextButton
-              aria-expanded={collaboratorsOpen}
-              onClick={() => setCollaboratorsOpen((open) => !open)}
-              ref={collaboratorsControl}
-              {...pageChrome}
-            >
-              {PROPERTY_LABELS.collaborators}
-            </TextButton>
-          </span>
-        </PaletteScope>
+        <button
+          aria-expanded={collaboratorsOpen}
+          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
+          onClick={() => setCollaboratorsOpen((open) => !open)}
+          ref={collaboratorsControl}
+          type="button"
+          {...pageChrome}
+        >
+          <span>{PROPERTY_LABELS.collaborators}</span>
+        </button>
         {collaboratorsOpen ? (
           <div className="w-full" {...authorText}>
             <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
@@ -635,13 +623,13 @@ function WideRow({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
     <div
-      className={`grid min-w-0 grid-cols-1 gap-2 border-b py-2 text-sm ${pageRowBorder}`}
+      className={`grid min-w-0 grid-cols-1 gap-2.5 border-b py-2 text-sm leading-5 ${pageRowBorder}`}
       onFocus={onFocus}
       ref={ref}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
       >
         {children}
       </div>

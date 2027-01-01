@@ -66,7 +66,7 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 		for _, refusals := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/refusals=%t", row.name, refusals), func(t *testing.T) {
 				client, proxy, arrived := jetStreamPlaceClient(t, row.subject)
-				js, err := jetStreamOn(client.Connection(), 0, nats.MaxWait(jetStreamPlaceWait))
+				js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
 				if err != nil {
 					t.Fatal(err)
 				}

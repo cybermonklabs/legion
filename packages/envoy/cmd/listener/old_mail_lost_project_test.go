@@ -58,22 +58,11 @@ func (r *cipherMailRig) loseProject(t *testing.T) {
 	r.at(t, r.clock.Now().Add(refusalSettled))
 }
 
-func (r *cipherMailRig) checkedNow(t *testing.T, sessionID string, judged func()) {
+func (r *cipherMailRig) requireCheckedNow(t *testing.T, sessionID string) {
 	t.Helper()
-	testwait.Eventually(t, sessionID+"'s entry to hold Dispatch's answer of now, for which Cipher waits half a second at each try", func() bool {
-		began := time.Now()
-		judged()
-		took, entry := time.Since(began), leaderEntry(t, r.privateRig, sessionID)
-		checked := entry.ProjectsCheckedAt == r.clock.Now().UnixMilli()
-		if !checked && took < projectaccess.MailAnswerWait {
-			t.Fatalf("%s's entry holds a project check of %d after a call of %s, which Dispatch answered in time, want its answer of %d",
-				sessionID, entry.ProjectsCheckedAt, took, r.clock.Now().UnixMilli())
-		}
-		if !checked {
-			r.at(t, r.clock.Now().Add(oauthwire.MaxValidFor))
-		}
-		return checked
-	})
+	if entry := leaderEntry(t, r.privateRig, sessionID); entry.ProjectsCheckedAt != r.clock.Now().UnixMilli() {
+		t.Fatalf("%s's entry holds a project check of %d, want Dispatch's answer of %d", sessionID, entry.ProjectsCheckedAt, r.clock.Now().UnixMilli())
+	}
 }
 
 func (r *cipherMailRig) stopAgents(t *testing.T, stop func(sessionID, path string) *httptest.ResponseRecorder, ids ...string) {
@@ -263,12 +252,13 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 	r.loseProject(t)
 	for _, agent := range agents {
 		if agent.register {
-			r.checkedNow(t, agent.id, func() { r.registerAgent(t, agent.id, agent.token, issueWild, lostTopic) })
+			r.registerAgent(t, agent.id, agent.token, issueWild, lostTopic)
 		}
 		if agent.claiming {
-			r.checkedNow(t, agent.id, func() {
-				requireStatus(t, r.claimAs(t, agent.token, agent.id, agent.role), http.StatusOK, agent.id+"'s claim after the removal")
-			})
+			requireStatus(t, r.claimAs(t, agent.token, agent.id, agent.role), http.StatusOK, agent.id+"'s claim after the removal")
+		}
+		if agent.register || agent.claiming {
+			r.requireCheckedNow(t, agent.id)
 		}
 	}
 	read("after the removal", true)
@@ -326,20 +316,10 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 		read("run out", false)
 		return
 	}
-	itself := func(when string) {
-		t.Run(when+"/the agent itself", func(t *testing.T) {
-			for _, agent := range agents {
-				r.requireView(t, r.tokenReader(t, "the agent itself", agent.id, agent.token), agent.lostAgent, agentShown, false)
-			}
-			r.requireView(t, samePerson, registering, agentHidden, false)
-		})
-	}
 	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder { return r.callDispatch(t, http.MethodDelete, path, "") }, ids...)
 	read("stopped", false)
-	itself("stopped")
 	reapFollowedSession(t, r.sessionConsumerRig, ids...)
 	read("stopped and reaped", false)
-	itself("stopped and reaped")
 }
 
 func TestAnAgentThatLostItsProjectIsNamedByItsIDAloneOutsideIt(t *testing.T) {
@@ -370,13 +350,12 @@ func TestAnAgentThatLostItsProjectIsNamedByItsIDAloneOutsideIt(t *testing.T) {
 			}
 			idAlone("before the removal")
 			r.loseProject(t)
-			r.checkedNow(t, sender, func() {
-				if claims {
-					requireStatus(t, r.claimAs(t, token, sender, "mail-lost-public"), http.StatusOK, "the sender's role claim after the removal")
-				} else {
-					r.registerSender(t, sender, token)
-				}
-			})
+			if claims {
+				requireStatus(t, r.claimAs(t, token, sender, "mail-lost-public"), http.StatusOK, "the sender's role claim after the removal")
+			} else {
+				r.registerSender(t, sender, token)
+			}
+			r.requireCheckedNow(t, sender)
 			idAlone("after the removal")
 		})
 	}
@@ -404,10 +383,11 @@ func TestAStoppedAgentThatLostItsProjectIsWokenByPublicMailAlone(t *testing.T) {
 			}
 			r.stopAgents(t, stop, before)
 			r.loseProject(t)
-			r.checkedNow(t, registering, func() { r.register(t, registering, tokens[registering]) })
-			r.checkedNow(t, claiming, func() {
-				requireStatus(t, r.claimAs(t, tokens[claiming], claiming, "mail-lost-wake"), http.StatusOK, "the role claim after the removal")
-			})
+			r.register(t, registering, tokens[registering])
+			requireStatus(t, r.claimAs(t, tokens[claiming], claiming, "mail-lost-wake"), http.StatusOK, "the role claim after the removal")
+			for _, id := range []string{registering, claiming} {
+				r.requireCheckedNow(t, id)
+			}
 			r.stopAgents(t, stop, registering, claiming, tokenless)
 			ids := []string{before, registering, claiming, tokenless}
 			if reaped {
@@ -428,12 +408,15 @@ func TestAnAgentThatLostOneOfTwoPrivateProjectsReceivesTheOthersMail(t *testing.
 	stand := startSessionStandIn(t, r.url, id, answerDone)
 	r.register(t, id, token)
 	r.loseProject(t)
-	r.checkedNow(t, id, func() { r.register(t, id, token) })
+	r.register(t, id, token)
+	r.requireCheckedNow(t, id)
 	r.storeEvent(t, privEvent)
 	other, _ := r.storeEvent(t, otherEvent)
 	public, _ := r.storeEvent(t, infraEvent)
 	requireFrames(t, stand.receive(t, 2), other, public)
-	r.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's message alone")
+	if withheld := r.withheld(t, withheldPrivateProject); withheld != 1 {
+		t.Errorf("private frames withheld = %d, want PRIV's message alone", withheld)
+	}
 }
 
 func TestARoleClaimGivesAReturnedMembersAgentItsMailAgain(t *testing.T) {
@@ -444,17 +427,16 @@ func TestARoleClaimGivesAReturnedMembersAgentItsMailAgain(t *testing.T) {
 	stand := startSessionStandIn(t, r.url, id, answerDone)
 	r.register(t, id, token)
 	r.loseProject(t)
-	r.checkedNow(t, id, func() { r.register(t, id, token) })
+	r.register(t, id, token)
+	r.requireCheckedNow(t, id)
 	r.storeEvent(t, privEvent)
 	public, _ := r.storeEvent(t, infraEvent)
 	requireMarkerFirst(t, id+" after Dispatch's no", stand, public)
-	r.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's message from before the return")
 
 	r.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: mailPerson})
 	r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))
-	r.checkedNow(t, id, func() {
-		requireStatus(t, r.claimAs(t, token, id, "mail-lost-returned"), http.StatusOK, "the role claim after the return")
-	})
+	requireStatus(t, r.claimAs(t, token, id, "mail-lost-returned"), http.StatusOK, "the role claim after the return")
+	r.requireCheckedNow(t, id)
 	private, _ := r.storeEvent(t, privEvent)
 	r.storeEvent(t, infraEvent)
 	requireFrames(t, stand.receive(t, 1), private)
@@ -471,7 +453,8 @@ func TestAnAgentThatLostAProjectIsRenewedWhileTheListOfPrivateProjectsCannotBeRe
 			r.register(t, id, token)
 			r.loseProject(t)
 			if told {
-				r.checkedNow(t, id, func() { r.register(t, id, token) })
+				r.register(t, id, token)
+				r.requireCheckedNow(t, id)
 				r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))
 			}
 			before := leaderEntry(t, r.privateRig, id)
@@ -507,13 +490,12 @@ func TestARefusedRegistrationWithoutAnInterestRowTakesDispatchsNo(t *testing.T) 
 			if err := interests.Delete(id); err != nil {
 				t.Fatalf("delete %s's interest row: %v", id, err)
 			}
-			r.checkedNow(t, id, func() {
-				requireStatus(t, r.subscribe(t, token, id, privTopic), http.StatusForbidden, "the registration that asks for PRIV's topic after the removal")
-			})
+			requireStatus(t, r.subscribe(t, token, id, privTopic), http.StatusForbidden, "the registration that asks for PRIV's topic after the removal")
 			want := session.TokenProjects{Named: named, Refused: []string{"PRIV"}}
 			if entry := leaderEntry(t, r.privateRig, id); !entry.TokenProjects().Same(want) {
 				t.Fatalf("after the refusal the entry holds %+v, want %+v", entry.TokenProjects(), want)
 			}
+			r.requireCheckedNow(t, id)
 			testwait.Eventually(t, "the relay's copy of the entry to hold Dispatch's no", func() bool {
 				entry, err := r.deps.sessions.Get(id)
 				return err == nil && slices.Equal(entry.RefusedProjects, want.Refused)
@@ -521,7 +503,9 @@ func TestARefusedRegistrationWithoutAnInterestRowTakesDispatchsNo(t *testing.T) 
 			r.storeEvent(t, privEvent)
 			public, publicSeq := r.storeEvent(t, infraEvent)
 			requireMarkerFirst(t, id+" after the refusal", stand, public)
-			r.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's message, after the refusal")
+			if got := r.withheld(t, withheldPrivateProject); got != 1 {
+				t.Fatalf("private frames dropped after the refusal = %d, want the one of PRIV", got)
+			}
 			awaitConsumer(t, "the private message to leave the agent's consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
 				return info.AckFloor.Stream >= publicSeq && info.NumAckPending == 0
 			})

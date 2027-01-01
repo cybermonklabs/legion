@@ -40,7 +40,10 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin()))
+	if _, bounded := t.Deadline(); bounded {
+		return testwait.Context(t)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	t.Cleanup(cancel)
 	return ctx
 }

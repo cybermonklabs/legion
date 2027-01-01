@@ -161,10 +161,10 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 
 func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	r.t.Helper()
-	testwait.Eventually(r.t, string(token)+" to spend its launch budget", func() bool {
+	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.Budgets.LaunchFailures == r.cfg.LaunchFailureLimit
+				return c.State == string(api.ClaimFailedToStart)
 			}
 		}
 		return false

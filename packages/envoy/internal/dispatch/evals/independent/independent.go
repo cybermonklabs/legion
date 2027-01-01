@@ -18,6 +18,10 @@ type Window struct {
 	To   time.Time
 }
 
+func (w Window) String() string {
+	return w.From.UTC().Format(time.RFC3339) + " to " + w.To.UTC().Format(time.RFC3339)
+}
+
 type Reading struct {
 	Project               string             `json:"project"`
 	WindowFrom            string             `json:"window_from"`

@@ -54,9 +54,7 @@ func (w composedPlanWrite) send(out chan<- composedPlanResponse) {
 	out <- composedPlanResponse{status: response.StatusCode, body: body, err: err}
 }
 
-const composedTreeLock = `x'54524545'::int, hashtext($1)`
-
-func (f *composedOutside) dependencyOrder(root string, first, second composedPlanWrite) [2]composedPlanResponse {
+func (f *composedOutside) dependencyOrder(first, second composedPlanWrite) [2]composedPlanResponse {
 	f.t.Helper()
 	ctx := f.t.Context()
 	pool, err := pgxpool.New(ctx, f.board.database)
@@ -69,7 +67,7 @@ func (f *composedOutside) dependencyOrder(root string, first, second composedPla
 		f.t.Fatal(err)
 	}
 	defer barrier.Rollback(ctx)
-	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(`+composedTreeLock+`)`, root); err != nil {
+	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`); err != nil {
 		f.t.Fatal(err)
 	}
 	var answers [2]composedPlanResponse
@@ -77,7 +75,7 @@ func (f *composedOutside) dependencyOrder(root string, first, second composedPla
 	for i, wr := range []composedPlanWrite{first, second} {
 		pending[i] = make(chan composedPlanResponse, 1)
 		go wr.send(pending[i])
-		testwait.Eventually(f.t, wr.label+" waiting on an issue tree", func() bool {
+		testwait.Eventually(f.t, wr.label+" waiting on the Dispatch dependency lock", func() bool {
 			select {
 			case early := <-pending[i]:
 				f.t.Fatalf("%s bypassed the graph writer barrier: HTTP %d %s (%v)", wr.label, early.status, early.body, early.err)
@@ -86,7 +84,7 @@ func (f *composedOutside) dependencyOrder(root string, first, second composedPla
 			var waiting int
 			if err := pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and not granted
 				and database = (select oid from pg_database where datname = current_database())
-				and classid = x'54524545'::int::oid`).Scan(&waiting); err != nil {
+				and classid in (hashtext('dispatch-issue-dependencies-deployment')::oid, hashtext('dispatch-issue-dependencies')::oid)`).Scan(&waiting); err != nil {
 				f.t.Fatal(err)
 			}
 			return waiting == i+1
@@ -129,7 +127,7 @@ func (f *composedOutside) dependencyRemoval() {
 		register := f.planRequest(label+"-register", ct, consumer.Key, selected, registerBody)
 		remove := f.planRequest(label+"-remove", pt, producer.Key, removed, removeBody)
 		if removalFirst {
-			answers := f.dependencyOrder(producer.Key, remove, register)
+			answers := f.dependencyOrder(remove, register)
 			if answers[0].status != http.StatusOK || answers[1].status != http.StatusBadRequest || !strings.Contains(string(answers[1].body), ref) {
 				f.t.Fatalf("removing the endpoint first did not refuse its subsequent consumer: %+v", answers)
 			}
@@ -138,7 +136,7 @@ func (f *composedOutside) dependencyRemoval() {
 			}
 			continue
 		}
-		answers := f.dependencyOrder(producer.Key, register, remove)
+		answers := f.dependencyOrder(register, remove)
 		if answers[0].status != http.StatusOK || answers[1].status != http.StatusOK {
 			f.t.Fatalf("the committed wait did not survive a legal removal: %+v", answers)
 		}

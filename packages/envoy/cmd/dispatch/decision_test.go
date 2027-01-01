@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package main
 
 import (
@@ -12,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/redact"
 )
+
+func decisionEnvironment(overrides map[string]string) map[string]string {
+	return withOverrides(map[string]string{
+		"DISPATCH_DECISION_MODEL":            "jev-latest",
+		"DISPATCH_DECISION_MODEL_ENDPOINT":   "https://decide.example",
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/var/run/secrets/decision/token",
+	}, overrides)
+}
 
 type systemOneStandIn struct {
 	url     string
@@ -87,13 +92,10 @@ func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 	if decider := newDecider(boot.Decision); decider != nil {
 		t.Fatalf("no decision settings: newDecider built %q, want none", decider.Model())
 	}
-	for _, line := range strings.Split(logged.String(), "\n") {
-		fields := strings.Fields(line)
-		if slices.Contains(fields, "level=WARN") && slices.Contains(fields, "setting=DISPATCH_DECISION_MODEL") {
-			return
-		}
+	want := `level=WARN msg="dispatch: no decision model configured, so the command bar decides nothing" setting=DISPATCH_DECISION_MODEL` + "\n"
+	if line := logged.String(); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 {
+		t.Fatalf("logged %q, want the one line %q", line, want)
 	}
-	t.Errorf("no decision settings: no warning names the missing setting in %q", logged.String())
 }
 
 func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {

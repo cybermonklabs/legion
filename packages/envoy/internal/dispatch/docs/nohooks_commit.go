@@ -8,7 +8,7 @@ type commitHooks struct{}
 
 type commitNotes struct{}
 
-func (*commitNotes) keep(*roomRendering, *commitNote) {}
+func (*roomRendering) noted(*commitNote) {}
 
 func (*commitHooks) classDelivered(string, *roomCursor, uint64, crdt.LoggedUpdate, *commitNote) {}
 

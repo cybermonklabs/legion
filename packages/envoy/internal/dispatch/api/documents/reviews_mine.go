@@ -1,7 +1,6 @@
 package documents
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,10 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,89 +26,35 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	filters, err := ownhistory.Parse(r)
+	response, err := s.readMyReviews(r, caller, limit, offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	for index := range response.Rows {
+		response.Rows[index].Shape(reader)
 	}
-	response, err := readMyReviews(r.Context(), s.Deps.Store.Pool, caller, viewer, filters, limit, offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.shapeMyReviews(r.Context(), r, response.Rows)
+	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	query := core.V2Query[ownhistory.V2Query](r)
-	filters, err := query.Filters()
+func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
+	filters, err := ownhistory.Parse(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.MyReviewsRead{}, err
 	}
-	var reviews MyReviewsRead
-	ctx := r.Context()
-	err = legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
-		var viewer model.Viewer
-		if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
-			return err
-		}
-		reviews, err = readMyReviews(ctx, tx, caller, viewer, filters, query.Limit, query.Offset)
-		if err == nil && len(reviews.Rows) == 0 && query.Offset > 0 {
-			var first MyReviewsRead
-			first, err = readMyReviews(ctx, tx, caller, viewer, filters, 1, 0)
-			reviews.Total = first.Total
-		}
-		return err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.shapeMyReviews(ctx, r, reviews.Rows)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
-}
-
-func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []MyReviewRead) {
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	for index := range rows {
-		row := &rows[index]
-		row.Actor = core.VisibleActor(ctx, row.Document.Project, row.Actor)
-		row.ParentIssueKey = core.ShownIssueKey(ctx, row.ParentIssueKey)
-		row.Shape(reader)
-	}
-	reader.Resolve()
-}
-
-func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) (MyReviewsRead, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	seen := ""
-	topIssue, under := refs.IssueWalks(viewer, "$4")
-	everyRow := access.SeesEveryRow(viewer)
-	if !everyRow {
-		args = append(args, access.VisibilityArgument(viewer))
-		seen = " and " + access.DocumentClause("ar", "$4")
-	}
-	where := seen + filters.Where(&args, ownhistory.Columns{
+	where := filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "review.created_at",
-	}, under)
+	}, refs.IssuesUnder)
 	ownDocument := ""
-	if filters.ByPlace() || !everyRow {
+	if filters.ByPlace() {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
  with mine as materialized (
    select review.id, review.created_at
    from artifact_reviews review `+ownDocument+`
@@ -134,7 +76,7 @@ func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, view
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+topIssue("ar.issue_key")+`, (select count(*) from mine)
+        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
  from mine
  join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id
@@ -148,16 +90,16 @@ func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, view
  order by review.created_at desc, e.id desc nulls last, review.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return MyReviewsRead{}, err
+		return core.MyReviewsRead{}, err
 	}
 	return collectMyReviews(rows, limit, offset)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (MyReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
 	defer rows.Close()
-	response := MyReviewsRead{Rows: []MyReviewRead{}, Limit: limit, Offset: offset}
+	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var row MyReviewRead
+		var row core.MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
@@ -182,19 +124,4 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (MyReviewsRead, error) {
 		response.Rows = append(response.Rows, row)
 	}
 	return response, rows.Err()
-}
-
-type MyReviewRead struct {
-	documentkit.ArtifactReviewRead `dispatch:"private"`
-	Document                       model.MyReviewDocument `json:"document"`
-	Ref                            string                 `json:"ref"`
-	Project                        string                 `json:"project,omitempty"`
-	Root                           string                 `json:"root,omitempty"`
-}
-
-type MyReviewsRead struct {
-	Rows   []MyReviewRead `json:"rows"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
 }

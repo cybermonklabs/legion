@@ -58,7 +58,7 @@ func RoutedIssueKey(t *testing.T, handler http.Handler, route string) string {
 	if project.Code != http.StatusCreated && project.Code != http.StatusConflict {
 		t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
 	}
-	created := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
+	created := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "TEST", "title": "Routed work", "force": true,
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -66,7 +66,10 @@ func RoutedIssueKey(t *testing.T, handler http.Handler, route string) string {
 	}
 	key := DecodeBody[RoutedIssue](t, created).Key
 	if route != "" {
-		ChangeIssue(t, handler, key, map[string]string{"route": route}, "alice")
+		routed := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"route": route}, "alice")
+		if routed.Code != http.StatusOK {
+			t.Fatalf("route %s to %s: status=%d body=%s", key, route, routed.Code, routed.Body.String())
+		}
 	}
 	if pinned := DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+key+"/state", map[string]bool{"pinned": true}, "alice"); pinned.Code != http.StatusOK {
 		t.Fatalf("pin %s: status=%d body=%s", key, pinned.Code, pinned.Body.String())

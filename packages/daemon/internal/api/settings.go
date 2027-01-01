@@ -37,6 +37,7 @@ type Settings struct {
 	ProviderKeys                            []string                   `json:"provider_keys"`
 	Instructions                            string                     `json:"instructions,omitempty"`
 	PlanGuidance                            string                     `json:"plan_guidance,omitempty"`
+	PrivateNameRulesFile                    string                     `json:"private_name_rules_file,omitempty"`
 	WorkerBootTimeoutSeconds                int                        `json:"worker_boot_timeout_seconds"`
 	WorkerRPCTimeoutSeconds                 int                        `json:"worker_rpc_timeout_seconds"`
 	WorkerStopTimeoutSeconds                int                        `json:"worker_stop_timeout_seconds"`
@@ -135,13 +136,12 @@ type SandboxSettings struct {
 }
 
 type MicroVMSettings struct {
-	ComputeClass    string            `json:"compute_class,omitempty"`
-	RuntimeClass    string            `json:"runtime_class"`
-	DefaultMemory   int               `json:"default_memory"`
-	StorageClass    string            `json:"storage_class"`
-	KeepVolume      bool              `json:"keep_volume"`
-	KeepVolumeLimit *int              `json:"keep_volume_limit,omitempty"`
-	Metadata        *MetadataSettings `json:"metadata,omitempty"`
+	ComputeClass  string            `json:"compute_class,omitempty"`
+	RuntimeClass  string            `json:"runtime_class"`
+	DefaultMemory int               `json:"default_memory"`
+	StorageClass  string            `json:"storage_class"`
+	KeepVolume    bool              `json:"keep_volume"`
+	Metadata      *MetadataSettings `json:"metadata,omitempty"`
 }
 
 type MetadataSettings struct {
@@ -325,6 +325,7 @@ func SettingsOf(cfg config.Config) Settings {
 		ProviderKeys:                            make([]string, len(cfg.ProviderKeys)),
 		Instructions:                            cfg.InstructionsPath,
 		PlanGuidance:                            cfg.PlanGuidancePath,
+		PrivateNameRulesFile:                    cfg.PrivateNameRulesFile,
 		WorkerBootTimeoutSeconds:                seconds(cfg.WorkerBootTimeout),
 		WorkerRPCTimeoutSeconds:                 seconds(cfg.WorkerRPCTimeout),
 		WorkerStopTimeoutSeconds:                seconds(cfg.WorkerStopTimeout),
@@ -352,7 +353,7 @@ func SettingsOf(cfg config.Config) Settings {
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
-		ConsumerNames:                           consumernames.ModeFixed,
+		ConsumerNames:                           cfg.ConsumerNames,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
@@ -498,7 +499,7 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
 		settings.Sandbox.MicroVM = &MicroVMSettings{
 			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
-			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume, KeepVolumeLimit: microVM.KeepVolumeLimit,
+			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume,
 		}
 		if metadata := microVM.Metadata; metadata != nil {
 			settings.Sandbox.MicroVM.Metadata = &MetadataSettings{WorkloadPool: metadata.WorkloadPool, IdentityProvider: metadata.IdentityProvider}

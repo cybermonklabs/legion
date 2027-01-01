@@ -9,13 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
-	boundary, err := documentkit.MultipartBoundary(r.Header.Get("Content-Type"))
-	if err != nil {
-		return nil, err
+func readMultipartActor(r *http.Request, parameters map[string]string) (*apicode.Refused, error) {
+	boundary, present := parameters["boundary"]
+	if !present {
+		return nil, http.ErrMissingBoundary
 	}
 	var actor *string
 	var unstorable *apicode.Refused
@@ -33,7 +33,7 @@ func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
 		if err != nil {
 			return nil, err
 		}
-		name := part.names.FormName()
+		name := part.formName()
 		if name == "" {
 			continue
 		}
@@ -41,7 +41,7 @@ func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
 		if memory < 0 {
 			return nil, multipart.ErrMessageTooLarge
 		}
-		if part.names.FileName() != "" {
+		if part.fileName() != "" {
 			memory -= part.headerSize + 200 + 100
 			if memory < 0 {
 				return nil, multipart.ErrMessageTooLarge
@@ -70,7 +70,7 @@ func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
 		}
 		if unstorable == nil || name < invalidField {
 			textReader.Reset(source)
-			refusal, err := core.UnstorableTextReader(name, textReader)
+			refusal, err := core.UnstorableTextReader(nuljson.NulEscaped(name), textReader)
 			if limited.N == 0 {
 				return nil, multipart.ErrMessageTooLarge
 			}

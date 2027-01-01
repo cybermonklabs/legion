@@ -1,5 +1,5 @@
 {
-  "comment": "Alpine 3.22 packages for Git and the strace build. Bazel checks each SHA-256 for the chosen architecture.",
+  "comment": "Alpine 3.22 packages for Git and its runtime dependencies. Bazel checks each SHA-256 for the chosen architecture.",
   "release": "v3.22",
   "packages": {
     "brotli-libs": {
@@ -91,23 +91,6 @@
       "version": "1.6.0-r1",
       "x86_64": "104620bbdad7095d3849b79c6b3acdff656c4699b83a6fba79adbe26e1cc65b6",
       "aarch64": "0d614fab1cf67b1a1258c979a6d3e9875084731ada7bfd499090f083ca506bed"
-    }
-  },
-  "strace_packages": {
-    "busybox-static": {
-      "version": "1.37.0-r24",
-      "aarch64": "109b73f1c6cddcc7b4f16daf95fa2c2b907c80fe19287978a30f84c5efdc336c",
-      "x86_64": "df999906665ef6e59baf870715fc8a19bd350788ba016747f726f29ed3040f22"
-    },
-    "make": {
-      "version": "4.4.1-r3",
-      "aarch64": "5f9be4c947b967b060ea665907b7d0bf159baf78d6972c9e3e617f2061bbe4a7",
-      "x86_64": "5b66eb4c2db0b0452f1c88d19909397f09e72425d1d9769a480d6370d8a9c310"
-    },
-    "patch": {
-      "version": "2.8-r0",
-      "aarch64": "f27c2d1c55950c62f065f3f33c0c6501676ff02f327ab37a345e7fb1ab7c0a8b",
-      "x86_64": "f34098dde672a06d7b601c12d2e585bbf473292dd08d7e0a81e9ad27962196a6"
     }
   }
 }

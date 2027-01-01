@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch reads the secrets broker's public metadata page (`/.well-known/oauth-authorization-server`) without its account token. It no longer sends the token there, and an account token that it cannot read no longer stops that read, which decides whether the credential pages offer the machine code page and the sign-in.
-time: 2026-12-30T09:30:00Z
-custom:
-  Issue: INFRA-7311

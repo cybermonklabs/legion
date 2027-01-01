@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -55,11 +54,6 @@ type logins struct {
 	underWay   sync.WaitGroup
 	leaving    chan struct{}
 
-	gate         *bus.HubGate
-	askedGate    singleflight.Group
-	calls        *nats.Subscription
-	callsDropped int
-
 	mu          sync.Mutex
 	own, shared *nats.Subscription
 	dropped     map[*nats.Subscription]int
@@ -88,7 +82,7 @@ func (p *logins) subscribed(ctx context.Context) error {
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("the answering connection does not answer: %w", natsconn.ConnectionError(err))
 	}
-	if err := p.answer.LastError(); refusesHeartbeats(err) {
+	if err := p.answer.LastError(); refusesSubscription(err) && refusesQueue(err) {
 		return fmt.Errorf("the NATS server refuses the heartbeats: %w", natsconn.ConnectionError(err))
 	}
 	if !slices.ContainsFunc(p.subscriptions(), (*nats.Subscription).IsValid) {
@@ -97,39 +91,26 @@ func (p *logins) subscribed(ctx context.Context) error {
 	return nil
 }
 
-func (p *logins) serving(ctx context.Context) error {
-	answer := p.askedGate.DoChan("", func() (any, error) { return nil, p.gate.Serving(context.Background()) })
-	select {
-	case found := <-answer:
-		return found.Err
-	case <-ctx.Done():
-		return fmt.Errorf("%w: %w", natsversion.ErrHubUnread, ctx.Err())
+func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, error) {
+	type signedIn struct {
+		p   *logins
+		err error
 	}
-}
-
-func unlessEnded[T any](ctx context.Context, call func() (T, error), late func(T)) (T, error) {
-	type returned struct {
-		value T
-		err   error
-	}
-	result := make(chan returned, 1)
+	result := make(chan signedIn, 1)
 	go func() {
-		value, err := call()
-		result <- returned{value, err}
+		p, err := signIn()
+		result <- signedIn{p, err}
 	}()
 	select {
 	case r := <-result:
-		return r.value, r.err
+		return r.p, r.err
 	case <-ctx.Done():
-		if late != nil {
-			go func() {
-				if r := <-result; r.err == nil {
-					late(r.value)
-				}
-			}()
-		}
-		var none T
-		return none, ctx.Err()
+		go func() {
+			if r := <-result; r.err == nil {
+				r.p.close()
+			}
+		}()
+		return nil, ctx.Err()
 	}
 }
 
@@ -158,7 +139,6 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, natsconn.ConnectionError(l.LastError())))
 		}
 	}
-	p.gate = s.newGate(func() *nats.Conn { return p.answer.Conn }, func() *nats.Conn { return p.store.Conn })
 	p.changed = p.answer.StatusChanged()
 	if err := s.begin(p); err != nil {
 		return nil, err
@@ -189,9 +169,6 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 	l.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
 		switch p := s.standing(); {
 		case !refusesSubscription(err):
-		case refusesList(err):
-			s.logger.Error("the NATS server refuses catch-up the calls of list, so no session can change what it follows", "error", natsconn.ConnectionError(err))
-			return
 		case user == natsgrant.KindCatchupAnswer && !refusesQueue(err):
 			select {
 			case l.refusedOwn <- err:
@@ -253,9 +230,6 @@ func (s *Service) goOnWith(ctx context.Context, p *logins) error {
 		if err := p.subscribed(ctx); err != nil {
 			return err
 		}
-		if err := p.answer.LastError(); p.joined && refusesSubscription(err) && p.answer.Stats().Reconnects != p.joinedOn {
-			return fmt.Errorf("the connection was made again, so nobody can tell whether the NATS server also refuses the heartbeats: %w", natsconn.ConnectionError(err))
-		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.logins = p
@@ -265,7 +239,7 @@ func (s *Service) goOnWith(ctx context.Context, p *logins) error {
 		return nil
 	})
 	if err != nil {
-		refused := refusesHeartbeats(p.answer.LastError()) && p.answer.Stats().Reconnects == p.joinedOn
+		refused := refusesSubscription(p.answer.LastError()) && p.answer.Stats().Reconnects == p.joinedOn
 		if p.joined && !refused {
 			s.loseBeside(p)
 		}
@@ -340,7 +314,7 @@ func (s *Service) tokenOutlasts(p *logins) bool {
 func (s *Service) renew(ctx context.Context, old *logins) error {
 	limited, cancel := clock.WithShownTimeout(s.clock, ctx, renewLimit)
 	defer cancel()
-	next, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(limited) }, (*logins).close)
+	next, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(limited) })
 	if err != nil {
 		return err
 	}
@@ -379,7 +353,7 @@ func (s *Service) leave(ctx context.Context, p *logins) error {
 	select {
 	case <-ended:
 	case <-ctx.Done():
-		return fmt.Errorf("answer the calls that were taken: %w", ctx.Err())
+		return fmt.Errorf("answer the heartbeats that were taken: %w", ctx.Err())
 	}
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("send the last answers: %w", err)

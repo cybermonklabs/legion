@@ -190,16 +190,18 @@ func TestTheCloseOfABlockerLegionKeepsNoRecordOfAdmitsTheRoot(t *testing.T) {
 func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 	t.Parallel()
 	const root, blocker, observed = "LEGION-ROOT", "LEGION-BLOCKER", "LEGION-OUTSIDE"
+	todoNotice := []effect{{kind: record.OutboxKindControllerNotice, issue: observed, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
 	for _, tc := range []struct {
-		name string
-		cap  int
-		hold bool
-		fact intake.DispatchIssue
+		name    string
+		cap     int
+		hold    bool
+		fact    intake.DispatchIssue
+		notices []effect
 	}{
 		{name: "a move out of todo", cap: 1, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 2, Type: "issue.updated", Status: "backlog", Title: observed, Rank: "M"}},
 		{name: "a todo nobody handed to Legion, its slot taken", cap: 1, fact: unlabelledTodo(observed)},
-		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed)},
+		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed), notices: todoNotice},
 		{name: "a stale replay of a held key", cap: 1, hold: true, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 3, Type: "issue.updated", Status: "todo", Title: observed, Rank: "M", HandedOver: handed}},
 	} {
@@ -226,7 +228,7 @@ func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 			if got := maybeIssue(t, pool, observed); got != nil {
 				t.Fatalf("%s was recorded = %#v, want no record of it", observed, got)
 			}
-			assertControllerNotices(t, pool, nil)
+			assertControllerNotices(t, pool, tc.notices)
 		})
 	}
 }
@@ -283,7 +285,8 @@ func TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked(t *testing.T) {
 		Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
 
 	assertSlots(t, pool, nil)
-	assertControllerNotices(t, pool, nil)
+	assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE",
+		payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
 }
 
 func TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue(t *testing.T) {
@@ -302,15 +305,6 @@ func TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue(t *testing.
 	}
 }
 
-// TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay: a candidate that carries a run takes a slot though its
-// blocked_by link names an issue nobody knows, and one that carries none waits, whichever door brings it to admission.
-// Dispatch creates an issue in triage at sequence 1. The hand-over's Dispatch event and the outbox's hand-over start
-// from an orphan that the record and the mirror show at in_progress at sequence 3. The event at sequence 4 proves its
-// own move to todo (StatusChanged); the outbox's fact carries the move's sequence it read (TodoMoveSeq 4) while the
-// mirror still shows sequence 3. A person's labelling starts from an orphan the person moved to todo at sequence 4
-// while it had no label: the daemon recorded that move and its sequence (TodoMoveSeq) and started nothing. The label
-// then comes at sequence 5 with no change of status, the workflow keeps the record as it stands, and ReadmissionOf
-// takes the recorded move.
 func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	t.Parallel()
 	const recorded, root, child = "LEGION-701", "LEGION-208", "LEGION-209"
@@ -324,21 +318,22 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 		putIssue(t, pool, carried)
 		seedMirror(t, pool, recorded, "todo", "LEGION-UNKNOWN")
 	}
-	seedOrphan := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, shown string, seq int64) record.Issue {
-		t.Helper()
-		seedLingeringHandovers(t, pool, root, child)
-		seedMirrorChildAt(t, pool, child, shown, root, seq, "LEGION-UNKNOWN")
-		carried := issue(t, pool, child)
-		carried.Phase, carried.DispatchStatus, carried.LastDispatchSeq = at, shown, seq
-		return carried
+	seedHandedOver := func(moveAlreadyRecorded bool) func(*testing.T, *pgxpool.Pool, phase.Phase) {
+		return func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
+			seedLingeringHandovers(t, pool, root, child)
+			carried := issue(t, pool, child)
+			carried.Phase = at
+			if moveAlreadyRecorded {
+				carried.Status, carried.DispatchStatus = "todo", "todo"
+				carried.TodoMoveSeq = carried.LastDispatchSeq
+			}
+			putIssue(t, pool, carried)
+			seedMirror(t, pool, child, "todo", "LEGION-UNKNOWN")
+		}
 	}
-	seedHandedOver := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
-		putIssue(t, pool, seedOrphan(t, pool, at, "in_progress", 3))
-	}
-	seedAlreadyInTodo := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
-		carried := seedOrphan(t, pool, at, "todo", 4)
-		carried.Status, carried.TodoMoveSeq = "todo", carried.LastDispatchSeq
-		putIssue(t, pool, carried)
+	todo := func(daemon bool) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: child, Parent: root, Rank: "B", HandedOver: handed, DaemonActor: daemon, Blockers: []string{"LEGION-UNKNOWN"}}
 	}
 	for _, door := range []struct {
 		name      string
@@ -348,23 +343,22 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	}{
 		{name: "a controller tick promoting a candidate already recorded mid-phase", candidate: recorded, seed: seedRecorded,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { tick(t, pool, admission, "tick") }},
-		{name: "a hand-over's own Dispatch event", candidate: child, seed: seedHandedOver,
+		{name: "a hand-over's own Dispatch event", candidate: child, seed: seedHandedOver(false),
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				fact := handOverEvent(child, root, 4)
-				fact.Blockers = []string{"LEGION-UNKNOWN"}
+				fact := todo(true)
+				fact.StatusChanged = true
 				applyMirrored(t, pool, admission, "handover", fact, admission.engine)
 			}},
-		{name: "the outbox's direct consumption", candidate: child, seed: seedHandedOver,
+		{name: "the outbox's direct consumption", candidate: child, seed: seedHandedOver(false),
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover",
-					intake.Handover{Issue: child, Tree: root, Generation: 1, Seq: 4, TodoMoveSeq: 4}, admission.engine, admission); err != nil {
+					intake.Handover{Issue: child, Tree: root, Generation: 1, Seq: 2, TodoMoveSeq: 2}, admission.engine, admission); err != nil {
 					t.Fatalf("consume the hand-over: %v", err)
 				}
 			}},
-		{name: "a person's labelling of an orphan", candidate: child, seed: seedAlreadyInTodo,
+		{name: "a person's labelling of an orphan", candidate: child, seed: seedHandedOver(true),
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
-					Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed, PersonActor: "smoke", Blockers: []string{"LEGION-UNKNOWN"}}, admission.engine)
+				applyMirrored(t, pool, admission, "person-labels", todo(false), admission.engine)
 			}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
@@ -467,13 +461,13 @@ func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.
 	admission := quiet(t, 1)
 	seedLingeringHandovers(t, pool, root, child)
 	unstarted := issue(t, pool, child)
-	unstarted.Phase, unstarted.DispatchStatus, unstarted.LastDispatchSeq = phase.Admitted, "in_progress", 3
+	unstarted.Phase = phase.Admitted
 	putIssue(t, pool, unstarted)
-	seedMirrorChildAt(t, pool, child, "in_progress", root, 3, blocker)
-	seedMirrorChildAt(t, pool, blocker, "in_progress", "", 3)
+	seedMirror(t, pool, child, "todo", blocker)
+	seedMirror(t, pool, blocker, "in_progress")
 
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 4, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed,
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed,
 		DaemonActor: true, StatusChanged: true, Blockers: []string{blocker}}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted || got.TakenBack {
@@ -483,7 +477,7 @@ func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.
 	assertWaiting(t, pool, []string{child})
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
-		Seq: 5, Type: "issue.closed", Status: "done", StatusChanged: true, Title: blocker, Rank: "Z"}, engineStub{})
+		Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
 
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
@@ -495,13 +489,13 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 	admission := quiet(t, 1)
 	seedLingeringHandovers(t, pool, root, child)
 	rerun := issue(t, pool, child)
-	rerun.Phase, rerun.TakenBack, rerun.DispatchStatus, rerun.LastDispatchSeq = phase.Admitted, true, "in_progress", 3
+	rerun.Phase, rerun.TakenBack = phase.Admitted, true
 	putIssue(t, pool, rerun)
-	seedMirrorChildAt(t, pool, child, "in_progress", root, 3, blocker)
-	seedMirrorChildAt(t, pool, blocker, "in_progress", "", 3)
+	seedMirror(t, pool, child, "todo", blocker)
+	seedMirror(t, pool, blocker, "in_progress")
 
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 4, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed,
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed,
 		DaemonActor: true, StatusChanged: true, Blockers: []string{blocker}}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted {
@@ -511,7 +505,7 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 	assertWaiting(t, pool, []string{child})
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
-		Seq: 5, Type: "issue.closed", Status: "done", StatusChanged: true, Title: blocker, Rank: "Z"}, engineStub{})
+		Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
 
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }

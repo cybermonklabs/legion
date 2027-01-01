@@ -335,12 +335,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "broadcasts-list-body",
   },
   {
-    files: [
-      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
-      "packages/dispatch/web/src/features/inbox/DonePane.tsx",
-    ],
-    reach:
-      "/?show=done, an answered ask's row, its question; an answered ask opened whose read failed, the question over the failure",
+    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    reach: "/?show=done, an answered ask's row, its question",
     record: true,
     rendered: true,
     surface: "answers-subject",

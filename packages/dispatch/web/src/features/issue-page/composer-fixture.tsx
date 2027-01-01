@@ -1,5 +1,4 @@
 import { spyOn } from "bun:test";
-import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -236,8 +235,12 @@ function ViewRows(): ReactNode {
   return (
     <div aria-label="Spec" role="tree">
       <div aria-selected="true" role="treeitem" tabIndex={0}>
-        <Button onClick={() => writer?.replyTo(BOBS_COMMENT)}>Reply</Button>
-        <Button onClick={() => writer?.answerNode(askNode("ask-1", "open"))}>Answer</Button>
+        <button onClick={() => writer?.replyTo(BOBS_COMMENT)} type="button">
+          Reply
+        </button>
+        <button onClick={() => writer?.answerNode(askNode("ask-1", "open"))} type="button">
+          Answer
+        </button>
       </div>
     </div>
   );
@@ -416,7 +419,7 @@ export function goneDrafts(): { draft: string; lead: string; presses: string[] }
   return within(composerBox())
     .queryAllByRole("button", { name: "Discard my draft" })
     .map((discard) => {
-      const offer = discard.parentElement?.parentElement?.parentElement;
+      const offer = discard.parentElement?.parentElement;
       return {
         draft: offer?.querySelector("blockquote")?.textContent ?? "",
         lead: offer?.querySelector("p")?.textContent ?? "",

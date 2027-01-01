@@ -1,20 +1,27 @@
-import { Chip as DesignChip } from "@legion/design/ui";
+import { Chip as DesignChip, Icon } from "@legion/design/ui";
 import { Children, type MouseEvent, type ReactNode, type Ref } from "react";
 import {
   askBlockPill,
+  forcedColorsPressedOutline,
   pageComposer,
   pageComposerControl,
+  pageFailedText,
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
+  pageMarkBg,
   pagePaperBg,
+  pageRowHoverBg,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
   borderDefault,
   borderStrong,
   borderTransparent,
+  dangerText,
+  focusVisibleRing,
   pageInkFill,
+  pageInkText,
   pageMutedText,
   secondaryButtonHoverBorder,
   surfaceMutedBg,
@@ -27,15 +34,25 @@ import { useTooltips } from "./tooltips";
 
 type ChipTone = "neutral" | keyof typeof askBlockPill;
 
-type ChipPageShape = { readonly composerKind: keyof typeof pageComposer.chipOn };
+type ChipSize = ControlSize | "narrow-or-short";
 
-type ChipLook = ChipTone | "resting";
+type ChipPageShape = "ghost" | "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
 
-const chipShape =
-  "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap";
+type ChipLook = ChipTone | "resting" | "warning";
+
+const chipFrame =
+  "inline-flex max-w-full items-center gap-1 rounded-full border text-xs font-medium";
+const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
+const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
+
+const chipPadding: Record<ChipSize, string> = {
+  ...controlPadding,
+  "narrow-or-short": "min-h-8 px-2 py-1 narrow-or-short:min-h-11 narrow-or-short:max-w-40",
+};
 
 const chipColours: Record<ChipLook, string> = {
   resting: `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
+  warning: `${borderDefault} ${surfaceMutedBg} ${dangerText}`,
   neutral: `${borderStrong} ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`,
   blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`,
   high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`,
@@ -45,6 +62,7 @@ const chipColours: Record<ChipLook, string> = {
 
 const pageChipColours: Record<ChipLook, string> = {
   resting: `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
+  warning: `${pageHairBorder} ${pagePaperBg} ${pageFailedText}`,
   neutral: `${pageInkFill} ${pageInkBorder}`,
   blocking: "border-page-failed bg-page-failed text-page-paper",
   high: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
@@ -52,7 +70,17 @@ const pageChipColours: Record<ChipLook, string> = {
   med: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
 };
 
-function pageShapeClass(shape: ChipPageShape, selected: boolean): string {
+const PAGE_PILL_TYPE = `px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+
+const pagePillShape = `max-w-full rounded-full border ${PAGE_PILL_TYPE}`;
+
+const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
+
+function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
+  if (shape === "pill") return `${pagePillShape} ${colours}`;
+  if (shape === "ghost") {
+    return `${pageGhostShape} ${selected ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`}`;
+  }
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }
@@ -72,6 +100,8 @@ export function Chip({
   size = "comfortable",
   title,
   tone = "neutral",
+  warns = false,
+  wraps = false,
 }: {
   "aria-disabled"?: boolean;
   "aria-expanded"?: boolean;
@@ -82,15 +112,25 @@ export function Chip({
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   pageShape?: ChipPageShape;
   ref?: Ref<HTMLButtonElement>;
-  removable?: boolean;
+  removable?: boolean | { readonly title: string };
   selected?: boolean;
-  size?: ControlSize;
+  size?: ChipSize;
   title?: string;
   tone?: ChipTone;
+  warns?: boolean;
+  wraps?: boolean;
 }): ReactNode {
   const tooltips = useTooltips();
+  const named = typeof removable === "object" ? removable : undefined;
   const texts = Children.toArray(children);
-  if (tooltips && texts.every((part) => typeof part === "string" || typeof part === "number")) {
+  if (
+    tooltips &&
+    size !== "narrow-or-short" &&
+    named === undefined &&
+    !warns &&
+    !wraps &&
+    texts.every((part) => typeof part === "string" || typeof part === "number")
+  ) {
     return (
       <DesignChip
         {...hooks}
@@ -102,7 +142,7 @@ export function Chip({
         label={texts.join("")}
         onClick={onClick}
         ref={ref}
-        removable={removable}
+        removable={removable === true}
         selected={selected}
         size={size}
         title={title}
@@ -111,17 +151,18 @@ export function Chip({
     );
   }
   const shape = tooltips ? undefined : pageShape;
-  const look: ChipLook = selected === true ? tone : "resting";
+  const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
   const colours = tooltips
     ? `${secondaryButtonHoverBorder} ${chipColours[look]}`
     : pageChipColours[look];
   const className =
     shape === undefined
-      ? `${chipShape} ${controlPadding[size]} ${colours}`
-      : pageShapeClass(shape, selected === true);
+      ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
+      : pageShapeClass(shape, colours, selected === true);
   return (
     <button
       {...hooks}
+      aria-description={named?.title}
       aria-disabled={ariaDisabled}
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHasPopup}
@@ -131,14 +172,21 @@ export function Chip({
       data-control={CONTROL.chip}
       onClick={onClick}
       ref={ref}
+      title={tooltips ? named?.title : undefined}
       type="button"
     >
-      {shape === undefined ? (
+      {shape === undefined && !wraps ? (
         <TruncatedText title={tooltips ? title : undefined}>{children}</TruncatedText>
-      ) : (
+      ) : typeof shape === "object" ? (
         children
+      ) : (
+        <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
       )}
-      {removable ? <span aria-hidden="true">×</span> : null}
+      {named !== undefined ? (
+        <Icon name="close" />
+      ) : removable ? (
+        <span aria-hidden="true">×</span>
+      ) : null}
     </button>
   );
 }

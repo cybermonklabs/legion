@@ -17,7 +17,10 @@ func LinkPullRequests(t *testing.T, handler http.Handler, issue string, urls ...
 	for _, url := range urls {
 		links = append(links, map[string]string{"url": url})
 	}
-	ChangeIssue(t, handler, issue, map[string]any{"external_links": links}, "alice")
+	if response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"external_links": links}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("link %s to %v: status=%d body=%s", issue, urls, response.Code, response.Body.String())
+	}
 }
 
 func StoredCommitRepo(t *testing.T, database *store.Store, result displaymodel.CheckResult) *string {

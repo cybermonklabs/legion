@@ -75,7 +75,9 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	}
 	cursor := s.cursorOf(live)
 	from := cursor.heldInDocument()
-	s.serviceSeams.runBeforeRowsBehindRead(room)
+	if s.beforeRowsBehindRead != nil {
+		s.beforeRowsBehindRead(room)
+	}
 	checks, err := s.store.Pool.DocumentChecks()
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -90,7 +92,9 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if storedHistoryReplaced(roomStand{through: from, generation: cursor.historyGeneration()}, bounds) {
 		return nil, true, nil
 	}
-	s.serviceSeams.runBeforeRowsBehindDecode(room)
+	if s.beforeRowsBehindDecode != nil {
+		s.beforeRowsBehindDecode(room)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}

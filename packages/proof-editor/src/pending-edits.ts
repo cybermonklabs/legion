@@ -409,6 +409,17 @@ function byDocument(rows: readonly PendingRow[]): KeptDocumentRows[] {
   return [...documents].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
 }
 
+export async function listKeptDocuments(login: string | undefined): Promise<KeptDocumentRows[]> {
+  const stored = await withDatabase<PendingRow[]>(
+    [],
+    async (database) =>
+      (await settled(
+        database.transaction(STORE, "readonly").objectStore(STORE).getAll()
+      )) as PendingRow[]
+  );
+  return byDocument(withMemoryRows(stored, everyMemoryRow(), login));
+}
+
 export async function readKeptRows(
   artifactId: string,
   login: string | undefined
@@ -419,39 +430,37 @@ export async function readKeptRows(
   return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(listed);
 }
 
-async function rowsInStorage(
-  read: (database: IDBDatabase) => Promise<PendingRow[]>
-): Promise<{ stored: PendingRow[]; storageFailed: boolean }> {
-  let stored: PendingRow[] | undefined;
+async function elseFromMemory<T>(
+  read: Promise<T[]>,
+  inMemory: () => T[]
+): Promise<{ kept: T[]; storageFailed: boolean }> {
   try {
-    stored = await withDatabase<PendingRow[] | undefined>(undefined, read);
+    return { kept: await read, storageFailed: false };
   } catch (error) {
+    const kept = inMemory();
+    if (kept.length === 0) throw error;
     console.error("Could not read the browser's stored document edits", error);
+    return { kept, storageFailed: true };
   }
-  return { stored: stored ?? [], storageFailed: stored === undefined };
 }
 
 export async function listKeptRows(
   artifactId: string,
   login: string | undefined
 ): Promise<{ rows: KeptRow[]; storageFailed: boolean }> {
-  const { stored, storageFailed } = await rowsInStorage((database) =>
-    readDocumentRows(database, artifactId)
+  const { kept, storageFailed } = await elseFromMemory(readKeptRows(artifactId, login), () =>
+    withMemoryRows([], memoryDocumentRows(artifactId), login).map(listed)
   );
-  const rows = withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(listed);
-  return { rows, storageFailed };
+  return { rows: kept, storageFailed };
 }
 
 export async function listKeptForInbox(
   login: string | undefined
 ): Promise<{ documents: KeptDocumentRows[]; storageFailed: boolean }> {
-  const { stored, storageFailed } = await rowsInStorage(
-    async (database) =>
-      (await settled(
-        database.transaction(STORE, "readonly").objectStore(STORE).getAll()
-      )) as PendingRow[]
+  const { kept, storageFailed } = await elseFromMemory(listKeptDocuments(login), () =>
+    byDocument(withMemoryRows([], everyMemoryRow(), login))
   );
-  return { documents: byDocument(withMemoryRows(stored, everyMemoryRow(), login)), storageFailed };
+  return { documents: kept, storageFailed };
 }
 
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {

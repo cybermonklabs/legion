@@ -46,10 +46,9 @@ export async function asUser(
 
 export async function withAlice(
   browser: Browser,
-  check: (page: Page) => Promise<void>,
-  options?: BrowserContextOptions
+  check: (page: Page) => Promise<void>
 ): Promise<void> {
-  const alice = await asUser(browser, "alice", options);
+  const alice = await asUser(browser, "alice");
   let failed = false;
   let failure: unknown;
   try {

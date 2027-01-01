@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -79,7 +80,7 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	register(t, d, "z_live", session.SessionEntry{MachineID: "test-machine", Title: "reviewer", Dir: "/test/work", Projects: []string{"OTHER"}})
 	register(t, d, "not_named", session.SessionEntry{MachineID: "test-machine", Title: "writer", Dir: "/elsewhere", Projects: []string{"OUT"}})
 
-	handler := sessionsHandler(d)
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil)
 	check := func(requestPath string, want ...string) []listenerwire.SessionInfo {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -152,7 +153,7 @@ func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *t
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
-	handler := sessionsHandler(d)
+	handler := sessionsHandler(clock.Real(), d.registry, d.sessions, nil, nil)
 	get := func(path string) *http.Response {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { atV1 } from "./dispatch-routes";
 import { parsedJson } from "./json-text";
 import { type Features, LabelFeatures } from "./label-features-contracts";
 import {
@@ -20,7 +19,6 @@ import {
 } from "./owner-cases-contracts";
 import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
-import { readsPlans } from "./recorded-plans";
 import { OWNER_CASES, runFields } from "./run-names/run-names";
 import {
   APPROVAL_PATHS,
@@ -268,7 +266,7 @@ export function caseRecords(reads: readonly CapturedRead[]): CaseRecords {
       parsed(first(`/api/v1/artifacts/${id}/text`), DocumentText, "document text")?.markdown,
     plansReads: (project) =>
       answered
-        .filter((read) => readsPlans(read.path, project))
+        .filter((read) => routeOf(read.path) === `/api/v1/projects/${project}/plans`)
         .map((read) => ({ path: read.path, body: "body" in read ? read.body : undefined })),
   };
 }
@@ -426,9 +424,7 @@ function planned(evidence: PlannedWrites) {
       continue;
     }
     if (later || write.method !== "POST") continue;
-    const issue = /^\/api\/v[12]\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(
-      write.path
-    )?.[1];
+    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) continue;
     const upload = uploadOf(write.body);
     if (upload !== undefined)
@@ -487,7 +483,7 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
     (write) =>
       isAnsweredWrite(write) &&
       write.method === "POST" &&
-      atV1(routeOf(write.path)) === "/api/v1/issues" &&
+      routeOf(write.path) === "/api/v1/issues" &&
       write.status >= 200 &&
       write.status < 300 &&
       !ForcedFiling.safeParse(parsedJson(write.body)).success

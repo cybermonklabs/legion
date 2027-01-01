@@ -137,8 +137,15 @@ func qualifiedColumns(alias string, columns []string) string {
 	return strings.Join(qualified, ", ")
 }
 
-func beginCensus(ctx context.Context, database store.Snapshots, table string) (pgx.Tx, error) {
-	tx, err := database.Snapshot(ctx)
+type Snapshots interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+func beginCensus(ctx context.Context, database Snapshots, table string) (pgx.Tx, error) {
+	tx, err := database.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("begin %s census transaction: %w", table, err)
 	}
@@ -153,7 +160,7 @@ func beginCensus(ctx context.Context, database store.Snapshots, table string) (p
 	return tx, nil
 }
 
-func censusTableWalk[R tableWalkRow](ctx context.Context, database store.Snapshots, census tableWalkCensus) (*tableWalkReport[R], error) {
+func censusTableWalk[R tableWalkRow](ctx context.Context, database Snapshots, census tableWalkCensus) (*tableWalkReport[R], error) {
 	tx, err := beginCensus(ctx, database, census.table)
 	if err != nil {
 		return nil, err

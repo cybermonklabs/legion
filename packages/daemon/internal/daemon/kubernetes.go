@@ -236,31 +236,27 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 }
 
 func kubeClient(k config.Kubernetes) (*rest.Config, error) {
-	return restConfigOf(k.Kubeconfig, k.Context, "runtime.kubernetes")
-}
-
-func restConfigOf(kubeconfig, kubeContext, key string) (*rest.Config, error) {
-	if kubeconfig == "" {
+	if k.Kubeconfig == "" {
 		rc, err := rest.InClusterConfig()
 		if err != nil {
-			return nil, fmt.Errorf("%s names no kubeconfig, so the daemon reads in-cluster credentials: %w", key, err)
+			return nil, fmt.Errorf("runtime.kubernetes names no kubeconfig, so the daemon reads in-cluster credentials: %w", err)
 		}
 		return rc, nil
 	}
 	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
-		&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig}, &clientcmd.ConfigOverrides{CurrentContext: kubeContext})
-	if kubeContext == "" {
+		&clientcmd.ClientConfigLoadingRules{ExplicitPath: k.Kubeconfig}, &clientcmd.ConfigOverrides{CurrentContext: k.Context})
+	if k.Context == "" {
 		raw, err := loader.RawConfig()
 		if err != nil {
-			return nil, fmt.Errorf("read %s.kubeconfig %s: %w", key, kubeconfig, err)
+			return nil, fmt.Errorf("read runtime.kubernetes.kubeconfig %s: %w", k.Kubeconfig, err)
 		}
 		if raw.CurrentContext == "" {
-			return nil, fmt.Errorf("%s.context is required: the kubeconfig %s sets no current context", key, kubeconfig)
+			return nil, fmt.Errorf("runtime.kubernetes.context is required: the kubeconfig %s sets no current context", k.Kubeconfig)
 		}
 	}
 	rc, err := loader.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("%s.kubeconfig %s: %w", key, kubeconfig, err)
+		return nil, fmt.Errorf("runtime.kubernetes.kubeconfig %s: %w", k.Kubeconfig, err)
 	}
 	return rc, nil
 }
@@ -386,7 +382,7 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 	if m := c.MicroVM; m != nil {
 		settled.MicroVM = &sandbox.MicroVM{
 			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
-			KeepVolume: m.KeepVolume, KeepVolumeLimit: m.KeepVolumeLimit,
+			KeepVolume: m.KeepVolume,
 		}
 		if work := m.BlockWork; work != nil {
 			settled.MicroVM.BlockWork = &sandbox.BlockWork{Image: work.Image, WorkerImage: work.WorkerImage, Issues: work.Issues}

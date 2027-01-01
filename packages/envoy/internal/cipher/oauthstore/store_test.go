@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -829,7 +828,7 @@ func pinIssuer(t *testing.T, s *oauthstore.Store, ctx context.Context) context.C
 	if _, err := s.Secret(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := s.PinIssuer(accesscount.Track(ctx))
+	pinned, err := s.PinIssuer(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

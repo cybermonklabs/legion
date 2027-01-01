@@ -171,9 +171,7 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		{"a session of the caller's project", facts(heldBy(), seen(minute)), session("s2", "ACME"), holder},
 		{"its own session", facts(works("CORE"), seen(minute)), session("s1", "ACME"), holder},
 		{"one that handed the role back", facts(heldBy(handedBack(minute)), seen(minute)), session("s2", "ACME"), &back},
-		{"a session of a private project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
-		{"a session of a private project and one of the caller's", facts(works("CORE", "ACME"), seen(minute)), session("s2", "ACME"), holder},
-		{"a session that names no project", facts(works(), seen(minute)), session("s2", "ACME"), holder},
+		{"a session of another project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
 		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
 		{"a suspended one whose state nobody knows", facts(heldBy(), suspended, noPresenceAnswer), session("s2", "ACME"), nil},
 	} {
@@ -181,12 +179,6 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		if d.Answer.Reason != native.RoleClaimRefusalHeldByOther || !reflect.DeepEqual(d.Answer.Holder, row.want) {
 			t.Errorf("%s: %+v with holder %+v", row.what, d.Answer, d.Answer.Holder)
 		}
-	}
-	d := rolelease.Claim(rolelease.ClaimInput{Facts: facts(works("CORE"), seen(minute)), By: session("s2", "ACME"), Public: nobodyKnows, Ask: native.RoleClaimRequest{
-		Role: architect.Name, Project: architect.Project, ClientInstanceID: "p2", Mode: soft,
-	}})
-	if d.Answer.Reason != native.RoleClaimRefusalHeldByOther || d.Answer.Holder != nil {
-		t.Errorf("while nobody can say of the holder's project: %+v with holder %+v", d.Answer, d.Answer.Holder)
 	}
 }
 
@@ -237,46 +229,6 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 		}
 		if (d.Answer.Result == "held") != row.won || !reflect.DeepEqual(d.Link, want) {
 			t.Errorf("%s: %+v with link %+v", row.what, d.Answer, d.Link)
-		}
-	}
-}
-
-func TestAClaimThroughAListenerOfSomeProjectsCountsThereAlone(t *testing.T) {
-	through := func(id, principal string, projects ...string) rolelease.Caller {
-		by := session(id, "ACME")
-		by.Principal = principal
-		if len(projects) > 0 {
-			by.Ceiling = seeing(projects...)
-		}
-		return by
-	}
-	for _, row := range []struct {
-		what        string
-		first, next rolelease.Caller
-		won, link   bool
-	}{
-		{"one person on one listener", through("s1", "ann", "ACME"), through("s2", "ann", "ACME"), true, false},
-		{"on the listener, then at the service", through("s1", "ann", "ACME"), through("s2", "ann"), false, false},
-		{"at the service, then on the listener", through("s1", "ann"), through("s2", "ann", "ACME"), false, false},
-		{"on listeners of other projects", through("s1", "ann", "ACME"), through("s2", "ann", "ACME", "CORE"), false, false},
-		{"two persons on one listener", through("s1", "ann", "ACME"), through("s2", "bob", "ACME"), false, false},
-		{"two whom nobody verified on one listener", through("s1", "", "ACME"), through("s2", "", "ACME"), false, false},
-		{"one person at the service", through("s1", "ann"), through("s2", "ann"), true, true},
-	} {
-		first := claim(facts(leaseless()), row.first, "p1", soft).Next
-		if named := first.Holder.Principal; (named == "") != (row.first.Principal == "") {
-			t.Errorf("%s: the lease holds the principal %q for a caller of %q", row.what, named, row.first.Principal)
-		}
-		if again := claim(facts(*first, seen(0)), row.first, "p1", soft); again.Next != nil {
-			t.Errorf("%s: the holder's second claim writes %+v over %+v", row.what, again.Next.Holder, first.Holder)
-		}
-		d := claim(facts(*first, seen(0)), row.next, "p1", soft, replacing("s1"))
-		if won, lost := d.Answer.Result == native.RoleClaimResultHeld, d.Answer.Reason == native.RoleClaimRefusalHeldByOther; won != row.won || lost == row.won || (d.Link != nil) != row.link {
-			t.Errorf("%s, a new session of the live holder's process: %+v with link %+v, want it won %t, or refused for the holder", row.what, d.Answer, d.Link, row.won)
-		}
-		taken := claim(facts(*first, seen(0)), row.next, "p2", hard, replacing("s1"))
-		if taken.Answer.Result != native.RoleClaimResultHeld || (taken.Link != nil) != row.link {
-			t.Errorf("%s, a hard claim: %+v with link %+v", row.what, taken.Answer, taken.Link)
 		}
 	}
 }

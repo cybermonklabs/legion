@@ -3,8 +3,6 @@ package store
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestAWindowFollowsItsItemIntoAnotherProject: a new version of a conversation's file gives the file, and the posts on
@@ -30,7 +28,6 @@ func TestAWindowFollowsItsItemIntoAnotherProject(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			facts.LoadHandWrittenRows(t, database.Pool)
 			seedContentProjects(t, database)
 			if began {
 				beginKeyFills(t, database)

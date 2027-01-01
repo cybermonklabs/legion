@@ -511,9 +511,6 @@
         "keep_volume": {
           "type": "boolean"
         },
-        "keep_volume_limit": {
-          "type": "integer"
-        },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
         },
@@ -983,7 +980,8 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
-          "const": true
+          "const": true,
+          "type": "boolean"
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -1087,6 +1085,9 @@
         "port": {
           "type": "integer"
         },
+        "private_name_rules_file": {
+          "type": "string"
+        },
         "probe_interval_seconds": {
           "type": "integer"
         },
@@ -1130,7 +1131,8 @@
           ]
         },
         "review_round_cap": {
-          "const": 3
+          "const": 3,
+          "type": "integer"
         },
         "role_config_files": {
           "additionalProperties": {

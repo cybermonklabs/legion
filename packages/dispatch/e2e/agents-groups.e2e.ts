@@ -26,7 +26,6 @@ import {
 } from "./api";
 import { coveredPresses, wordsUnder } from "./design-audits";
 import { expectFootClear } from "./foot-probe";
-import { resizeTo } from "./frames";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
 import { setEventCreatedAt } from "./seed";
@@ -488,7 +487,7 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
       [375, 3],
       [360, 2],
     ] as const) {
-      await resizeTo(page, { height: 844, width });
+      await page.setViewportSize({ height: 844, width });
       for (const [id, title] of named.slice(0, fitting)) {
         const row = agentRow(page, id);
         await row.evaluate((element) => element.scrollIntoView({ block: "center" }));

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,7 +66,6 @@ const (
 func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -214,7 +212,6 @@ func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore
 
 func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testing.T, started string) {
 	database, stopped := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -477,7 +474,6 @@ func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule i
 func backfilledDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	ctx := context.Background()
-	facts.LetRowsDiffer(t, database.Pool)
 	appendIssueEvent(t, database)
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
@@ -581,7 +577,7 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 // the document from the version's event by the two versions its row records - version, which that
 // release moved, against store_version, which only this build's index pass writes
 // (readEventsAfterCursor) - and by no row naming no node, of which there is none here. Its drain
-// then reads what the store still asserts of the document beside the rows (refs.PlanBlocks) and
+// then reads what the store still asserts of the document beside the rows (refs.IndexBlocks) and
 // states the dropped block gone and its link retracted.
 //
 // The release before takes every period of the lease while it serves, as in
@@ -590,7 +586,6 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)

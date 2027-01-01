@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A Claude Code Legion pane that stops now cancels a role claim that is still
-  on its way. A Codex Legion thread says once in its log that it waits for a
-  role that an earlier process of the same thread holds.
-time: 2026-12-31T12:30:00Z
-custom:
-    Issue: INFRA-8612

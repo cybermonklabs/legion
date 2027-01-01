@@ -272,9 +272,9 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	if len(labels) == 0 {
 		return markdown
 	}
-	size, fits := standInDefinitionsSize(markdown, labels)
-	if !fits {
-		panic("pmdoc: footnote definitions exceed addressable memory")
+	size := len(markdown)
+	for _, label := range labels {
+		size += len("\n\n[^]: ") + len(standInDefinitionText) + len(label)
 	}
 	var full strings.Builder
 	full.Grow(size)
@@ -286,30 +286,11 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	return full.String()
 }
 
-func standInDefinitionsSize(markdown string, labels []string) (int, bool) {
-	const maxSize = int(^uint(0) >> 1)
-	left := maxSize - len(markdown)
-	for _, label := range labels {
-		overhead := len("\n\n[^]: ") + len(standInDefinitionText)
-		if overhead > left {
-			return 0, false
-		}
-		left -= overhead
-		if !writeEscapedFootnoteLabel(nil, label, &left) {
-			return 0, false
-		}
-	}
-	return maxSize - left, true
-}
-
 const standInDefinitionText = "x"
 
 func writeStandInDefinition(out *strings.Builder, label string) {
 	out.WriteString("[^")
-	left := int(^uint(0) >> 1)
-	if !writeEscapedFootnoteLabel(out, label, &left) {
-		panic("pmdoc: escaped footnote label exceeds addressable memory")
-	}
+	out.WriteString(escapeFootnoteLabel(label))
 	out.WriteString("]: " + standInDefinitionText)
 }
 
@@ -334,7 +315,7 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
 	}
-	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck // deprecated because it reads one line alone, and a footnote label ends on the line that it starts on.
+	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck
 	if closure < 0 {
 		return nil
 	}

@@ -166,14 +166,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const control = rowElement()?.querySelector<HTMLButtonElement>(rowActionSelector(action));
     return control == null || control.disabled ? null : control;
   };
-  const focusedMargin = () => {
-    const margin = document.activeElement?.closest("[data-text-margin]");
-    return margin != null && tree.container.current?.contains(margin) ? margin : undefined;
-  };
-  const marginReplyButton = (margin: Element) =>
-    margin.querySelector<HTMLButtonElement>("button[data-thread-reply]");
-  const marginReplyField = (margin: Element) =>
-    margin.querySelector<HTMLTextAreaElement>("[data-thread-reply-editor] textarea:not(:disabled)");
   const rowStops = (): HTMLElement[] => {
     const row = focusedItem();
     if (row === null) return [];
@@ -449,13 +441,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "r",
       label: `${CONTROL_LABELS.reply} to the focused row`,
       run: () => {
-        const margin = focusedMargin();
-        if (margin != null) {
-          const button = marginReplyButton(margin);
-          if (button !== null) button.click();
-          else marginReplyField(margin)?.focus();
-          return;
-        }
         const node = focusedRow()?.node;
         const item = node === undefined ? undefined : replyItemOf(node);
         if (item === undefined || tree.writer === undefined) return;
@@ -463,10 +448,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         tree.writer.replyTo(item);
       },
       when: () => {
-        const margin = focusedMargin();
-        if (margin != null) {
-          return marginReplyButton(margin) !== null || marginReplyField(margin) !== null;
-        }
         const node = focusedRow()?.node;
         return tree.writer !== undefined && node !== undefined && replyItemOf(node) !== undefined;
       },

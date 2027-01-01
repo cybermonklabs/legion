@@ -222,14 +222,7 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
     })
   }
   try {
-    const result = await executeFallbackTool(
-      identity,
-      envoyClient,
-      topicTracker,
-      name,
-      args,
-      stopping,
-    )
+    const result = await executeFallbackTool(identity, envoyClient, topicTracker, name, args)
     return mcpResult(result)
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error"

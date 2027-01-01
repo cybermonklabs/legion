@@ -16,7 +16,6 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
-  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -693,7 +692,7 @@ export default function (pi) {
   await start([]);
   let sid = await registered(0);
 
-  const connection: NatsConnection = await natsConnection(connect, nats, "the card deliveries");
+  const connection: NatsConnection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

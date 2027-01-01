@@ -1,12 +1,10 @@
 import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
-import type { MailHost } from "../../src/native/host";
-import type { SignedIn } from "../../src/native/mail-connection";
-import { MailLinks, type MailLinksOptions } from "../../src/native/mail-links";
-import { NativeMail } from "../../src/native/native-mail";
-import { StandInRoleService, type Verb } from "./hub-service";
+import type { RoleHost } from "../../src/native/host";
+import { openRoleMail, type SignedIn } from "../../src/native/role-links";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { rightsTo } from "./rights";
 import { Timeline } from "./role-mail-runs/timeline";
+import { StandInRoleService, type Verb } from "./hub-service";
 
 export { rightsTo };
 
@@ -47,7 +45,7 @@ export class Bench {
     let rights = options.rights === "none" ? undefined : (options.rights ?? rightsTo("ACME"));
     let changed = () => {};
     let connection: MemoryConnection | undefined;
-    const host: MailHost = {
+    const host: RoleHost = {
       give: (item) => {
         const text = item.kind === "copy" ? item.envelope.payload_summary : "gap";
         this.said.push(item.kind === "copy" && item.mail.repeat ? `${text}, maybe again` : text);
@@ -56,7 +54,7 @@ export class Bench {
       tell: ({ role }, { kind }) => this.said.push(`${role} ${kind}`),
       tellSession: ({ kind }) => this.said.push(kind),
     };
-    const program: MailLinksOptions & { readonly host: MailHost } = {
+    const mail = openRoleMail({
       session: SESSION,
       process: "process-1",
       host,
@@ -98,10 +96,7 @@ export class Bench {
             },
           };
         }),
-    };
-    const links = new MailLinks(program);
-    const mail = new NativeMail({ ...program, wire: links, capabilities: links.capabilities });
-    links.start(mail);
+    });
     for (const role of roles) mail.want(role);
     return {
       mail,

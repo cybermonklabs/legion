@@ -1,5 +1,4 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
-import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import type { SessionNotice } from "./host";
 
 const AGAIN_FIRST_MS = 2_000;
@@ -8,16 +7,13 @@ const ANSWER_MAX_MS = 10_000;
 const END_AGAIN_MS = 250;
 const SILENT_MS = 2 * 60_000;
 
-const STANDS = { silent: false, refused: false, unfit: undefined } as const;
-
 export type HeartbeatEvent =
   | { readonly kind: "up" | "down" | "no-rights" | "time" }
   | { readonly kind: "end" }
-  | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
 export type HeartbeatAnswer =
-  | { readonly result: "stands" | "ended"; readonly mail?: HeartbeatMail }
+  | { readonly result: "stands" | "ended" }
   | { readonly result: "unavailable"; readonly retry_after_ms: number }
   | { readonly result: "refused"; readonly code: string }
   | { readonly result: "unfit"; readonly field: string };
@@ -36,12 +32,10 @@ export interface Heartbeat {
   readonly endsFrom: number;
   readonly nextAt: number;
   readonly againAt: number | undefined;
-  readonly mailAt?: number;
   readonly notBefore: number;
   readonly tries: number;
   readonly since: number | undefined;
   readonly silent: boolean;
-  readonly unpushedReadAt: number;
   readonly refused: boolean;
   readonly unfit: string | undefined;
 }
@@ -50,7 +44,6 @@ export interface HeartbeatStep {
   readonly heartbeat: Heartbeat;
   readonly send?: { readonly beat: number; readonly end: boolean };
   readonly regular: boolean;
-  readonly readRoleMail: boolean;
   readonly tell: readonly SessionNotice[];
   readonly at?: number;
 }
@@ -69,7 +62,6 @@ export function newHeartbeat(): Heartbeat {
     tries: 0,
     since: undefined,
     silent: false,
-    unpushedReadAt: 0,
     refused: false,
     unfit: undefined,
   };
@@ -92,10 +84,8 @@ export function heartbeatStep(
   const again = state.againAt !== undefined && now >= state.againAt;
   const regularAt = Math.max(state.nextAt, state.notBefore) - (again ? AGAIN_FIRST_MS : 0);
   const isRegular = !isEnd && now >= regularAt;
-  const mailDue =
-    !isEnd && state.mailAt !== undefined && now >= Math.max(state.mailAt, state.notBefore);
   let send: HeartbeatStep["send"];
-  if (state.up && state.ending !== "done" && (isRegular || again || mailDue)) {
+  if (state.up && state.ending !== "done" && (isRegular || again)) {
     const tries = state.tries + 1;
     const beat = state.beats + 1;
     send = { beat, end: isEnd };
@@ -105,8 +95,7 @@ export function heartbeatStep(
       open: { beat, at: now },
       presences: isEnd ? state.presences : [...state.presences, { beat, at: now }],
       tries,
-      againAt: isEnd ? now + END_AGAIN_MS : Math.max(now + wait(tries, random), state.notBefore),
-      mailAt: undefined,
+      againAt: now + (isEnd ? END_AGAIN_MS : wait(tries, random)),
       since: state.since ?? now,
       nextAt: isRegular ? now + SESSION_HEARTBEAT_MS : state.nextAt,
     };
@@ -116,24 +105,16 @@ export function heartbeatStep(
     tell.push({ kind: "presence-silent", since: silentAt - SILENT_MS });
     state = { ...state, silent: true };
   }
-  const isUnpushed = standsNone(state);
-  const readRoleMail = isUnpushed && now >= state.unpushedReadAt;
-  if (readRoleMail) state = { ...state, unpushedReadAt: now + SESSION_HEARTBEAT_MS };
   const due = [
     ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
-    ...(state.up && !isEnd && state.mailAt !== undefined
-      ? [Math.max(state.mailAt, state.notBefore)]
-      : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
-    ...(isUnpushed ? [state.unpushedReadAt] : []),
     ...(isEnd ? state.presences.map(({ at }) => at + ANSWER_MAX_MS) : []),
   ];
   return {
     heartbeat: state,
     ...(send === undefined ? {} : { send }),
     regular: send !== undefined && isRegular,
-    readRoleMail,
     tell,
     ...(due.length === 0 ? {} : { at: Math.min(...due) }),
   };
@@ -149,10 +130,8 @@ function taken(
   switch (event.kind) {
     case "time":
       return state;
-    case "beat-by":
-      return state.ending === "no" ? { ...state, mailAt: event.at } : state;
     case "up":
-      return { ...state, up: true, open: undefined, againAt: now };
+      return { ...state, up: true, open: undefined, againAt: now, notBefore: 0 };
     case "down":
       return { ...state, up: false, open: undefined, since: state.since ?? now };
     case "no-rights":
@@ -170,25 +149,18 @@ function taken(
         const isLastWord = answer.result !== "ended" || presences.length === 0;
         return { ...state, againAt: undefined, ending: isLastWord ? "done" : state.ending };
       }
-      const { open, since } = state;
-      if (beat !== open?.beat) {
-        const sent = state.presences.find((one) => one.beat === beat);
-        const isInTime = sent !== undefined && now < sent.at + ANSWER_MAX_MS;
-        const stands = isInTime && since !== undefined && answer.result === "stands";
-        if (!stands || !standsNone(state)) return { ...state, presences };
-        if (state.silent) tell.push({ kind: "presence-answers" });
-        return { ...state, presences, since: open?.at, ...STANDS };
-      }
+      const { open } = state;
+      if (beat !== open?.beat) return { ...state, presences };
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
         const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
-        const notBefore = Math.max(state.notBefore, now + named);
+        const pause = Math.max(wait(state.tries, random), named);
         return {
           ...state,
           open: undefined,
           presences,
-          againAt: Math.max(now + wait(state.tries, random), notBefore),
-          notBefore,
+          againAt: now + pause,
+          notBefore: now + named,
         };
       }
       const quiet = {
@@ -210,22 +182,17 @@ function taken(
         return { ...quiet, refused: true };
       }
       if (state.silent) tell.push({ kind: "presence-answers" });
-      return { ...quiet, ...STANDS };
+      return { ...quiet, silent: false, refused: false };
     }
   }
 }
 
-function standsNone({ silent, refused, unfit }: Heartbeat): boolean {
-  return silent || refused || unfit !== undefined;
-}
-
 function settled(state: Heartbeat, presences: readonly Sent[], now: number): Heartbeat {
   const isEndDue = state.ending === "yes" && presences.length < state.presences.length;
-  const againAt = Math.max(now, (state.open?.at ?? -Infinity) + END_AGAIN_MS);
   return {
     ...state,
     presences,
-    ...(isEndDue ? { endsFrom: state.beats + 1, againAt } : {}),
+    ...(isEndDue ? { endsFrom: state.beats + 1, againAt: now } : {}),
   };
 }
 

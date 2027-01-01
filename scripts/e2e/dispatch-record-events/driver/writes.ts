@@ -10,7 +10,7 @@ import { sessions } from "./state";
 export async function makeProject(name: string): Promise<void> {
   const answer = await req(
     "POST",
-    "/api/v2/projects",
+    "/api/v1/projects",
     { cookie: sessions.alice },
     { key: options.project, name }
   );

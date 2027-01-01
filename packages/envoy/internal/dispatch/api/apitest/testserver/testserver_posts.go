@@ -3,7 +3,7 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -14,16 +14,15 @@ type postsTestOptions struct {
 	NoAgentPublisher bool
 	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
-	RolesAtService   bool
 }
 
-func postsTestInput(options postsTestOptions) conversations.PostsDepsInput {
+func postsTestInput(options postsTestOptions) api.PostsDepsInput {
 	agentPublisher := options.AgentPublisher
 	switch {
 	case options.NoAgentPublisher:
 		agentPublisher = nil
 	case agentPublisher == nil:
-		agentPublisher = conversations.NewAgentPublishRecorder()
+		agentPublisher = api.NewAgentPublishRecorder()
 	}
-	return conversations.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RolesAtService: options.RolesAtService}
+	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender}
 }

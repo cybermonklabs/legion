@@ -1,4 +1,5 @@
-import { IssueStatus, StatusIcon, type StatusMark } from "./IssueStatus";
+import type { ReactNode } from "react";
+import { issueRing } from "./issue-ring";
 import type { StatusDomain, StatusValue } from "./types";
 
 export const STATUS_DOMAINS = [
@@ -10,9 +11,32 @@ export const STATUS_DOMAINS = [
   "approval",
 ] as const satisfies readonly StatusDomain[];
 
-const MARKS: Readonly<
-  Record<Exclude<StatusDomain, "issue">, Readonly<Record<string, StatusMark>>>
-> = {
+interface StatusMark {
+  readonly word: string;
+  readonly tone: string;
+  readonly shape: ReactNode;
+}
+
+const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>> = {
+  issue: {
+    triage: { word: "Triage", tone: "text-issue-ring-idle", shape: issueRing("triage") },
+    icebox: { word: "Icebox", tone: "text-issue-ring-idle", shape: issueRing("icebox") },
+    backlog: { word: "Backlog", tone: "text-issue-ring-idle", shape: issueRing("backlog") },
+    todo: { word: "Todo", tone: "text-issue-ring-idle", shape: issueRing("todo") },
+    in_progress: {
+      word: "In progress",
+      tone: "text-issue-ring-active",
+      shape: issueRing("in_progress"),
+    },
+    testing: { word: "Testing", tone: "text-issue-ring-active", shape: issueRing("testing") },
+    needs_review: {
+      word: "Needs review",
+      tone: "text-issue-ring-active",
+      shape: issueRing("needs_review"),
+    },
+    retro: { word: "Retro", tone: "text-issue-ring-active", shape: issueRing("retro") },
+    done: { word: "Done", tone: "text-issue-ring-done", shape: issueRing("done") },
+  },
   check: {
     passed: { word: "Passed", tone: "text-success", shape: <path d="m3 8 3.5 3.5L13 4" /> },
     failed: { word: "Failed", tone: "text-danger", shape: <path d="m4 4 8 8M12 4l-8 8" /> },
@@ -213,18 +237,23 @@ export interface StatusProps {
 }
 
 export function Status({ value, className }: StatusProps) {
-  if (value.domain === "issue") {
-    return <IssueStatus className={className} state={value.state} word={value.word} />;
-  }
   const states = MARKS[value.domain];
   const mark = Object.hasOwn(states, value.state) ? states[value.state] : undefined;
+  const fallbackTone = value.domain === "issue" ? "text-issue-ring-idle" : "text-text-muted";
   return (
-    <StatusIcon
-      className={className}
-      shape={mark?.shape ?? UNKNOWN_MARK}
-      state={value.state}
-      tone={mark?.tone ?? "text-text-muted"}
-      word={mark?.word ?? value.word ?? value.state}
-    />
+    <svg
+      aria-label={mark?.word ?? value.word ?? value.state}
+      className={`inline-block size-4 shrink-0 align-middle ${mark?.tone ?? fallbackTone} ${className ?? ""}`}
+      data-status-glyph={value.state}
+      fill="none"
+      role="img"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.5"
+      viewBox="0 0 16 16"
+    >
+      {mark?.shape ?? (value.domain === "issue" ? issueRing(value.state) : UNKNOWN_MARK)}
+    </svg>
   );
 }

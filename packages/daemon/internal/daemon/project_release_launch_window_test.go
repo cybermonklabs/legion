@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -31,7 +30,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	commits := make(chan releaseWindowStop, 1)
 	window := &releaseStartWindow{launched: make(chan time.Time, 1)}
 	rig := newIdleRigWith(t, idleRigOptions{
-		Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle, refreshClock: clocktest.New(time.Now()),
+		Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle,
 		reviewedPulls: []string{name},
 		BeforeBoot: func(r *idleWakeRig) {
 			ctx := t.Context()
@@ -70,7 +69,6 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 			}
 			window.commitStop = func() error {
 				r.board.refuseWorkflowReads(seed.key, true)
-				r.board.refuseProjectListings(true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
 				if err == nil {
 					commits <- stop
@@ -108,9 +106,13 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	}
 	t.Logf("from Dispatch's Backlog commit to the sandbox returning its successful start: %v", interval)
 
+	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil)
+	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
+	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
+		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
+	}
 	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
-	dispatchHandled(t, rig.js, rig.cfg.Project, delivered)
 	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the Backlog commit, once the daemon can read it, to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
 		if stored.Status != "backlog" || stored.LastDispatchSeq != stop.seq || stored.StoppedBy != issue.key || rig.api.claim(window.token).Locator != nil {
@@ -119,17 +121,10 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
-	rig.board.openHistory(issue.key)
-	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil)
-	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
-	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
-		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
-	}
-	rig.board.refuseProjectListings(false)
-	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
-	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the architect's start requests from the boot to settle before the daemon stops", func() bool {
-		return len(startRequestsOf(t, rig.pool, issue.key)) == 0
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the daemon's Dispatch consumer to acknowledge the delivered Backlog notification", func() bool {
+		return releaseWindowAcknowledged(rig, delivered)
 	})
+	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
 	rig.stopDaemon()
 	stored := readIssue(t, rig.pool, issue.key)
@@ -146,6 +141,15 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		t.Fatalf("after Backlog and reboot %s has locator %v and %d successful starts, want no process and one start before the stop", window.token, held.Locator, launches)
 	}
 	t.Log("the queued retry finished after reboot without a second process start")
+}
+
+func releaseWindowAcknowledged(rig *idleWakeRig, seq uint64) bool {
+	consumer, err := rig.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", "legion-go-"+rig.cfg.Project+"-dispatch")
+	if err != nil {
+		return false
+	}
+	info, err := consumer.Info(context.Background())
+	return err == nil && info.AckFloor.Stream >= seq
 }
 
 type releaseWindowStop struct {
@@ -176,7 +180,6 @@ func commitReleaseWindowBacklog(board *liveDispatch, key string) (releaseWindowS
 	issue.status, issue.seq = "backlog", seq
 	board.issues[key] = issue
 	board.putEvent(key, id, raw)
-	board.refuseHistoryUntilReadLocked(key, id)
 	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), seq: seq, raw: raw, committed: time.Now()}, nil
 }
 

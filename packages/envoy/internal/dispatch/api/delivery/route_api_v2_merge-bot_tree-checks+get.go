@@ -16,5 +16,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       mergeBotDayQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeBotTreeChecksV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
 		Refusals:    mergeBotDayRefusals,
+		RefusalForm: core.RefusalProblem,
 	}
 })

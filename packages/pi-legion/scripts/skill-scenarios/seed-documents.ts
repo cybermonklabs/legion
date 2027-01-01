@@ -43,16 +43,10 @@ function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
     )) {
       const attribute = declared.get(name);
       if (attribute === undefined) continue;
-      const reading = {
-        type,
-        attribute: name,
-        attrs: undefined,
-        issueTreeCreatableSince: undefined,
-      };
-      const refs = parseBlockPointerValue(value, reading);
+      const refs = parseBlockPointerValue(value);
       if (refs === undefined)
         throw new Error(
-          `dispatch: ${source} holds a ${type} block whose ${name} value Dispatch refuses: ${blockPointerValueProblem(value, reading)}`
+          `dispatch: ${source} holds a ${type} block whose ${name} value Dispatch refuses: ${blockPointerValueProblem(value)}`
         );
       for (const ref of refs) {
         const target = parseCanonicalBlockReference(ref);

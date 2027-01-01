@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -212,8 +211,8 @@ func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 		v.GitCache = base
 		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
 		argv := pod.InitContainers[0].Command
-		if len(argv) < 2 || argv[0] != VWSDBinary || argv[1] != "pod" || len(argv)%2 != 0 {
-			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, VWSDBinary)
+		if len(argv) < 2 || argv[0] != vwsdBinary || argv[1] != "pod" || len(argv)%2 != 0 {
+			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, vwsdBinary)
 		}
 		flags := map[string]string{}
 		for i := 2; i < len(argv); i += 2 {
@@ -401,7 +400,7 @@ func TestVirtualPodUsesDeploymentMetadataDenialLabel(t *testing.T) {
 
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
-	checkout, err := rolestart.WorkspaceDir(rootSpec(t).Repository, testTree)
+	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,14 +409,11 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 		keep          bool
 		kept, next    string
 		nextKept      bool
-		limit         int
 	}{
-		"a checkout pod kept after the issue became virtual":                        {nil, testVirtual(), false, checkout, virtualWorkspace, false, 0},
-		"a virtual pod kept after the issue left the block":                         {testVirtual(), nil, false, virtualWorkspace, checkout, false, 0},
-		"a checkout survives while its issue is selected":                           {nil, testVirtual(), true, checkout, checkout, true, 0},
-		"a virtual pod needs no kept volume until replacement":                      {testVirtual(), nil, true, virtualWorkspace, checkout, true, 0},
-		"a checkout survives while its issue is selected, under a limit of 10":      {nil, testVirtual(), true, checkout, checkout, true, 10},
-		"a virtual pod needs no kept volume until replacement, under a limit of 10": {testVirtual(), nil, true, virtualWorkspace, checkout, true, 10},
+		"a checkout pod kept after the issue became virtual":   {nil, testVirtual(), false, checkout, virtualWorkspace, false},
+		"a virtual pod kept after the issue left the block":    {testVirtual(), nil, false, virtualWorkspace, checkout, false},
+		"a checkout survives while its issue is selected":      {nil, testVirtual(), true, checkout, checkout, true},
+		"a virtual pod needs no kept volume until replacement": {testVirtual(), nil, true, virtualWorkspace, checkout, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -425,9 +421,6 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 				return func(o *Options) {
 					o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: v}
 					o.Sandbox.MicroVM.KeepVolume = tc.keep
-					if tc.limit > 0 {
-						o.Sandbox.MicroVM.KeepVolumeLimit = new(tc.limit)
-					}
 				}
 			}
 			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})

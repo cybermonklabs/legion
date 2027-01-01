@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -16,11 +15,10 @@ func (s *server) startTestHooks(lifetime context.Context) {
 	}
 }
 
-func (s *server) testHookKinds() []countedWork {
-	if s.Hooks.Fanout == nil {
-		return nil
+func (s *server) waitTestHooks() {
+	if s.Hooks.Fanout != nil {
+		s.Hooks.Fanout.Wait()
 	}
-	return []countedWork{{kind: "test_hooks", work: &s.Hooks.Fanout.Running}}
 }
 
 func startTestHookFanout(s *server, lifetime context.Context) *core.TestHookFanout {
@@ -33,9 +31,10 @@ func startTestHookFanout(s *server, lifetime context.Context) *core.TestHookFano
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     fanout.Dial,
-		Channels: []string{core.TestHooksChannel, core.TestHookAcksChannel, processes.DeregisteredChannel},
+		Channels: []string{core.TestHooksChannel, core.TestHookAcksChannel},
 		OnNotify: fanout.OnNotify,
 	}
-	fanout.Running.Go(func() { listener.Run(lifetime) })
+	fanout.Running.Add(1)
+	go func() { defer fanout.Running.Done(); listener.Run(lifetime) }()
 	return fanout
 }

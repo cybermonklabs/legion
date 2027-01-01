@@ -82,7 +82,13 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	}
 	to.callWait.Store(from.callWait.Load())
 	to.drainWait.Store(from.drainWait.Load())
-	copyHooks(to, from)
+	to.stopArmed.Store(from.stopArmed.Load())
+	to.beforeRelease.Store(from.beforeRelease.Load())
+	to.attempted.Store(from.attempted.Load())
+	to.retrying.Store(from.retrying.Load())
+	to.checked.Store(from.checked.Load())
+	to.awaitingSettings.Store(from.awaitingSettings.Load())
+	to.settingsWaiting.Store(from.settingsWaiting.Load())
 	return to
 }
 

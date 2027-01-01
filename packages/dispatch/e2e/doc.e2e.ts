@@ -32,7 +32,6 @@ import {
   selectEditorText,
   typeAtEnd,
 } from "./editor";
-import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -106,8 +105,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     await expect(editor.locator('input[type="checkbox"]')).toBeVisible();
     await expect(editor.locator("pre code")).toBeVisible();
     await expect(page.getByRole("button", { name: /^(Edit|Preview)$/ })).toHaveCount(0);
-    await expect(viewPanel(page, "Spec")).toBeVisible();
-    await expect(viewPanel(page, "Spec").locator("textarea")).toHaveCount(0);
+    await expect(page.getByRole("tabpanel", { name: "Spec" }).locator("textarea")).toHaveCount(0);
 
     await page.screenshot({ path: testInfo.outputPath("rendered-document.png"), fullPage: true });
   } finally {
@@ -337,9 +335,7 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/activity`);
-    await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await page.getByRole("tab", { name: "Spec" }).click();
     const opener = page.getByRole("button", { name: "Name version" });
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "Name this version" });
@@ -452,7 +448,7 @@ test("reloading mid-edit reopens the same content", async ({ browser }) => {
   }
 });
 
-test("view round-trips keep one document connection, the typed text, and the Conversation scroll position", async ({
+test("tab round-trips keep one document connection, the typed text, and the Conversation scroll position", async ({
   browser,
 }) => {
   await createProject({ key: "TABS", name: "Tabs" });
@@ -482,28 +478,22 @@ test("view round-trips keep one document connection, the typed text, and the Con
     const scrollPosition = await page.evaluate(() => window.scrollY);
     expect(scrollPosition).toBeGreaterThan(0);
 
-    const views = await page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button")
-      .allTextContents();
-    expect(views).toContain("Plan");
-    expect(views).not.toContain("Steps");
-    const path: readonly (readonly [IssueView, string])[] = [
-      ["Spec", "s"],
-      ["Verification", "k"],
-      ["Plan", "p"],
-    ];
-    for (const [name, key] of [...path].reverse()) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
-      await expectView(page, name);
+    const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
+    const names = await tabs.allTextContents();
+    const path = names.slice(names.indexOf("Spec"), names.indexOf("Conversation") + 1);
+    expect(path).toContain("Plan");
+    expect(path).not.toContain("Steps");
+    for (const name of path.slice(0, -1).reverse()) {
+      await page.keyboard.press("ArrowLeft");
+      await expect(page.getByRole("tab", { name, selected: true })).toBeFocused();
     }
+    await expect(page.getByRole("tab", { name: "Spec" })).toBeFocused();
     await expect(editor).toContainText("stay mounted");
-    for (const [name, key] of [...path.slice(1), ["All", "c"] as const]) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
-      await expectView(page, name);
+    for (const name of path.slice(1)) {
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("tab", { name, selected: true })).toBeFocused();
     }
+    await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
     await expect(page.getByText("Existing message 29")).toBeVisible();
     await expect.poll(sockets).toBe(1);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scrollPosition);
@@ -706,7 +696,7 @@ test("document marks and table alignment use classes rather than inline styles",
 
 const editorTransportMarkers = [/[^.\w$]getXmlFragment\(/u, /permissionDeniedHandler/u];
 
-test("the Conversation tab downloads no editor transport; the Spec view loads it on demand", async ({
+test("the Conversation tab downloads no editor transport; the Spec tab loads it on demand", async ({
   browser,
 }) => {
   await createProject({ key: "LAZY", name: "Lazy" });
@@ -738,12 +728,15 @@ test("the Conversation tab downloads no editor transport; the Spec view loads it
     };
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expectView(page, "All");
+    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
     await expect(page.getByText("A message, no document")).toBeVisible();
     expect(scripts.size).toBeGreaterThan(1);
     expect(await transportChunks()).toEqual([]);
 
-    await openView(page, "Spec");
+    await page.getByRole("tab", { name: "Spec" }).click();
     await expect(documentEditor(page)).toContainText("Use SQLite");
     expect((await transportChunks()).length).toBeGreaterThan(0);
   } finally {

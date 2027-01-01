@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -301,7 +300,8 @@ func registrationRefusal(t *testing.T, code string) error {
 		_ = conn.Close(t.Context())
 	}
 	_, isConnectError := errors.AsType[*pgconn.ConnectError](err)
-	if !isConnectError || !store.ReadSQLState(err).Is(code) {
+	carried, isServerError := errors.AsType[*pgconn.PgError](err)
+	if !isConnectError || !isServerError || carried.Code != code {
 		t.Fatalf("startup refusal = %T (%v), want a *pgconn.ConnectError carrying a *pgconn.PgError with SQLSTATE %s",
 			err, err, code)
 	}

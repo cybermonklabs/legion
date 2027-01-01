@@ -34,8 +34,7 @@ export function renderCommandHelp(
   placeholder: (info: FieldInfo) => string,
   example: string
 ): string {
-  const usage = surface.positional?.usage ??
-    surface.usage ?? [`Usage: dispatch ${surface.command} [flags]`];
+  const usage = surface.positional?.usage ?? [`Usage: dispatch ${surface.command} [flags]`];
   return [
     ...usage,
     "",

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The `merge-window` conflict worker now ends its maintenance passes when it stops, and waits for them 5 seconds at most. Before, on Ctrl-C at a terminal, the git of a running pass went on after the worker had exited, since a terminal's interrupt does not reach the passes' git.
-time: 2026-12-31T20:27:22Z
-custom:
-  Issue: INFRA-10216

@@ -19,13 +19,12 @@ type Attempts struct {
 
 func NewAttempts(pool *store.Pool) *Attempts { return &Attempts{pool: pool} }
 
-// Record keeps of a failure only what anyone may read of it (Failure.Public).
-func (a *Attempts) Record(ctx context.Context, read Read, succeeded bool, failure Failure) error {
+func (a *Attempts) Record(ctx context.Context, read Read, succeeded bool, cause string) error {
 	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
 	var stored *string
 	if !succeeded {
-		stored = new(failure.Public())
+		stored = &cause
 	}
 	if _, err := a.pool.Exec(ctx, `insert into github_read_attempts (read, at, succeeded, cause) values ($1, now(), $2, $3)
 		on conflict (read) do update set at = excluded.at, succeeded = excluded.succeeded, cause = excluded.cause`,

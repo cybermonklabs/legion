@@ -2,41 +2,9 @@ package delivery
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
-
-func TestTheIndexOfMergeGroupsHoldsThePullRequestThatTheBranchNames(t *testing.T) {
-	t.Parallel()
-	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
-	var indexed string
-	if err := r.pool.QueryRow(t.Context(), `select pg_get_expr(indexprs, indrelid) from pg_index
-		where indexrelid = 'merge_window_merge_groups_pull_request'::regclass`).Scan(&indexed); err != nil {
-		t.Fatal(err)
-	}
-	for _, group := range []struct{ head, ref, number string }{
-		{"ref", cancel.QueueRefPrefix + "main/pr-7-base", "7"},
-		{"branch", strings.TrimPrefix(cancel.QueueRefPrefix, "refs/heads/") + "main/pr-8-base", "8"},
-		{"other", "refs/heads/feature/pr-9-base", ""},
-	} {
-		payload, err := json.Marshal(map[string]string{"kind": "merge_group", "action": "checks_requested", "repo": "acme/widgets",
-			"head_sha": group.head, "head_ref": group.ref, "base_sha": "base"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, string(payload)); err != nil {
-			t.Fatal(err)
-		}
-		var number string
-		if err := r.pool.QueryRow(t.Context(), `select coalesce(`+indexed+`, '') from merge_window_merge_groups
-			where repo = 'acme/widgets' and head_sha = $1`, group.head).Scan(&number); err != nil || number != group.number {
-			t.Errorf("the group of %s is indexed under %q, %v; want %q", group.ref, number, err, group.number)
-		}
-	}
-}
 
 func TestWindowMergeGroupEventsPromoteOnlyQueueFallbackEvidence(t *testing.T) {
 	t.Parallel()

@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
+import { Field, Input, Kbd } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -15,7 +15,6 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -32,8 +31,12 @@ import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
+  badgeLow,
   searchHitBg,
   searchHitText,
+  selectedCardBg,
+  selectedCardBorder,
+  textMutedOnSelectedCard,
   textPrimaryOnSurface,
   textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
@@ -59,20 +62,18 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import type { KeymapAction } from "../shell/keymap";
+import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
-import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
+import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
-import type { Opening } from "./opening";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
-import { SEND_TO_AGENT_GROUP_ID, SendToAgentSaid, useSendToAgentOffer } from "./SendToAgentOffer";
+import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
 import {
   type SearchBarFilters,
   type SearchFilterName,
@@ -133,19 +134,25 @@ function PaletteOption({
   active,
   children,
   id,
+  layout = "",
   onSelect,
   reference,
 }: {
   active: boolean;
   children: ReactNode;
   id: string;
+  layout?: string;
   onSelect: () => void;
   reference?: DispatchReferenceRoute;
 }): ReactNode {
   return (
     <ReferenceHostIs host="control">
-      <ListboxRow
-        active={active}
+      {/* biome-ignore lint/plugin/native-control: a base-ui ComboboxItem needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model. */}
+      <div
+        aria-selected={active}
+        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
+          active ? `${selectedCardBorder} ${selectedCardBg}` : borderDefault
+        }`}
         id={id}
         onClick={onSelect}
         onKeyDown={(event) => {
@@ -154,10 +161,13 @@ function PaletteOption({
             onSelect();
           }
         }}
+        onMouseDown={(event) => event.preventDefault()}
+        role="option"
+        tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
         {children}
-      </ListboxRow>
+      </div>
     </ReferenceHostIs>
   );
 }
@@ -196,46 +206,48 @@ function ResultOption({
       onSelect={onSelect}
       reference={nodeRouteFromHref(result.href)}
     >
-      <div className="min-w-0 flex-1">
-        <div
-          className={`flex min-w-0 items-center gap-2 text-xs ${
-            muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface
-          }`}
+      <div
+        className={`flex min-w-0 items-center gap-2 text-xs ${
+          muted ? textMutedOnSelectedCard : textSecondaryOnSurface
+        }`}
+      >
+        {kind === undefined ? null : <RefKindIcon kind={kind} />}
+        <span
+          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
         >
-          {kind === undefined ? null : <RefKindIcon kind={kind} />}
-          <Badge>{kind === undefined ? result.kind : kindLabel(kind)}</Badge>
-          {result.artifact === undefined ? null : (
-            <span className="truncate">{result.artifact.name}</span>
-          )}
-          <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
-        </div>
-        {deleted === null ? (
-          <MarkdownPreview
-            className={`mt-1 text-sm ${muted ? textMutedOnSurfaceMuted : textPrimaryOnSurface}`}
-            highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
-            lead={preview && cut.start ? "…" : undefined}
-            lines={2}
-            linkLook={preview ? "text" : undefined}
-            markdown={source}
-            source={record}
-            surface="search-result"
-            taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
-            trail={preview && cut.end ? "…" : undefined}
-            tree={result.snippet_tree}
-            wholeText
-          />
-        ) : (
-          <DeletedBody className="mt-1 block text-sm" deleted={deleted} onGrey />
+          {kind === undefined ? result.kind : kindLabel(kind)}
+        </span>
+        {result.artifact === undefined ? null : (
+          <span className="truncate">{result.artifact.name}</span>
         )}
-        {result.ask === undefined ? null : (
-          <AskHitStatus
-            ask={result.ask}
-            linkLook={preview ? "text" : undefined}
-            muted={muted}
-            source={record}
-          />
-        )}
+        <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
       </div>
+      {deleted === null ? (
+        <MarkdownPreview
+          className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
+          highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+          lead={preview && cut.start ? "…" : undefined}
+          lines={2}
+          linkLook={preview ? "text" : undefined}
+          markdown={source}
+          source={record}
+          surface="search-result"
+          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+          trail={preview && cut.end ? "…" : undefined}
+          tree={result.snippet_tree}
+          wholeText
+        />
+      ) : (
+        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+      )}
+      {result.ask === undefined ? null : (
+        <AskHitStatus
+          ask={result.ask}
+          linkLook={preview ? "text" : undefined}
+          muted={muted}
+          source={record}
+        />
+      )}
     </PaletteOption>
   );
 }
@@ -254,8 +266,13 @@ function CommandOption({
   onSelect: () => void;
 }): ReactNode {
   return (
-    <PaletteOption active={active} id={id} onSelect={onSelect}>
-      <span className={`min-w-0 flex-1 truncate ${textPrimaryOnSurface}`}>{label}</span>
+    <PaletteOption
+      active={active}
+      id={id}
+      layout="flex items-center justify-between gap-4"
+      onSelect={onSelect}
+    >
+      <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>
       {children}
     </PaletteOption>
   );
@@ -269,9 +286,7 @@ function CommandHint({ row }: { row: CommandRow }): ReactNode {
   }
   if (row.kind === "project") {
     return (
-      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurfaceMuted}`}>
-        {row.project.key}
-      </span>
+      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>{row.project.key}</span>
     );
   }
   return null;
@@ -283,11 +298,7 @@ interface CommandSection {
   options: readonly { label: string; row: CommandRow }[];
 }
 
-function offerSection(
-  id: string,
-  label: string,
-  offer: Offer<unknown> | undefined
-): CommandSection {
+function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
   const row = offer?.row;
   return {
     id,
@@ -318,7 +329,7 @@ function CommandGroup({
       >
         {section.label}
       </div>
-      <ListboxGroup aria-labelledby={section.id}>
+      <fieldset aria-labelledby={section.id} className="min-w-0">
         {section.options.map(({ label, row }) => (
           <CommandOption
             active={row.id === activeId}
@@ -330,7 +341,7 @@ function CommandGroup({
             <CommandHint row={row} />
           </CommandOption>
         ))}
-      </ListboxGroup>
+      </fieldset>
     </>
   );
 }
@@ -421,51 +432,43 @@ function useSearchNarrowing({
 }
 
 export function SearchPalette({
-  early,
   onClose,
-  openedAt,
+  open,
 }: {
-  early: EarlyWords;
   onClose: () => void;
-  openedAt: Opening | undefined;
+  open: boolean;
 }): ReactNode {
   const pendingAction = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (openedAt !== undefined) {
+    if (open) {
       return;
     }
     const run = pendingAction.current;
     pendingAction.current = null;
     run?.();
-  }, [openedAt]);
+  }, [open]);
 
-  if (openedAt === undefined) {
+  if (!open) {
     return null;
   }
   return (
     <PaletteDialog
-      early={early}
       onAction={(run) => {
         pendingAction.current = run;
       }}
       onClose={onClose}
-      openedAt={openedAt}
     />
   );
 }
 
 function PaletteDialog({
-  early,
   onAction,
   onClose,
-  openedAt,
 }: {
-  early: EarlyWords;
   onAction: (run: () => void) => void;
   onClose: () => void;
-  openedAt: Opening;
 }): ReactNode {
-  const [query, setQuery] = useState(early.text);
+  const [query, setQuery] = useState("");
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
     hits: "",
     id: null,
@@ -475,12 +478,21 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(query, openedAt);
+  const scope = useBarScope(query);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  const { actions } = openedAt;
+  const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
-  useTakeCaret(early, inputRef);
+  useKeymap(DIALOG_SCOPE, [
+    {
+      effect: "moves the reader",
+      id: "search-close",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Close search",
+      run: onClose,
+    },
+  ]);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
   const tooShort = searchText.length < 2;
@@ -497,7 +509,7 @@ function PaletteDialog({
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.items ?? emptyResults;
+  const results = search.data?.results ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
@@ -678,13 +690,6 @@ function PaletteDialog({
     }
     onClose();
   };
-  const entered = useRef(early.entered);
-  const openEntered = useEffectEvent(() => {
-    if (entered.current !== true) return;
-    entered.current = false;
-    if (activeRow?.kind === "recent" || activeRow?.kind === "project") selectRow(activeRow);
-  });
-  useEffect(() => openEntered(), []);
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
@@ -786,13 +791,13 @@ function PaletteDialog({
             </Suspense>
           ) : null}
           {rows.length === 0 ? null : (
-            <Listbox
+            // biome-ignore lint/plugin/native-control: a base-ui ComboboxList needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model.
+            <div
               aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
-              grouped
               id="search-results"
-              onMouseDown={(event) => event.preventDefault()}
               ref={listRef}
+              role="listbox"
             >
               {commandSections.map((section) => (
                 <CommandGroup
@@ -840,7 +845,7 @@ function PaletteDialog({
                       </span>
                       {header.status === undefined ? null : <StatusBadge status={header.status} />}
                     </div>
-                    <ListboxGroup aria-labelledby={`search-group-${header.id}`}>
+                    <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">
                       {hitRows.map((row) => (
                         <ResultOption
                           active={activeRow?.id === row.id}
@@ -851,7 +856,7 @@ function PaletteDialog({
                           result={row.result}
                         />
                       ))}
-                    </ListboxGroup>
+                    </fieldset>
                   </Fragment>
                 );
               })}
@@ -863,10 +868,10 @@ function PaletteDialog({
                   section={section}
                 />
               ))}
-            </Listbox>
+            </div>
           )}
-          {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
-          {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
+          {sendToAgent?.said}
+          {newIssue?.said}
           {tooShort ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               Type at least 2 characters

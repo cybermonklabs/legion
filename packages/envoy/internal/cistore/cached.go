@@ -75,26 +75,6 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 	return row, true, nil
 }
 
-// decodeRecord is the row of entry, as decodeRecord reads it. Where entry is the record the store's
-// own last write of its key put (writtenRecords), it is the row the write read from the state it
-// encoded, and the record is not decoded again.
-func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
-	row, held := s.written.rowOf(entry.Key, entry.Revision, entry.Value)
-	if !held {
-		return decodeRecord(entry, s.verdictApp)
-	}
-	if !entry.Created.IsZero() {
-		row.stored = entry.Created.UnixMilli()
-	}
-	if checkWritten != nil {
-		checkWritten(entry.Key, row, func() (any, error) {
-			decoded, _, err := decodeRecord(entry, s.verdictApp)
-			return decoded, err
-		})
-	}
-	return row, true, nil
-}
-
 func waitsOnAnEnd(st State) bool {
 	if st.Overflowed {
 		return false

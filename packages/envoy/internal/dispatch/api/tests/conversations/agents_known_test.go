@@ -112,7 +112,7 @@ func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []access.KnownSessionForTest {
+func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.KnownSessionForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
 	if response.Code != http.StatusOK {
@@ -133,7 +133,7 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 	got := askKnownSessions(t, handler,
 		knownNever, knownFollower, knownTitled, knownActivity, knownUntitled, knownPersonOnly,
 		knownConversation, knownDelivery, knownMention, knownFile, knownTitled, knownFollower)
-	want := []access.KnownSessionForTest{
+	want := []core.KnownSessionForTest{
 		{SessionID: knownFollower},
 		{SessionID: knownTitled, Title: new("Planner")},
 		{SessionID: knownActivity},
@@ -418,7 +418,7 @@ func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
 	}
 }
 
-func knownSessionsText(sessions []access.KnownSessionForTest) string {
+func knownSessionsText(sessions []core.KnownSessionForTest) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {
 		title := "-"

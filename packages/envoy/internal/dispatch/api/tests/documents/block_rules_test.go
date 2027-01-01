@@ -73,7 +73,7 @@ func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 
 	reads := []string{
 		"/api/v1/artifacts/" + notes.ID + "/blocks",
-		"/api/v2/block-links?" + url.Values{"from": {notesRef}, "to": {specRef}}.Encode(),
+		"/api/v1/block-links?" + url.Values{"from": {notesRef}, "to": {specRef}}.Encode(),
 		"/api/v2/references?" + url.Values{"to": {shipRef}}.Encode(),
 		"/api/v2/references?" + url.Values{"to": {holdRef}}.Encode(),
 	}

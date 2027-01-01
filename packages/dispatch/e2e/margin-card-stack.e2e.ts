@@ -114,8 +114,7 @@ async function expectReachableControls(page: Page, commentCount: number): Promis
   const controls = [...(await keep.all()), ...(await change.all())];
   for (const comment of await comments.all()) {
     const reply = comment
-      .and(page.locator('[aria-expanded="false"]'))
-      .getByRole("button", { expanded: false })
+      .locator(':scope > button[aria-expanded="false"]')
       .or(comment.getByRole("textbox", { name: "Reply" }));
     await expect(reply).toHaveCount(1);
     controls.push(reply);

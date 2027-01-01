@@ -11,7 +11,6 @@ import (
 func TestAMessageThatDoesNotDecodeIsRecordedAtItsFirstDelivery(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordCaptureIssue(t, pool, "CAPTURE-208")
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	stop := startConsume(t, js, spec, pool)

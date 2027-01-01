@@ -34,7 +34,7 @@ func New() (p.Provider, error) {
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),
 		).
-		WithResources(infer.Resource(&Gate{}), infer.Resource(&AccountGate{})).
+		WithResources(infer.Resource(&Gate{})).
 		Build()
 	if err != nil {
 		return p.Provider{}, err

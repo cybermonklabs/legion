@@ -54,15 +54,15 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	return BlockMarker{}, 0
 }
 
-func (d ValidDocument) MarkerAt(position int) (BlockMarker, bool) {
+func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
 	var marker BlockMarker
 	found := false
-	d.near(Range{From: position, To: position})(func(node *Node, path []int, pos, _ int) bool {
+	walk(doc, func(node *Node, path []int, pos, _ int) bool {
 		if !isTextblock(node.Type) || pos+1 != position {
 			return true
 		}
 		found = true
-		marker = textblockMarker(d.doc, node, path)
+		marker = textblockMarker(doc, node, path)
 		return false
 	})
 	return marker, found
@@ -105,17 +105,9 @@ type TextblockAt struct {
 }
 
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
-	return containingTextblock(doc, position, walkOf(doc))
-}
-
-func (d ValidDocument) ContainingTextblock(position int) (TextblockAt, bool) {
-	return containingTextblock(d.doc, position, d.near(Range{From: position, To: position}))
-}
-
-func containingTextblock(doc *Node, position int, walk treeWalk) (TextblockAt, bool) {
 	var at TextblockAt
 	found := false
-	walk(func(node *Node, path []int, pos, end int) bool {
+	walk(doc, func(node *Node, path []int, pos, end int) bool {
 		if !isTextblock(node.Type) || position < pos+1 || position > end-1 {
 			return true
 		}
@@ -185,23 +177,16 @@ func BlockSpansOf(tree *Node, want map[*Node]struct{}) map[*Node]BlockSpan {
 	return spans
 }
 
-func BlockIDSpans(tree *Node, ids map[string]struct{}) map[string][]BlockSpan {
-	spans := make(map[string][]BlockSpan, len(ids))
-	if len(ids) == 0 {
-		return spans
-	}
+func BlockIDSpans(tree *Node, ids map[string]struct{}) map[string][]Range {
+	spans := make(map[string][]Range, len(ids))
 	walk(tree, func(node *Node, _ []int, pos, end int) bool {
-		addSpanOf(node, pos, end, ids, spans)
+		id, carried := node.Attrs.BlockID.Get()
+		if _, wanted := ids[id]; carried && wanted {
+			spans[id] = append(spans[id], Range{From: pos + 1, To: end - 1})
+		}
 		return true
 	})
 	return spans
-}
-
-func addSpanOf(node *Node, pos, end int, ids map[string]struct{}, spans map[string][]BlockSpan) {
-	id, carried := node.Attrs.BlockID.Get()
-	if _, wanted := ids[id]; carried && wanted {
-		spans[id] = append(spans[id], BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}})
-	}
 }
 
 func (at TextblockAt) OneLine() bool {
@@ -209,9 +194,9 @@ func (at TextblockAt) OneLine() bool {
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
 }
 
-func (d ValidDocument) SetHeadingLevel(position, level int) (*Node, error) {
+func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	var target []int
-	d.near(Range{From: position, To: position})(func(node *Node, path []int, pos, _ int) bool {
+	walk(doc, func(node *Node, path []int, pos, _ int) bool {
 		if node.Type != "heading" || pos+1 != position {
 			return true
 		}
@@ -221,12 +206,13 @@ func (d ValidDocument) SetHeadingLevel(position, level int) (*Node, error) {
 	if target == nil {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out, heading := pathCopy(d.doc, target)
+	out := cloneNode(doc)
+	heading := nodeAtPath(out, target)
 	attrs := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs
 	heading.Attrs = heading.Attrs.withoutCarried("level")
-	if err := d.validateChanged(out); err != nil {
+	if err := out.Validate(); err != nil {
 		return nil, err
 	}
 	return out, nil

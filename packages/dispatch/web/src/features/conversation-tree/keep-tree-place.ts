@@ -9,12 +9,10 @@ export function useKeepTreePlace(tab: HTMLElement | null): void {
     if (tab === null) return;
     const scroller = scrollingAncestor(tab);
     const box = scroller ?? document.documentElement;
-    const topOf = () =>
-      tab.getClientRects().length === 0 ? undefined : tab.getBoundingClientRect().top;
-    let kept = topOf();
+    let kept = tab.getBoundingClientRect().top;
     let keptScroll = whereTheReaderIs(scroller);
     const note = () => {
-      kept = topOf();
+      kept = tab.getBoundingClientRect().top;
       keptScroll = whereTheReaderIs(scroller);
     };
     let watched: ReadonlySet<Element> = new Set();
@@ -22,8 +20,7 @@ export function useKeepTreePlace(tab: HTMLElement | null): void {
       const now = watchedIn(tab, box);
       rewatch(sizes, watched, now);
       watched = now;
-      const top = topOf();
-      const drift = top === undefined || kept === undefined ? 0 : top - kept;
+      const drift = tab.getBoundingClientRect().top - kept;
       if (Math.abs(drift) >= 0.5 && whereTheReaderIs(scroller) === keptScroll) {
         moveTheBox(scroller, drift);
       }

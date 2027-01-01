@@ -143,7 +143,6 @@ export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boole
     const putBack = asText || inside.has(identity) || own.has(identity);
     const rejoins =
       left !== undefined &&
-      !undrawn.has(identity) &&
       own.has(identity) &&
       joinsTextUnder(view, slice, identity) &&
       textUnder(state.doc.content, identity) === textUnder(left, identity);

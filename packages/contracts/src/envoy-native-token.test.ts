@@ -35,7 +35,6 @@ const { vectors: contexts } = JSON.parse(
     owner: string;
     binding_generation: number;
     on_behalf_of: string;
-    member?: string;
     ctx: string;
   }[];
 };
@@ -62,8 +61,7 @@ describe("decodeTokenAnswer", () => {
           JSON.stringify(row.projects) === JSON.stringify(answer.projects) &&
           row.owner === (answer.owner ?? "") &&
           row.binding_generation === answer.binding_generation &&
-          row.on_behalf_of === answer.on_behalf_of &&
-          row.member === answer.member
+          row.on_behalf_of === answer.on_behalf_of
       );
       expect(context?.ctx).toBe(vector.ctx as string);
       expect(tokenAnswerContextId(answer, sid)).toBe(vector.ctx as string);
@@ -102,9 +100,6 @@ describe("decodeTokenAnswer", () => {
     expect(() => encodeTokenAnswer({ ...answer, owner: "" })).toThrow(TypeError);
     expect(() => encodeTokenAnswer({ ...answer, owner: "Legion-infra" })).toThrow(TypeError);
     expect(() => encodeTokenAnswer({ ...answer, binding_generation: 2 ** 53 })).toThrow(TypeError);
-    for (const member of ["", "Full", "restricted"]) {
-      expect(() => encodeTokenAnswer({ ...answer, member } as TokenAnswer)).toThrow(TypeError);
-    }
   });
 
   test("the encoder refuses an on_behalf_of outside its form by the rule alone", () => {

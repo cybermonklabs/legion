@@ -10,10 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -71,12 +70,18 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
 	if runner.allows(jobTableSizes) {
 		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))
-		runner.startJob(jobTableSizes, func() { sizes.Run(ctx, boot.DBSizeRetry) })
+		runner.startJob(jobTableSizes, func() {
+			if boot.DBSizeRetry > 0 {
+				sizes.RunOn(ctx, clock.Real(), boot.DBSizeRetry)
+			} else {
+				sizes.Run(ctx)
+			}
+		})
 	}
 	runner.startJob(jobKeyFill, func() {
-		search.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
+		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
 	})
-	runner.startJob(jobSessionTuples, func() { usecases.RunSessionTuples(ctx, database) })
+	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -85,30 +90,30 @@ func (startup *startupState) startStoreLoops() {
 	}
 	if startup.embedder != nil {
 		runner.startJob(jobMeaningVectorPrewarm, func() {
-			searchkit.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
+			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
 		})
 	}
-	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
+	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
 	runner.startJob(jobFileTextExtractor, func() {
 		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
 	})
 	runner.startJob(jobSearchCounts, func() {
-		search.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
+		api.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
 	})
 	runner.startJob(jobAnchorArtifactSpellingFill, func() {
-		documents.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
+		api.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
-		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
+		platform.RunIndexRetirement(ctx, database, platform.IndexRetirementRetry, startup.serving)
 	})
-	if !boot.skipsOwedIndexBuild() {
+	if !boot.IndexBuildJobOff {
 		runner.startJob(jobOwedIndexBuild, func() {
 			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
 		})
 	}
-	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, boot.SearchOneKeywordList) })
+	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -119,7 +124,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
-		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, search.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
@@ -154,7 +159,7 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
+	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
 }
@@ -181,5 +186,8 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 
 // kept for one release: decisions-step
 func decisionsStepInterval(boot bootConfig) time.Duration {
-	return cmp.Or(boot.DecisionsStepInterval, docs.BlockIndexReconcileInterval)
+	if boot.DecisionsStepInterval > 0 {
+		return boot.DecisionsStepInterval
+	}
+	return docs.BlockIndexReconcileInterval
 }

@@ -190,9 +190,9 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 
 func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t *testing.T) {
 	t.Parallel()
-	stopped := retiredClaim()
+	stopped := retiredOfEpoch(1)
 	stopped.ProviderErrorRun = 3
-	store := &lifecycleStore{reserved: true}
+	store := &epochStore{epoch: 1, reserved: true}
 	h := lifecycleHarness(t, store, stopped)
 	retry := RequestAskedRetry{Claim: h.token, FreshSession: true, By: AskedByOperator}
 	before := h.m.Claim()

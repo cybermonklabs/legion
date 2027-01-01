@@ -15,7 +15,7 @@ import (
 )
 
 func (c *Client) checkSend(msg *nats.Msg) error {
-	return copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, c.payloadLimit())
+	return payloadTooLarge(int64(MessageBytes(msg)), c.payloadLimit())
 }
 
 func windowSendTooLarge(msg *nats.Msg, laterCopy bool, limit int64) error {
@@ -23,7 +23,7 @@ func windowSendTooLarge(msg *nats.Msg, laterCopy bool, limit int64) error {
 	if !laterCopy && leavesOriginRoom(msg.Subject) {
 		room = native.OriginHeaderRoomBytes
 	}
-	return copyTooLargeLeaving(room, int64(len(msg.Data)), msg.Header, limit)
+	return tooLargeLeaving(room, int64(MessageBytes(msg)), limit)
 }
 
 func leavesOriginRoom(subject string) bool {
@@ -75,11 +75,7 @@ func (c *Client) TooLargeToPublishAs(item contracts.Envelope, msgID string) erro
 	if c.publishPathOf(item.Topic) != overJetStream {
 		return payloadTooLarge(size, maxPayload)
 	}
-	header, err := c.envelopeHeader(item.Topic, item, msgID, nil, nil)
-	if err != nil {
-		return err
-	}
-	return ownTopicTooLarge(size, header, item.Topic, maxPayload)
+	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
 }
 
 // FirstCopyTooLarge refuses item where its first copy, stored under msgID with keep's headers, would be too
@@ -91,23 +87,19 @@ func (c *Client) FirstCopyTooLarge(item contracts.Envelope, msgID string, keep K
 		return c.TooLargeToPublishAs(item, msgID)
 	}
 	keep.Origin = ""
-	return c.sessionCopyTooLarge(item, msgID, keep.header())
+	return c.sessionCopyTooLarge(item, withMsgID(keep.header(), msgID))
 }
 
 func needsOriginRoom(item contracts.Envelope) bool {
 	return item.Source == "dispatch" || item.Role != ""
 }
 
-func (c *Client) sessionCopyTooLarge(item contracts.Envelope, msgID string, header nats.Header) error {
+func (c *Client) sessionCopyTooLarge(item contracts.Envelope, header nats.Header) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
 	}
-	header, err := c.envelopeHeader(item.Topic, item, msgID, nil, maps.Clone(header))
-	if err != nil {
-		return err
-	}
-	return copyTooLargeLeaving(native.OriginHeaderRoomBytes, size, header, maxPayload)
+	return tooLargeLeaving(native.OriginHeaderRoomBytes, size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
@@ -115,34 +107,10 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
-	if err != nil {
-		return err
-	}
-	if _, _, err := fitHeader(size, header, item, maxPayload, c.SourceCheckEnabled()); err != nil {
+	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload, c.SourceCheckEnabled()); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, subject, maxPayload)
-}
-
-// KeyedKeptCopyTooLarge checks a supplied admission copy without changing keyless acceptance.
-func (c *Client) KeyedKeptCopyTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
-	if c.messageIDKey == nil {
-		return nil
-	}
-	size, maxPayload, measured := c.measured(item)
-	if !measured {
-		return nil
-	}
-	if _, _, kept := ParseKeptRoleSubject(subject); !kept {
-		return ErrInvalidKeptIdentity
-	}
-	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
-	if err != nil {
-		return err
-	}
-	_, _, err = fitHeader(size, header, item, maxPayload, c.SourceCheckEnabled())
-	return err
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {
@@ -155,7 +123,7 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 }
 
 func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload int64) error {
-	if err := copyPayloadTooLarge(size, header, maxPayload); err != nil {
+	if err := payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, topic, maxPayload)
@@ -191,17 +159,11 @@ func pastMaxPayload(size, maxPayload int64) error {
 	return &MessageTooLargeError{Size: size, MaxPayload: maxPayload}
 }
 
-const maxHeaderBytes = 65_535
-
 type MessageTooLargeError struct {
 	Size, Data, MaxPayload, Room int64
-	HeaderBytes                  int64
 }
 
 func (e *MessageTooLargeError) Error() string {
-	if e.HeaderBytes > maxHeaderBytes {
-		return fmt.Sprintf("%s: a header block of %d bytes against JetStream's maximum of %d bytes", ErrTooLarge, e.HeaderBytes, maxHeaderBytes)
-	}
 	if e.Data > 0 {
 		return fmt.Sprintf("%s: a message of %d bytes, which reaches a session in a relay frame of %d bytes with the relay's headers, against the server's max payload of %d bytes",
 			ErrTooLarge, e.Data, e.Size, e.MaxPayload)
@@ -219,14 +181,25 @@ func MessageBytes(msg *nats.Msg) int {
 	return msg.Size() - len(msg.Subject) - len(msg.Reply)
 }
 
-func msgIDHeader(msgID physicalMessageID) nats.Header {
+func msgIDHeader(msgID string) nats.Header {
 	if msgID == "" {
 		return nil
 	}
-	return nats.Header{nats.MsgIdHdr: []string{string(msgID)}}
+	return nats.Header{nats.MsgIdHdr: []string{msgID}}
 }
 
-func withMsgID(header nats.Header, msgID physicalMessageID) nats.Header {
+func forwardHeader(msgID string, keep Keep) nats.Header {
+	header := keep.header()
+	if header == nil {
+		return msgIDHeader(msgID)
+	}
+	if msgID != "" {
+		header.Set(nats.MsgIdHdr, msgID)
+	}
+	return header
+}
+
+func withMsgID(header nats.Header, msgID string) nats.Header {
 	if msgID == "" {
 		return header
 	}
@@ -234,6 +207,6 @@ func withMsgID(header nats.Header, msgID physicalMessageID) nats.Header {
 		return msgIDHeader(msgID)
 	}
 	header = maps.Clone(header)
-	header.Set(nats.MsgIdHdr, string(msgID))
+	header.Set(nats.MsgIdHdr, msgID)
 	return header
 }

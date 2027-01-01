@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,7 +22,11 @@ func (f IssueMapFixture) Create(t *testing.T, name, parent, status string) strin
 	if parent != "" {
 		body["parent"] = f.Keys[parent]
 	}
-	key := CreateIssue(t, f.Handler, body, "alice").Key
+	response := DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create %s: %d %s", name, response.Code, response.Body.String())
+	}
+	key := DecodeBody[model.Issue](t, response).Key
 	f.Keys[name] = key
 	if status != "" {
 		f.Patch(t, name, map[string]any{"status": status})
@@ -31,7 +36,10 @@ func (f IssueMapFixture) Create(t *testing.T, name, parent, status string) strin
 
 func (f IssueMapFixture) Patch(t *testing.T, name string, body map[string]any) {
 	t.Helper()
-	ChangeIssue(t, f.Handler, f.Keys[name], body, "alice")
+	response := DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Keys[name], body, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("patch %s: %d %s", name, response.Code, response.Body.String())
+	}
 }
 
 func (f IssueMapFixture) WaitOn(t *testing.T, name, target string) {

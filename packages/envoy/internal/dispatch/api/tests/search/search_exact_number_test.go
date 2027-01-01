@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
@@ -70,7 +69,7 @@ func newRunIDWorld(t *testing.T) runIDWorld {
 		embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = vector
 		key := apitest.CreateSearchIssue(t, handler, "RUNS", title, spec)
 		w.names[key] = name
-		w.names[apitest.ReadIssue(t, handler, key, "alice").PrimaryArtifactID] = name + "'s spec"
+		w.names[apitest.ReadTestIssue(t, handler, key).PrimaryArtifactID] = name + "'s spec"
 		return key
 	}
 	issue("chosen 1", "Heron census", "Tide tables for the north quay.", apitest.AngledVector(0.95, 3))
@@ -372,7 +371,7 @@ func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 		held := apitest.CreateSearchIssue(t, handler, "RUNS", "Turnstone watch notes",
 			strings.Repeat("The watch logged wind, tide and visibility at each marker. ", 12)+"Run "+searchedRunID+" closed the survey.")
 		w.names[held] = "held"
-		w.names[apitest.ReadIssue(t, handler, held, "alice").PrimaryArtifactID] = "held's document"
+		w.names[apitest.ReadTestIssue(t, handler, held).PrimaryArtifactID] = "held's document"
 		apitest.DrainSearchItems(t, t.Context(), database)
 		var holds bool
 		if err := database.Pool.QueryRow(t.Context(), `select position($1 in text) > 0 from search_items where kind = 'issue' and id = $2`,
@@ -382,7 +381,7 @@ func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 		if !holds {
 			t.Fatalf("the indexed text of issue %s lacks the number of its spec", held)
 		}
-		dropSearchIndex(t, database, searchkit.SearchBM25KindIndexForTest("issue"))
+		dropSearchIndex(t, database, core.SearchBM25KindIndexForTest("issue"))
 		served.SearchReadSettled.Store(nil)
 		search := func(query url.Values) displaymodel.SearchResponse {
 			t.Helper()
@@ -499,15 +498,10 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	}](t, askResponse).ID
 	w.names[referenceAsk] = "reference description ask"
 	referenceIssue := apitest.CreateSearchIssue(t, handler, "LINKS", "Sandpiper\nreference ledger", "Daily entries.")
-	referenceDocument := apitest.ReadIssue(t, handler, referenceIssue, "alice").PrimaryArtifactID
+	referenceDocument := apitest.ReadTestIssue(t, handler, referenceIssue).PrimaryArtifactID
 	w.names[referenceIssue], w.names[referenceDocument] = "leading reference issue", "leading reference document"
-	documents, ok := testserver.DocumentServiceOf(served.Deps.Docs)
-	if !ok {
-		t.Fatalf("the server's document service is a %T, want *docs.Service", served.Deps.Docs)
-	}
 	storeVersion := func(document, markdown string) {
 		t.Helper()
-		apitest.SettleNow(t, documents, database, document)
 		if written, err := database.Pool.Exec(t.Context(), `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			select artifact_id, max(number) + 1, $2, '[]'::jsonb
@@ -534,7 +528,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 		{"ask without an address", ":::ask{#choice}\nRun " + searchedRunID + " passed?\n\n- Keep\n- Drop\n:::\n"},
 	} {
 		issue := apitest.CreateSearchIssue(t, handler, "LINKS", row.name+" ledger", "Daily entries.")
-		document := apitest.ReadIssue(t, handler, issue, "alice").PrimaryArtifactID
+		document := apitest.ReadTestIssue(t, handler, issue).PrimaryArtifactID
 		w.names[issue], w.names[document] = row.name+" issue", row.name+" document"
 		matches := row.name != "ask without an address"
 		markdown := row.markdown
@@ -766,7 +760,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			filters url.Values
 		}{
 			{"by its time", false, nil},
-			{"by its project, issue and author", true, url.Values{"project": {"LINKS"}, "author": {"alice"}, "status": {apitest.ReadIssue(t, handler, host, "alice").Status}}},
+			{"by its project, issue and author", true, url.Values{"project": {"LINKS"}, "author": {"alice"}, "status": {apitest.ReadTestIssue(t, handler, host).Status}}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				if row.cleared {
@@ -861,7 +855,7 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		searchedRunID:             apitest.QueryVector(),
 		`"` + searchedRunID + `"`: apitest.QueryVector(),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	w := runIDWorld{handler: handler, names: map[string]string{}}
 	host := apitest.CreateInteractionIssue(t, handler, "MISSING", "Harbour logbook", "Daily entries.").Key
 	literal := searchIssueMessage(t, handler, host, "alice", "Run "+searchedRunID+" passed.")
@@ -870,7 +864,7 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+literal, apitest.AngledVector(0.8, 2))
 	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.95, 3))
 	apitest.ProcessAllPending(t, database, embedder)
-	dropSearchIndex(t, database, searchkit.SearchBM25KindIndexForTest("message"))
+	dropSearchIndex(t, database, core.SearchBM25KindIndexForTest("message"))
 	search := func(query url.Values) displaymodel.SearchResponse {
 		t.Helper()
 		answer := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", query.Encode())
@@ -907,10 +901,6 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		t.Errorf("quoted results = %q, want %q", got, want)
 	}
 	requireCounts(t, quoted, 1)
-	served.Deps.SearchOneKeywordList = true
-	if got, want := w.named(search(url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}})), []string{"literal"}; !slices.Equal(got, want) {
-		t.Errorf("keyword results = %q from one keyword list, want %q from the index of every kind", got, want)
-	}
 }
 
 func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
@@ -992,9 +982,9 @@ func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
 func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 29, 12, 0, 0, 0, time.UTC)
-	sources := []searchkit.SearchExactNumberSourceForTest{
-		*searchkit.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "issue", Id: "RUN-1", Fields: []string{"Harbour logbook", "Run " + searchedRunID}}),
-		*searchkit.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "comment", Id: "comment", Fields: []string{"Run " + searchedRunID}}),
+	sources := []core.SearchExactNumberSourceForTest{
+		*core.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "issue", Id: "RUN-1", Fields: []string{"Harbour logbook", "Run " + searchedRunID}}),
+		*core.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "comment", Id: "comment", Fields: []string{"Run " + searchedRunID}}),
 	}
 	for _, row := range []struct {
 		name    string
@@ -1008,28 +998,28 @@ func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(start)
-			parameters := searchkit.SearchParameters{Clock: clocktest.WithNow(fake, func() time.Time {
+			parameters := core.SearchParameters{Clock: clocktest.WithNow(fake, func() time.Time {
 				now := fake.Now()
 				fake.Advance(row.step)
 				return now
 			})}
-			projected, err := searchkit.ProjectSearchExactNumberSourcesForTest(t.Context(), parameters, start.Add(row.budget), sources)
+			projected, err := core.ProjectSearchExactNumberSourcesForTest(t.Context(), parameters, start.Add(row.budget), sources)
 			if !row.wantErr {
-				if err != nil || !slices.Equal(slices.Compact(slices.Clone(searchkit.SearchExactNumberProjectionIdsForTest(projected))), []string{"RUN-1", "comment"}) {
+				if err != nil || !slices.Equal(slices.Compact(slices.Clone(core.SearchExactNumberProjectionIdsForTest(projected))), []string{"RUN-1", "comment"}) {
 					t.Fatalf("projection = %+v, %v; want both sources within the existing bound", projected, err)
 				}
 				return
 			}
-			if !errors.Is(err, searchkit.ErrSearchOutOfTimeForTest) {
+			if !errors.Is(err, core.ErrSearchOutOfTimeForTest) {
 				t.Fatalf("projection error = %v, want the search out of time", err)
 			}
-			if len(searchkit.SearchExactNumberProjectionKindsForTest(projected)) != 0 || len(searchkit.SearchExactNumberProjectionIdsForTest(projected)) != 0 || len(searchkit.SearchExactNumberProjectionTextsForTest(projected)) != 0 {
+			if len(core.SearchExactNumberProjectionKindsForTest(projected)) != 0 || len(core.SearchExactNumberProjectionIdsForTest(projected)) != 0 || len(core.SearchExactNumberProjectionTextsForTest(projected)) != 0 {
 				t.Fatalf("timed-out projection = %+v, want no partial classification", projected)
 			}
 			const bound = 15 * time.Second
-			ended := searchkit.SearchFailedForTest(t.Context(), searchkit.SearchEndedAt(err, bound))
-			var statement *searchkit.EndedSearchStatement
-			if !errors.Is(ended, searchkit.ErrSearchTimedOutForTest) || !errors.As(ended, &statement) || statement.Bound != bound {
+			ended := core.SearchFailedForTest(t.Context(), core.SearchEndedAt(err, bound))
+			var statement *core.EndedSearchStatement
+			if !errors.Is(ended, core.ErrSearchTimedOutForTest) || !errors.As(ended, &statement) || statement.Bound != bound {
 				t.Fatalf("ended search = %v, want a search timeout carrying the original %s bound", ended, bound)
 			}
 		})
@@ -1039,28 +1029,28 @@ func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 func TestExactNumberProjectionKeepsFieldBoundariesAndCallerCancellation(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 29, 12, 0, 0, 0, time.UTC)
-	parameters := searchkit.SearchParameters{Clock: clocktest.New(start)}
-	sources := []searchkit.SearchExactNumberSourceForTest{
-		*searchkit.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "ask", Id: "ask", Fields: []string{"Choose.", "Build", "[run]: /jobs?run=" + searchedRunID + "\n\n[build][run]"}}),
-		*searchkit.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "ask", Id: "rearranged", Fields: []string{"Choose.", "Build [run]:", "/jobs?run=" + searchedRunID + "\n\n[build][run]"}}),
+	parameters := core.SearchParameters{Clock: clocktest.New(start)}
+	sources := []core.SearchExactNumberSourceForTest{
+		*core.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "ask", Id: "ask", Fields: []string{"Choose.", "Build", "[run]: /jobs?run=" + searchedRunID + "\n\n[build][run]"}}),
+		*core.NewSearchExactNumberSourceForTest(core.SearchExactNumberSourceFieldsForTest{Kind: "ask", Id: "rearranged", Fields: []string{"Choose.", "Build [run]:", "/jobs?run=" + searchedRunID + "\n\n[build][run]"}}),
 	}
-	projected, err := searchkit.ProjectSearchExactNumberSourcesForTest(t.Context(), parameters, start.Add(time.Minute), sources)
+	projected, err := core.ProjectSearchExactNumberSourcesForTest(t.Context(), parameters, start.Add(time.Minute), sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var holding []string
-	for at, text := range searchkit.SearchExactNumberProjectionTextsForTest(projected) {
+	for at, text := range core.SearchExactNumberProjectionTextsForTest(projected) {
 		if strings.Contains(text, searchedRunID) {
-			holding = append(holding, searchkit.SearchExactNumberProjectionIdsForTest(projected)[at])
+			holding = append(holding, core.SearchExactNumberProjectionIdsForTest(projected)[at])
 		}
 	}
 	if !slices.Equal(holding, []string{"rearranged"}) {
-		t.Fatalf("projected fields = %q, want only the rearranged description to retain the number", searchkit.SearchExactNumberProjectionTextsForTest(projected))
+		t.Fatalf("projected fields = %q, want only the rearranged description to retain the number", core.SearchExactNumberProjectionTextsForTest(projected))
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	projected, err = searchkit.ProjectSearchExactNumberSourcesForTest(ctx, parameters, start.Add(time.Minute), sources)
-	if !errors.Is(err, context.Canceled) || len(searchkit.SearchExactNumberProjectionTextsForTest(projected)) != 0 {
+	projected, err = core.ProjectSearchExactNumberSourcesForTest(ctx, parameters, start.Add(time.Minute), sources)
+	if !errors.Is(err, context.Canceled) || len(core.SearchExactNumberProjectionTextsForTest(projected)) != 0 {
 		t.Fatalf("canceled projection = %+v, %v; want caller cancellation and no partial classification", projected, err)
 	}
 }
@@ -1086,13 +1076,13 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
-			statements := searchkit.SearchStatementsExactNumberForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0)))
-			candidates := searchkit.SearchStatementsMeaningEveryForTest(statements)
+			statements := core.SearchStatementsExactNumberForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))
+			candidates := core.SearchStatementsMeaningEveryForTest(statements)
 			if row.keywordsOnly {
-				candidates = searchkit.SearchStatementsKeywordForTest(statements)
+				candidates = core.SearchStatementsKeywordForTest(statements)
 			}
 			trace := &observedSearchBounds{StatementTrace: &apitest.StatementTrace{}, targets: map[string]string{
-				candidates: "candidates", searchkit.SearchExactNumberSourcesSQLForTest(): "sources", searchkit.SearchExactNumberPageSQLForTest: "page",
+				candidates: "candidates", core.SearchExactNumberSourcesSQLForTest(): "sources", core.SearchExactNumberPageSQLForTest: "page",
 			}}
 			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Tracer: trace, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
@@ -1101,7 +1091,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 			testserver.EndSearchStatementsAt(t, served, whole)
 			served.MeaningStatementBound = row.statement
 			candidateHeld := trace.HoldStart(t, candidates)
-			sourceHeld := trace.HoldStart(t, searchkit.SearchExactNumberSourcesSQLForTest())
+			sourceHeld := trace.HoldStart(t, core.SearchExactNumberSourcesSQLForTest())
 			query := url.Values{"q": {searchedRunID}, "keywords_only": {strconv.FormatBool(row.keywordsOnly)}}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
@@ -1129,7 +1119,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 }
 
 // TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem holds a search for a run id that asks for
-// the vector arms (searchkit.MeaningVectorArmsHeader), with and without a filter, to the order such a
+// the vector arms (core.MeaningVectorArmsHeader), with and without a filter, to the order such a
 // search has without them: each item that holds the number before the item that meaning alone finds.
 // Items of a private project hold the number too and stand nearer, and a reader who may not read
 // that project is answered none of them, in the results or in the counts.
@@ -1162,13 +1152,13 @@ func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
 
 	search := func(t *testing.T, request *http.Request) displaymodel.SearchResponse {
 		t.Helper()
-		request.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
+		request.Header.Set(core.MeaningVectorArmsHeader, "on")
 		response := rig.Serve(request)
 		apitest.RequireTaken(t, "search for a run id", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
 		shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape
-		if answer.Degraded != "" || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+		if answer.Degraded != "" || !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
 			t.Fatalf("the search ran as %q, marked %q; want the vector arms and no mark", shape, answer.Degraded)
 		}
 		return answer

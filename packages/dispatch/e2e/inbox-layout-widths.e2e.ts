@@ -8,10 +8,7 @@
  */
 import { chromium } from "@playwright/test";
 
-import {
-  BAR_STEPS_LIST_WIDTH,
-  LIST_MIN_WIDTH,
-} from "../web/src/components/list-pane/useInboxLayout";
+import { BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
 import { createIssue, createProject, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";

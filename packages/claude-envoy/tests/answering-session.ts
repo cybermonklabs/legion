@@ -17,7 +17,7 @@ import { claudeHostRecordsFile } from "../src/claude-session"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
-import { codexCardNotifier, SAVES_AT_STOP_MS } from "../src/codex/codex-server"
+import { codexCardNotifier } from "../src/codex/codex-server"
 import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
@@ -438,7 +438,6 @@ export function useAnsweringSessions() {
             ...common,
             dispatch,
             hostRecords,
-            ...(host === "Codex" ? { savesAtStopMs: SAVES_AT_STOP_MS } : {}),
             router: (state, reply, taken, tell, records) =>
               host === "Codex"
                 ? createCodexUserTurnRouter({
@@ -469,7 +468,6 @@ export function useAnsweringSessions() {
       return ended
     }
     stops.push(() => passThrough("the session to end", end()))
-    await turnsUntil("each store call of the start to end", stored.areOver)
     jest.useFakeTimers()
     let relayed = 0
     return {
@@ -550,6 +548,5 @@ export function useAnsweringSessions() {
     passThrough,
     passUntil,
     start,
-    storeCallsAreOver: stored.areOver,
   }
 }

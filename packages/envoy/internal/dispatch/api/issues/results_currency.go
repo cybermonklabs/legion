@@ -1,13 +1,13 @@
 package issues
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func answerCompatibilityCurrency(checks []displaymodel.CheckBlock, at string) {
-	if at != checkkit.NoCommitNamed {
+	if at != core.NoCommitNamed {
 		return
 	}
 	for index := range checks {
@@ -28,7 +28,7 @@ func compatibilityCurrency(result displaymodel.CheckResult) string {
 		switch {
 		case *result.CheckWordsMoved:
 			return model.CurrencyOlder
-		case checkkit.StandingCommit(result) == model.CommitAtBasis:
+		case core.StandingCommit(result) == model.CommitAtBasis:
 			return model.CurrencyCurrent
 		}
 	}

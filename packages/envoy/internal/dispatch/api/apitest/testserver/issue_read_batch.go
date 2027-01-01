@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -22,19 +23,27 @@ func BuildFullIssueRead(t *testing.T, handler http.Handler) apitest.FullIssueRea
 	apitest.CreateReferenceAPIProject(t, handler, "BATCH")
 	apitest.CreateReferenceAPIProject(t, handler, "CITE")
 
-	issue := apitest.CreateIssue(t, handler, map[string]any{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BATCH", "title": "Batched issue read", "spec": "# Spec\n\nThe issue's own document.\n",
 	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the read's issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := apitest.DecodeBody[model.Issue](t, created)
 
 	blocker := apitest.CreateReferenceAPIIssue(t, handler, "BATCH")
-	apitest.ChangeIssue(t, handler, issue.Key, map[string]any{
+	if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"blocked_by":     []string{blocker.Key},
 		"external_links": []map[string]string{{"url": "https://example.com/batched-issue-read"}},
-	}, "alice")
+	}, "alice"); patched.Code != http.StatusOK {
+		t.Fatalf("block and link the issue: status=%d body=%s", patched.Code, patched.Body.String())
+	}
 	blocked := apitest.CreateOutcomeIssue(t, handler, "BATCH", "Waits on the batched issue read")
-	apitest.ChangeIssue(t, handler, blocked, map[string]any{
+	if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{
 		"blocked_by": []string{issue.Key},
-	}, "alice")
+	}, "alice"); patched.Code != http.StatusOK {
+		t.Fatalf("block another issue on the issue: status=%d body=%s", patched.Code, patched.Body.String())
+	}
 
 	approved := UploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nFirst.\n")
 	UploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nSecond.\n")
@@ -70,15 +79,23 @@ func BuildFullIssueRead(t *testing.T, handler http.Handler) apitest.FullIssueRea
 		t.Fatalf("answer the answered ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	childKey := apitest.CreateIssue(t, handler, map[string]any{
+	child := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BATCH", "title": "Child of the read", "parent": issue.Key,
-	}, "alice").Key
-	apitest.ChangeIssue(t, handler, childKey, map[string]any{
+	}, "alice")
+	if child.Code != http.StatusCreated {
+		t.Fatalf("create the child: status=%d body=%s", child.Code, child.Body.String())
+	}
+	childKey := apitest.DecodeBody[model.Issue](t, child).Key
+	if linked := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+childKey, map[string]any{
 		"external_links": []map[string]string{{"url": "https://example.com/child"}},
-	}, "alice")
-	apitest.CreateIssue(t, handler, map[string]any{
+	}, "alice"); linked.Code != http.StatusOK {
+		t.Fatalf("link the child: status=%d body=%s", linked.Code, linked.Body.String())
+	}
+	if grandchild := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BATCH", "title": "Grandchild of the read", "parent": childKey,
-	}, "alice")
+	}, "alice"); grandchild.Code != http.StatusCreated {
+		t.Fatalf("create the grandchild: status=%d body=%s", grandchild.Code, grandchild.Body.String())
+	}
 
 	citer := apitest.CreateReferenceAPIIssue(t, handler, "CITE")
 	if message := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+citer.Key+"/messages", map[string]any{

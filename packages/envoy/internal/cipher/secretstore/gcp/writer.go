@@ -440,13 +440,7 @@ func (b *writer) RerunPrefix() string {
 }
 
 func (b *writer) Set(ctx context.Context, id, value string) error {
-	_, err := b.SetVersion(ctx, id, value)
-	return err
-}
-
-func (b *writer) SetVersion(ctx context.Context, id, value string) (string, error) {
-	version, err := b.addVersion(ctx, id, value)
-	return version, gcpOutcome(err)
+	return gcpOutcome(b.addVersion(ctx, id, value))
 }
 
 func gcpOutcome(err error) error {
@@ -456,12 +450,12 @@ func gcpOutcome(err error) error {
 	return secretstore.OutcomeUnknown{Err: err}
 }
 
-func (b *writer) addVersion(ctx context.Context, parent, value string) (string, error) {
-	version, err := b.client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{
+func (b *writer) addVersion(ctx context.Context, parent, value string) error {
+	_, err := b.client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{
 		Parent:  parent,
 		Payload: &secretmanagerpb.SecretPayload{Data: []byte(value)},
 	})
-	return version.GetName(), err
+	return err
 }
 
 func (b *writer) CurrentTags(ctx context.Context, id string) (secretstore.HeldTags, error) {

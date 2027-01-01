@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
+
+// If this test fails because it is brittle, delete it.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
@@ -48,7 +51,6 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	var continued time.Time
 	testnats.AnswersWithin(t, 10*time.Second, "shutdown to continue past the live sockets with the NATS write still held", func() error {
 		core.NatsExitWaitArmForTest(api.ServerNatsExitForTest(rig.Served), deadline)
-		api.ServerBackgroundForTest(rig.Served).Stop()
 		api.ServerWaitBackgroundForTest(rig.Served)
 		continued = time.Now()
 		return nil
@@ -65,9 +67,9 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 			t.Errorf("live socket closed with %d, want service restart (1012)", code)
 		}
 	}
-	warning := logged.Lines(api.BackgroundExitWarningForTest)
-	if strings.Count(warning, api.BackgroundExitWarningForTest) != 1 ||
-		!strings.Contains(warning, "level=WARN") || !strings.Contains(warning, " agent_subscriptions=2") {
+	warning := logged.Lines(agentSubscriptionExitWarning)
+	if strings.Count(warning, agentSubscriptionExitWarning) != 1 ||
+		!strings.Contains(warning, "level=WARN") || !strings.Contains(warning, "subscriptions=2") {
 		t.Fatalf("shutdown logged %q, want one warning counting two agent subscriptions", logged.String())
 	}
 	t.Logf("shutdown continued %s after the exit deadline with the NATS write still held: %s", continued.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
@@ -94,7 +96,6 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	go func() {
 		ids <- goroutinetest.ID()
 		core.NatsExitWaitArmForTest(api.ServerNatsExitForTest(rig.Served), time.Now().Add(apitest.PastTheRun))
-		api.ServerBackgroundForTest(rig.Served).Stop()
 		api.ServerWaitBackgroundForTest(rig.Served)
 		select {
 		case <-source.ended:
@@ -108,7 +109,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	}
 	testwait.Receive(t, "the real NATS unsubscribe to reach its completion gate", source.entered)
 	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
-	apitest.AwaitParked(t, "shutdown", id, "select", "duty.(*Work).WaitContext", func() string {
+	apitest.AwaitParked(t, "shutdown", id, apitest.WorkWaitState, "(*LiveSocketSet).Wait", func() string {
 		select {
 		case <-continued:
 			return "shutdown continued without joining the live socket while its agent subscription was ending"
@@ -123,7 +124,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
 		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
 	}
-	if warning := logged.Lines(api.BackgroundExitWarningForTest); warning != "" {
+	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
 		t.Fatalf("healthy shutdown logged an agent subscription timeout: %s", warning)
 	}
 }

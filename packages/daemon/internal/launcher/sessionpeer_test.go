@@ -213,11 +213,7 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	r := newPeerRig(t)
 	entry := filepath.Join(t.TempDir(), "omp")
 	backing := entry + ".real"
-	binary, err := os.ReadFile(launcherExe(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := testexec.WriteFile(backing, binary, 0o755); err != nil {
+	if err := testexec.WriteFile(backing, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	r.start.AgentExecutable = entry

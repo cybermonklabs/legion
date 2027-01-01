@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -28,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+	"golang.org/x/sync/errgroup"
 )
 
 type meInboxQuery struct {
@@ -58,7 +56,7 @@ type meInboxEntry struct {
 }
 
 type meInboxAsk struct {
-	InboxAsk      `dispatch:"private"`
+	core.InboxAsk `dispatch:"private"`
 	OpenedEventID int64 `json:"opened_event_id"`
 }
 
@@ -168,7 +166,8 @@ func (s *Server) WriteMeInbox(w http.ResponseWriter, r *http.Request, body MeInb
 	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
 	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
 	sums := make([][sha256.Size]byte, len(chunks))
-	group, _ := duty.NewGroup(r.Context(), runtime.GOMAXPROCS(0))
+	var group errgroup.Group
+	group.SetLimit(runtime.GOMAXPROCS(0))
 	for index := range chunks {
 		group.Go(func() error {
 			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
@@ -232,7 +231,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	texttrees.ShapeBuilt(request.Trees, func(reader *texttrees.Reader) {
 		for _, gate := range gates {
-			documentkit.RegisterApprovalGateTrees(reader, gate)
+			core.RegisterApprovalGateTrees(reader, gate)
 		}
 	})
 	titles, err := decodeInboxTitles(page.Titles)
@@ -243,12 +242,12 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if request.State != inbox.StateInbox {
 		threadGates = nil
 	}
-	var asks []InboxAsk
+	var asks []core.InboxAsk
 	var askRanks []*meInboxPriorityRank
 	var agents []displaymodel.MyReplyRow
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
-	group, groupCtx := duty.NewGroup(ctx, 0)
+	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
 		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks)
 		if err != nil {
@@ -267,7 +266,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.Prime(stored)
 		}
-		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = core.ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.Resolve()
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
@@ -330,14 +329,14 @@ func meInboxAskPlaces(entries []inbox.Entry) func(int) string {
 	return func(index int) string { return places[index] }
 }
 
-func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]InboxAskRead, []*meInboxPriorityRank, error) {
-	reads := make([]InboxAskRead, len(rows))
+func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]core.InboxAskRead, []*meInboxPriorityRank, error) {
+	reads := make([]core.InboxAskRead, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	shown := make([]asks.Shown, len(rows))
 	pointers := make([]*asks.Ask, len(rows))
 	beside := asks.Beside{Opened: make(map[string]int64, len(rows)), Mentions: map[string]int{}, Reworded: map[string]model.TextRewrite{}}
 	parts := refs.AskPartRows{}
-	var failed []conversationkit.FailedAttempt
+	var failed []core.FailedAttempt
 	_, atCut := asof.CutFrom(ctx)
 	for index, row := range rows {
 		var opened *int64
@@ -378,11 +377,11 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]In
 			}
 		}
 		for reply := range thread.Replies {
-			failed = conversationkit.AppendFailedCommentAttempts(failed, thread.Replies[reply].Deliveries)
+			failed = core.AppendFailedCommentAttempts(failed, thread.Replies[reply].Deliveries)
 		}
 		shown[index], reads[index].Thread = read, thread
 	}
-	if err := conversationkit.LoadCommentAttemptTimes(ctx, s.Deps.Store.Pool, failed); err != nil {
+	if err := core.LoadCommentAttemptTimes(ctx, s.Deps.Store.Pool, failed); err != nil {
 		return nil, nil, err
 	}
 	if atCut {
@@ -397,7 +396,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]In
 		return nil, nil, err
 	}
 	for index := range shown {
-		reads[index].Ask = InboxAskOf(ctx, shown[index])
+		reads[index].Ask = core.InboxAskOf(shown[index])
 	}
 	return reads, ranks, nil
 }
@@ -411,23 +410,26 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 	for _, record := range row.Replies {
 		var askID string
 		var bodyScope, blockScope *string
-		comment, err := conversationkit.ScanComment(record, &askID, &bodyScope, &blockScope)
+		comment, err := core.ScanComment(record, &askID, &bodyScope, &blockScope)
 		if err != nil {
 			return asking.Thread{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
-		comment.Body = conversationkit.ShownCommentBody(ctx, comment.Author, comment.Body)
+		comment.Body = core.ShownCommentBody(ctx, comment.Author, comment.Body)
 		comment.Scope = model.ScopeNamed(bodyScope)
 		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
 		parts.Replies = append(parts.Replies, comment)
 	}
-	sides := make(map[string]conversationkit.CommentSideRows)
+	sides := make(map[string]core.CommentSideRows)
 	for _, record := range row.ReplySides {
 		if err := addCommentSideRow(record, commentSideKindColumn, commentSideFields, sides); err != nil {
 			return asking.Thread{}, err
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	seesStatusProject := core.StatusProjectSeen(ctx)
+	var seesStatusProject func(string) bool
+	if core.ViewerHidesRows(ctx) {
+		seesStatusProject = core.ProjectSeen(ctx)
+	}
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)
@@ -534,14 +536,14 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 		}
 		facts.Requests[artifactID] = request
 	}
-	inputs := map[string]*documentkit.GateInput{}
+	inputs := map[string]*core.GateInput{}
 	for _, record := range records.Versions {
-		if err := documentkit.AddGateVersion(record, facts, inputs); err != nil {
+		if err := core.AddGateVersion(record, facts, inputs); err != nil {
 			return nil, err
 		}
 	}
 	gates := make(map[string][]displaymodel.ApprovalGateLine, len(inputs))
-	documentkit.FillGates(gates, inputs)
+	core.FillGates(gates, inputs)
 	return gates, nil
 }
 

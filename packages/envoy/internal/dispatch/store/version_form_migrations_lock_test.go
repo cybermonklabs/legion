@@ -226,7 +226,10 @@ func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet, read *Stor
 					_, err := tx.Exec(ctx, migration.Down)
 					return err
 				})
-				if err := runInOneTransaction(t, read, migration.Down); err != nil {
+				if err := pgx.BeginFunc(t.Context(), read.Pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), migration.Down)
+					return err
+				}); err != nil {
 					t.Fatalf("apply the rollback after the reader releases its lock: %v", err)
 				}
 				if _, err := read.Pool.Exec(t.Context(), `select task_run_starts from artifact_version_forms`); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
@@ -388,7 +391,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatal(err)
 	}
 	defer observer.Release()
-	holderPID := BackendPID(holder)
+	holderPID := holder.Conn().PgConn().PID()
 	var held bool
 	if err := observer.QueryRow(ctx, `
 		select exists (select 1 from pg_locks where pid = $1 and granted
@@ -397,13 +400,12 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
 	}
 
-	conn := connectForTest(t, ctx, store)
-	attempt, err := conn.Begin(ctx)
+	attempt, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer attempt.Rollback(context.Background())
-	attemptPID := conn.PgConn().PID()
+	attemptPID := attempt.Conn().PgConn().PID()
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	finished := make(chan error, 1)
 	exited := make(chan struct{})
@@ -561,7 +563,7 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	tx, err := connectForTest(t, ctx, store).Begin(ctx)
+	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}

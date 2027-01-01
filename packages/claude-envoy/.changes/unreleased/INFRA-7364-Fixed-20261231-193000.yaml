@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The `dispatch` command asks Dispatch only for the newest version of each document when it reads an
-  issue or lists its documents. Before, Dispatch loaded every version of every document each time,
-  about 2,000 rows a read on average. What each command prints is unchanged,
-  except that an error which names this request now shows `versions=latest` in its address.
-time: 2026-12-31T19:30:00Z
-custom:
-  Issue: INFRA-7364

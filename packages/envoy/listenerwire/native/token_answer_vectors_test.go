@@ -24,7 +24,6 @@ type tokenAnswerVector struct {
 		Owner             string   `json:"owner"`
 		BindingGeneration uint64   `json:"binding_generation"`
 		OnBehalfOf        string   `json:"on_behalf_of"`
-		Member            string   `json:"member"`
 	} `json:"decoded"`
 	SID     string `json:"sid"`
 	Ctx     string `json:"ctx"`
@@ -73,7 +72,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 			}
 			found := false
 			for _, row := range contexts.Vectors {
-				if row.SID == vector.SID && row.Scope == answer.Scope && row.ReadOnly == answer.ReadOnly && slices.Equal(row.Projects, answer.Projects) && row.Owner == answer.Owner && row.BindingGeneration.String() == strconv.FormatUint(answer.BindingGeneration, 10) && row.OnBehalfOf == answer.OnBehalfOf && row.Member == answer.Member {
+				if row.SID == vector.SID && row.Scope == answer.Scope && row.ReadOnly == answer.ReadOnly && slices.Equal(row.Projects, answer.Projects) && row.Owner == answer.Owner && row.BindingGeneration.String() == strconv.FormatUint(answer.BindingGeneration, 10) && row.OnBehalfOf == answer.OnBehalfOf {
 					found = true
 					if row.Ctx != vector.Ctx {
 						t.Fatalf("context.json gives %s, the vector %s", row.Ctx, vector.Ctx)
@@ -114,13 +113,6 @@ func TestTokenAnswerVectors(t *testing.T) {
 	bad.BindingGeneration = native.JSONSequenceMax + 1
 	if raw, err := native.EncodeTokenAnswer(bad); err == nil {
 		t.Errorf("EncodeTokenAnswer of binding generation 2^53 = %s, want a refusal", raw)
-	}
-	for _, member := range []string{"Full", "restricted"} {
-		bad = answer
-		bad.Member = member
-		if raw, err := native.EncodeTokenAnswer(bad); err == nil {
-			t.Errorf("EncodeTokenAnswer of member %q = %s, want a refusal", member, raw)
-		}
 	}
 	for _, text := range []string{"", "person:alex example", "person:al\u00e9x@example.com", "person:\xff", "person:" + strings.Repeat("a", 506)} {
 		bad = answer

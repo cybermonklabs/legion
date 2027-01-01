@@ -5,8 +5,6 @@ package main
 import (
 	"net/http"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // The previous release serves beside this tree's migrations while a release rolls, and it serves
@@ -15,7 +13,6 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	b := &twoBuilds{dispatchPair: newPair(t), build: build}
-	facts.DropHandWrittenRows(t, b.database.Pool)
 	previous := b.startPrevious(t, nil)
 	t.Cleanup(func() {
 		if t.Failed() {

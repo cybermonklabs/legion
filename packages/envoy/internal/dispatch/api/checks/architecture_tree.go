@@ -9,9 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -54,7 +52,7 @@ func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shaped := make([]ArchitectureComponentRead, len(components))
+	shaped := make([]core.ArchitectureComponentRead, len(components))
 	tree.Unassigned = []model.ArchitectureTreeIssueRef{}
 	tree.NotArchitectural = []model.ArchitectureTreeNone{}
 	tree.RetiredLinks = []model.ArchitectureTreeRetired{}
@@ -103,13 +101,13 @@ func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	tree.Totals.Unassigned = len(tree.Unassigned)
 	tree.Totals.NotArchitectural = len(tree.NotArchitectural)
 	tree.Totals.RetiredLinks = len(tree.RetiredLinks)
-	notArchitectural := make([]ArchitectureTreeNoneRead, len(tree.NotArchitectural))
+	notArchitectural := make([]core.ArchitectureTreeNoneRead, len(tree.NotArchitectural))
 	for index, row := range tree.NotArchitectural {
 		notArchitectural[index].ArchitectureTreeNone = row
 		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, ArchitectureTreeRead{
+	core.WriteJSON(w, http.StatusOK, core.ArchitectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,
 		RetiredLinks:     tree.RetiredLinks,
@@ -164,13 +162,13 @@ var treeIssuesQuery = `
 		` + core.IssueComponentsTerms + `,
 		` + refs.IssuePriorityTerms + `
 		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `, i.parent_key, i.updated_at,
-		       ` + issuekit.IssueRowLinksColumn + `,
-		       ` + issuekit.IssueComponentsColumns + `
+		       ` + core.IssueRowLinksColumn + `,
+		       ` + core.IssueComponentsColumns + `
 		from issues i
 		` + core.IssueComponentsJoin + `
 		` + refs.IssuePriorityJoin + `
 		where i.project_key = $1
-		order by ` + issuekit.IssueStatusCase + `, i.rank asc, i.created_at asc
+		order by ` + core.IssueStatusCase + `, i.rank asc, i.created_at asc
 	`
 
 func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]treeIssue, error) {
@@ -183,7 +181,7 @@ func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]tree
 	for rows.Next() {
 		var issue treeIssue
 		var links []byte
-		var components issuekit.ComponentsScan
+		var components core.ComponentsScan
 		targets := []any{&issue.Key, &issue.Title, &issue.Status, &issue.Priority, &issue.ResolvedPriority, &issue.PriorityFrom, &issue.Parent, &issue.UpdatedAt, &links}
 		if err := rows.Scan(append(targets, components.Targets()...)...); err != nil {
 			return nil, err
@@ -269,9 +267,4 @@ func attachTreeIssues(ctx context.Context, q core.Queryer, project string, issue
 		}
 	}
 	return nil
-}
-
-type ArchitectureTreeNoneRead struct {
-	model.ArchitectureTreeNone
-	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }

@@ -76,7 +76,6 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
-import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
@@ -200,7 +199,7 @@ async function seedIssue(title: string, spec?: string) {
 
 test("Sign out keeps keyboard focus while signing out", async ({ page }) => {
   await page.goto("/");
-  await checkPress(await openSignOut(page), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
+  await checkPress(button(page, "Sign out"), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
 });
 
 test("Architecture Refresh keeps keyboard focus while syncing", async ({ page }) => {
@@ -247,15 +246,10 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
-for (const [label, busy, method, url] of [
-  ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
-  [
-    "Approve",
-    /Approving/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
-  ],
-  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
+for (const [label, busy] of [
+  ["Look up", /Looking up/],
+  ["Approve", /Approving/],
+  ["Deny", /Denying/],
 ] as const) {
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
@@ -264,7 +258,11 @@ for (const [label, busy, method, url] of [
     await code.fill("wxyz4321");
     await expect(code, `${label}: machine code is normalized`).toHaveValue("WXYZ-4321");
     if (label !== "Look up") await button(page, "Look up").press("Enter");
-    await checkPress(button(page, label), `Machine login ${label}`, busy, method, url);
+    const url =
+      label === "Look up"
+        ? /\/api\/v1\/credential-requests\/machine-lookup$/
+        : new RegExp(`/api/v1/credential-requests/${machineRecord}/${label.toLowerCase()}$`);
+    await checkPress(button(page, label), `Machine login ${label}`, busy, "POST", url);
   });
 }
 
@@ -291,8 +289,8 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
     button(page, "Dismiss expired secret request RETIRED_API_KEY"),
     "Expired credential Dismiss",
     /Dismissing/,
-    "PUT",
-    new RegExp(`/api/v2/credential-requests/${record}/state$`)
+    "POST",
+    new RegExp(`/api/v1/credential-requests/${record}/dismiss$`)
   );
 });
 
@@ -368,7 +366,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,
@@ -1119,7 +1117,7 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       });
       await held.promise;
     });
-    await (await openSignOut(signingOut)).press("Enter");
+    await button(signingOut, "Sign out").press("Enter");
     await sent.promise;
     await heldForSignOut;
     await page.bringToFront();

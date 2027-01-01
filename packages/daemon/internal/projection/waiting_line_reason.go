@@ -30,12 +30,7 @@ func fallbackLineReason(entry record.LineEntry) string {
 	return waitingWithNoRankRoute
 }
 
-func readyTaskLineReason(place, length int) string {
-	return fmt.Sprintf("Its task is ready. It is %s of %s on the waiting line from Dispatch's delivery rank.",
-		englishOrdinal(place), issuesCounted(length))
-}
-
-func waitingLineReason(entry record.LineEntry, partLength, returnsAhead int) string {
+func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
 	if entry.Band == "" {
 		return waitingForRank
 	}
@@ -84,14 +79,11 @@ func waitingLineReason(entry record.LineEntry, partLength, returnsAhead int) str
 		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0 {
 			return came + ". " + place + "." + waitsItsTurn
 		}
-		takes := "they take the free slots"
-		switch {
-		case partLength == 1:
-			takes = "it takes the free slots"
-		case returnsAhead < partLength:
-			takes = "it takes a free slot"
+		takes := "they take"
+		if partLength == 1 {
+			takes = "it takes"
 		}
-		return fmt.Sprintf("%s. %s, and %s before the issues%s that have not started.", came, place, takes, band)
+		return fmt.Sprintf("%s. %s, and %s the free slots before the issues%s that have not started.", came, place, takes, band)
 	case record.PartStarting:
 		started := "have"
 		if partLength == 1 {
@@ -102,15 +94,15 @@ func waitingLineReason(entry record.LineEntry, partLength, returnsAhead int) str
 		switch {
 		case entry.Holds:
 			return "It has not started. " + place + "." + holdsItsSlot
-		case returnsAhead == 0:
+		case returnedLength == 0:
 			return "It has not started. " + place + "."
 		}
 		stand := "stand"
-		if returnsAhead == 1 {
+		if returnedLength == 1 {
 			stand = "stands"
 		}
 		return fmt.Sprintf("It has not started. %s, and %s%s whose work came back %s ahead of all of them.",
-			place, issuesCounted(returnsAhead), band, stand)
+			place, issuesCounted(returnedLength), band, stand)
 	}
 	return ""
 }

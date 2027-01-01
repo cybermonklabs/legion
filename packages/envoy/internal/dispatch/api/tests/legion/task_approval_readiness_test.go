@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -67,9 +66,9 @@ func TestThePlannerRunsBeforeApprovalAndImplementationWaitsOnlyWhereApprovalIsOn
 					"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 				}), http.StatusOK)
 			}
-			read := func() legionkit.IssueWorkflowSnapshotForTest {
+			read := func() core.IssueWorkflowSnapshotForTest {
 				t.Helper()
-				return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
+				return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
 					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 			}
 			team := testserver.ActivateTaskTeam(t, rig)

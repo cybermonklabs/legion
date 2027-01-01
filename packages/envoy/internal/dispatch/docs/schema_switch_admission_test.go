@@ -1,8 +1,7 @@
-//go:build testhooks
-
 package docs
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync/atomic"
@@ -11,6 +10,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -60,4 +60,13 @@ func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testi
 	}
 
 	admitSocket(t, server.URL, artifactID, "a socket opened after the switch")
+}
+
+func installedSchema(t *testing.T) pmdoc.BlockSchema {
+	t.Helper()
+	var value pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &value); err != nil {
+		t.Fatalf("decode the installed schema: %v", err)
+	}
+	return value
 }

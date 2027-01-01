@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -16,6 +15,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).listOutsideTaskGrants, Resource: "outside-task-grants", Kind: core.KindCollectionForAPI,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: outsideTaskGrants{}},
 		NoCommand: "program-only:task-workflow",
-		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal},
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.RunReportForbiddenRefusal},
 	}
 })

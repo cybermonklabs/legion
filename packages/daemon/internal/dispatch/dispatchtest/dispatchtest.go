@@ -15,8 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 )
 
-// PageLimit is the limit that Page assumes for a query that names none. Dispatch has a limit of its own
-// for each list.
+// PageLimit is the most rows a page of Dispatch holds, and the limit of a query that names none.
 const PageLimit = 200
 
 // Page is Dispatch's answer to a list query over rows. No query asks for the first page.

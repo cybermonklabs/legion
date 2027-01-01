@@ -221,10 +221,8 @@ var matrixRowsHiddenAtTheGate = map[string]bool{
 
 func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
 	switch each.tool {
-	case "dispatch_edit_ask", "dispatch_resolve_ask":
+	case "dispatch_edit_ask", "dispatch_resolve_ask", "dispatch_follow", "dispatch_unfollow":
 		return true
-	case "dispatch_follow", "dispatch_unfollow":
-		return each.targets["comment"] == ""
 	case "dispatch_comment", "dispatch_suggest":
 		return each.targets["issue"] != ""
 	}

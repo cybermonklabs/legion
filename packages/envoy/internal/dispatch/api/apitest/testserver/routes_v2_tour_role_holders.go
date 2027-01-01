@@ -9,8 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -100,14 +99,14 @@ func (tour *RouteTour) AnswersWhileTheIssueLockIsHeld(t *testing.T, issueKey str
 		"one that waits on the lock writes, where an equal publication writes nothing", answered)
 }
 
-func (tour *RouteTour) PublishRoleHolderSessionSet(t *testing.T, issue apitest.TourIssue, holders []legionkit.IssueRoleHolderSetEntryForTest) legionkit.IssueRoleHolderSetForTest {
+func (tour *RouteTour) PublishRoleHolderSessionSet(t *testing.T, issue apitest.TourIssue, holders []core.IssueRoleHolderSetEntryForTest) core.IssueRoleHolderSetForTest {
 	t.Helper()
 	published := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"}),
 		RoleHolderPublication(issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the by-session set of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}
-	return apitest.DecodeBody[legionkit.IssueRoleHolderSetForTest](t, published)
+	return apitest.DecodeBody[core.IssueRoleHolderSetForTest](t, published)
 }
 
 var TourHolders = []issues.IssueRoleHolderForTest{
@@ -115,8 +114,8 @@ var TourHolders = []issues.IssueRoleHolderForTest{
 	{Role: "tester", Session: "ses-tour-tester"},
 }
 
-func TourSessionHolders(issue apitest.TourIssue) []legionkit.IssueRoleHolderSetEntryForTest {
-	return []legionkit.IssueRoleHolderSetEntryForTest{
+func TourSessionHolders(issue apitest.TourIssue) []core.IssueRoleHolderSetEntryForTest {
+	return []core.IssueRoleHolderSetEntryForTest{
 		{Role: "implementer", Session: "ses-tour-implementer"},
 		{Role: "tester", Session: "ses-tour-tester-a", Claim: ClaimTokenOf(issue.Key, "tester"), WorksStep: true},
 		{Role: "tester", Session: "ses-tour-tester-z"},

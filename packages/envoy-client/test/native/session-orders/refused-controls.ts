@@ -102,8 +102,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session.ts",
-        "standing([notBefore(lanes.list, mailHeldSince), lanes.mail]",
-        "standing([...(isMailHeld(follows) ? [lanes.list] : []), lanes.mail]",
+        "    notBefore(list, mailHeldSince),\n",
+        "    ...(isMailHeld(turn.state.follows) ? [list] : []),\n",
       ],
     ],
     expects:
@@ -150,14 +150,15 @@ export const REFUSED_CONTROLS: readonly Control[] = [
         "  if (isLower && !isClosed(pace, turn.now))",
       ],
     ],
-    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
+    expects:
+      /^silence: the host hears of a standstill, and nothing has stood still for two minutes/,
   },
   {
     name: "240 a sign-in that is owed waits in the pause of a list that was too long",
     edits: [
       [
         "session-answers.ts",
-        'if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));\n      else settle(turn, "list", lastTry(turn, attempt));',
+        'if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));\n      else settle(turn, "list", attempt.call);',
         "defer(turn, attempt, paceOf(turn, attempt));",
       ],
     ],

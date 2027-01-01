@@ -242,9 +242,7 @@ type readBack struct {
 
 func newReadBack(t *testing.T) *readBack {
 	t.Helper()
-	raw := migratedPool(t)
-	recordIssue(t, raw, "ACME", "ACME-1")
-	return newReadBackOn(t, raw)
+	return newReadBackOn(t, migratedPool(t))
 }
 
 func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
@@ -597,7 +595,7 @@ func supersessionPair(t *testing.T) capturedPair {
 		source := object(t, fields, "payload")
 		fields["type"] = "result.superseded"
 		fields["payload"] = map[string]any{
-			"result_id": source["result_id"], "check_block_id": source["check_block_id"],
+			"result_id": source["result_id"], "check_block_id": source["check_block_id"], "commit_sha": source["commit_sha"],
 			"supersedes": "00000000-0000-4000-8000-0000000000d1",
 		}
 	})

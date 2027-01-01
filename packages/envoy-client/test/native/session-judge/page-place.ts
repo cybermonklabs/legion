@@ -69,15 +69,12 @@ export function toldSpots(
 /** @internal A page from the start limits the answered place and every receipt already on its way, even when dropped. */
 export function lowerPlace(facts: Facts, page: SessionMailPage): Facts {
   let shown = page.through.get(SESSION)?.seq;
-  if (shown === undefined) return facts;
+  if (shown === undefined || page.mailbox_id !== facts.store) return facts;
   for (const { seq } of page.copies) if (seq <= shown) shown = seq > 0n ? seq - 1n : 0n;
   const place = shown;
   return {
     ...facts,
-    confirmedPlace:
-      page.mailbox_id === facts.store && place < facts.confirmedPlace
-        ? place
-        : facts.confirmedPlace,
+    confirmedPlace: place < facts.confirmedPlace ? place : facts.confirmedPlace,
     open: new Map(
       [...facts.open].map(([call, asked]) => [
         call,

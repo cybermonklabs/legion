@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -94,46 +94,42 @@ type jobMessage struct {
 
 func jobMessageOf(msg Message) (jobMessage, bool, error) {
 	in := jobMessage{epoch: msg.StreamEpoch, seq: int64(msg.StreamSeq), publishedAt: msg.PublishedAt.UTC(), claim: clean(msg.ID)}
-	var job githubbody.WorkflowJob
+	var job object
 	if r := msg.Repair; r != nil {
 		if !r.IsRead() || r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 			return jobMessage{}, false, nil
 		}
-		if err := githubbody.UnmarshalCI(r.Body, &job); err != nil {
+		if err := json.Unmarshal(r.Body, &job); err != nil {
 			return jobMessage{}, false, fmt.Errorf("decode GitHub's answer: %w", err)
 		}
 		in.repo = clean(r.Repo)
 	} else {
-		var event githubbody.WorkflowJobEvent
-		marker, err := decodeCopy(msg.Envelope.Payload, &event)
-		if err != nil {
-			return jobMessage{}, false, err
+		var top object
+		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
+			return jobMessage{}, false, fmt.Errorf("decode the payload: %w", err)
 		}
-		if marker {
+		if _, ok := top["body_omitted"]; ok {
 			return jobMessage{}, false, nil
 		}
-		member := valueOf(event.WorkflowJob)
-		if member == nil {
-			var cause error
-			if event.WorkflowJob.Err != nil {
-				cause = memberError("workflow_job", event.WorkflowJob.Err)
-			}
-			return jobMessage{}, false, fmt.Errorf("the payload holds no workflow_job object: %w", cause)
+		member, ok, err := top.object("workflow_job")
+		if err != nil || !ok || member == nil {
+			return jobMessage{}, false, fmt.Errorf("the payload holds no workflow_job object: %w", err)
 		}
-		if event.Repository.Err != nil {
-			return jobMessage{}, false, fmt.Errorf("the payload's repository: %w", memberError("repository", event.Repository.Err))
+		repository, _, err := top.object("repository")
+		if err != nil {
+			return jobMessage{}, false, fmt.Errorf("the payload's repository: %w", err)
 		}
-		if err := readText("full_name", event.Repository.Value.FullName, &in.repo); err != nil {
+		if err := repository.text("full_name", &in.repo); err != nil {
 			return jobMessage{}, false, err
 		}
-		job, in.delivery = *member, true
+		job, in.delivery = member, true
 	}
 	state := jobState{}
 	var attempt int64
-	for _, err := range []error{readNumber("id", job.ID, &in.id), readNumber("run_id", job.RunID, &state.runID),
-		readNumber("run_attempt", job.RunAttempt, &attempt), readText("head_sha", job.HeadSHA, &in.sha),
-		readText("status", job.Status, &state.status), readText("conclusion", job.Conclusion, &state.conclusion),
-		readTime("started_at", job.StartedAt, &state.startedAt), readTime("completed_at", job.CompletedAt, &state.completedAt)} {
+	for _, err := range []error{job.number("id", &in.id), job.number("run_id", &state.runID),
+		job.number("run_attempt", &attempt), job.text("head_sha", &in.sha), job.text("status", &state.status),
+		job.text("conclusion", &state.conclusion), job.time("started_at", &state.startedAt),
+		job.time("completed_at", &state.completedAt)} {
 		if err != nil {
 			return jobMessage{}, false, err
 		}

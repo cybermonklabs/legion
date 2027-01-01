@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 type outsideTaskGrant struct {
@@ -30,7 +29,7 @@ func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !writer.ProvesProjectDaemon(project) {
-		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
+		s.WriteHandlerError(w, r, core.ErrReportDaemon)
 		return
 	}
 	_, found, err := core.ProjectVisibility(ctx, s.Deps.Store.Pool, project)

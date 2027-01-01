@@ -29,10 +29,12 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 	if err != nil {
 		return 0, err
 	}
+	left := joined(ctx, cmd.Process.Pid)
 	waited := make(chan struct{})
 	var waitErr error
 	go func() {
 		waitErr = cmd.Wait()
+		left()
 		close(waited)
 	}()
 	reader, stop := newPipeReader(ctx, out)
@@ -45,10 +47,13 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 	stop()
 	_ = out.Close()
 	<-waited
+	progressed(ctx)
 	if g.onWait != nil {
 		g.onWait(c.argv, waitErr)
 	}
 	switch {
+	case stalledFor(readErr) > 0:
+		return 0, readErr
 	case killed(), readErr != nil && ctx.Err() != nil:
 		return 0, stopped(ctx, c, started)
 	case readErr != nil:
@@ -82,7 +87,11 @@ type pipeReader struct {
 }
 
 func (r *pipeReader) Read(p []byte) (int, error) {
-	return r.read(p)
+	n, err := r.read(p)
+	if n > 0 {
+		progressed(r.ctx)
+	}
+	return n, err
 }
 
 func (r *pipeReader) read(p []byte) (int, error) {

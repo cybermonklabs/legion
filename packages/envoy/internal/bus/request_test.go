@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -29,12 +28,4 @@ func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("a request on the reconnected connection answered %v", err)
 	}
-}
-
-func waitForReconnect(t *testing.T, conn *nats.Conn, before uint64) {
-	t.Helper()
-	testwait.Until(t, "control: nats.go to reconnect after the cut, with the reconnect counted", func() (string, bool) {
-		status, reconnects := conn.Status(), conn.Stats().Reconnects
-		return fmt.Sprintf("status %v, %d reconnect(s)", status, reconnects-before), status == nats.CONNECTED && reconnects != before
-	})
 }

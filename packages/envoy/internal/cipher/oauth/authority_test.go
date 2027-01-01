@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -115,8 +114,7 @@ func (f *fixture) sendSubjectsGranted(t *testing.T, key *ecdsa.PrivateKey, token
 		Introspect: func(ctx context.Context, raw string) (oauthwire.Introspection, error) {
 			return f.provider.IntrospectAs(ctx, raw, testReader)
 		},
-		Member: func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil },
-		Log:    slog.Default(),
+		Log: slog.Default(),
 	}, nil, natscallout.Request{
 		UserNkey: "UUSER", ServerID: "NSERVER", Received: time.Now(), Host: "127.0.0.1", Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(proof)),
 	})
@@ -134,7 +132,6 @@ type authorityRow struct {
 	projects string
 	owner    string
 	binding  string
-	member   string
 	connects bool
 
 	onBehalfOf, principal string
@@ -145,12 +142,8 @@ func (r authorityRow) text() string {
 	if r.owner != "" {
 		owner = `"owner":"` + r.owner + `",`
 	}
-	member := ""
-	if r.member != "" {
-		member = `,"member":"` + r.member + `"`
-	}
 	return `{"scope":"` + r.scope + `","read_only":` + strconv.FormatBool(r.readOnly) + `,"approve_only":false,"projects":` + r.projects +
-		`,` + owner + `"binding_generation":` + cmp.Or(r.binding, "0") + `,"on_behalf_of":"` + r.onBehalfOf + `"` + member + `}`
+		`,` + owner + `"binding_generation":` + cmp.Or(r.binding, "0") + `,"on_behalf_of":"` + r.onBehalfOf + `"}`
 }
 
 func (f *fixture) requireOneAuthority(t *testing.T, key *ecdsa.PrivateKey, session string, answer []byte, want authorityRow) {

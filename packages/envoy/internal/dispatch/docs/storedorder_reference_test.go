@@ -65,13 +65,10 @@ func fullPrefixStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, si
 		default:
 			report.UpdatesChecked++
 			expected := !previous.renders || !current.renders || previous.markdown != current.markdown
-			switch {
-			case expected && !stored:
+			if expected != stored {
 				report.Mismatches = append(report.Mismatches, StoredOrderMismatch{
 					Kind: StoredOrderClass, Update: version, StoredClass: stored, ExpectedClass: expected,
 				})
-			case stored && !expected:
-				report.UpdatesWithSameText++
 			}
 			if needed := addedParkedClocks(parked, pending); len(needed) > 0 {
 				waiting = append(waiting, &parkedRow{

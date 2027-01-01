@@ -30,4 +30,5 @@
 ["TestGitHubSnippetPublicAnswerMakesNoPrivateProof"]	300
 ["TestGitHubSnippetPublicOnlyReaders"]	300
 ["TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses"]	300
+["TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView"]	300
 ["TestTwentySnippetsOfTwoFilesReadEachFileOnce"]	300

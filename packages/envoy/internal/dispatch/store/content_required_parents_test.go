@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const missingSourceProject = "SEEDB"
@@ -30,7 +28,6 @@ var storeMissingSource = map[string]string{
 func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const document = "b1000000-0000-4000-8000-000000000001"
 	const otherDocument = "b1000000-0000-4000-8000-000000000002"

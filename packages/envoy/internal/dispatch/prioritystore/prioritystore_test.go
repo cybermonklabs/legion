@@ -1,11 +1,10 @@
-//go:build testhooks
-
 package prioritystore
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 var (
 	alice = model.Actor{Kind: "user", ID: "alice@example.com"}

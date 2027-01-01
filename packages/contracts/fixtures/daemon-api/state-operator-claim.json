@@ -110,7 +110,7 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 0,
+  "claimsToRefresh": 1,
   "capabilities": [
     {
       "name": "subagents",

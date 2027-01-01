@@ -15,7 +15,6 @@ import {
   editArtifact,
   getAsk,
   patchIssue,
-  putIssueState,
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import {
@@ -29,7 +28,6 @@ import {
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
-import { expectView, viewPanel } from "./issue-views";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
 import { refPicker } from "./ref-picker";
@@ -86,7 +84,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     title: "Cache invalidation issue with a long descriptive title",
   });
   await createMessage(issue.key, { body: pinnedMessage }, session);
-  await putIssueState(issue.key, { pinned: true });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -100,9 +97,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(closeButton).toBeFocused();
       await assertTabTrapped(page, '[aria-label="Navigation"]');
 
-      const keySpan = page
-        .getByRole("dialog", { name: "Navigation" })
-        .getByText(issue.key, { exact: true });
+      const keySpan = page.getByText("CORE", { exact: true });
       const [keyBox, lineHeight] = await Promise.all([
         keySpan.boundingBox(),
         keySpan.evaluate((element) => Number.parseFloat(getComputedStyle(element).lineHeight)),
@@ -124,7 +119,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     } else {
       await page.goto(`/issues/${issue.key}`);
     }
-    await expectView(page, "Spec");
+    await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
     if (isPhone) {
       const reviewToggle = page.getByRole("button", { name: "Open review panel (1 open ask)" });
       await expect(reviewToggle).toBeVisible();
@@ -142,7 +137,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       ).toBe(true);
       await page.getByRole("button", { name: /Close review panel/ }).click();
     }
-    await expect(viewPanel(page, "Spec").getByRole("article")).toContainText(
+    await expect(page.getByRole("tabpanel", { name: "Spec" }).getByRole("article")).toContainText(
       "The quick brown fox jumps over the lazy dog"
     );
     await expect(documentEditor(page).locator("table")).toBeVisible();

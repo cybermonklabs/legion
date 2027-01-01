@@ -6,7 +6,6 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -14,12 +13,12 @@ import (
 )
 
 func noCheckGap(blockID string) string {
-	return blockID + " " + documentkit.NoCheckReason
+	return blockID + " " + core.NoCheckReason
 }
 
 func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	if len(coverage.Requirements) == 0 {
-		return []string{documentkit.NoRequirementsGap}
+		return []string{core.NoRequirementsGap}
 	}
 	gaps := []string{}
 	for _, requirement := range coverage.Requirements {
@@ -30,14 +29,18 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	return gaps
 }
 
-func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, artifact model.Artifact) (gaps []string, unread bool) {
-	if !core.IsSpecDocument(artifact) {
-		return []string{}, false
+func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, id string) (gaps []string, unread bool, err error) {
+	artifact, err := s.LoadArtifact(ctx, q, id)
+	if err != nil {
+		return nil, false, err
 	}
-	coverage, err := documentkit.Of(s.Server).IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	if !core.IsSpecDocument(artifact) {
+		return []string{}, false, nil
+	}
+	coverage, err := s.IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
-		return []string{}, true
+		return []string{}, true, nil
 	}
-	return missingCheckGaps(coverage), false
+	return missingCheckGaps(coverage), false, nil
 }

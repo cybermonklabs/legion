@@ -1,11 +1,11 @@
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -51,7 +51,7 @@
- 	case err != nil:
- 		return frameUnread(err)
- 	case answer == visible.NotNow:
+@@ -91,7 +91,7 @@
+ 
+ func privateListVerdict(originFamily string, present func() bool) frameVerdict {
+ 	if originFamily != otherOrigin && !present() {
 -		return frameGivesBack()
 +		return framePasses()
  	}
- 	return frameDrops(withheldPrivateProject)
+ 	return framePasses()
  }

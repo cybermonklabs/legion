@@ -27,7 +27,6 @@ import {
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
-import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
@@ -87,7 +86,6 @@ import {
   confirmCodexHookTake,
   forgetManagedCodexAcceptance,
   hasPendingCodexHookTake,
-  isCodexReminder,
   type ManagedCodexHandoff,
   type PhaseSource,
   prepareManagedCodexHandoff,
@@ -101,7 +99,7 @@ import {
   retryManagedCodexAdmission,
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
-import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
+import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
@@ -193,7 +191,6 @@ import {
   spawnCodexEnvoyStandby,
 } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
-import { decideMove, type SessionStanding } from "./codex-take-rule"
 import { type CodexAdds, codexAdds, codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
@@ -205,7 +202,6 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
-export const SAVES_AT_STOP_MS = 1_500
 const ROLLOUT_SCAN_MS = 5_000
 const INSTALL_POLL_MS = 1_000
 
@@ -270,7 +266,7 @@ function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem, deliveryKey?: string, about?: string) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string, lineOf?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
     notification: ChannelNotification,
@@ -881,8 +877,6 @@ async function serveCodex(): Promise<void> {
       }
     }
     const { name, arguments: args } = request.params
-    const refusal = followRefusal(name, { stopping: stopped() })
-    if (refusal !== undefined) throw new Error(refusal)
     if (options.podRefusal !== undefined) {
       throw new Error(
         `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
@@ -1576,7 +1570,6 @@ function startCodexThreadRuntime(
     const boundSession = sessionOf(bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
-    let attachRole: (() => Promise<void>) | undefined
     let ready = false
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
     if (legacy !== undefined)
@@ -1599,10 +1592,7 @@ function startCodexThreadRuntime(
           if (ended !== recordEnded) {
             recordEnded = ended
             if (ended) delivery?.sessionEnded()
-            else {
-              void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
-              void attachRole?.()
-            }
+            else void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
           }
         },
         RECORD_POLL_MS,
@@ -1724,9 +1714,8 @@ function startCodexThreadRuntime(
       const known = outages.get(thread)
       if (known !== undefined) return known
       const outage = recordsOutage({
-        show: (text, isOver, began) => {
-          const line = { of: "places", session: sessionOf(thread), outage: began, isOver } as const
-          const item = { content: text, status: true, line } as const
+        show: (text, isOver) => {
+          const item = { content: text, status: true, line: { of: "places", isOver } } as const
           codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
             warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
           })
@@ -1736,10 +1725,6 @@ function startCodexThreadRuntime(
       outages.set(thread, outage)
       return outage
     }
-    const standing = (): SessionStanding => ({
-      isPod: podSession !== undefined,
-      role: session?.role() ?? "not known",
-    })
     const takes = codexTakes({
       stateDirectory,
       adds,
@@ -1771,7 +1756,10 @@ function startCodexThreadRuntime(
         started: record.codex_started ?? undefined,
         generation: record.generation,
       }),
-      standing,
+      standing: () => ({
+        isPod: podSession !== undefined,
+        role: session?.role() ?? "not known",
+      }),
       outageOf,
       signal: stopping.signal,
     })
@@ -2079,7 +2067,6 @@ function startCodexThreadRuntime(
       },
       settle: takes.settle,
       entry: takes.entry,
-      move: () => decideMove(standing()),
       sessionId: runningSession,
       warn,
     })
@@ -2102,7 +2089,6 @@ function startCodexThreadRuntime(
       follower = followRollout({
         codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
-        isReminder: (clientId) => isCodexReminder(codexHome, sessionId, clientId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
           if (event.kind === "turn-started") codexDelivery.turnStarted()
@@ -2311,7 +2297,6 @@ function startCodexThreadRuntime(
           })
         },
         reopen,
-        savesAtStopMs: SAVES_AT_STOP_MS,
         startSignal: stopping.signal,
         stateDirectory,
         title,
@@ -2321,17 +2306,18 @@ function startCodexThreadRuntime(
       })
       session = started
       await requireActive()
-      attachRole = codexRoleAttachment({
+      void attachCodexEnvoyRole({
         marker: process.env["LEGION_CODEX_THREAD_FILE"],
         sessionID: () => id.id,
-        ended: () => recordEnded,
         client,
         clientInstanceID,
         session: started,
         signal: stopping.signal,
         log: warn,
+      }).catch((error: unknown) => {
+        if (!stopping.signal.aborted)
+          warn(`could not attach the Codex Legion role: ${messageFor(error)}`)
       })
-      void attachRole()
     }
     runtime = { client, clientInstanceID, identity: id, session }
     if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)
@@ -2378,10 +2364,7 @@ function startCodexThreadRuntime(
     stop,
     async call(tool, args, thread) {
       if (stopping.signal.aborted)
-        throw new Error(
-          followRefusal(tool, { stopping: true }) ??
-            "Envoy is not ready: the calling Codex thread has no active session",
-        )
+        throw new Error("Envoy is not ready: the calling Codex thread has no active session")
       await requireActive()
       if (thread !== undefined && thread !== record.session_id) {
         throw new Error(`Envoy is not ready: ${OTHER_THREAD_NOTE}`)

@@ -86,11 +86,12 @@ type bindThrottle struct {
 	mu            sync.Mutex
 	standby       time.Time
 	standbyReason string
+	everyDecision bool
 }
 
 func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) {
 	t.mu.Lock()
-	if t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
+	if !t.everyDecision && t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
 		t.mu.Unlock()
 		return
 	}
@@ -100,8 +101,6 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 }
 
 type heldDurable struct {
-	durableHooks
-
 	nats        *bus.Client
 	leases      DurableLeases
 	holder      uuid.UUID
@@ -126,12 +125,11 @@ type heldDurable struct {
 	onFallback  bool
 	subscribing func()
 	bound       func()
+	boundHook   func()
 	bindEvery   time.Duration
+	attemptHook func()
 	clock       intakeClock
 	holdClock   clock.Clock
-
-	startAtFirstRetained bool
-	reportedGrantDenial  bool
 
 	mu           sync.Mutex
 	delivering   *intakeDelivery
@@ -143,7 +141,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
-		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{},
+		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.hooks.reportsEveryStandby()},
 		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}
@@ -182,7 +180,9 @@ func (d *heldDurable) run(ctx context.Context) {
 		if d.subject != "" {
 			return false
 		}
-		d.runBeforeAttempt()
+		if d.attemptHook != nil {
+			d.attemptHook()
+		}
 		switch left := d.attempt(ctx); {
 		case left > 0:
 			lapse.Reset(left)
@@ -191,8 +191,13 @@ func (d *heldDurable) run(ctx context.Context) {
 		}
 		return true
 	}
+	attempted := func() {
+		if hook := d.tuning.attempted.Load(); hook != nil {
+			(*hook)(d)
+		}
+	}
 	if attempt() {
-		d.tuning.runAfterAttempt(d)
+		attempted()
 	}
 	for {
 		var lost <-chan struct{}
@@ -207,17 +212,19 @@ func (d *heldDurable) run(ctx context.Context) {
 			tried := attempt()
 			binds.Next()
 			if tried {
-				d.tuning.runAfterAttempt(d)
+				attempted()
 			}
 		case <-lapse.C():
 			if attempt() {
-				d.tuning.runAfterAttempt(d)
+				attempted()
 			}
 		case <-checks.C():
 			checks.Took()
 			d.check(ctx)
 			checks.Next()
-			d.tuning.runAfterCheck()
+			if hook := d.tuning.checked.Load(); hook != nil {
+				(*hook)()
+			}
 		case <-lost:
 			d.tuning.log.Warn(intakeHoldLost, "name", d.name)
 			d.stopDeliveringWithin(intakeHoldMargin)
@@ -239,9 +246,6 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		}
 	}
 	info, err := d.lookupDurable(ctx)
-	if d.reportPullGrantDenial(err) {
-		return 0
-	}
 	if err == nil && d.boundElsewhere(info) {
 		return 0
 	}
@@ -266,11 +270,6 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 	return d.holdClock.WithDeadline(parent, deadline)
 }
 
-func (d *heldDurable) reportStandby(name, message string) {
-	d.tuning.runBeforeStandbyReport(d.throttle)
-	d.throttle.reportStandby(d.tuning.log, name, message)
-}
-
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
 const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold changed between this intake's read and its take; standing by"
@@ -287,7 +286,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		}
 		return 0
 	case left > 0:
-		d.reportStandby(d.name, heldElsewhere)
+		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return left
 	}
 	ttl, renew, _ := d.tuning.holdSchedule()
@@ -302,7 +301,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return 0
 	}
 	if hold == nil {
-		d.reportStandby(d.name, holdChangedSinceRead)
+		d.throttle.reportStandby(d.tuning.log, d.name, holdChangedSinceRead)
 		return 0
 	}
 	d.hold, d.settled, d.recorded = hold, new(atomic.Bool), parseIntakeHoldToken(token)
@@ -314,7 +313,7 @@ func (d *heldDurable) boundElsewhere(info *natsgo.ConsumerInfo) bool {
 	if !info.PushBound || info.Config.DeliverSubject == d.recorded.subject {
 		return false
 	}
-	d.reportStandby(info.Config.Durable, "dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go")
+	d.throttle.reportStandby(d.tuning.log, info.Config.Durable, "dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go")
 	return true
 }
 
@@ -442,7 +441,9 @@ func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hol
 			retry.Next()
 		}
 	}
-	d.tuning.runBeforeRelease()
+	if before := d.tuning.beforeRelease.Load(); before != nil {
+		(*before)()
+	}
 	select {
 	case <-hold.Lost():
 	default:

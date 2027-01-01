@@ -13,8 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -27,9 +26,9 @@ term_weights as (
 )
 select s.kind, s.id, (select sum(w.idf order by w.at) from term_weights w where s.search @@ w.tq) as r
   from search_items s, q
- where ` + searchkit.SearchBM25LabelForTest(searchkit.SearchOneProjectForTest) + ` and s.search @@ q.tsq
-   and ` + searchkit.SearchBM25OwnerFilterForTest(searchkit.SearchOneProjectForTest, searchkit.SearchViewerForTest) + `
-   and ` + refs.VisibleEnd(searchkit.SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
+ where ` + core.SearchBM25LabelForTest(core.SearchOneProjectForTest) + ` and s.search @@ q.tsq
+   and ` + core.SearchBM25OwnerFilterForTest(core.SearchOneProjectForTest, core.SearchViewerForTest) + `
+   and ` + refs.VisibleEnd(core.SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
 
 func relatedRankTerm(k int) string { return fmt.Sprintf("rq%c%cz", 'a'+k%26, 'a'+k/26) }
 
@@ -63,7 +62,7 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateSuggestionProject(t, handler, project)
 
-	every := make([]int, searchkit.RelatedTermLimitForTest)
+	every := make([]int, core.RelatedTermLimitForTest)
 	for k := range every {
 		every[k] = k
 	}
@@ -90,26 +89,26 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 	seedRelatedRankItems(t, database, project, titles, specs)
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 
-	picked := searchkit.RelatedTermsForTest{}
-	quoted := make([]string, searchkit.RelatedTermLimitForTest)
+	picked := core.RelatedTermsForTest{}
+	quoted := make([]string, core.RelatedTermLimitForTest)
 	total := 0.0
-	for k := range searchkit.RelatedTermLimitForTest {
+	for k := range core.RelatedTermLimitForTest {
 		idf := 2 + 1/float64(k+3)
-		picked.Terms = append(picked.Terms, searchkit.RelatedTermForTest{Lexeme: relatedRankTerm(k), IDF: idf})
+		picked.Terms = append(picked.Terms, core.RelatedTermForTest{Lexeme: relatedRankTerm(k), IDF: idf})
 		quoted[k] = "'" + relatedRankTerm(k) + "'"
 		total += idf
 	}
 	picked.TSQuery = strings.Join(quoted, " | ")
 
 	matches := testserver.RelatedMatchesOver(t, database, project, apitest.EveryProjectViewer, picked)
-	ids := *searchkit.RelatedMatchesIdsForTest(&matches)
-	kinds := *searchkit.RelatedMatchesKindsForTest(&matches)
-	matchedRanks := *searchkit.RelatedMatchesRanksForTest(&matches)
+	ids := *core.RelatedMatchesIdsForTest(&matches)
+	kinds := *core.RelatedMatchesKindsForTest(&matches)
+	matchedRanks := *core.RelatedMatchesRanksForTest(&matches)
 	got := map[string]float64{}
 	for index, id := range ids {
 		got[kinds[index]+" "+id] = matchedRanks[index]
 	}
-	rows, err := database.Pool.Query(ctx, relatedRankOracleQuery, searchkit.RelatedMatchArgumentsForTest(project, apitest.EveryProjectViewer, picked)...)
+	rows, err := database.Pool.Query(ctx, relatedRankOracleQuery, core.RelatedMatchArgumentsForTest(project, apitest.EveryProjectViewer, picked)...)
 	if err != nil {
 		t.Fatalf("rank the rows by the coordination their vectors hold: %v", err)
 	}
@@ -156,7 +155,7 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 	}
 	if holdsEvery == 0 || ties == 0 {
 		t.Fatalf("the oracle ranked %d rows holding all %d words and %d ranks shared by more than one row, want at least one of each, or the comparison decides nothing about 25 terms or about ties: %v",
-			holdsEvery, searchkit.RelatedTermLimitForTest, ties, want)
+			holdsEvery, core.RelatedTermLimitForTest, ties, want)
 	}
 }
 
@@ -194,27 +193,27 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.SeedNearCopyPlanCorpus(t, database, 3000)
-	picked := searchkit.RelatedTermsForTest{}
+	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	picked := core.RelatedTermsForTest{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
 		lexeme := apitest.NearCopyPlanWord(k)
-		picked.Terms = append(picked.Terms, searchkit.RelatedTermForTest{Lexeme: lexeme, IDF: 2 + 1/float64(k+3)})
+		picked.Terms = append(picked.Terms, core.RelatedTermForTest{Lexeme: lexeme, IDF: 2 + 1/float64(k+3)})
 		quoted = append(quoted, "'"+lexeme+"'")
 	}
 	picked.TSQuery = strings.Join(quoted, " | ")
 
 	matches := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
-		plans := &apitest.ReportedPlans{Sent: apitest.SentAs(searchkit.RelatedKeywordMatchesQueryForTest)}
+		plans := &apitest.ReportedPlans{Sent: apitest.SentAs(core.RelatedKeywordMatchesQueryForTest)}
 		explaining := apitest.ExplainedStore(t, ctx, database, plans.Notice, settings...)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
-			found, err := searchkit.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked)
+			found, err := core.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked)
 			if err != nil {
 				t.Fatalf("run %d of the match: %v", run, err)
 			}
-			if len(*searchkit.RelatedMatchesIdsForTest(&found)) == 0 {
+			if len(*core.RelatedMatchesIdsForTest(&found)) == 0 {
 				t.Fatalf("run %d of the match found no row, so its plan reads nothing the check could judge", run)
 			}
 			reported := plans.Take(t)

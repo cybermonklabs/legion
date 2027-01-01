@@ -65,10 +65,11 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 	for name, service := range map[string]*Service{"task A": pair.taskA, "task B": pair.taskB} {
 		relay := service.awarenessRelay
 		relay.mu.Lock()
-		room := relay.roomIn(pair.artifactID)
+		room := relay.heard[pair.artifactID]
 		records := map[string]int{
 			"states": len(room.states), "owners": len(room.owners), "untold": len(room.untold),
-			"local": len(room.local), "pending": len(room.pending), "inbound": len(room.inbound),
+			"local": len(relay.local[pair.artifactID]), "pending": len(relay.pending[pair.artifactID]),
+			"inbound": len(relay.inbound[pair.artifactID]),
 		}
 		relay.mu.Unlock()
 		total := 0
@@ -81,6 +82,9 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 			if count > limit {
 				t.Errorf("%s keeps %d %s coordination records, want at most %d", name, count, kind, limit)
 			}
+		}
+		if total > 7*maxAwarenessRecordsPerRoom {
+			t.Errorf("%s keeps %d coordination records, past the combined bound %d", name, total, 7*maxAwarenessRecordsPerRoom)
 		}
 		t.Logf("%s coordination records: %v, total %d", name, records, total)
 	}

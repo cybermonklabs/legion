@@ -196,7 +196,7 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	apitest.AwaitDatabasePast(t, database, d.cut.Time())
 	d.Upload(t, 2)
 	testserver.AwaitSettled(t, database, d.id)
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+d.id+"/versions",
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+d.id+"/versions",
 		map[string]string{"summary": rows[2].Text(t, "summary")}, "alice")
 	if named.Code != http.StatusCreated {
 		t.Fatalf("name version 3: status=%d body=%s", named.Code, named.Body.String())
@@ -241,7 +241,7 @@ func storedFormatNumber(value *int) string {
 
 func (d *storedFormatDocument) Upload(t *testing.T, number int) apitest.UploadedArtifact {
 	t.Helper()
-	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v2/issues/"+d.issue+"/artifacts",
+	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts",
 		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
@@ -284,7 +284,7 @@ func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) sto
 		t.Errorf("the signed-in fixture answer carries Dispatch-Caller %q, want one resolved caller", values)
 	}
 	delete(answer.Header, "Dispatch-Caller")
-	if contentType := response.Header().Get("Content-Type"); strings.HasPrefix(contentType, "application/json") || strings.HasPrefix(contentType, "application/problem+json") {
+	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
 		body, err := apitest.DecodeAsOfBody(response.Body.Bytes())
 		if err != nil {
 			t.Fatalf("decode the answer %s: %v", apitest.AbbreviateAnswer(response.Body.Bytes()), err)
@@ -593,8 +593,8 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 				storedFormatNumber(form), storedFormatNumber(schemaVersion), pmdoc.SchemaVersion()+1)
 		}
 
-		document := "/api/v2/artifacts/" + d.id
-		for _, target := range []string{document + "/versions/1?include=blocks", document + "/changes?version_from=1&version_to=2"} {
+		document := "/api/v1/artifacts/" + d.id
+		for _, target := range []string{document + "/versions/1?blocks=true", document + "/changes?from=1&to=2"} {
 			answer := d.get(t, target, false)
 			code := answer.member("code")
 			if answer.Status != http.StatusConflict || code != "DOC_NEWER_CONTENT" {

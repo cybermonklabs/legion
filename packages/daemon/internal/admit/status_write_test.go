@@ -118,12 +118,8 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 					}
 				})
 				seedSessionClaims(t, pool, tc.claims...)
-				written := intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: tc.key,
-					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, PersonActor: person, ActorSession: session, StatusChanged: true}
-				if tc.status == record.DoneStatus {
-					written.Type = "issue.closed"
-				}
-				apply(t, pool, admission, "written", written, engine)
+				apply(t, pool, admission, "written", intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: tc.key,
+					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, PersonActor: person, ActorSession: session, StatusChanged: true}, engine)
 				var got result
 				for _, seeded := range tc.issues {
 					got.issues = append(got.issues, withoutMovement(issue(t, pool, seeded.Key)))

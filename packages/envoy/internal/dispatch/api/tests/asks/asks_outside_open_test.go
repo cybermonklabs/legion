@@ -172,12 +172,10 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	for _, project := range apitest.OutsideRead[page](t, rig.handler, "/api/v2/projects").Items {
 		totals["project "+project.Key] = project.OpenAsks
 	}
-	for _, held := range apitest.OutsideRead[struct {
-		Items []struct {
-			SessionID string `json:"session_id"`
-			OpenAsks  int    `json:"open_asks"`
-		} `json:"items"`
-	}](t, rig.handler, "/api/v2/agents").Items {
+	for _, held := range apitest.OutsideRead[[]struct {
+		SessionID string `json:"session_id"`
+		OpenAsks  int    `json:"open_asks"`
+	}](t, rig.handler, "/api/v1/agents") {
 		totals["session "+held.SessionID] = held.OpenAsks
 	}
 	if want := map[string]int{"project ODDS": 4, "session " + apitest.OutsideOddsSession: 4}; apitest.AsJSON(t, totals) != apitest.AsJSON(t, want) {
@@ -222,7 +220,7 @@ func TestAPriorityCountsTheAsksOpenInTheirRows(t *testing.T) {
 	for priority, key := range issues {
 		apitest.CreateTestPriority(t, rig.handler, map[string]any{"id": priority, "title": priority, "owner": "alice"}, "alice")
 		apitest.OutsidePerson("alice").Must(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
-			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadIssue(t, rig.handler, key, "alice").AdvancesRevision}, http.StatusOK)
+			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadTestIssue(t, rig.handler, key).AdvancesRevision}, http.StatusOK)
 	}
 	apitest.CloseOverItsOpenAsk(t, rig.database, closing.Key)
 	want := map[string]int{

@@ -227,7 +227,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		switch j.Name {
 		case mergebot.CICheck, "prepare-packages", "package-part":
 			nativeJob = j.Name
-		case "pr-title", "ci-ok (dispatch)", "ci-ok (staging)":
+		case "pr-title", "ci-ok (dispatch)", "private-names (dispatch)", "ci-ok (staging)", "private-names (staging)":
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}

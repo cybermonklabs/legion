@@ -5,6 +5,7 @@ import {
   type PlanWrite,
   planSubOwner,
   planWrites,
+  routeOf,
   runPlans,
   subOwnerPlans,
   unplannedSubOwners,
@@ -27,7 +28,6 @@ import {
   stepsOf,
 } from "./owner-walk";
 import { parseInstant } from "./production-dispatch";
-import { plansRoute, readsPlans } from "./recorded-plans";
 import { listed } from "./run-files";
 import type { FAMILIES } from "./scored-runs-contracts";
 
@@ -44,9 +44,9 @@ const noPlan = (evidence: OwnerCasesEvidence) =>
 function readRule(evidence: OwnerCasesEvidence): ClauseResult {
   const project = issueProject(evidence.case.issue);
   if (project === undefined) throw new Error(`${evidence.case.issue} is no issue key of a project`);
-  const route = plansRoute(project);
+  const route = `/api/v1/projects/${project}/plans`;
   const plansRead = (line: DispatchReadLine) =>
-    line.method === "GET" && readsPlans(line.path, project);
+    line.method === "GET" && routeOf(line.path) === route;
   const answered = evidence.reads.filter(
     (line) => plansRead(line) && line.captured && line.status >= 200 && line.status < 300
   );

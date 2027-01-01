@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,15 +41,39 @@ type requestLine struct {
 	dbWaitMs  int64
 	hasDBWait bool
 	agent     string
-	path      string
 }
 
-func isRequestLine(line string) bool {
-	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
-		return false
+func isRequestLine(line string) bool { return dispatchlog.HasRawMessage(line, accesslog.Message) }
+
+func eachField(line string, fn func(key, value string, quoted bool) error) error {
+	rest := strings.TrimSpace(line)
+	for rest != "" {
+		eq := strings.IndexByte(rest, '=')
+		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
+			return fmt.Errorf("%q is no key=value field", clipField(rest))
+		}
+		key, value := rest[:eq], rest[eq+1:]
+		var raw string
+		quoted := strings.HasPrefix(value, `"`)
+		if quoted {
+			q, err := strconv.QuotedPrefix(value)
+			if err != nil {
+				return fmt.Errorf("field %s has an unterminated quoted value", key)
+			}
+			raw = q
+		} else {
+			raw, _, _ = strings.Cut(value, " ")
+		}
+		rest = value[len(raw):]
+		if rest != "" && rest[0] != ' ' {
+			return fmt.Errorf("field %s runs into the next one", key)
+		}
+		if err := fn(key, raw, quoted); err != nil {
+			return err
+		}
+		rest = strings.TrimLeft(rest, " ")
 	}
-	fields, err := lineFields(line, accesslog.Message)
-	return err != nil || fields["msg"] == accesslog.Message
+	return nil
 }
 
 func clipField(s string) string {
@@ -66,37 +90,48 @@ type requestLineField struct {
 
 var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
-	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}, {key: "path", optional: true}}
+	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
-var writtenTime = regexp.MustCompile(`(?:time=|"time":")\d{4}-`)
-
-func damagedLineTime(line string) time.Time {
-	if len(writtenTime.FindAllString(line, 2)) > 1 {
-		return time.Time{}
+func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
+	if !isJSONLine(line) {
+		return eachField(line, fn)
 	}
-	value, _ := dispatchlog.RawField(line, "time")
-	at, _ := time.Parse(time.RFC3339Nano, value)
-	return at
+	fields, err := cloudFields(line)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		if at, ok := dispatchlog.RawField(line, "time"); ok {
+			return cmp.Or(fn("time", at, false), err)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, field := range requestLineFields {
+		if value, ok := fields[field.key]; ok {
+			if err := fn(field.key, value, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
-	fields, err := lineFields(line, accesslog.Message)
-	if err != nil {
-		r.at = damagedLineTime(line)
-		return r, err
-	}
-	var missing []string
-	for _, field := range requestLineFields {
-		value, ok := fields[field.key]
-		if !ok {
-			if !field.optional {
-				missing = append(missing, field.key)
+	var have uint16
+	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
+		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
+		if field < 0 {
+			return nil
+		}
+		if quoted {
+			unquoted, err := strconv.Unquote(value)
+			if err != nil {
+				return fmt.Errorf("field %s: %w", key, err)
 			}
-			continue
+			value = unquoted
 		}
 		var err error
-		switch field.key {
+		switch key {
 		case "time":
 			r.at, err = time.Parse(time.RFC3339Nano, value)
 		case "method":
@@ -116,11 +151,23 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.hasDBWait = err == nil
 		case "user_agent":
 			r.agent = value
-		case "path":
-			r.path = value
 		}
 		if err != nil {
-			return r, fmt.Errorf("%s=%q does not parse", field.key, clipField(value))
+			if key == "time" {
+				r.at = time.Time{}
+			}
+			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
+		}
+		have |= 1 << field
+		return nil
+	})
+	if err != nil {
+		return r, err
+	}
+	var missing []string
+	for field, f := range requestLineFields {
+		if !f.optional && have&(1<<field) == 0 {
+			missing = append(missing, f.key)
 		}
 	}
 	if len(missing) > 0 {
@@ -430,8 +477,15 @@ func (w *requestWindow) report(lg latencyLog, refused []string) latencyReport {
 func validSubscriberMode(mode string) bool { return mode == "judged" || mode == "reported" }
 
 func reportOnly(route, mode string) bool {
-	return mode == "reported" &&
-		(route == "GET /api/v2/issues/{key}/subscribers" || route == "GET /api/v2/artifacts/{id}/subscribers")
+	if mode != "reported" {
+		return false
+	}
+	switch route {
+	case "GET /api/v1/issues/{key}/subscribers", "GET /api/v1/artifacts/{id}/subscribers",
+		"GET /api/v2/issues/{key}/subscribers", "GET /api/v2/artifacts/{id}/subscribers":
+		return true
+	}
+	return false
 }
 
 func readLatencyRoutes(path string) ([]routeKey, error) {

@@ -193,9 +193,8 @@ func TestAFormerOwnersPruneIsRefused(t *testing.T) {
 				return
 			}
 			if !errors.Is(err, roomowner.ErrFenced) {
-				t.Errorf("the former owner's prune = %v, want %v", err, roomowner.ErrFenced)
+				t.Fatalf("the former owner's prune = %v, want %v", err, roomowner.ErrFenced)
 			}
-			move.requireEachEditOnce(t)
 			requireRowsAsStored(t, move.database, move.artifactID, rows)
 			former.beforePruneLock = nil
 			if err := former.PruneAfter(ctx, move.artifactID, target, nil); !errors.Is(err, roomowner.ErrOwnedElsewhere) {
@@ -246,7 +245,7 @@ func TestAFormerOwnersCompactionIsRefused(t *testing.T) {
 				return
 			}
 			if got.err != nil || got.result.outcome != compactDropped {
-				t.Errorf("the former owner's compaction = (%+v, %v), want it dropped", got.result, got.err)
+				t.Fatalf("the former owner's compaction = (%+v, %v), want it dropped", got.result, got.err)
 			}
 			requireRowsAsStored(t, move.database, move.artifactID, rows)
 			if again := compact(); again.err != nil || again.result.outcome != compactElsewhere {

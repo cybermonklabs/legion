@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32 } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -51,6 +51,7 @@ import {
   linkHoverText,
   linkText,
   pressClearance,
+  pressClearanceCompact,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -394,7 +395,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${pressClearanceCompact} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -406,7 +407,7 @@ function ArchitectureTreeView({
           />
         ))}
         <p
-          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${pressClearanceCompact}`}
           data-testid="architecture-scope"
         >
           <span>
@@ -674,7 +675,7 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-lg border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected
@@ -725,14 +726,14 @@ function ComponentRow({
             </div>
             {tone === "external" ? (
               <span
-                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
               >
                 external
               </span>
             ) : null}
             {tone === "done-with-gaps" ? (
               <span
-                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
               >
                 contains components with no tracked work
               </span>

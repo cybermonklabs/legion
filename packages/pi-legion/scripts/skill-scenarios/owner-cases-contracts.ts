@@ -235,8 +235,6 @@ export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 export const ROUND_TRIP_PATHS = [
   "/api/v1/markdown/round-trip",
   "/api/v1/markdown/file-round-trip",
-  "/api/v2/markdown-round-trips",
-  "/api/v2/markdown-file-round-trips",
 ] as const;
 export const DispatchReadLine = z
   .strictObject({
@@ -330,7 +328,7 @@ export const DispatchWritesLine = z.union([
 
 export const ReadPath = z
   .string()
-  .regex(/^\/api\/v[12]\/[!-~]+$/)
+  .regex(/^\/api\/v1\/[!-~]+$/)
   .refine((value) => {
     const url = new URL(value, "http://localhost");
     return (

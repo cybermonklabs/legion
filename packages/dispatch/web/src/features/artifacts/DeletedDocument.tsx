@@ -54,11 +54,11 @@ export function DeletedDocument({
 }
 
 export function DeletedDocumentRoute({
-  children,
+  missing,
   owner,
   slug,
 }: {
-  readonly children: ReactNode;
+  readonly missing: ReactNode;
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
@@ -87,7 +87,7 @@ export function DeletedDocumentRoute({
   }
   const artifact = artifactAtAddress(documents.data, slug);
   if (artifact === undefined) {
-    return children;
+    return missing;
   }
   if (artifact.deleted_at === undefined) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;

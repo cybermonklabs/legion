@@ -456,10 +456,10 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	subscribed, bindReturns := make(chan struct{}), make(chan struct{})
-	setBoundHook(t, intake, func() {
+	intake.boundHook = func() {
 		close(subscribed)
 		<-bindReturns
-	})
+	}
 	stop := runIntake(t, intake)
 	letBindReturn := sync.OnceFunc(func() { close(bindReturns) })
 	t.Cleanup(letBindReturn)

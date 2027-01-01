@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +62,7 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 					args = []any{issue.PrimaryArtifactID}
 				}
 				_, err := tx.Exec(t.Context(), statement, args...)
-				sqlState(t, err, pgerrcode.SerializationFailure)
+				sqlState(t, err, "40001")
 				must(t, tx.Rollback(t.Context()))
 				retry := begin(t, f, pgx.RepeatableRead)
 				exec(t, retry, statement, args...)

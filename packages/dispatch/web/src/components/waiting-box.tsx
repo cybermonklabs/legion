@@ -59,24 +59,16 @@ function leavesByTab({ key, shiftKey }: ReactKeyboardEvent, box: HTMLElement): b
 }
 
 export type WaitingPlace = Pick<PanelPopoverProps, "anchorRef" | "onOpenChange"> &
-  Partial<Pick<PanelPopoverProps, "align" | "giveBack" | "returnFocusRef" | "staysPut">>;
+  Partial<Pick<PanelPopoverProps, "align" | "returnFocusRef" | "staysPut">>;
 
 export function useWaitingPanel(
-  {
-    align,
-    anchorRef,
-    giveBack,
-    onOpenChange,
-    returnFocusRef = anchorRef,
-    staysPut = false,
-  }: WaitingPlace,
+  { align, anchorRef, onOpenChange, returnFocusRef = anchorRef, staysPut = false }: WaitingPlace,
   { loading }: { readonly loading: boolean }
 ) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const goBack = giveBack ?? (() => returnFocusRef.current?.focus());
   const close = useRef<(how: PanelDismissal) => void>(() => {});
   close.current = (how) => {
-    if (how === "escape" || box?.contains(document.activeElement)) goBack();
+    if (box?.contains(document.activeElement)) returnFocusRef.current?.focus();
     onOpenChange(false, how);
   };
   const putAt = useRef<DOMRect | null>(null);
@@ -121,7 +113,6 @@ export function useWaitingPanel(
       ({ target }) => {
         pressing = true;
         began = held(target, box) ? "box" : held(target, anchorRef.current) ? "button" : "outside";
-        if (loading && began === "outside") close.current("press");
       },
       () => {
         pressing = false;
@@ -146,6 +137,7 @@ export function useWaitingPanel(
       if (!loading && !own(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
+      returnFocusRef.current?.focus();
       close.current("escape");
     };
     document.addEventListener("click", hearClick, true);

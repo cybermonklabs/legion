@@ -3,9 +3,9 @@
 # must fail: TestALaterListNeedsAVerdictForAMissingOldTopic
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -308,7 +308,7 @@
+@@ -301,7 +301,7 @@
  		}
- 		verdict := verdictOn[topic]
+ 		verdict := verdictOn(verdicts, topic)
  		if verdict == nil {
 -			return false
 +			verdict = &TopicVerdict{}

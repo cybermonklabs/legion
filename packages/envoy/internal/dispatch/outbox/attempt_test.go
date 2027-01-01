@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,8 +77,8 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		send string
 		fail error
 	}{
-		{"refused before its write", fmt.Errorf("%w: bus: %w: context deadline exceeded", envoybustest.ErrUnsent, envoybustest.ErrUnavailable)},
-		{"lost in its write", fmt.Errorf("bus: %w: write tcp: i/o timeout", envoybustest.ErrUnavailable)},
+		{"refused before its write", fmt.Errorf("%w: bus: %w: context deadline exceeded", bus.ErrUnsent, bus.ErrUnavailable)},
+		{"lost in its write", fmt.Errorf("bus: %w: write tcp: i/o timeout", bus.ErrUnavailable)},
 	} {
 		t.Run(row.send, func(t *testing.T) {
 			t.Parallel()
@@ -210,10 +211,10 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 		resolveErr:     errors.New("another destination needs to retry"),
 	}, false)
 	stale := first
-	if held, _, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
 	}
-	if held, _, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
 		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
 	}
 	var refused map[string]string

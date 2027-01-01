@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -109,7 +110,8 @@ func publishLaneNotice(t *testing.T, rig *relayRig) laneNotice {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := answeredByTheGiveUp(t, rig.mux, postJSON("/v1/messages/publish", string(body)))
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
 	notice := laneNotice{status: recorder.Code, body: recorder.Body.String()}
 	var answer listenerwire.PublishResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
@@ -226,8 +228,8 @@ func TestAStoppedFormerHolderIsNoRecipientOfItsLostLane(t *testing.T) {
 			}
 			rig.subscribe(t, consumerRegistration(next, "epoch-1"))
 			claimThroughRoute(t, rig, next, lostLaneRole)
-			if record := knownRecordAtTheLeader(t, rig.deps.known, sessionID); slices.Contains(record.Topics, lostLane) {
-				t.Errorf("after the takeover the stopped %s's known-session record follows %v, want %s gone with the lane the claim took off its interest row", sessionID, record.Topics, lostLane)
+			if record, ok := rig.deps.known.Get(sessionID); !ok || !slices.Contains(record.Topics, lostLane) {
+				t.Fatalf("UNKNOWN: after the takeover the stopped %s's known-session record is %+v (%t), not one naming %s, so the row tests nothing", sessionID, record, ok, lostLane)
 			}
 			requireNoticeCounts(t, publishLaneNotice(t, rig), 0, 0)
 		})

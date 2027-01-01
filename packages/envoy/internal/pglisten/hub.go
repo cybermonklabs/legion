@@ -19,7 +19,6 @@ type Hub struct {
 	mu        sync.Mutex
 	started   bool
 	channels  []string
-	signalled []string
 	handlers  map[string][]func(payload string)
 	wakes     map[string][]chan struct{}
 	connected []func()
@@ -51,16 +50,6 @@ func (h *Hub) Wake(channel string) <-chan struct{} {
 	return wake
 }
 
-// SignalOnly has no notification wake what is registered on channel, for a channel whose changes the
-// process finds itself: Run sends no LISTEN for it. Signal wakes it, and so does each new connection
-// of Run. Call it before Run, before or after the registrations.
-func (h *Hub) SignalOnly(channel string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.refuseStarted("SignalOnly")
-	h.signalled = append(h.signalled, channel)
-}
-
 func (h *Hub) OnConnected(callback func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -90,8 +79,7 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 	h.started = true
 	h.mu.Unlock()
-	channels := slices.DeleteFunc(slices.Clone(h.channels), func(channel string) bool { return slices.Contains(h.signalled, channel) })
-	if len(channels) == 0 {
+	if len(h.channels) == 0 {
 		<-ctx.Done()
 		return
 	}
@@ -99,7 +87,7 @@ func (h *Hub) Run(ctx context.Context) {
 	listener := &Listener{
 		Owner:       h.Owner,
 		Dial:        h.Dial,
-		Channels:    channels,
+		Channels:    h.channels,
 		ListenIdle:  h.listenIdle,
 		PingTimeout: h.pingTimeout,
 		Clock:       h.Clock,

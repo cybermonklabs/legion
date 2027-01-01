@@ -381,13 +381,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	var runs []StagingRun
-	var completionErr error
-	if push.Run == 0 {
-		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
-	} else {
-		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
-	}
+	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
 		for _, run := range runs {
@@ -509,7 +503,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		works := slices.Clone(cause.NoResult)
+		var works []string
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)
@@ -594,14 +588,17 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
+	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return true, nil
 	}
-	if noResultRuns(s, push.N) >= CancelLimit {
+	for _, count := range counts {
+		if count < CancelLimit {
+			continue
+		}
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {
 			numbers[i] = m.Number
@@ -609,15 +606,6 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
-}
-func noResultRuns(s Staging, n int) int {
-	runs := 1
-	for _, p := range s.Pushes {
-		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) {
-			runs++
-		}
-	}
-	return runs
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

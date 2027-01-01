@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Once a database has activated search upkeep, the older embedding and coverage triggers return without their work, and servers stop folding, recounting and reading the older coverage counts. Neither a reset of the activation nor the registration of an older process turns them back on. Until the first activation they keep their behavior. A switched database keeps its schema on an image rollback, and can go back only to a release that holds search upkeep, reads queued window text for block embedding states and restores issue and window text that changed back. Server transactions that use the older objects hold off a later removal of them, and end without an error once it has happened.
-time: 2026-12-29T07:46:00Z
-custom:
-  Issue: INFRA-7301

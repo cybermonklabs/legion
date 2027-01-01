@@ -1,27 +1,29 @@
-import { Button } from "@legion/design/ui";
-import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import type { ReactNode } from "react";
+
+import { kbdHint, railHoverBg, railHoverText, railSecondaryText } from "../../theme/shell-classes";
 
 export function RailButton({
   ariaKeyshortcuts,
-  className = "",
+  className,
   label,
   onOpen,
   shortcut,
 }: {
   ariaKeyshortcuts: string;
-  className?: string;
+  className: string;
   label: string;
   onOpen: () => void;
   shortcut: string;
 }): ReactNode {
   return (
-    <div className={`${className} flex flex-col`}>
-      <Tooltip label={label} shortcut={shortcut}>
-        <Button aria-keyshortcuts={ariaKeyshortcuts} onClick={onOpen} variant="plain">
-          {label}
-        </Button>
-      </Tooltip>
-    </div>
+    <button
+      aria-keyshortcuts={ariaKeyshortcuts}
+      className={`${className} flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+      onClick={onOpen}
+      type="button"
+    >
+      <span>{label}</span>
+      <kbd className={`rounded px-1.5 py-0.5 text-xs font-medium ${kbdHint}`}>{shortcut}</kbd>
+    </button>
   );
 }

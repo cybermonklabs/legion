@@ -354,12 +354,12 @@ func (r *heldTaskRig) decide(issue string) string {
 		}
 		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
-				Actor: "user:alice", At: r.at}, nil)
+				Actor: "user:alice", At: r.at}, record.Notice{}, nil)
 		return err
 	}); err != nil {
 		r.t.Fatalf("keep the decision %s: %v", ref, err)
 	}
-	if outcome != record.RelayKept && outcome != record.RelayKeptParked {
+	if outcome != record.RelayKept && outcome != record.RelaySent {
 		r.t.Fatalf("the decision %s on %s was not kept: outcome %v", ref, issue, outcome)
 	}
 	return ref

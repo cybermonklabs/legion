@@ -672,7 +672,6 @@
           "items": {
             "$ref": "#/definitions/ApiCloseWaitHeadView"
           },
-          "minItems": 1,
           "type": "array"
         }
       },
@@ -1709,25 +1708,6 @@
       },
       "type": "object"
     },
-    "ApiKeptVolumesView": {
-      "required": [
-        "claims",
-        "refusals"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "claims": {
-          "type": "integer"
-        },
-        "limit": {
-          "type": "integer"
-        },
-        "refusals": {
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
     "ApiKubernetesSettings": {
       "required": [
         "namespace",
@@ -1964,9 +1944,6 @@
         },
         "keep_volume": {
           "type": "boolean"
-        },
-        "keep_volume_limit": {
-          "type": "integer"
         },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
@@ -2251,7 +2228,8 @@
           "type": "integer"
         },
         "rounds": {
-          "const": 0
+          "const": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -2932,7 +2910,8 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
-          "const": true
+          "const": true,
+          "type": "boolean"
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -3036,6 +3015,9 @@
         "port": {
           "type": "integer"
         },
+        "private_name_rules_file": {
+          "type": "string"
+        },
         "probe_interval_seconds": {
           "type": "integer"
         },
@@ -3079,7 +3061,8 @@
           ]
         },
         "review_round_cap": {
-          "const": 3
+          "const": 3,
+          "type": "integer"
         },
         "role_config_files": {
           "additionalProperties": {
@@ -3255,9 +3238,6 @@
           },
           "type": "object"
         },
-        "keptVolumes": {
-          "$ref": "#/definitions/ApiKeptVolumesView"
-        },
         "lastPause": {
           "$ref": "#/definitions/ApiPauseView"
         },
@@ -3380,7 +3360,8 @@
           "type": "integer"
         },
         "rounds": {
-          "const": 0
+          "const": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -4089,9 +4070,6 @@
         "incarnation": {
           "type": "string"
         },
-        "outsideTask": {
-          "type": "boolean"
-        },
         "runtime": {
           "type": "string"
         },
@@ -4143,10 +4121,6 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "generation": {
-          "minimum": 0,
-          "type": "integer"
-        },
         "pane": {
           "type": "string"
         },

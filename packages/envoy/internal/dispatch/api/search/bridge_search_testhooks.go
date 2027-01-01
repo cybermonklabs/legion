@@ -32,13 +32,7 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
-func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, true)
-}
-
-func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, false)
-}
+var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
@@ -101,27 +95,11 @@ const (
 
 type SearchRecordReadForTest = searchRecordRead
 
+type SearchTermStatsSkipForTest = searchTermStatsSkip
+
 var (
-	RegisterSearchDegradedForTest = RegisterSearchDegraded
+	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
+	RegisterSearchDegradedForTest      = RegisterSearchDegraded
 
 	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
 )
-
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-var SearchTermItemsSQLForTest = searchTermItemsSQL
-
-const SearchTermModeFullForTest = SearchTermModeFull
-
-const SearchTermModeStepForTest = searchTermModeStep
-
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-var RunSearchCountsOnForTest = runSearchCountsOn
-
-var RunKeyFillOnForTest = runKeyFillOn

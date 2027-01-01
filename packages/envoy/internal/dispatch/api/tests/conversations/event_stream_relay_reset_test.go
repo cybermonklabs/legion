@@ -15,12 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -98,7 +96,7 @@ func waitRelayStopped(t *testing.T, database *store.Store, relay *events.EventSt
 	})
 }
 
-func requireResetEndsTheSubscription(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *events.EventStreamRelay, dials *relaytest.ListenerDials, subscription <-chan events.RelayedEvent, what string) {
+func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *events.EventStreamRelay, dials *relaytest.ListenerDials, subscription <-chan events.RelayedEvent, issue string, refilled int64, what string) {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, "the end of the subscription open across "+what+", whose reader waits on a stream whose next frame can only lie", func() bool {
@@ -114,11 +112,6 @@ func requireResetEndsTheSubscription(t *testing.T, fake *relaytest.Clock, databa
 		t.Fatalf("the relay published event %d into a subscription open across %s", receipt.event.Event.ID, what)
 	}
 	waitRelayStopped(t, database, relay, dials, "after "+what+" ended its generation")
-}
-
-func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *events.EventStreamRelay, dials *relaytest.ListenerDials, subscription <-chan events.RelayedEvent, issue string, refilled int64, what string) {
-	t.Helper()
-	requireResetEndsTheSubscription(t, fake, database, relay, dials, subscription, what)
 
 	reopened, _, head := testserver.SubscribeRelay(t, relay)
 	if head != refilled {
@@ -194,79 +187,4 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 
 	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, dials, subscription, issue, refill,
 		fmt.Sprintf("the reset that overtook the relay's held read, after the events it published through %d", committed))
-}
-
-// A relay that began on an empty log has no cursor that shows the reset. A page of the new log, read
-// up to the horizon of the old one, would hand on an event above a lower one still open, and the
-// cursor would then stand above that lower event for good.
-func TestARelayThatBeganOnAnEmptyLogReadsNoPageUpToTheHorizonOfAResetLog(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ name, sql string }{
-		{"truncated", `truncate events restart identity cascade`},
-		{"deleted with its ids restarted", `delete from events; alter sequence public.events_id_seq restart`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			requireNoPageUpToTheHorizonOfAResetLog(t, row.sql)
-		})
-	}
-}
-
-func requireNoPageUpToTheHorizonOfAResetLog(t *testing.T, resetSQL string) {
-	t.Helper()
-	database := storetest.Open(t)
-	deps := core.Deps{Store: database}
-	reset := func() {
-		t.Helper()
-		apitest.SeedExec(t, database, "a reset of the event log", resetSQL)
-	}
-	commit := func(count int) (newest int64) {
-		t.Helper()
-		apitest.SeedExec(t, database, "events with no owner", `
-			insert into events (seq, type, actor, payload, notify)
-			select 0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, $1::int)
-		`, count)
-		return apitest.EventHead(t, database)
-	}
-	reset()
-	lifetime, stop := context.WithCancel(t.Context())
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), lifetime)
-	fake := newRelayClock(t, relay, database)
-	testcleanup.Add(t, func() {
-		stop()
-		testwait.Returns(t, "the relay's goroutines to return once its lifetime ended", relay.Wait)
-	})
-	held, release := make(chan struct{}), make(chan struct{})
-	releaseHeld := sync.OnceFunc(func() { close(release) })
-	holdOnce := sync.OnceFunc(func() {
-		close(held)
-		<-release
-	})
-	relay.AroundPageForTest(func() func() {
-		holdOnce()
-		return nil
-	})
-	testcleanup.Add(t, releaseHeld)
-	dials := testserver.RecordRelayDials(relay, deps)
-	subscription, _, opened := testserver.SubscribeRelay(t, relay)
-	if opened != 0 {
-		t.Fatalf("the relay began at event %d, want an empty log", opened)
-	}
-
-	old := commit(2)
-	untilOn(t, fake, "a relay read held at its page", func() bool {
-		select {
-		case <-held:
-			return true
-		default:
-			return false
-		}
-	})
-	reset()
-	apitest.HoldEventWrite(t, database)
-	if high := commit(1); high != old {
-		t.Fatalf("the new log's committed event is %d, want the old log's newest %d, above one still open", high, old)
-	}
-	releaseHeld()
-	requireResetEndsTheSubscription(t, fake, database, relay, dials, subscription, "the reset of a log the relay had read no event of")
 }

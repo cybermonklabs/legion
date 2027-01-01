@@ -115,7 +115,7 @@ func ForwardedAddress(r *http.Request) string {
 }
 
 func ResolveForwardedAddress(r *http.Request, configured []netip.Prefix) (string, error) {
-	peer := PeerAddress(r)
+	peer := peerAddress(r)
 	forwarded := r.Header.Values("X-Forwarded-For")
 	if inRanges(peer, configured) {
 		return cipheraddr.ForwardedClient(forwarded)
@@ -138,8 +138,7 @@ func WithForwardedAddress(ctx context.Context, address string) context.Context {
 	return context.WithValue(ctx, forwardedAddressKey{}, address)
 }
 
-// PeerAddress is the address of r's connection, without its port where it has one.
-func PeerAddress(r *http.Request) string {
+func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}

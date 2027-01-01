@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,20 +52,26 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	base := writer.StateVector()
 	loaded = LoadedDocument{}
-	original, err := treeOf(writer)
+	tree, err := treeOf(writer)
 	if err != nil {
 		t.Fatalf("read the spec before growing its history: %v", err)
 	}
-	grown, _, _, err := pmdoc.ParseWritten(seed+"\n"+strings.Repeat("a\n\n", historyParagraphs), original)
-	if err != nil {
-		t.Fatalf("parse a version over the spec's preceding tree: %v", err)
-	}
 	fragment := writer.GetXmlFragment(fragmentName)
-	write := func(next *pmdoc.Node) {
+	write := func(markdown string) {
 		t.Helper()
-		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
+		next, err := pmdoc.ParseForWrite(markdown, tree)
+		if err != nil {
+			t.Fatalf("parse a version over the spec's preceding tree: %v", err)
+		}
+		var update []byte
+		stop := writer.OnUpdate(func(changed []byte, _ any) { update = append([]byte(nil), changed...) })
+		err = writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) })
+		stop()
+		if err != nil {
 			t.Fatalf("write a version over the spec's preceding tree: %v", err)
 		}
+		appendUpdates(t, versioned, issue.spec, update)
+		tree = next
 	}
 	items := func() uint64 {
 		t.Helper()
@@ -76,33 +81,34 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 		return count
 	}
-	addVersion := func(paragraphs int) {
-		t.Helper()
-		write(&pmdoc.Node{Type: grown.Type, Attrs: grown.Attrs, Children: grown.Children[:len(original.Children)+paragraphs]})
-		write(original)
+	version := func(index, paragraphs int) string {
+		return seed + "\n" + strings.Repeat(string(rune('a'+index%26))+"\n\n", paragraphs)
 	}
 	const margin = 256
-	addVersion(historyParagraphs)
-	added := items()
-	if added == 0 || added%historyParagraphs != 0 {
-		t.Fatalf("the first history version adds %d items, want positive whole-item growth per paragraph", added)
+	write(version(0, historyParagraphs))
+	first := items()
+	write(version(1, historyParagraphs))
+	second := items()
+	if second <= first || (second-first)%historyParagraphs != 0 {
+		t.Fatalf("the first two history versions hold %d and %d added items, want positive whole-item growth per paragraph", first, second)
 	}
+	added := second - first
 	itemsPerParagraph := added / historyParagraphs
-	versions := int((maxUpdateItems - margin) / added)
-	for range versions - 1 {
-		addVersion(historyParagraphs)
+	versions := 1 + int((maxUpdateItems-margin-first)/added)
+	for index := 2; index < versions; index++ {
+		write(version(index, historyParagraphs))
 	}
 	count := items()
 	if count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
 		t.Fatalf("%d versions left %d added items, %d each, want less than one version below %d", versions, count, added, maxUpdateItems-margin)
 	}
 	partialParagraphs := int((maxUpdateItems - margin - count) / itemsPerParagraph)
-	addVersion(partialParagraphs)
+	write(version(versions, partialParagraphs))
+	write(seed)
 	if count := items(); count > maxUpdateItems-margin || count+itemsPerParagraph <= maxUpdateItems-margin {
 		t.Fatalf("the history after %d full versions and %d partial paragraphs holds %d added items, want within one paragraph's %d items below %d", versions, partialParagraphs, count, itemsPerParagraph, maxUpdateItems-margin)
 	}
-	appendUpdates(t, versioned, issue.spec, crdt.EncodeStateAsUpdateV1(writer, base))
-	writer, original, grown, fragment = nil, nil, nil, nil
+	writer, tree, fragment = nil, nil, nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: issue.spec, MarkID: commentID, Version: 2, Quote: kept})
@@ -180,7 +186,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	t.Run("an ordinary live writer has no rebuild permission", func(t *testing.T) {
 		err := joinedWrite(service, func(ctx context.Context) error {
 			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-				next, _, _, err := pmdoc.ParseWritten(seed+"\n"+body, current.Node())
+				next, err := pmdoc.ParseForWrite(seed+"\n"+body, current.Node())
 				if err != nil {
 					return err
 				}
@@ -196,17 +202,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 	})
 
-	setOwner := func(owner *string) {
-		t.Helper()
-		if _, err := issue.database.Pool.Exec(ctx, `update doc_room_state set owner = $2::uuid, owner_fence = owner_fence + 1 where artifact_id = $1`, issue.spec, owner); err != nil {
-			t.Fatalf("write the owner of the spec: %v", err)
-		}
-	}
-	silentOwner := uuid.NewString()
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
 		service.afterForkRead = onFirst(issue.spec, func() {
 			registerProcess(t, service.store, service.buildCommit+"-next")
-			setOwner(&silentOwner)
 		})
 		defer func() { service.afterForkRead = nil }()
 		step := NewDecisionStep(issue.database, "", nil)
@@ -233,10 +231,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		if after := historyCountOf(t, service, issue.spec); after != historyBefore {
 			t.Errorf("the refused pass leaves spec history %+v, want unchanged %+v", after, historyBefore)
 		}
-		rebuildRefused(t, service, issue.spec, "the decisions step beside a silent owner", pass.Failed[0].Err,
-			roomOwnerUnanswered, "The decisions step will try again on its next tick", historyBefore)
+		rebuildRefused(t, service, issue.spec, "the decisions step beside another build", pass.Failed[0].Err,
+			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
 	})
-	setOwner(nil)
 
 	logs, logger := testLogger(slog.LevelInfo)
 	issue.logger = logger

@@ -145,19 +145,7 @@ func (r *idleWakeRig) releaseArgs(flags ...string) []string {
 func (r *idleWakeRig) projectRelease(binary string, flags ...string) (idleRigCommand, api.ProjectReleaseResponse) {
 	r.t.Helper()
 	r.awaitReportsSinceLastTurn()
-	args := r.releaseArgs(flags...)
-	var ran idleRigCommand
-	if slices.Contains(flags, "--dry-run") {
-		ran = r.legion(binary, args...)
-	} else {
-		before, _ := r.releaseNow()
-		done := make(chan idleRigCommand, 1)
-		go func() { done <- legionRun(binary, args...) }()
-		r.reportOnceRecorded(before.ID, func() bool { return len(done) > 0 })
-		if ran = <-done; ran.err != nil {
-			r.t.Fatalf("run legion %s: %v", strings.Join(args, " "), ran.err)
-		}
-	}
+	ran := r.legion(binary, r.releaseArgs(flags...)...)
 	var release api.ProjectReleaseResponse
 	if err := json.Unmarshal([]byte(ran.stdout), &release); err != nil {
 		r.t.Fatalf("legion project release %s exited %d printing %q (stderr %q), which is no release: %v",

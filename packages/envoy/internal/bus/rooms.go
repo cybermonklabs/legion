@@ -106,22 +106,19 @@ func validRoomReply(subject, reply string) bool {
 }
 
 const (
-	roomSealVersion  = 1
-	roomStampSize    = 1 + 8
-	roomHeaderSize   = roomStampSize + chacha20poly1305.NonceSizeX
-	RoomSealOverhead = roomHeaderSize + chacha20poly1305.Overhead
+	roomSealVersion = 1
+	roomStampSize   = 1 + 8
+	roomHeaderSize  = roomStampSize + chacha20poly1305.NonceSizeX
+	roomOverhead    = roomHeaderSize + chacha20poly1305.Overhead
 )
 
-// RoomSeal is one AEAD for each room key. Seal uses the first, and Open tries them all, so a key can be
-// rotated. The subject is part of what is sealed: a message opens only under the subject that it was
-// sealed for.
-type RoomSeal []cipher.AEAD
+type roomSeal []cipher.AEAD
 
-func NewRoomSeal(keys [][]byte) (RoomSeal, error) {
+func newRoomSeal(keys [][]byte) (roomSeal, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("bus: rooms require at least one room key")
 	}
-	seal := make(RoomSeal, len(keys))
+	seal := make(roomSeal, len(keys))
 	for i, key := range keys {
 		aead, err := chacha20poly1305.NewX(key)
 		if err != nil {
@@ -132,8 +129,8 @@ func NewRoomSeal(keys [][]byte) (RoomSeal, error) {
 	return seal, nil
 }
 
-func (s RoomSeal) Seal(subject string, data []byte, now time.Time) []byte {
-	wire := make([]byte, roomHeaderSize, RoomSealOverhead+len(data))
+func (s roomSeal) seal(subject string, data []byte, now time.Time) []byte {
+	wire := make([]byte, roomHeaderSize, roomOverhead+len(data))
 	wire[0] = roomSealVersion
 	binary.BigEndian.PutUint64(wire[1:roomStampSize], uint64(now.UnixMilli()))
 	nonce := wire[roomStampSize:roomHeaderSize]
@@ -142,8 +139,8 @@ func (s RoomSeal) Seal(subject string, data []byte, now time.Time) []byte {
 	return s[0].Seal(wire, nonce, data, aad)
 }
 
-func (s RoomSeal) Open(subject string, wire []byte, now time.Time) (data []byte, sent time.Time, ok bool) {
-	if len(wire) < RoomSealOverhead || wire[0] != roomSealVersion {
+func (s roomSeal) open(subject string, wire []byte, now time.Time) (data []byte, sent time.Time, ok bool) {
+	if len(wire) < roomOverhead || wire[0] != roomSealVersion {
 		return nil, time.Time{}, false
 	}
 	sent = time.UnixMilli(int64(binary.BigEndian.Uint64(wire[1:roomStampSize])))
@@ -152,7 +149,7 @@ func (s RoomSeal) Open(subject string, wire []byte, now time.Time) (data []byte,
 	}
 	aad := roomAssociatedData(wire, subject)
 	nonce, ciphertext := wire[roomStampSize:roomHeaderSize], wire[roomHeaderSize:]
-	dst := make([]byte, 0, len(wire)-RoomSealOverhead)
+	dst := make([]byte, 0, len(wire)-roomOverhead)
 	for _, key := range s {
 		if data, err := key.Open(dst, nonce, ciphertext, aad); err == nil {
 			return data, sent, true
@@ -169,7 +166,7 @@ func roomAssociatedData(wire []byte, subject string) []byte {
 
 type Rooms struct {
 	client *Client
-	seal   RoomSeal
+	seal   roomSeal
 
 	mu     sync.Mutex
 	subs   map[*RoomSubscription]struct{}
@@ -177,7 +174,7 @@ type Rooms struct {
 }
 
 func NewRooms(client *Client, keys [][]byte) (*Rooms, error) {
-	seal, err := NewRoomSeal(keys)
+	seal, err := newRoomSeal(keys)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +182,7 @@ func NewRooms(client *Client, keys [][]byte) (*Rooms, error) {
 }
 
 func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Rooms, error) {
-	seal, err := NewRoomSeal(keys)
+	seal, err := newRoomSeal(keys)
 	if err != nil {
 		return nil, err
 	}
@@ -198,11 +195,11 @@ func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Room
 
 // CheckRoomKeys returns the error that ConnectRooms gives for keys, before a caller reads the credential to connect with.
 func CheckRoomKeys(keys [][]byte) error {
-	_, err := NewRoomSeal(keys)
+	_, err := newRoomSeal(keys)
 	return err
 }
 
-func newRooms(client *Client, seal RoomSeal) *Rooms {
+func newRooms(client *Client, seal roomSeal) *Rooms {
 	r := &Rooms{client: client, seal: seal, subs: make(map[*RoomSubscription]struct{})}
 	client.AddReconnectHook(r.rebind)
 	return r
@@ -219,7 +216,7 @@ func (r *Rooms) MaxPayload() int64 {
 	if conn == nil || (awaiting && !conn.IsConnected()) {
 		return 0
 	}
-	return max(0, conn.MaxPayload()-RoomSealOverhead)
+	return max(0, conn.MaxPayload()-roomOverhead)
 }
 
 func (r *Rooms) Close() error {
@@ -267,7 +264,7 @@ func (r *Rooms) Reply(request RoomMessage, data []byte) error {
 
 func (r *Rooms) publish(subject string, data []byte) error {
 	conn := r.client.Connection()
-	wire, err := r.prepareSend(context.Background(), conn, subject, "", data)
+	wire, err := r.prepareSend(conn, subject, "", data)
 	if err == nil {
 		err = roomSendError(conn, conn.Publish(subject, wire), len(data))
 	}
@@ -277,26 +274,17 @@ func (r *Rooms) publish(subject string, data []byte) error {
 	return err
 }
 
-func (r *Rooms) prepareSend(ctx context.Context, conn *nats.Conn, subject, reply string, data []byte) ([]byte, error) {
+func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte) ([]byte, error) {
 	if err := checkRoomSubjectSize(len(subject) + len(reply)); err != nil {
 		return nil, err
 	}
-	if conn == nil {
+	if conn == nil || !conn.IsConnected() {
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
-	report, answered := readWithin(ctx, func() connectionReport {
-		return connectionReport{up: conn.IsConnected(), maxPayload: conn.MaxPayload()}
-	})
-	if !answered {
-		return nil, reconnectWaitEnded(ctx)
-	}
-	if !report.up {
-		return nil, Reconnecting(nats.ErrConnectionReconnecting)
-	}
-	if int64(len(data)) > report.maxPayload-RoomSealOverhead {
+	if int64(len(data)) > conn.MaxPayload()-roomOverhead {
 		return nil, roomSendError(conn, nats.ErrMaxPayload, len(data))
 	}
-	return r.seal.Seal(subject, data, time.Now()), nil
+	return r.seal.seal(subject, data, time.Now()), nil
 }
 
 func checkRoomSubjectSize(size int) error {
@@ -314,7 +302,7 @@ func roomSendError(conn *nats.Conn, err error, size int) error {
 		return reconnectingSend{refusal: err}
 	case errors.Is(err, nats.ErrMaxPayload):
 		return fmt.Errorf("%w: room body of %d bytes with %d bytes of seal overhead against the server's max payload of %d bytes",
-			ErrTooLarge, size, RoomSealOverhead, conn.MaxPayload())
+			ErrTooLarge, size, roomOverhead, conn.MaxPayload())
 	default:
 		return Reconnecting(err)
 	}
@@ -367,7 +355,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	changed := r.client.ConnectionChanged()
 	conn := r.client.Connection()
 	reply := subject + "." + nuid.Next()
-	wire, err := r.prepareSend(ctx, conn, subject, reply, data)
+	wire, err := r.prepareSend(conn, subject, reply, data)
 	if err != nil {
 		return replies, err
 	}
@@ -379,11 +367,14 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		return replies, roomSendError(conn, err, len(data))
 	}
 	defer func() {
-		_ = sub.Close()
+		closeErr := sub.Close()
 		replies.Dropped = sub.Dropped()
 		if (err == context.DeadlineExceeded || err == context.Canceled) &&
 			(replies.Dropped.Queue != 0 || replies.Dropped.Channel != 0) {
 			err = fmt.Errorf("%w: %w", ErrRepliesDropped, err)
+		}
+		if closeErr != nil {
+			err = errors.Join(err, closeErr)
 		}
 	}()
 	if err := ctx.Err(); err != nil {

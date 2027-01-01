@@ -8,15 +8,50 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
+
+const (
+	changeChanged = "changed"
+	changeAdded   = "added"
+	changeRemoved = "removed"
+	changeMoved   = "moved"
+)
+
+const (
+	placeBeforeFirstSection = "before_first_section"
+	placeAfterSection       = "after_section"
+)
+
+type artifactChanges struct {
+	ArtifactID   string                  `json:"artifact_id"`
+	From         int                     `json:"from"`
+	To           int                     `json:"to"`
+	DecisionOnly bool                    `json:"decision_only"`
+	Unchanged    bool                    `json:"unchanged"`
+	Sections     []artifactSectionChange `json:"sections"`
+	Blocks       []artifactBlockChange   `json:"blocks"`
+}
+
+type artifactSectionChange struct {
+	Heading         string  `json:"heading"`
+	Occurrence      int     `json:"occurrence"`
+	Change          string  `json:"change" enum:"changed,added,removed,moved"`
+	Place           string  `json:"place,omitempty" enum:"before_first_section,after_section"`
+	AfterHeading    *string `json:"after_heading,omitempty"`
+	AfterOccurrence *int    `json:"after_occurrence,omitempty"`
+}
+
+type artifactBlockChange struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Change string `json:"change" enum:"changed,added,removed"`
+}
 
 func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 	artifact, ok := s.changedDocument(w, r)
@@ -24,8 +59,8 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	from, fromValid := ParseVersionNumber(query.Get("from"))
-	to, toValid := ParseVersionNumber(query.Get("to"))
+	from, fromValid := core.ParseVersionNumber(query.Get("from"))
+	to, toValid := core.ParseVersionNumber(query.Get("to"))
 	if !fromValid || !toValid {
 		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from and to must be version numbers from 1 to %d", core.MaxIntegerColumn))
 		return
@@ -38,7 +73,7 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
@@ -56,7 +91,7 @@ func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after, comparisonHooks{})
+	changes, err := compareVersions(before, after, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -86,7 +121,7 @@ func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if holdsBytes {
 			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
-		return versions.Stored{}, versions.Stored{}, documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, nil)
+		return versions.Stored{}, versions.Stored{}, s.BytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored[from], stored[to], nil
 }
@@ -107,14 +142,14 @@ func (unit cutUnit) isRun() bool {
 	return unit.key.section == sectionKey{}
 }
 
-func (unit cutUnit) named(change string) documents.ArtifactSectionChange {
+func (unit cutUnit) named(change string) artifactSectionChange {
 	if !unit.isRun() {
-		return documents.ArtifactSectionChange{Heading: unit.key.section.heading, Occurrence: unit.key.section.occurrence, Change: change}
+		return artifactSectionChange{Heading: unit.key.section.heading, Occurrence: unit.key.section.occurrence, Change: change}
 	}
-	named := documents.ArtifactSectionChange{Change: change, Place: documents.PlaceBeforeFirstSection}
+	named := artifactSectionChange{Change: change, Place: placeBeforeFirstSection}
 	if unit.after != (sectionKey{}) {
 		heading, occurrence := unit.after.heading, unit.after.occurrence
-		named.Place, named.AfterHeading, named.AfterOccurrence = documents.PlaceAfterSection, &heading, &occurrence
+		named.Place, named.AfterHeading, named.AfterOccurrence = placeAfterSection, &heading, &occurrence
 	}
 	return named
 }
@@ -137,19 +172,19 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
-	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
+func compareVersions(before, after versions.Stored, reads func(bytes int)) (artifactChanges, error) {
+	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
 	if before.Text != after.Text {
 		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
-			earlier, err := readCutVersion(before, hooks)
+			earlier, err := readCutVersion(before, reads)
 			if err != nil {
 				return [2]cutVersion{}, err
 			}
-			later, err := readCutVersion(after, hooks)
+			later, err := readCutVersion(after, reads)
 			return [2]cutVersion{earlier, later}, err
 		})
 		if err != nil {
-			return documents.ArtifactChanges{}, err
+			return artifactChanges{}, err
 		}
 		earlier, later := read[0], read[1]
 		if earlier.text == later.text {
@@ -162,7 +197,7 @@ func compareVersions(before, after versions.Stored, hooks comparisonHooks) (docu
 	return changes, nil
 }
 
-func nameChanges(changes *documents.ArtifactChanges, earlier, later cutVersion) {
+func nameChanges(changes *artifactChanges, earlier, later cutVersion) {
 	keyRuns(earlier.units, later.units)
 	paired := runsPairedByPlace(earlier.units, later.units)
 	changesByKey(earlier.units, later.units,
@@ -182,7 +217,7 @@ func nameChanges(changes *documents.ArtifactChanges, earlier, later cutVersion) 
 		func(a, b cutBlock) bool { return a.node.Equal(b.node) },
 		nil,
 		func(block cutBlock, change string) {
-			changes.Blocks = append(changes.Blocks, documents.ArtifactBlockChange{ID: block.id, Type: block.node.Type, Change: change})
+			changes.Blocks = append(changes.Blocks, artifactBlockChange{ID: block.id, Type: block.node.Type, Change: change})
 		})
 }
 
@@ -220,7 +255,7 @@ func keyRuns(earlier, later []cutUnit) {
 	}
 }
 
-func readCutVersion(stored versions.Stored, hooks comparisonHooks) (cutVersion, error) {
+func readCutVersion(stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
 	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
 		return cutVersion{}, err
@@ -230,7 +265,7 @@ func readCutVersion(stored versions.Stored, hooks comparisonHooks) (cutVersion, 
 	if err != nil {
 		return cutVersion{}, err
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text, hooks)}, nil
+	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text, reads)}, nil
 }
 
 func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUnit {
@@ -279,7 +314,7 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 	return units
 }
 
-func cutTypedBlocks(doc *pmdoc.Node, stored string, hooks comparisonHooks) []cutBlock {
+func cutTypedBlocks(doc *pmdoc.Node, stored string, reads func(bytes int)) []cutBlock {
 	var written *writtenIDs
 	var blocks []cutBlock
 	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
@@ -287,7 +322,7 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string, hooks comparisonHooks) []cut
 			return true
 		}
 		if written == nil {
-			written = writtenIDsIn(stored, hooks)
+			written = writtenIDsIn(stored, reads)
 		}
 		if id := node.ID(); written.names(id) {
 			blocks = append(blocks, cutBlock{id: id, node: node})
@@ -300,11 +335,11 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string, hooks comparisonHooks) []cut
 type writtenIDs struct {
 	shortcuts []string
 	quoted    map[string]struct{}
-	hooks     comparisonHooks
+	reads     func(bytes int)
 }
 
-func writtenIDsIn(stored string, hooks comparisonHooks) *writtenIDs {
-	written := &writtenIDs{quoted: map[string]struct{}{}, hooks: hooks}
+func writtenIDsIn(stored string, reads func(bytes int)) *writtenIDs {
+	written := &writtenIDs{quoted: map[string]struct{}{}, reads: reads}
 	hash, value := -1, -1
 	shortcut := func(end int) {
 		if hash >= 0 && end > hash+1 {
@@ -314,10 +349,10 @@ func writtenIDsIn(stored string, hooks comparisonHooks) *writtenIDs {
 	for at := 0; at < len(stored); at++ {
 		next := strings.IndexAny(stored[at:], `#"`)
 		if next < 0 {
-			written.hooks.afterRead(len(stored) - at)
+			written.readOf(len(stored) - at)
 			break
 		}
-		written.hooks.afterRead(next + 1)
+		written.readOf(next + 1)
 		at += next
 		if stored[at] == '#' {
 			shortcut(at)
@@ -325,11 +360,11 @@ func writtenIDsIn(stored string, hooks comparisonHooks) *writtenIDs {
 			continue
 		}
 		if value >= 0 {
-			written.hooks.afterRead(at - value)
+			written.readOf(at - value)
 			written.quoted[stored[value:at]] = struct{}{}
 			value = -1
 		}
-		written.hooks.afterRead(min(at, len("id=")))
+		written.readOf(min(at, len("id=")))
 		if strings.HasSuffix(stored[:at], "id=") {
 			value = at + 1
 		}
@@ -346,18 +381,24 @@ func (written *writtenIDs) names(id string) bool {
 		if at == len(written.shortcuts) {
 			return false
 		}
-		written.hooks.afterRead(len(shortcut))
+		written.readOf(len(shortcut))
 		return strings.HasPrefix(written.shortcuts[at], shortcut)
 	}
 	quoted := strings.TrimSuffix(strings.TrimPrefix(spelled, `id="`), `"`)
-	written.hooks.afterRead(len(quoted))
+	written.readOf(len(quoted))
 	_, held := written.quoted[quoted]
 	return held
 }
 
 func (written *writtenIDs) compareWritten(a, b string) int {
-	written.hooks.afterRead(min(len(a), len(b)))
+	written.readOf(min(len(a), len(b)))
 	return strings.Compare(a, b)
+}
+
+func (written *writtenIDs) readOf(bytes int) {
+	if written.reads != nil {
+		written.reads(bytes)
+	}
 }
 
 func movedUnits(earlier, later []cutUnit) map[placeKey]struct{} {
@@ -436,16 +477,16 @@ func changesByKey[T any, K comparable](earlier, later []T, key func(T) K, same f
 		_, elsewhere := moved[name]
 		switch {
 		case !holds:
-			report(item, documents.ChangeAdded)
+			report(item, changeAdded)
 		case !same(before, item):
-			report(item, documents.ChangeChanged)
+			report(item, changeChanged)
 		case elsewhere:
-			report(item, documents.ChangeMoved)
+			report(item, changeMoved)
 		}
 	}
 	for _, item := range earlier {
 		if _, holds := kept[key(item)]; !holds {
-			report(item, documents.ChangeRemoved)
+			report(item, changeRemoved)
 		}
 	}
 }

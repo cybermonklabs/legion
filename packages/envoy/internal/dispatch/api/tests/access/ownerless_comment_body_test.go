@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk) {
@@ -107,7 +106,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk
 						of, response.StatusCode, body, apicode.InvalidJSON.V1Name())
 				}
 			}
-			if !usecases.KeyedMethodForTest(step.route) {
+			if !core.KeyedMethodForTest(step.route) {
 				continue
 			}
 			keyed := owner.request

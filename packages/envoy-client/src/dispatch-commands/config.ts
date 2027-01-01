@@ -3,8 +3,7 @@ import {
   type DispatchSetting,
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import { type DispatchClient, LIST_KEPT_CHANGING } from "../dispatch-http";
+import type { RouteAnswer } from "../dispatch-http";
 import {
   asObject,
   type CommandContext,
@@ -22,7 +21,9 @@ type SettingListRow = {
   error?: string;
 };
 
-type SettingReader = (path: string, setting: DispatchSetting) => Promise<unknown>;
+const PAGE_LIMIT = 200;
+
+type RouteReader = (path: string) => Promise<RouteAnswer>;
 
 function route(path: string, project: string | undefined, repo?: string): string {
   let result = path.replace("{key}", encodeURIComponent(project ?? ""));
@@ -35,59 +36,59 @@ function route(path: string, project: string | undefined, repo?: string): string
   return result;
 }
 
-async function readJSON(client: DispatchClient, path: string): Promise<unknown> {
-  const answer = await client.readRoute(path);
+async function readJSON(read: RouteReader, path: string): Promise<unknown> {
+  const answer = await read(path);
   if (!("payload" in answer)) throw new Error("Dispatch returned a non-JSON setting.");
   return answer.payload;
 }
 
-function settingReader(client: DispatchClient): SettingReader {
-  return (path, setting) => {
-    if (setting.list === undefined) return readJSON(client, path);
-    const rowKey = setting.list === "projects" ? "key" : "repo";
-    const query = path.includes("?") ? "&" : "?";
-    return everyRow(
-      async ({ limit, offset }) =>
-        (await readJSON(
-          client,
-          `${path}${query}limit=${limit}&offset=${offset}`
-        )) as ListPage<unknown>,
-      (row) => String(asObject(row)?.[rowKey]),
-      LIST_KEPT_CHANGING
+async function readEveryPage(read: RouteReader, path: string): Promise<unknown[]> {
+  const rows: unknown[] = [];
+  const query = path.includes("?") ? "&" : "?";
+  for (;;) {
+    const page = asObject(
+      await readJSON(read, `${path}${query}limit=${PAGE_LIMIT}&offset=${rows.length}`)
     );
-  };
+    const { items, total } = page ?? {};
+    if (!Array.isArray(items) || typeof total !== "number")
+      throw new Error("Dispatch returned an invalid list.");
+    rows.push(...items);
+    if (items.length === 0 || rows.length >= total) return rows;
+  }
 }
 
 async function readSetting(
-  read: SettingReader,
+  context: CommandContext,
   setting: DispatchSetting,
-  project?: string
+  project?: string,
+  read: RouteReader = (path) => context.client.readRoute(path)
 ): Promise<unknown> {
-  const answer = await read(route(setting.read, project), setting);
-  if (setting.list !== "projects") return answer;
+  const path = route(setting.read, project);
+  if (!setting.paged) return await readJSON(read, path);
+  const rows = await readEveryPage(read, path);
+  if (setting.projectField === undefined) return rows;
   const row = asObject(
-    (answer as readonly unknown[]).find((candidate) => {
+    rows.find((candidate) => {
       const { key } = asObject(candidate) ?? {};
       return key === project;
     })
   );
   if (row === null) throw new Error(`Project ${project} was not found.`);
-  return row[setting.field] ?? null;
+  return row[setting.projectField] ?? null;
 }
 
 export async function configCommand(context: CommandContext): Promise<DispatchToolResult> {
   const action = stringArg(context.args, "action");
   const value = optionalString(context.args, "value");
   const project = optionalString(context.args, "project");
-  const read = settingReader(context.client);
   try {
     if (action === "list") {
       const entries = Object.entries(DISPATCH_SETTINGS);
-      const reads = new Map<string, Promise<unknown>>();
-      const readOnce: SettingReader = (path, setting) => {
+      const reads = new Map<string, Promise<RouteAnswer>>();
+      const readRoute: RouteReader = (path) => {
         let answer = reads.get(path);
         if (answer === undefined) {
-          answer = read(path, setting);
+          answer = context.client.readRoute(path);
           reads.set(path, answer);
         }
         return answer;
@@ -97,7 +98,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
           const row: SettingListRow = { setting: key, scope: setting.scope };
           if (setting.scope === "project" && project === undefined) return row;
           try {
-            row.value = await readSetting(readOnce, setting, project);
+            row.value = await readSetting(context, setting, project, readRoute);
           } catch (error) {
             const refusal = refusalWithCode(error);
             row.error = refusal instanceof Error ? refusal.message : String(refusal);
@@ -119,7 +120,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     const setting: DispatchSetting =
       DISPATCH_SETTINGS[settingName as keyof typeof DISPATCH_SETTINGS];
     if (action === "get") {
-      const result = await readSetting(read, setting, project);
+      const result = await readSetting(context, setting, project);
       return { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } };
     }
     if (setting.shape === "readonly") throw new Error(setting.readOnlyReason);
@@ -144,7 +145,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         body["actor"] = context.actor;
       }
     } else if (setting.shape === "boolean") {
-      body[setting.field] = !unsets;
+      body[setting.projectField] = !unsets;
     } else if (action === "unset") {
       if (setting.unset === "null") body[setting.field] = null;
     } else body[setting.field] = value;

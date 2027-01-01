@@ -5,9 +5,6 @@
       "format": "date-time",
       "type": "string"
     },
-    "block_receipt": {
-      "$ref": "#/components/schemas/BlockRewriteReceipt"
-    },
     "by": {
       "type": "string"
     },

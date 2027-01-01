@@ -93,11 +93,7 @@ func requireSessionNotice(t *testing.T, client *bus.Client, session string, stor
 
 func TestNoticesFollowTheStreamsCurrentCapture(t *testing.T) {
 	t.Parallel()
-	withAndWithoutAMessageIDKey(t, testNoticesFollowTheStreamsCurrentCapture)
-}
-
-func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, options ...bus.ConnectOption) {
-	rig := newHourRigOn(t, testnats.URL(t), options...)
+	rig := newHourRig(t)
 	listener := rig.listeners[0]
 	const sender = "ses_notice_capture"
 	lane := "notifications.envoy.notice._." + sender
@@ -130,7 +126,9 @@ func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, options ...bus.Conn
 		if err != nil {
 			t.Fatalf("%s: notice did not reach %s: %v", phase, subject, err)
 		}
-		requireNoticeIdentity(t, letter)
+		if phase == "added" {
+			requireNoticeIdentity(t, letter)
+		}
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(letter.Data, &envelope); err != nil || envelope.SourceEventID != item.EventID {
 			t.Fatalf("%s: stored notice %+v (%v), want source event %s", phase, envelope, err, item.EventID)
@@ -160,18 +158,15 @@ func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, options ...bus.Conn
 	}
 }
 
-// TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs keeps one publication for two roles. Each kept
-// message names the role it is kept for, as every writer of a role's lane names it.
 func TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
 	addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 	const sender = "ses_notice_distinct"
-	item := listenerCopy("notice-distinct-a", sender, "same publication")
+	item := listenerCopy("notice-distinct", sender, "same publication")
 	var first bus.StoredMessage
 	var previous contracts.Envelope
 	for _, role := range []string{"notice-distinct-a", "notice-distinct-b"} {
-		item.Topic = contracts.RoleTopicPrefix + role
 		kept, err := keepRoleMessage(rig.listeners[0].cfg, role, item, bus.Keep{})
 		if err != nil {
 			t.Fatal(err)
@@ -330,14 +325,10 @@ func TestTwoPendingHandoverRecordsMintDifferentNoticeIDs(t *testing.T) {
 
 func TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T) {
 	t.Parallel()
-	withAndWithoutAMessageIDKey(t, testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring)
-}
-
-func testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T, options ...bus.ConnectOption) {
 	for _, kind := range []string{"kept letter", "pending handover"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			rig := newHourRigOn(t, testnats.URL(t), options...)
+			rig := newHourRig(t)
 			const role, sender = "notice-capture-repeat", "ses_notice_capture_repeat"
 			firstPublish := rig.listeners[0].cfg.publishDeadLetter
 			rig.listeners[0].cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {

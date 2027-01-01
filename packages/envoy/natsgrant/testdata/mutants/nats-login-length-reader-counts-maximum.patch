@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/auditreader/reader.go
 +++ b/packages/envoy/internal/auditreader/reader.go
 @@ -295,3 +295,3 @@
--	earliest := l.started.Add(natscred.ShortestCalloutLife(left)).Truncate(time.Second)
+-	earliest := l.started.Add(natsgrant.ShortestCalloutLife(left)).Truncate(time.Second)
 +	earliest := l.started.Add(left).Truncate(time.Second)
  	if now.Before(earliest.Add(-timing.RenewBefore)) {
  		return false, false

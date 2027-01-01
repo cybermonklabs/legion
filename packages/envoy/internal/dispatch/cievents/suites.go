@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -247,7 +246,7 @@ type incomingSuite struct {
 	repoID int64
 	sha    string
 	marker bool
-	fields *githubbody.CheckSuite
+	fields object
 	laneFacts
 }
 
@@ -264,24 +263,20 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 		if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 			return in, nil
 		}
-		var body struct {
-			githubbody.CheckSuite
-			Repository githubbody.Member[githubbody.CIRepository] `json:"repository"`
-		}
-		if err := githubbody.UnmarshalCI(r.Body, &body); err != nil {
+		var body object
+		if err := json.Unmarshal(r.Body, &body); err != nil {
 			return incomingSuite{}, fmt.Errorf("decode GitHub's answer: %w", err)
 		}
-		if repository := valueOf(body.Repository); repository != nil {
-			_ = readNumber("id", repository.ID, &in.repoID)
+		if repository, _, err := body.object("repository"); err == nil && repository != nil {
+			_ = repository.number("id", &in.repoID)
 		}
-		return in.withSuite(body.CheckSuite, r.ObjectID)
+		return in.withSuite(body, r.ObjectID)
 	}
-	var event githubbody.CheckSuiteEvent
-	marker, err := decodeCopy(msg.Envelope.Payload, &event)
-	if err != nil {
-		return incomingSuite{}, err
+	var top object
+	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
+		return incomingSuite{}, fmt.Errorf("decode the payload: %w", err)
 	}
-	if marker {
+	if _, ok := top["body_omitted"]; ok {
 		var marker contracts.GithubCIMarker
 		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
 			return incomingSuite{}, fmt.Errorf("decode the marker: %w", err)
@@ -293,41 +288,37 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 		in.id, in.repo, in.sha, in.marker = id, clean(marker.Repository), clean(marker.HeadSHA), true
 		return in, nil
 	}
-	suite := valueOf(event.CheckSuite)
-	if suite == nil {
-		var cause error
-		if event.CheckSuite.Err != nil {
-			cause = memberError("check_suite", event.CheckSuite.Err)
-		}
-		return incomingSuite{}, fmt.Errorf("the payload holds no check_suite object: %v", cause)
+	suite, ok, err := top.object("check_suite")
+	if err != nil || !ok || suite == nil {
+		return incomingSuite{}, fmt.Errorf("the payload holds no check_suite object: %v", err)
 	}
-	if event.Repository.Err != nil {
-		return incomingSuite{}, fmt.Errorf("the payload's repository: %w", memberError("repository", event.Repository.Err))
+	repository, _, err := top.object("repository")
+	if err != nil {
+		return incomingSuite{}, fmt.Errorf("the payload's repository: %w", err)
 	}
-	repository := event.Repository.Value
-	if err := readNumber("id", repository.ID, &in.repoID); err != nil {
+	if err := repository.number("id", &in.repoID); err != nil {
 		return incomingSuite{}, err
 	}
-	if err := readText("full_name", repository.FullName, &in.repo); err != nil {
+	if err := repository.text("full_name", &in.repo); err != nil {
 		return incomingSuite{}, err
 	}
 	if in.repo == "" {
 		return incomingSuite{}, errors.New("the payload names no repository")
 	}
-	return in.withSuite(*suite, 0)
+	return in.withSuite(suite, 0)
 }
 
-func (in incomingSuite) withSuite(suite githubbody.CheckSuite, want int64) (incomingSuite, error) {
-	if err := readNumber("id", suite.ID, &in.id); err != nil {
+func (in incomingSuite) withSuite(suite object, want int64) (incomingSuite, error) {
+	if err := suite.number("id", &in.id); err != nil {
 		return incomingSuite{}, err
 	}
 	if in.id <= 0 || want != 0 && in.id != want {
 		return incomingSuite{}, fmt.Errorf("the check suite has the id %d, want %d", in.id, want)
 	}
-	if err := readText("head_sha", suite.HeadSHA, &in.sha); err != nil {
+	if err := suite.text("head_sha", &in.sha); err != nil {
 		return incomingSuite{}, err
 	}
-	in.fields = &suite
+	in.fields = suite
 	return in, nil
 }
 
@@ -357,7 +348,7 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	}
 	if in.fields != nil {
 		var created *time.Time
-		if readTime("created_at", in.fields.CreatedAt, &created) == nil && created != nil {
+		if in.fields.time("created_at", &created) == nil && created != nil {
 			next.CreatedAt = created
 		}
 	}
@@ -369,7 +360,7 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	case in.fields == nil:
 		return &next, false
 	}
-	state := mergeSuite(held.suiteState, *in.fields)
+	state := mergeSuite(held.suiteState, in.fields)
 	order := cievidence.Newer
 	if found && held.Status != "" {
 		order = compareUpdates(held.UpdatedAt, held.Status, state.UpdatedAt, state.Status)
@@ -390,27 +381,29 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	}
 }
 
-func mergeSuite(held suiteState, suite githubbody.CheckSuite) suiteState {
+func mergeSuite(held suiteState, suite object) suiteState {
 	s := held
-	_ = readText("status", suite.Status, &s.Status)
-	_ = readText("conclusion", suite.Conclusion, &s.Conclusion)
-	_ = readText("head_branch", suite.HeadBranch, &s.HeadBranch)
+	_ = suite.text("status", &s.Status)
+	_ = suite.text("conclusion", &s.Conclusion)
+	_ = suite.text("head_branch", &s.HeadBranch)
 	count := int64(s.LatestRuns)
-	if readNumber("latest_check_runs_count", suite.LatestCheckRunsCount, &count) == nil {
+	if suite.number("latest_check_runs_count", &count) == nil {
 		s.LatestRuns = int32(count)
 	}
-	if app := suite.App; app.Set {
-		if valueOf(app) == nil {
+	if app, present, _ := suite.object("app"); present {
+		if app == nil {
 			s.AppID, s.AppSlug = 0, ""
 		}
-		_ = readNumber("id", app.Value.ID, &s.AppID)
-		_ = readText("slug", app.Value.Slug, &s.AppSlug)
+		_ = app.number("id", &s.AppID)
+		_ = app.text("slug", &s.AppSlug)
 	}
-	if listed := suite.PullRequests; listed.Set {
-		s.ListsPullRequest = len(listed.Value) > 0
+	if raw, ok := suite["pull_requests"]; ok {
+		var listed []json.RawMessage
+		_ = json.Unmarshal(raw, &listed)
+		s.ListsPullRequest = len(listed) > 0
 	}
 	updated := &s.UpdatedAt
-	if readTime("updated_at", suite.UpdatedAt, &updated) == nil {
+	if suite.time("updated_at", &updated) == nil {
 		s.UpdatedAt = utc(updated)
 	}
 	return s

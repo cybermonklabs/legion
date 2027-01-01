@@ -7,8 +7,6 @@
 package cirecord
 
 import (
-	"context"
-
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -78,8 +76,8 @@ func SummaryOf(s State) Summary {
 	return cistore.SummaryOf(s)
 }
 
-func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
-	return cistore.OpenReader(ctx, conn, js, opts...)
+func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
+	return cistore.OpenReader(conn, js, opts...)
 }
 
 func NewClientReader(client *bus.Client, opts ...cistore.ReaderOption) *cistore.ClientReader {

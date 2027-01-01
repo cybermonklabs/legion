@@ -1,15 +1,15 @@
 import { Component, type ReactNode } from "react";
 
-import { type SelectionEnds, sameEnds } from "./selection-ends";
-
-interface WordsEnds extends SelectionEnds {
+interface SelectionEnds {
   readonly anchorNode: Node;
+  readonly anchorOffset: number;
   readonly focusNode: Node;
+  readonly focusOffset: number;
 }
 
 interface SelectionBefore {
   readonly active: Element | null;
-  readonly ends: WordsEnds;
+  readonly ends: SelectionEnds;
   readonly words: string;
 }
 
@@ -29,7 +29,7 @@ function isDrawn(node: Node, offset: number): boolean {
   return element?.closest("[hidden]") === null && element.checkVisibility?.() !== false;
 }
 
-function wordsBetween({ anchorNode, anchorOffset, focusNode, focusOffset }: WordsEnds): string {
+function wordsBetween({ anchorNode, anchorOffset, focusNode, focusOffset }: SelectionEnds): string {
   const range = document.createRange();
   range.setStart(anchorNode, anchorOffset);
   range.setEnd(focusNode, focusOffset);
@@ -65,9 +65,15 @@ export class KeptSelection extends Component<KeptSelectionProps, object, Selecti
     before: SelectionBefore | null
   ): void {
     const selection = document.getSelection();
-    if (before === null || selection === null || sameEnds(selection, before.ends)) return;
+    if (before === null || selection === null) return;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = before.ends;
+    const kept =
+      selection.anchorNode === anchorNode &&
+      selection.anchorOffset === anchorOffset &&
+      selection.focusNode === focusNode &&
+      selection.focusOffset === focusOffset;
+    if (kept) return;
     if (comesBack(before)) {
-      const { anchorNode, anchorOffset, focusNode, focusOffset } = before.ends;
       selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
     } else {
       document.dispatchEvent(new Event("selectionchange"));

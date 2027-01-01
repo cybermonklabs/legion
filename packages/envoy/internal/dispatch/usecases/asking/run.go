@@ -60,7 +60,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		if facts.Project != nil {
 			requested.Project = *facts.Project
 		}
-		lock, err = a.Server.HoldAsk(ctx, tx, facts.ID, ToStartRun)
+		lock, err = a.Server.HoldAsk(ctx, tx, facts.ID, ToRewordInRun)
 		return err
 	})
 	if err != nil {

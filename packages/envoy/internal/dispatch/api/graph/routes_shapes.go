@@ -31,3 +31,11 @@ type blockLinksQuery struct {
 	From string `query:"from"`
 	To   string `query:"to"`
 }
+
+type nearCopyChecksQuery struct {
+	Project string `query:"project"`
+	From    string `query:"from"`
+	To      string `query:"to"`
+	After   string `query:"after"`
+	Limit   int    `query:"limit"`
+}

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The `merge-window` reconciler asks GitHub again, within the same pass, for the `mergeable` answer of each pull request outside draft that a complete read stored while GitHub had not computed it yet. GitHub drops these answers at each push to the default branch and computes them only once it is asked, so in a repository that merges every minute the same pull requests stayed without an answer in pass after pass, and checks that depend on them said "Not judged".
-time: 2026-12-31T16:39:42Z
-custom:
-  Issue: INFRA-10216

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type capabilityNamedSession struct {
@@ -153,7 +152,7 @@ func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testi
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["asks"], "writing-personal")
 	proveCapabilitySessions(t, rig.CapabilityRig)
 	const pattern = "/api/v2/asks/{id}/state"
-	route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPut, pattern)
+	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPut, pattern)
 	for state, write := range map[string]struct {
 		question string
 		body     map[string]any
@@ -163,13 +162,13 @@ func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testi
 	} {
 		t.Run(state, func(t *testing.T) {
 			ask := matrixTargets(t, rig.Check, capabilityMatrixCase{tool: state, lookup: matrixAskBy(write.question)})["ask"]
-			step := func(session string) requestkit.PlannedStepForTest {
+			step := func(session string) api.PlannedStepForTest {
 				t.Helper()
 				body, err := json.Marshal(mergeMap(write.body, map[string]any{"state": state, "actor": apitest.NamedSession(session)}))
 				if err != nil {
 					t.Fatal(err)
 				}
-				return *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
+				return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
 					Route: route, Path: strings.Replace(pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: body,
 				})
 			}

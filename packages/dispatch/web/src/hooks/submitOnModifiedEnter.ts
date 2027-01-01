@@ -13,11 +13,7 @@ export function submitOnModifiedEnter(
   if (disabled) {
     return false;
   }
-  const control = event.currentTarget;
-  const form =
-    control instanceof HTMLTextAreaElement || control instanceof HTMLButtonElement
-      ? control.form
-      : null;
+  const form = event.currentTarget instanceof HTMLTextAreaElement ? event.currentTarget.form : null;
   if (form === null) {
     onFormlessSubmit?.();
   } else {

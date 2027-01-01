@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { primarySpec, roleDocument } from "../../api/issue-cache";
+import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -14,7 +14,8 @@ import {
   unknownToShell,
 } from "../refs/page-routes";
 import { useUserPreference } from "../shell/userPreference";
-import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
+import { conversationTreeKey } from "./conversation-wire";
+import type { ConversationPages } from "./useConversationTree";
 
 export function holdsNodes(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.length > 0);
@@ -28,7 +29,7 @@ export function treeDrawn(
   return switched && (typeof parent !== "string" || filled === true);
 }
 
-export type TreeViewsDrawn = "tree" | "today" | "both" | "wait";
+export type TreeViewsDrawn = "tree" | "today" | "wait";
 
 export function holdsSpecDocument(spec: Artifact | undefined): boolean {
   let newest: NonNullable<Artifact["versions"]>[number] | undefined;
@@ -58,7 +59,7 @@ export function treeViewsDrawn(
   if (!specHeld) return "tree";
   if (failed) return "today";
   if (requirement === undefined) return "wait";
-  return requirement ? "both" : "today";
+  return requirement ? "tree" : "today";
 }
 
 export type ConversationAsked = "today" | "tree" | undefined;
@@ -128,15 +129,13 @@ export function conversationTreeAnswered(
 
 export function conversationViewsDrawn(
   asked: ConversationAsked,
-  drawn: boolean | undefined,
   works: boolean,
-  written: boolean,
+  specHeld: boolean,
   requirement: boolean | undefined,
   failed: boolean
 ): TreeViewsDrawn {
-  if (drawn === undefined) return "wait";
-  if (!drawn || (written && asked === undefined && !works)) return "today";
-  return treeViewsDrawn(true, written, requirement, failed);
+  if (asked === "today" || (asked === undefined && !works)) return "today";
+  return treeViewsDrawn(true, specHeld, requirement, failed);
 }
 
 export function threadsShown(search: string, treeDrawnHere: boolean): boolean;
@@ -177,12 +176,8 @@ function issueHere(issue: IssueDetails): TreeIssue {
   };
 }
 
-export function isWritten(spec: Artifact | undefined, verification: Artifact | undefined): boolean {
-  return holdsSpecDocument(spec) || holdsSpecDocument(verification);
-}
-
-function writtenHere(issue: IssueDetails): boolean {
-  return isWritten(primarySpec(issue), roleDocument(issue, "verification"));
+function specHere(issue: IssueDetails): boolean {
+  return holdsSpecDocument(primarySpec(issue));
 }
 
 interface TreeHere {
@@ -207,9 +202,9 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const key = route?.key;
   const asked = useConversationAsked(search);
   const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;
-  const tree = useQuery({
-    ...conversationTreeQuery(key ?? ""),
+  const tree = useQuery<ConversationPages, Error, TreeHere>({
     enabled: false,
+    queryKey: conversationTreeKey(key ?? ""),
     select: treeHere,
   }).data;
   if (route === undefined) return undefined;
@@ -245,10 +240,10 @@ export function useProjectHere(pathname: string, search: string): string | undef
 export function useConversationHere(pathname: string, search: string): ConversationHere {
   const here = useDrawnHere(pathname, search);
   const key = here?.route.key;
-  const written = useQuery({ ...issueQuery(key), enabled: false, select: writtenHere }).data;
-  const requirement = useQuery({
-    ...conversationTreeQuery(key ?? ""),
+  const specHeld = useQuery({ ...issueQuery(key), enabled: false, select: specHere }).data;
+  const requirement = useQuery<ConversationPages, Error, boolean>({
     enabled: false,
+    queryKey: conversationTreeKey(key ?? ""),
     select: holdsRequirement,
   });
   if (here === undefined) return NO_ISSUE_HERE;
@@ -260,13 +255,6 @@ export function useConversationHere(pathname: string, search: string): Conversat
     return { threads, tree: false, undecided, unknownToShell: here.unknownToShell };
   }
   const failed = requirement.isError && requirement.data === undefined;
-  const views = conversationViewsDrawn(
-    asked,
-    drawn,
-    works,
-    written ?? true,
-    requirement.data,
-    failed
-  );
+  const views = conversationViewsDrawn(asked, works, specHeld ?? true, requirement.data, failed);
   return { threads, tree: views === "tree", undecided, unknownToShell: here.unknownToShell };
 }

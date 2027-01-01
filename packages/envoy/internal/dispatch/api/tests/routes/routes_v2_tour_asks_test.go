@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
@@ -32,7 +31,6 @@ func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 		{"the issue's ask", "/api/v2/issues/" + issue.Key + "/asks", "Which way does the issue go?", uuid.NewString()},
 		{"the document's ask", "/api/v2/artifacts/" + document.ID + "/asks", "Which way does the design go?", uuid.NewString()},
 	}
-	facts.LetRowsDiffer(t, database.Pool)
 	apitest.SeedExec(t, database, "a trigger leaving a new ask's author unreadable", `
 		create function dispatch_test_unreadable_ask_author() returns trigger language plpgsql as $$
 		begin

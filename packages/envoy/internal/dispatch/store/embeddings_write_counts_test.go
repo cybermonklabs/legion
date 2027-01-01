@@ -242,7 +242,7 @@ func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *tes
 	if err != nil {
 		t.Fatalf("read the removal script: %v", err)
 	}
-	execScript(t, ctx, database, "run the removal script", string(script))
+	execFixture(t, ctx, database, "run the removal script", string(script))
 	var triggers, recorded int
 	var function, table *string
 	if err := database.Pool.QueryRow(ctx, `

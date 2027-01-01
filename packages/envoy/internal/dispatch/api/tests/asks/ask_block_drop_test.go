@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -97,11 +96,11 @@ func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 			}
 			apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "written", question)
 
-			listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?state=all&limit=200", nil, "alice")
+			listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
 			if listed.Code != http.StatusOK {
 				t.Fatalf("list asks: status=%d body=%s", listed.Code, listed.Body.String())
 			}
-			asks := apitest.DecodeBody[core.PageForTest[model.Ask]](t, listed).Items
+			asks := apitest.DecodeBody[[]model.Ask](t, listed)
 			if len(asks) != 1 {
 				t.Fatalf("the issue holds %d asks, want the one the block opened: %#v", len(asks), asks)
 			}

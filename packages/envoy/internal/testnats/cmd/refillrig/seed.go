@@ -175,11 +175,15 @@ func runSeed(args []string) error {
 		if err := bustest.RequireFixtureServer(js); err != nil {
 			return err
 		}
+		bustest.Fixture(conn)
 	}
 	for _, kind := range list {
 		config, _ := bucketConfig(kind)
+		if *ttl > 0 {
+			config.TTL = *ttl
+		}
 		if *create {
-			_, err = bus.CreateCopiedBucket(context.Background(), conn, js, config.Bucket, config.Replicas)
+			_, err = bus.EnsureKeyValue(context.Background(), conn, js, config)
 			if err == nil && *ttl > 0 {
 				err = setFixtureMaxAge(js, config.Bucket, *ttl)
 			}

@@ -32,7 +32,7 @@ const (
 	owedIssue           = "LEGION-1132"
 	owedPod             = "0f2d4a6b-8c1e-4f33-9a57-1d2b3c4e5f60"
 	owedWriteFailedLine = "supervise: a claim write the database did not take"
-	owedWriteMadeLine   = "supervise: a claim write landed, so the claim write the database did not take is owed no longer"
+	owedWriteMadeLine   = "supervise: a claim write the database did not take was made"
 )
 
 const unmeasuredClaimWrite = 250 * time.Millisecond

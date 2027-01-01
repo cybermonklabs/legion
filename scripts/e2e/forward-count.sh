@@ -59,8 +59,7 @@ for tool in bun gh jq tq; do
   command -v "$tool" >/dev/null || read_unknown "no $tool is on PATH, so nothing was read"
 done
 
-private=$(mktemp -d -p /dev/shm forward-count.XXXXXXXX) ||
-  read_unknown "could not make a private directory in /dev/shm for the Dispatch token, so nothing was read"
+private=$(mktemp -d "${TMPDIR:-/tmp}/forward-count.XXXXXXXX")
 trap 'rm -rf "$private"' EXIT
 
 token_file="$private/dispatch-token"

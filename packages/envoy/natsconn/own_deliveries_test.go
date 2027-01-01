@@ -73,15 +73,10 @@ func TestAReaderOwnsOnlyWhatItsConsumerOnItsStreamDelivered(t *testing.T) {
 func TestAReaderInAnotherAccountThanItsStreamOwnsItsMessages(t *testing.T) {
 	t.Parallel()
 	const stream, reader, subject = "ORDERS", "reader", "orders.new"
-	for name, row := range map[string]struct{ domain, flags string }{
-		"no domain":             {},
-		"a domain":              {domain: "domain: hub"},
-		"the longer reply form": {flags: "feature_flags { js_ack_fc_v2: true }"},
-	} {
+	for name, domain := range map[string]string{"no domain": "", "a domain": "domain: hub"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, url := testnats.StartConfig(t, `jetstream { `+row.domain+` }
-`+row.flags+`
+			_, url := testnats.StartConfig(t, `jetstream { `+domain+` }
 accounts {
   HUB { jetstream: enabled, users: [ { user: hub, password: hub } ], exports: [ { service: "$JS.API.>", response_type: stream }, { service: "$JS.ACK.>" } ] }
   READER { users: [ { user: reader, password: reader } ], imports: [ { service: { account: HUB, subject: "$JS.API.>" } }, { service: { account: HUB, subject: "$JS.ACK.>" } } ] }

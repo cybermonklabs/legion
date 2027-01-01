@@ -10,9 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,12 +18,12 @@ import (
 )
 
 func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
-	selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits,
+	selected *workflowstore.Plan, waiting core.RemovedTaskWaits,
 ) ([]*model.Event, error) {
 	actor := model.Actor{Kind: "system", ID: "task-dependencies"}
 	var events []*model.Event
 	for issue, waiter := range waiting {
-		recipient, err := issuekit.ReadPlanRemovalNoticeRecipient(ctx, tx, issue)
+		recipient, err := core.ReadPlanRemovalNoticeRecipient(ctx, tx, issue)
 		if err != nil {
 			return nil, err
 		}
@@ -37,7 +34,7 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 		if err != nil {
 			return nil, err
 		}
-		role := legionkit.LegionRoleTokenOf(recipient.ArchitectIssue, "architect")
+		role := core.LegionRoleTokenOf(recipient.ArchitectIssue, "architect")
 		subject := "This issue"
 		dependencyVisible := dependencyProject != "" && !dependencyPrivate
 		if dependencyPrivate {
@@ -69,7 +66,7 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 				dependency = need.Reference
 			}
 			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
-			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.NoticeIssue, actor, body, conversationkit.MentionForTarget("role:"+role, "steer"))
+			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.NoticeIssue, actor, body, core.MentionForTarget("role:"+role, "steer"))
 			if err != nil {
 				return nil, err
 			}
@@ -84,14 +81,14 @@ func (s *Server) queuePlanTaskNotice(ctx context.Context, tx pgx.Tx, ledger *doc
 ) (*model.Event, error) {
 	owner := core.IssueOwner(issue)
 	comment := model.Comment{
-		ID: conversationkit.CommentRowID(), IssueKey: owner.IssueKey, Author: actor, Body: body,
+		ID: core.CommentRowID(), IssueKey: owner.IssueKey, Author: actor, Body: body,
 		Mentions: []model.Mention{mention}, Deliveries: []model.CommentDelivery{},
 	}
-	reads, err := conversationkit.ReadNewComment(ctx, tx, comment)
+	reads, err := core.ReadNewComment(ctx, tx, comment)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := conversationkit.QueueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
+	stored, err := core.QueueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
 	if err != nil {
 		return nil, err
 	}
@@ -101,20 +98,20 @@ func (s *Server) queuePlanTaskNotice(ctx context.Context, tx pgx.Tx, ledger *doc
 		return nil, err
 	}
 	var attempt model.CommentDelivery
-	if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, &attempt); err != nil {
+	if err := core.QueueMentionAttempt(ledger, comment.ID, mention, &attempt); err != nil {
 		return nil, err
 	}
-	references, err := conversationkit.Of(s.Server).QueueCommentReferences(ctx, tx, ledger, comment, reads)
+	references, err := s.QueueCommentReferences(ctx, tx, ledger, comment, reads)
 	if err != nil {
 		return nil, err
 	}
-	created, err := conversationkit.Of(s.Server).QueueCommentCreated(ctx, tx, ledger, owner, &comment, "", conversationkit.CommentThreadTarget{}, "", references,
-		conversationkit.CommentResolution{Mentions: comment.Mentions, DecidesRoutes: true}, stored, reads)
+	created, err := s.QueueCommentCreated(ctx, tx, ledger, owner, &comment, "", core.CommentThreadTarget{}, "", references,
+		core.CommentResolution{Mentions: comment.Mentions, DecidesRoutes: true}, stored, reads)
 	if err != nil {
 		return nil, err
 	}
 	var intents []string
-	if err := conversationkit.QueueMentionIntents(ledger, comment, comment.Mentions, &intents); err != nil {
+	if err := core.QueueMentionIntents(ledger, comment, comment.Mentions, &intents); err != nil {
 		return nil, err
 	}
 	return created, nil

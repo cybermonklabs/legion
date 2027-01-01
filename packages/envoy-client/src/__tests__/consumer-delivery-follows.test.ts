@@ -127,17 +127,6 @@ describe("adopted follows", () => {
     expect(seqs(handed)).toEqual([2, 3]);
   });
 
-  test("a topic adopted from a known time delivers what was stored since then, and nothing older", () => {
-    const { delivery, handed, answersTo } = setup(END);
-    delivery.adoptFollows([ROLE_TOPIC], T0);
-    delivery.setFollowed([ROLE_TOPIC]);
-    delivery.receive(relay(1, ROLE_POST, T0 - MINUTE));
-    delivery.receive(relay(2, ROLE_POST, T0));
-
-    expect(answersTo(1)).toEqual(["done"]);
-    expect(seqs(handed)).toEqual([2]);
-  });
-
   test("an adopted topic's backlog is still owed after a restart", () => {
     const original = setup(END);
     original.delivery.adoptFollows([ROLE_TOPIC]);

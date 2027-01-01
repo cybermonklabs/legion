@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -26,16 +27,11 @@ import (
 const (
 	parkOrderRoot       = "LEGION-208"
 	parkOrderChild      = "LEGION-209"
-	parkOrderLookID     = "PARKLOOK1ABCDEFGHIJKLMNOPQ"
+	parkOrderLookID     = "LASTLOOK2ABCDEFGHIJKLMNOPQ"
 	parkOrderController = "0196f1d2-3c4b-7a8e-9f00-000000000209"
 )
 
-// TestAParkedCheckersStopHoldsAcrossRestartsAndItsResumeClosesTheCheck parks an issue whose check's
-// look an earlier release started, its checker queued between turns, and moves it in each order across
-// restarts. The controller's stop holds until a person's todo or the controller's own todo resumes the
-// issue, and the resume closes the check as not run: the daemon launches no checker, since it resumes
-// and starts no production look.
-func TestAParkedCheckersStopHoldsAcrossRestartsAndItsResumeClosesTheCheck(t *testing.T) {
+func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		order   []string
@@ -53,67 +49,77 @@ func TestAParkedCheckersStopHoldsAcrossRestartsAndItsResumeClosesTheCheck(t *tes
 		t.Run(fmt.Sprint(tc.order), func(t *testing.T) {
 			t.Parallel()
 			r := newParkOrderRig(t)
-			if got := r.launches(); got != 0 {
-				t.Fatalf("launches of the checker of %s before the park = %d, want none", parkOrderChild, got)
+			if got := r.launches(); got != 1 {
+				t.Fatalf("launches of the checker of %s on its last look = %d, want 1", parkOrderChild, got)
 			}
-			parked, startsAtPark := false, 0
+			parked, resumed, startsAtPark, heldResult := false, false, 0, int64(0)
 			for _, step := range tc.order {
 				r.restart()
 				switch step {
 				case "park":
 					r.moves("backlog")
 					r.drain()
-					r.lookEnds()
+					r.lastLookEnds()
 					if got := readIssue(t, r.pool, parkOrderChild).StoppedBy; got != parkOrderChild {
 						t.Fatalf("the controller's backlog of %s left it stopped by %q, want its stop recorded by itself", parkOrderChild, got)
 					}
 					parked, startsAtPark = true, r.startRows()
 				case "result":
-					before := readProductionCheck(t, r.pool, r.records, parkOrderChild)
+					held := parked && !resumed
+					if before := readProductionCheck(t, r.pool, r.records, parkOrderChild); held && (!before.Open() || !before.Last || before.LookOpen) {
+						t.Fatalf("the check of %s while parked = %+v, want it open with its last look ended: the premise of a result its resume owes a look", parkOrderChild, before)
+					}
 					seq := r.seq()
 					r.fact(r.lateResult(seq))
 					r.drain()
-					if got := readProductionCheck(t, r.pool, r.records, parkOrderChild); got.Open() != before.Open() || got.Outcome != before.Outcome ||
-						got.RelookSeq != before.RelookSeq || got.LookOpen != before.LookOpen {
-						t.Fatalf("the check of %s after Dispatch's result at seq %d = %+v, want it as it stood, %+v: a result reopens no check and starts no look", parkOrderChild, seq, got, before)
+					if got := readProductionCheck(t, r.pool, r.records, parkOrderChild); held && (got.RelookSeq != seq || got.LastWakeKind != "result" || got.LookOpen) {
+						t.Fatalf("the check of %s after Dispatch's result at seq %d while parked = %+v, want the result held for the look its resume starts", parkOrderChild, seq, got)
+					}
+					if held {
+						heldResult = seq
 					}
 					r.readFailedResult()
 					r.drain()
 				case "resume":
 					r.moves("todo")
 					r.drain()
+					resumed = true
 				case "person's todo", "person's in_progress", "person's done":
 					r.personMoves(strings.TrimPrefix(step, "person's "))
 					r.drain()
+					resumed = tc.resumes
 				}
-				if parked && r.startRows() != startsAtPark {
-					t.Fatalf("queued checker starts changed after %s: %d, at the park %d; want none queued", step, r.startRows(), startsAtPark)
+				if parked && !resumed && r.startRows() != startsAtPark {
+					t.Fatalf("queued checker starts changed after %s while the stop was held", step)
 				}
-				if got := r.launches(); got != 0 {
-					t.Fatalf("launches of the checker of %s after %s = %d, want none: the daemon starts no production look", parkOrderChild, step, got)
+				if got := r.launches(); parked && !resumed && got != 1 {
+					t.Fatalf("launches of the checker of %s after %s, while parked = %d, want 1: a parked issue starts no checker", parkOrderChild, step, got)
+				}
+				if got := r.launches(); got > 2 {
+					t.Fatalf("launches of the checker of %s after %s = %d, want at most 2: one live checker at a time", parkOrderChild, step, got)
 				}
 			}
 			r.restart()
 			r.drain()
-			if tc.resumes {
-				r.wakesDue()
-				r.drain()
-			}
 			check := readProductionCheck(t, r.pool, r.records, parkOrderChild)
 			stoppedBy := readIssue(t, r.pool, parkOrderChild).StoppedBy
 			if !tc.resumes {
-				if got := r.launches(); got != 0 || !r.runsNothing() || stoppedBy != parkOrderChild || check.Looks != 1 || check.LookOpen || r.startRows() != startsAtPark {
+				if got := r.launches(); got != 1 || !r.runsNothing() || stoppedBy != parkOrderChild || check.Looks != 2 || r.startRows() != startsAtPark ||
+					heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
 					t.Fatalf("after %v and a restart between each two: launches = %d, the checker runs nothing = %t, stopped by %q, the check = %+v, start rows %d (at the park %d); "+
-						"want the controller's stop held: no launch, nothing running, the stop kept, no look open, and no start granted",
+						"want the controller's stop held: one launch, nothing running, the stop and the check's looks kept, no start granted, and a result held while parked kept as the next look's cause",
 						tc.order, got, r.runsNothing(), stoppedBy, check, r.startRows(), startsAtPark)
 				}
 				return
 			}
-			if got := r.launches(); got != 0 || check.Open() || check.Outcome != record.CheckNotRun || check.LookOpen || !r.runsNothing() || stoppedBy != "" ||
-				r.startRows() != startsAtPark {
-				t.Fatalf("after %v and a restart between each two and the check's due wakes: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q, start rows %d (at the park %d); "+
-					"want no launch, the check closed as not run, nothing running, the stop cleared, and no start queued: the resume starts no production look",
-					tc.order, got, check, r.runsNothing(), stoppedBy, r.startRows(), startsAtPark)
+			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() || stoppedBy != "" ||
+				heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
+				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q; want 2 launches, the checker on an open look and the stop cleared, a result held while parked the cause of that look: an issue that waits with nothing left to wake it waits for ever",
+					tc.order, got, check, r.runsNothing(), stoppedBy)
+			}
+			if pending := r.pendingLook(); pending == nil || pending.CheckLook.Look != check.Looks || pending.LookID != check.LookID {
+				t.Fatalf("after %v and a restart between each two: the checker of %s holds look %+v, want look %d with look ID %s, the look its check is on",
+					tc.order, parkOrderChild, pending, check.Looks, check.LookID)
 			}
 		})
 	}
@@ -150,7 +156,9 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 
 	check := openCheck(child, "merge-209")
 	check.Generation, check.OpenedGeneration = child.Generation, child.Generation
-	check.LookID = parkOrderLookID
+	check.BoundAt = time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	check.Looks, check.Last, check.LookID, check.LookIDLook = 2, true, parkOrderLookID, 2
+	check.LastWakeKind, check.LastWakeDetail = "bound", "the bound of the check"
 	putProductionCheck(t, pool, records, check)
 	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key, VerificationArtifactID: "verification-209", Checks: []dispatch.CheckBlock{{
 		BlockID: "c-after", ArtifactID: "verification-209", When: dispatch.CheckAfterMerge,
@@ -171,10 +179,15 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 	}); err != nil {
 		t.Fatalf("store the merged pull request and the read of %s's checks: %v", child.Key, err)
 	}
-	// An earlier release started look 1 on the checker's claim, which is queued between turns: this
-	// release starts no look, so the claim is stored as such a release left it.
-	if _, token := queuedImplementer(t, r.sup, child); token != r.token {
-		t.Fatalf("the checker of %s is %s, want %s", child.Key, token, r.token)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: check.Role, Generation: child.Generation,
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID, Task: "Production check of " + child.Key + ". Look 2."}, time.Now()))
+	r.drain()
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		t.Fatalf("the look start of %s stored no claim", child.Key)
+	}
+	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: r.token, Generation: machine.Claim().Generation, Session: "ses-checker", SessionFile: "/tmp/checker.jsonl"}); err != nil {
+		t.Fatalf("register the checker of %s: %v", child.Key, err)
 	}
 	return r
 }
@@ -329,19 +342,11 @@ func (r *parkOrderRig) readFailedResult() {
 	}
 }
 
-func (r *parkOrderRig) lookEnds() {
+func (r *parkOrderRig) lastLookEnds() {
 	r.t.Helper()
 	check := readProductionCheck(r.t, r.pool, r.records, parkOrderChild)
-	r.fact(intake.CheckLookEnded{Issue: parkOrderChild, Look: check.Looks, Cause: "the checker's look ended without a report", OpenedAt: check.OpenedAt})
+	r.fact(intake.CheckLookEnded{Issue: parkOrderChild, Look: check.Looks, Cause: "the checker's last look ended without a report", OpenedAt: check.OpenedAt})
 	r.drain()
-}
-
-// wakesDue brings any check wake still queued for the issue due: none starts a look.
-func (r *parkOrderRig) wakesDue() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_wake'`, parkOrderChild); err != nil {
-		r.t.Fatalf("bring the check wakes of %s due: %v", parkOrderChild, err)
-	}
 }
 
 func (r *parkOrderRig) launches() int {
@@ -366,6 +371,14 @@ func (r *parkOrderRig) launches() int {
 func (r *parkOrderRig) runsNothing() bool {
 	machine, found := r.sup.Machine(r.token)
 	return !found || machine.Claim().RunsNothing()
+}
+
+func (r *parkOrderRig) pendingLook() *supervise.Delivery {
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		return nil
+	}
+	return machine.Claim().Pending
 }
 
 func (r *parkOrderRig) startRows() int {

@@ -86,7 +86,14 @@ type Importer struct {
 
 	build string
 
-	importerHooks
+	afterFlightTaken func()
+	afterSyncRefusal func()
+	afterCalledAt    func()
+
+	afterFailureSuperseded func()
+	afterPushSync          func()
+
+	afterSourcesLocked func(tx pgx.Tx)
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
@@ -209,33 +216,34 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	i.runAfterCalledAt()
+	if i.afterCalledAt != nil {
+		i.afterCalledAt()
+	}
 	for {
-		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
-			started = true
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
 			flight, err := i.flight(ctx, project, repo)
 			flight.err = err
-			if !refusedAtCommit(err) {
-				i.ended.record(key, flight)
-			}
+			i.ended.record(key, flight)
 			return flight, err
 		})
-		i.runAfterFlightTaken()
+		if i.afterFlightTaken != nil {
+			i.afterFlightTaken()
+		}
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			ownAnswer := started || !refusedAtCommit(result.Err)
-			if served := flight.servedAt(); ownAnswer && !served.Before(calledAt) {
+			if served := flight.servedAt(); !served.Before(calledAt) {
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			i.runAfterSyncRefusal()
+			if i.afterSyncRefusal != nil {
+				i.afterSyncRefusal()
+			}
 		}
 	}
 }
@@ -476,7 +484,9 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	i.runAfterSourcesLocked(tx)
+	if i.afterSourcesLocked != nil {
+		i.afterSourcesLocked(tx)
+	}
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
@@ -695,7 +705,9 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		i.runAfterFailureSuperseded()
+		if i.afterFailureSuperseded != nil {
+			i.afterFailureSuperseded()
+		}
 		return model.ArchitectureSource{}, errSuperseded
 	}
 

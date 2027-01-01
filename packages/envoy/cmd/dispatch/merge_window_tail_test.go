@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -152,7 +151,7 @@ func TestMergeWindowTailRouteDescribesTheStoredPlan(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			response := getTail(t, handler, row.path)
+			response := getTail(handler, row.path)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET the tail of %s: %d %s, want 200", row.path, response.Code, response.Body.String())
 			}
@@ -184,41 +183,18 @@ func TestMergeWindowTailRouteDescribesTheStoredPlan(t *testing.T) {
 		})
 	}
 
-	for _, target := range tailTargets("acme/other") {
-		response := getAsAgent(handler, target)
-		var refusal struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != http.StatusNotFound || refusal.Code != "NOT_FOUND" || !strings.Contains(refusal.Error, "acme/other") {
-			t.Errorf("GET %s, a repository the window does not serve: %d %s (%v); want 404 NOT_FOUND naming acme/other", target, response.Code, response.Body.String(), err)
-		}
+	response := getTail(handler, "acme/other")
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != http.StatusNotFound || refusal.Code != "NOT_FOUND" || !strings.Contains(refusal.Error, "acme/other") {
+		t.Errorf("GET the tail of acme/other, which the window does not serve: %d %s (%v); want 404 NOT_FOUND naming acme/other", response.Code, response.Body.String(), err)
 	}
 }
 
-func tailTargets(repo string) []string {
-	return []string{"/api/v1/merge-window/repos/" + repo + "/tail", "/api/v2/merge-window/tail?repo=" + url.QueryEscape(repo)}
-}
-
-var tailMadeAt = regexp.MustCompile(`"made_at":"[^"]*"`)
-
-func getTail(t *testing.T, handler http.Handler, repo string) *httptest.ResponseRecorder {
-	t.Helper()
-	var answers []*httptest.ResponseRecorder
-	var plans []string
-	for _, target := range tailTargets(repo) {
-		answer := getAsAgent(handler, target)
-		answers = append(answers, answer)
-		plans = append(plans, tailMadeAt.ReplaceAllString(answer.Body.String(), `"made_at":"now"`))
-	}
-	if answers[0].Code != answers[1].Code || plans[0] != plans[1] {
-		t.Errorf("the tail of %s is %d %s at /api/v1, and %d %s at /api/v2; want one answer", repo, answers[0].Code, plans[0], answers[1].Code, plans[1])
-	}
-	return answers[1]
-}
-
-func getAsAgent(handler http.Handler, target string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodGet, target, nil)
+func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/merge-window/repos/"+repo+"/tail", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -262,7 +238,7 @@ func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
 			if code != exit || stderr != "" {
 				t.Fatalf("merge-window-tail: exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", code, stdout, stderr, exit)
 			}
-			response := getTail(t, handler, "acme/widgets")
+			response := getTail(handler, "acme/widgets")
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET the tail: %d %s, want 200", response.Code, response.Body.String())
 			}

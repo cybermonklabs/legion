@@ -2,9 +2,8 @@ import { isToldByList } from "./answer-gaps";
 import { confirmingFaults } from "./confirming";
 import { SESSION, sees } from "./context";
 import { holdingSurely } from "./dropped";
-import { elsewhereFaults, sentElsewhere } from "./elsewhere";
+import { elsewhereFaults } from "./elsewhere";
 import { endingFaults } from "./ending";
-import { isLastTry } from "./ending-owed";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
 import { isForFull } from "./full-page";
 import { gapName } from "./host";
@@ -21,9 +20,6 @@ import { restoredTopics } from "./restoration";
 import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
 import { surelyWaits, waitsOfCall, waitUntil } from "./waits";
-
-/** @internal The library slows a kind of call down after 64 whose answers settle nothing, so a round has to show before that. */
-const MOST_AT_ONCE = 40;
 
 const goesFreed = (facts: Facts, key: string): Facts => ({
   ...facts,
@@ -60,7 +56,6 @@ export function sentFacts(
           one.id === UNREAD &&
           (verb === "list" ||
             id <= facts.movedAt ||
-            (verb === "receipt" && isLastTry(facts, key, now)) ||
             (verb === "mail" && id <= Math.max(facts.invalidatedThrough, ...facts.doubts.values())))
         )
     )
@@ -79,7 +74,7 @@ export function sentFacts(
   if (waits.some((wait) => waitUntil(wait) > now)) fail("before_wait");
   if (facts.bad.has(key) && !facts.freed.has(key)) fail("after_bad_request");
   faults.push(...elsewhereFaults(facts, request, now));
-  let next = sentElsewhere(facts.freed.has(key) ? goesFreed(facts, key) : facts, request);
+  let next = facts.freed.has(key) ? goesFreed(facts, key) : facts;
   if (verb === "list") {
     faults.push(...listFaults(facts, request.request, host, now));
     faults.push(...pauseFaults(facts, request.request, { host, now }));
@@ -135,14 +130,10 @@ export function sentFacts(
   if (verb === "receipt") {
     const receipt = request.request;
     if (!isForFull(facts, receipt)) {
-      const result = receiptSent(facts, receipt, now, isLastTry(facts, key, now));
+      const result = receiptSent(facts, receipt, now);
       faults.push(...result.faults);
       next = { ...next, receipts: result.receipts };
     }
-    next = {
-      ...next,
-      namedGaps: new Set([...facts.namedGaps, ...receipt.gaps.map(gapName)]),
-    };
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
@@ -209,12 +200,11 @@ export function sentFacts(
     last?.text === text &&
     last.causes === facts.causes &&
     last.progress === facts.progress &&
-    now - last.at < UNANSWERED_MS &&
-    !((verb === "receipt" || verb === "refuse") && isLastTry(facts, key, now))
+    now - last.at < UNANSWERED_MS
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);
   const burst = { at: now, calls: facts.burst.at === now ? facts.burst.calls + 1 : 1 };
-  if (burst.calls > MOST_AT_ONCE) faults.push("6: calls go round without a pause");
+  if (burst.calls > 100) faults.push("6: calls go round without a pause");
   const isOlder = ([id, one]: readonly [number, Asked]): readonly [number, Asked] => {
     const isSame =
       callKey(one.request) === key ||

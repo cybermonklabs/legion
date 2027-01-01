@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,7 +106,8 @@ func WithCoverageComparison(t testing.TB, database *store.Store, upkeep bool, re
 		}
 		if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share mode nowait"); err != nil {
 			_ = tx.Rollback(context.Background())
-			if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			var pgerr *pgconn.PgError
+			if !errors.As(err, &pgerr) || pgerr.Code != "55P03" {
 				t.Fatalf("hold the coverage comparison's complete table set: %v", err)
 			}
 			return err, false

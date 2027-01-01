@@ -15,7 +15,6 @@ var RoutePostV1IssuesKeyRisks = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).writeRisk(arg0, arg1)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/risks"),
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: riskWritten{}, Request: riskInput{},

@@ -48,7 +48,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		t.Fatalf("load this tree's migrations: %v", err)
 	}
 	var files []editedFile
-	var editedVersions []int
+	editedVersions := map[int]bool{}
 	for _, name := range names {
 		index := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == name })
 		if index < 0 {
@@ -57,9 +57,14 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		release := set[index]
 		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
 		files = append(files, editedFile{release: release, edited: edited})
-		editedVersions = append(editedVersions, release.Version)
+		editedVersions[release.Version] = true
 	}
-	leftOut := pgmigrate.BaselinesCovering(set, editedVersions...)
+	var leftOut []string
+	for _, migration := range set {
+		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return editedVersions[covered.Version] }) {
+			leftOut = append(leftOut, migration.Name)
+		}
+	}
 	current := currentTwoBuildExecutable(t)
 	current.input.Control = "migration-overlay"
 	if builds, declared := os.LookupEnv(nextReleaseVariable); declared {

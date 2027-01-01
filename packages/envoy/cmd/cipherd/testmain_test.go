@@ -19,15 +19,11 @@ var (
 	brokerHTTP      = &http.Client{Transport: brokerTransport}
 )
 
-// runCases runs the cases. A file of tests that need Dispatch's databases puts those around it, so that a
-// build without that file links nothing of Dispatch.
-var runCases = testwait.Run
-
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := cmdtest.Run(func() int { return runCases(m) })
+	code := cmdtest.Main(m)
 	brokerTransport.CloseIdleConnections()
 	os.Exit(code)
 }

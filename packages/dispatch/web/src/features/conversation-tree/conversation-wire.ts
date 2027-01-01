@@ -11,8 +11,6 @@ import type {
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
 import type { Actor, DisplayTree } from "../../api/types";
 
-export { conversationTreeKey } from "./conversation-tree-key";
-
 export type NodeAnswer = Omit<
   NonNullable<IssueTreeNode["answer"]>,
   "at" | "by" | "first_at" | "selected" | "text_tree"
@@ -107,6 +105,10 @@ export function hasChecksOf(
   if (body === undefined) return undefined;
   const { checks } = body;
   return Array.isArray(checks) && checks.every(isString) ? { checks } : {};
+}
+
+export function conversationTreeKey(issueKey: string): readonly unknown[] {
+  return ["conversation-tree", issueKey];
 }
 
 export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string {

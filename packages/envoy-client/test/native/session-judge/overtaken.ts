@@ -53,13 +53,8 @@ const waits = ({ since }: Row, now: number, ms: number): boolean =>
 const hasToWait = (row: Row, now: number): boolean =>
   !row.isOnce && waits(row, now, pauseOf(row.least));
 
-type Answered = Exclude<ListRequest, { readonly end: true }>;
-
 const isChange = (request: ListRequest): boolean =>
   !("end" in request) && !request.whole && request.add.length + request.remove.length > 0;
-
-const isQuestion = ({ add, remove, saved, start, whole }: Answered): boolean =>
-  !start && !whole && add.length + remove.length + saved.length === 0;
 
 /** @internal What this list breaks of the pauses. */
 export function pauseFaults(
@@ -144,34 +139,24 @@ const next = (row: Row, since?: number): Row => ({
 
 /** @internal After this answer to a list. Only a `stored` that has carried a change ends the rows, or one after which none is left,
  * and what it puts into `later` is left: a
- * sign-in between two tries begins no pauses anew. A question that hears `changed` may count in the row of what is sent after
- * it, or not, and what goes after it need not wait. A whole list can name what waits as well, and may count as such then. A
+ * sign-in between two tries begins no pauses anew. A whole list can name what waits as well, and may count as such then. A
  * sign-in that is stored though no list was lost since the last one begins the pause of the change anew, or not. Nor need one
  * after a list that another call has lost. */
 export function rowsAfter(
-  { noList, overtaken, refusals, rights, storedList }: Facts,
-  request: Answered,
+  { noList, overtaken, refusals, storedList }: Facts,
+  request: Exclude<ListRequest, { readonly end: true }>,
   answer: SessionListResult,
   { host, now }: Pick<Seen, "host" | "now">
 ): Overtaken {
   const { add, start, whole } = request;
   const { status } = answer;
-  const { changed, lost } = overtaken;
+  const { lost } = overtaken;
   const rows = {
     ...overtaken,
-    changed: { ...changed, since: undefined },
+    changed: { ...overtaken.changed, since: undefined },
     isFree: false,
   };
-  if (status === "changed") {
-    const row = next(changed, now);
-    return {
-      ...rows,
-      changed:
-        isQuestion(request) && storedList?.rights === rights
-          ? { ...row, least: changed.least, isOnce: true }
-          : row,
-    };
-  }
+  if (status === "changed") return { ...rows, changed: next(rows.changed, now) };
   if (status === "no_list") {
     if (start) return rows;
     const known = new Set(host.changes.map(({ id }) => id));

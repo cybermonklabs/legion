@@ -183,10 +183,6 @@ export async function askReadClearsRow(page: Page): Promise<ReadScene> {
   const thread = card.getByTestId(`thread-${ask}`);
   const reply = thread.locator("[data-reply]").filter({ hasText: oldest });
   await expect(reply).toBeVisible();
-  await thread
-    .locator("[data-reply]")
-    .filter({ hasText: later.at(-1) ?? "" })
-    .scrollIntoViewIfNeeded();
   const route = await held();
   return {
     field: card.locator("[data-held-foot]").getByRole("textbox", { exact: true, name: "Reply" }),

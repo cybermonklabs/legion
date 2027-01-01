@@ -26,28 +26,6 @@ const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key =
 
 const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
-// ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
-// write (store.ClaimDocument).
-func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
-	documents, err := documentsOfIssue(ctx, tx, issueKey)
-	if err != nil {
-		return err
-	}
-	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
-}
-
-func documentsOfIssue(ctx context.Context, tx pgx.Tx, issueKey string) ([]string, error) {
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
-	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
-	}
-	return documents, nil
-}
-
 type lifecycleWriteContextKey struct{}
 
 func withLifecycleWrite(ctx context.Context) context.Context {
@@ -69,9 +47,13 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	}
 	// kept for one release: stored-ask-state
 	given := asksByID(asks)
-	documents, err := documentsOfIssue(ctx, tx, issueKey)
+	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
-		return err
+		return fmt.Errorf("list the issue's documents: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the issue's documents: %w", err)
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
@@ -242,16 +224,9 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 		if err != nil {
 			return nil, fmt.Errorf("read the latest version of document %s: %w", document.artifactID, err)
 		}
-		changed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
+		owed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
-		}
-		pending := pendingRoomOf(ctx, tx, document.artifactID)
-		owed := pending != nil && pending.changed
-		if changed && !owed {
-			if owed, err = settlementPending(ctx, tx, document.artifactID); err != nil {
-				return nil, fmt.Errorf("read whether document %s owes a settlement: %w", document.artifactID, err)
-			}
 		}
 		if !owed {
 			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, stored: latest.stored(), mover: mover})

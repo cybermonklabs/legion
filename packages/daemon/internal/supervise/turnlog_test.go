@@ -131,7 +131,7 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		h.store.fail("PutClaim", nil)
 		h.observe(runtime.Alive)
 
-		repaired := h.records.of(repairedWriteLine)
+		repaired := h.records.of("supervise: a claim write the database did not take was made")
 		if len(repaired) != 1 {
 			t.Fatalf("the repaired line was written %d times, want once", len(repaired))
 		}

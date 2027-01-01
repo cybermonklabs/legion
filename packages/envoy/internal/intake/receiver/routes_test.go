@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,48 +11,57 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/iotest"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-type recordingQueue struct {
-	mu       sync.Mutex
-	messages []delivery.Message
-	put      func(context.Context, delivery.Message) error
+type recordingStore struct {
+	mu      sync.Mutex
+	calls   []string
+	publish func(ctx context.Context, msg *nats.Msg) (bool, error)
 }
 
-func (q *recordingQueue) Put(ctx context.Context, msg delivery.Message) error {
-	q.mu.Lock()
-	q.messages = append(q.messages, msg)
-	q.mu.Unlock()
-	if q.put != nil {
-		return q.put(ctx, msg)
-	}
+func (s *recordingStore) record(call string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, call)
+}
+
+func (s *recordingStore) PutBody(_ context.Context, name string, _ []byte) error {
+	s.record("put " + name)
 	return nil
 }
 
-func (*recordingQueue) Take(context.Context, int) ([]queue.Taken, error) {
-	panic("receiver tried to take from a work queue")
+func (s *recordingStore) DeleteBody(_ context.Context, name string) error {
+	s.record("delete " + name)
+	return nil
 }
 
-func (q *recordingQueue) Calls() []delivery.Message {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return append([]delivery.Message(nil), q.messages...)
+func (s *recordingStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
+	s.record("publish " + msg.Subject)
+	if s.publish != nil {
+		return s.publish(ctx, msg)
+	}
+	return false, nil
+}
+
+func (s *recordingStore) Calls() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
 }
 
 type routeRig struct {
-	store    *recordingQueue
+	store    *recordingStore
 	logs     *logtest.Buffer
 	registry *metrics.Registry
 	receiver *receiver.Receiver
@@ -63,12 +70,11 @@ type routeRig struct {
 
 func newRouteRig(t *testing.T, change func(*receiver.Config)) *routeRig {
 	t.Helper()
-	rig := &routeRig{store: &recordingQueue{}, logs: &logtest.Buffer{}, registry: metrics.New()}
+	rig := &routeRig{store: &recordingStore{}, logs: &logtest.Buffer{}, registry: metrics.New()}
 	config := receiver.Config{
 		GitHubSecret: intaketest.GitHubSecret,
 		SlackSecret:  intaketest.SlackSecret,
-		CI:           rig.store,
-		Other:        rig.store,
+		Store:        rig.store,
 		Clock:        clock.Real(),
 		Logger:       logger(rig.logs),
 		Metrics:      rig.registry,
@@ -186,7 +192,7 @@ type provocation struct {
 	status    int
 	signed    bool
 	server    bool
-	configure func(*testing.T, *receiver.Config, *recordingQueue)
+	configure func(*testing.T, *receiver.Config, *recordingStore)
 	request   func(t *testing.T, route delivery.Route, path string) *http.Request
 }
 
@@ -215,26 +221,27 @@ func eventBody(t *testing.T, route delivery.Route) []byte {
 	return intaketest.GitHubFixture(t, "issue-comment-created.json")
 }
 
-func putting(err error) func(*testing.T, *receiver.Config, *recordingQueue) {
-	return func(_ *testing.T, config *receiver.Config, q *recordingQueue) {
-		config.GitHubBound, config.SlackBound = 50*time.Millisecond, 50*time.Millisecond
-		q.put = func(context.Context, delivery.Message) error { return err }
+func publishing(err error) func(*testing.T, *receiver.Config, *recordingStore) {
+	return func(_ *testing.T, _ *receiver.Config, store *recordingStore) {
+		store.publish = func(context.Context, *nats.Msg) (bool, error) { return false, err }
 	}
 }
 
+func refusingStream(t *testing.T, config *receiver.Config, _ *recordingStore) {
+	rig := intaketest.NewRig(t)
+	refuseEveryDelivery(t, rig)
+	store, err := receiver.NATSStore(rig.JS)
+	require.NoError(t, err)
+	config.Store = store
+}
+
 var provocations = map[receiver.Reason]provocation{
-	receiver.StoreTimeout: {status: http.StatusServiceUnavailable, signed: true, configure: putting(context.DeadlineExceeded)},
-	receiver.StoreError: {
-		status: http.StatusServiceUnavailable,
-		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
-			request := signedRequest(t, route, path, eventBody(t, route))
-			request.Body = io.NopCloser(iotest.ErrReader(errors.New("body read failed")))
-			return request
-		},
-	},
+	receiver.FullStore:    {status: http.StatusServiceUnavailable, signed: true, configure: publishing(receiver.ErrStoreFull)},
+	receiver.StoreTimeout: {status: http.StatusServiceUnavailable, signed: true, configure: publishing(context.DeadlineExceeded)},
+	receiver.StoreError:   {status: http.StatusServiceUnavailable, signed: true, configure: refusingStream},
 	receiver.NoRoom: {
 		status: http.StatusServiceUnavailable,
-		configure: func(_ *testing.T, config *receiver.Config, _ *recordingQueue) {
+		configure: func(_ *testing.T, config *receiver.Config, _ *recordingStore) {
 			config.BodyBudget, config.RoomWait = 64<<10, time.Millisecond
 		},
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
@@ -302,8 +309,9 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 				t.Parallel()
 				provoke, ok := provocations[reason]
 				require.True(t, ok, "the test cannot make the refusal %s: add it to provocations", reason)
+				var store *recordingStore
 				rig := newRouteRig(t, func(config *receiver.Config) {
-					store := config.Other.(*recordingQueue)
+					store = config.Store.(*recordingStore)
 					if provoke.configure != nil {
 						provoke.configure(t, config, store)
 					}
@@ -331,7 +339,7 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 
 				hook := receiver.UnverifiedHook
 				if provoke.signed && route.Route == delivery.GitHub {
-					hook = request.Header.Get("X-GitHub-Hook-ID")
+					hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
 				}
 				refusal := map[string]string{"route": string(route.Route), "reason": string(reason)}
 				if route.Route == delivery.GitHub || !provoke.signed {
@@ -372,12 +380,12 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 			})
 		}
 	}
-	for _, reason := range []receiver.Reason{receiver.StoreTimeout} {
+	for _, reason := range []receiver.Reason{receiver.FullStore, receiver.StoreTimeout, receiver.StoreError} {
 		t.Run("missing-ID slack "+string(reason), func(t *testing.T) {
 			body := []byte(`{"type":"app_rate_limited","team_id":"TTEST"}`)
 			provoke := provocations[reason]
 			rig := newRouteRig(t, func(config *receiver.Config) {
-				provoke.configure(t, config, config.Other.(*recordingQueue))
+				provoke.configure(t, config, config.Store.(*recordingStore))
 			})
 			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
 			require.Equal(t, provoke.status, answer.Code)

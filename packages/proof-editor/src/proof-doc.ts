@@ -1,9 +1,5 @@
-import { Doc, type Transaction } from "yjs";
+import { Doc } from "yjs";
 
-export function createProofDoc(options?: ConstructorParameters<typeof Doc>[0]): Doc {
-  const doc = new Doc(options);
-  doc.on("afterTransaction", (transaction: Transaction) => {
-    transaction._needFormattingCleanup = false;
-  });
-  return doc;
+export function createProofDoc(): Doc {
+  return new Doc();
 }

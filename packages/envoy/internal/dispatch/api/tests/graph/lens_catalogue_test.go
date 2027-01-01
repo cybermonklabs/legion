@@ -3,7 +3,6 @@
 package graph_test
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"reflect"
@@ -16,8 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -31,9 +29,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	ctx := context.Background()
 	versionBefore := storeSchemaVersion(t, ctx, database)
 
-	schemaBefore := testserver.ReadBlockSchemaRoute(t, handler)
-	read := testserver.ReadLensKindsRoute(t, handler)
-	for _, kind := range read {
+	read, _ := testserver.ReadBlockSchemaRoute(t, handler)
+	for _, kind := range read.LensKinds {
 		if len(kind.Sources) != 1 {
 			t.Errorf("the lens kind %s carries %d constrained_by tuples to a constraint node, want one: its source is missing", kind.ID, len(kind.Sources))
 		}
@@ -56,14 +53,14 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("commit the add: %v", err)
 	}
 
-	again := testserver.ReadLensKindsRoute(t, handler)
+	again, _ := testserver.ReadBlockSchemaRoute(t, handler)
 	found := false
-	for _, kind := range again {
+	for _, kind := range again.LensKinds {
 		if kind.ID != added.ID {
 			continue
 		}
 		found = true
-		want := graphkit.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
+		want := core.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
 		if kind.Words != added.Words || len(kind.Sources) != 1 || !reflect.DeepEqual(kind.Sources[0], want) {
 			t.Errorf("the added kind reads %+v, want its words %q and its one source %+v", kind, added.Words, want)
 		}
@@ -71,8 +68,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if !found {
 		t.Fatalf("the catalogue read after the add answers no %s: the read holds a copy of the catalogue", added.ID)
 	}
-	if len(again) != len(read)+1 {
-		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again), len(read)+1)
+	if len(again.LensKinds) != len(read.LensKinds)+1 {
+		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again.LensKinds), len(read.LensKinds)+1)
 	}
 
 	lens := uuid.NewString()
@@ -144,8 +141,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {
 		t.Errorf("the store's block schema version is %d after the add, want %d as before it", versionAfter, versionBefore)
 	}
-	if schemaAfter := testserver.ReadBlockSchemaRoute(t, handler); !bytes.Equal(schemaAfter, schemaBefore) {
-		t.Errorf("the block schema route answers another schema after the add:\n%s\nwant it as before the add:\n%s", schemaAfter, schemaBefore)
+	if again.Version != read.Version {
+		t.Errorf("the route answers block schema version %d after the add, want %d as before it", again.Version, read.Version)
 	}
 }
 

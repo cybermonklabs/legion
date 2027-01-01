@@ -5,12 +5,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -62,7 +60,7 @@ func (r *edgeRules) repository(subject string) {
 		subject = r.canonical(subject)
 	}
 	rule := session.ExpiryAccessRule{ReadRepository: true}
-	owner, name, named, err := copyrules.EventRepository(subject, r.scope.text.Data)
+	owner, name, named, err := eventRepository(subject, r.scope.text.Data)
 	switch {
 	case err != nil:
 		rule.Reason = frameUnread(err).reason
@@ -100,15 +98,11 @@ func (r *edgeRules) taskSubagent() {
 
 func (r *edgeRules) dispatch() {
 	scope, text := r.scope, r.scope.text
-	direct, err := scope.copied.DirectTo(visible.Reader{Session: scope.reader})
-	if err != nil {
-		text.EventErr = err
-	}
 	switch {
 	case text.SourceErr != nil:
 		r.refuse(frameUnread(text.SourceErr).reason)
 	case text.Source != "dispatch":
-	case direct:
+	case scope.direct && scope.ownSubject():
 		if project, scoped := scope.agentSubjectProject(); scoped {
 			r.add(session.ExpiryAccessRule{Project: project, Reason: withheldDispatchProjectUnread})
 		}
@@ -143,7 +137,7 @@ func (r *edgeRules) subject() {
 		}
 		r.repository(scope.subject)
 	case strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix):
-		if scope.session != scope.reader {
+		if !scope.ownSubject() {
 			r.refuse(withheldProjectNotHeld)
 			return
 		}

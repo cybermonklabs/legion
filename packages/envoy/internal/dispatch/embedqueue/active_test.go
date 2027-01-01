@@ -85,7 +85,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 		t.Fatalf("vectors after the first process drained = %v, want %d of %q", got, seeded, configuredIdentity)
 	}
 	seedIssue(t, database, "ACTV", "ACTV-2", "Written while both serve")
-	enqueueIssueFixture(t, database.Pool, "ACTV-2")
 
 	secondEmbedder := newPlaceEmbedder(foreignIdentity)
 	secondDeps := Deps{Store: second, Embedder: secondEmbedder}
@@ -167,7 +166,6 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	}
 
 	seedIssue(t, database, "RSTR", "RSTR-2", "Written after the restart")
-	enqueueIssueFixture(t, database.Pool, "RSTR-2")
 	restarted := newPlaceEmbedder(configuredIdentity)
 	drain(t, Deps{Store: database, Embedder: restarted})
 	if len(restarted.calls) != 1 || len(restarted.calls[0]) != 1 {

@@ -79,24 +79,6 @@
     },
     {
       "form": "FanoutGap",
-      "path": ["log_seq"],
-      "go": ["LogSeq"],
-      "kind": "uint",
-      "zero": false,
-      "most": "9007199254740991",
-      "past": "9007199254740992"
-    },
-    {
-      "form": "FanoutGap",
-      "path": ["log_time"],
-      "go": ["LogTime"],
-      "kind": "time",
-      "zero": false,
-      "most": "9223372036854775807",
-      "past": "9223372036854775808"
-    },
-    {
-      "form": "FanoutGap",
       "path": ["since"],
       "go": ["Since"],
       "kind": "ms",
@@ -142,15 +124,6 @@
     },
     {
       "form": "FanoutRow",
-      "path": ["gap_at"],
-      "go": ["GapAt"],
-      "kind": "time",
-      "zero": false,
-      "most": "9223372036854775807",
-      "past": "9223372036854775808"
-    },
-    {
-      "form": "FanoutRow",
       "path": ["change"],
       "go": ["Change"],
       "kind": "uint",
@@ -162,15 +135,6 @@
       "form": "FanoutRow",
       "path": ["from_change"],
       "go": ["FromChange"],
-      "kind": "uint",
-      "zero": false,
-      "most": "9007199254740991",
-      "past": "9007199254740992"
-    },
-    {
-      "form": "FanoutRow",
-      "path": ["from_list_log_seq"],
-      "go": ["FromListLogSeq"],
       "kind": "uint",
       "zero": false,
       "most": "9007199254740991",
@@ -356,15 +320,6 @@
       "zero": true,
       "most": "9007199254740991",
       "past": "9007199254740992"
-    },
-    {
-      "form": "FanoutBehind",
-      "path": ["log_at"],
-      "go": ["LogAt"],
-      "kind": "time",
-      "zero": false,
-      "most": "9223372036854775807",
-      "past": "9223372036854775808"
     },
     {
       "form": "FanoutBehind",

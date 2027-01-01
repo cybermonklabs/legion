@@ -11,13 +11,13 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // Read the slot's launch before the plan sync removes its current attempt.
-func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []legionkit.TaskNoticeMessage, err error) {
+func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []apiMoveCore.TaskNoticeMessage, err error) {
 	keys := make([]string, 0, len(reasons))
 	for _, task := range previous.Tasks {
 		if _, cancelled := reasons[task.ID]; cancelled {
@@ -39,11 +39,11 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
 	if err != nil {
 		return nil, nil, err
 	}
-	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (legionkit.TaskNoticeMessage, error) {
-		var notice legionkit.TaskNoticeMessage
+	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (apiMoveCore.TaskNoticeMessage, error) {
+		var notice apiMoveCore.TaskNoticeMessage
 		var task string
 		if err := row.Scan(&task, &notice.Session); err != nil {
-			return legionkit.TaskNoticeMessage{}, err
+			return apiMoveCore.TaskNoticeMessage{}, err
 		}
 		notice.Body = fmt.Sprintf("Task `%s` was cancelled. Reason: %s", task, reasons[task])
 		return notice, nil
@@ -57,7 +57,7 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
 
 // Read obsolete open pulls before plan sync retires the original slot. The
 // owner closes them; cancellation only sends a notice to the current architect.
-func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]legionkit.TaskNoticeMessage, error) {
+func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]core.TaskNoticeMessage, error) {
 	type originalPull struct {
 		task string
 		ref  report.ResultPullRequest
@@ -86,14 +86,14 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 		return nil, err
 	}
 	seen := make(map[report.ResultPullRequest]bool, len(bound))
-	var notices []legionkit.TaskNoticeMessage
+	var notices []core.TaskNoticeMessage
 	add := func(task string, pull report.ResultPullRequest) {
 		pull.Repository = strings.ToLower(pull.Repository)
 		if seen[pull] {
 			return
 		}
 		seen[pull] = true
-		notices = append(notices, legionkit.TaskNoticeMessage{Body: fmt.Sprintf(
+		notices = append(notices, core.TaskNoticeMessage{Body: fmt.Sprintf(
 			"Task `%s` was cancelled. Its obsolete pull request https://github.com/%s/pull/%d is still open for its owner to close. Reason: %s",
 			task, pull.Repository, pull.Number, reasons[task])})
 	}

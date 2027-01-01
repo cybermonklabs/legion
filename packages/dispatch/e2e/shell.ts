@@ -1,10 +1,5 @@
 import type { Page } from "@playwright/test";
 
-export async function openSignOut(page: Page) {
-  await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
-  return page.getByRole("menuitem", { name: "Sign out", exact: true });
-}
-
 export async function setHidden(page: Page, hidden: boolean): Promise<void> {
   await page.evaluate((hide) => {
     if (hide) {

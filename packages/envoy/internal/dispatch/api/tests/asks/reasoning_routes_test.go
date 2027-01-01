@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -28,13 +27,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn)
-}
-
-func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{
 		"verdict": "Keep one region.", "findings": []string{"A second region doubles the cost.", "Failover takes minutes."},
@@ -120,14 +113,14 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 		t.Fatalf("the constraint answers %+v", constraint)
 	}
 	pointed := rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-		"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint.Address,
+		"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint.Address,
 	}, "alice")
 	if pointed.Code != http.StatusOK {
 		t.Fatalf("point the requirement at the constraint: status=%d body=%s", pointed.Code, pointed.Body.String())
 	}
 	pointer := apitest.DecodeBody[issues.PointerWrittenForTest](t, pointed)
 	if pointer.Node.Address != rig.Requirement || pointer.To.Address != constraint.Address || pointer.From != nil ||
-		pointer.Kind != graphstore.TupleConstrainedBy || pointer.Action != issuekit.PointerAppendForTest {
+		pointer.Kind != graphstore.TupleConstrainedBy || pointer.Action != core.PointerAppendForTest {
 		t.Fatalf("the pointer answers %+v", pointer)
 	}
 	if got := rig.Current(refs.BlockNodeKind, rig.RequirementNode, graphstore.TupleConstrainedBy); !slices.Equal(got, []string{"constraint/" + constraint.ID}) {
@@ -138,13 +131,16 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 		t.Fatalf("write a measurement: status=%d body=%s", measured.Code, measured.Body.String())
 	}
 
-	listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, routes.Constraints(rig.Issue), nil, "bob")
+	listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/constraints", nil, "bob")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list the constraints: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	list := apitest.DecodeBody[issues.IssueConstraintsForTest](t, listed)
 	t.Logf("bob's list: %s", listed.Body.String())
-	list := testserver.ConstraintsOf(t, routes, rig.Issue, listed)
-	if len(list) != 2 || list[0].ID != constraint.ID {
+	if list.Issue != rig.Issue || len(list.Constraints) != 2 || list.Constraints[0].ID != constraint.ID {
 		t.Fatalf("the list answers %+v, want the standard and then the measurement", list)
 	}
-	second := list[1]
+	second := list.Constraints[1]
 	if second.Measurement == nil || *second.Measurement != "p99 write latency" || second.Value == nil || *second.Value != "41 ms" ||
 		second.TakenWhere == nil || second.Standard != nil || second.Author == nil || second.Author.ID != "alice" ||
 		second.State != graphstore.StateLive || second.Visibility != graphstore.VisibilityProject {
@@ -154,13 +150,7 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 
 func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theReasoningRoutesRefuseAndStoreNothingOn)
-}
-
-func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	apitest.RequireRefusedNaming(t, "a lens with no kind", rig.Post("/lenses", map[string]any{"on": rig.Spec}, "alice"),
@@ -187,7 +177,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 
 	_, hasKinds := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	if refusal := apitest.RequireRefusedNaming(t, "a second has_kind", rig.Post(apitest.NodePath("lens/"+inversion.ID, "pointers"),
-		map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerAppendForTest, "to": "botec"}, "alice"),
+		map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerAppendForTest, "to": "botec"}, "alice"),
 		http.StatusConflict, "POINTER_ALREADY_ASSERTED", graphstore.TupleHasKind); graphstoretest.NamesAsAWord(refusal.Error, graphstore.LensKindPreMortem) {
 		t.Errorf("a second has_kind is refused %q, which names %s as a pre-mortem's kept kind does", refusal.Error, graphstore.LensKindPreMortem)
 	}
@@ -208,7 +198,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 
 	_, constrained := rig.Counts(graphstore.KindConstraint, graphstore.TupleConstrainedBy)
 	apitest.RequireRefusedNaming(t, "a constrained_by at a paragraph", rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"),
-		map[string]any{"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": rig.Paragraph}, "alice"),
+		map[string]any{"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": rig.Paragraph}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "constrained_by")
 	if _, after := rig.Counts(graphstore.KindConstraint, graphstore.TupleConstrainedBy); after != constrained {
 		t.Errorf("the store holds %d constrained_by tuples after the refusal, and held %d before", after, constrained)
@@ -218,7 +208,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	apitest.RequireRefusedNaming(t, "a constraint of neither shape", rig.Post("/constraints", bothShapes, "alice"),
 		http.StatusBadRequest, "CONSTRAINT_INPUT")
 	apitest.RequireRefusedNaming(t, "a part_of through the pointer route", rig.Post(apitest.NodePath("lens/"+inversion.ID, "pointers"),
-		map[string]any{"kind": graphstore.TuplePartOf, "action": issuekit.PointerRetargetForTest, "from": rig.Spec, "to": rig.Requirement}, "alice"),
+		map[string]any{"kind": graphstore.TuplePartOf, "action": core.PointerRetargetForTest, "from": rig.Spec, "to": rig.Requirement}, "alice"),
 		http.StatusBadRequest, "POINTER_INPUT", "part_of")
 	apitest.RequireRefusedNaming(t, "a finding under a block", rig.Post(apitest.NodePath(rig.RequirementNode, "findings"), map[string]any{"text": "Misplaced."}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", graphstore.KindLens, rig.Requirement, refs.BlockNodeKind)
@@ -226,18 +216,12 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 
 func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aPointerRetargetMovesTheKindAndKeepsThePlaceOn)
-}
-
-func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 	place := rig.Current(graphstore.KindLens, lens.ID, graphstore.TuplePartOf)
 
 	moved := rig.Post(apitest.NodePath("lens/"+lens.ID, "pointers"), map[string]any{
-		"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": "trade-off", "to": "botec",
+		"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": "trade-off", "to": "botec",
 	}, "alice")
 	if moved.Code != http.StatusOK {
 		t.Fatalf("retarget the lens's kind: status=%d body=%s", moved.Code, moved.Body.String())
@@ -263,7 +247,7 @@ func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest
 	var bodies []string
 	for _, premortem := range []issues.LensInvokedForTest{held, empty} {
 		refused := rig.Post(apitest.NodePath("lens/"+premortem.ID, "pointers"), map[string]any{
-			"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off",
+			"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off",
 		}, "alice")
 		apitest.RequireRefusedNaming(t, "a pre-mortem's kind retargeted away", refused, http.StatusConflict, "POINTER_ALREADY_ASSERTED", "pre-mortem")
 		bodies = append(bodies, refused.Body.String())
@@ -278,13 +262,7 @@ func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest
 
 func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn)
-}
-
-func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	hidden := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	if hidden.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("alice's lens answers visibility %q, want author", hidden.Visibility)
@@ -322,7 +300,7 @@ func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.Nod
 	nobodysConstraint := "dispatch://constraint/" + uuid.NewString()
 	for _, address := range []string{constraint.Address, nobodysConstraint} {
 		refused("bob's pointer at", address, rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"),
-			map[string]any{"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": address}, "bob"))
+			map[string]any{"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": address}, "bob"))
 	}
 	for what, words := range answered {
 		if words[0] != words[1] {
@@ -335,9 +313,12 @@ func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.Nod
 
 	ids := func(login string) map[string]string {
 		t.Helper()
-		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, routes.Constraints(rig.Issue), nil, login)
+		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/constraints", nil, login)
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list the constraints as %s: status=%d body=%s", login, listed.Code, listed.Body.String())
+		}
 		visibility := map[string]string{}
-		for _, row := range testserver.ConstraintsOf(t, routes, rig.Issue, listed) {
+		for _, row := range apitest.DecodeBody[issues.IssueConstraintsForTest](t, listed).Constraints {
 			visibility[row.ID] = row.Visibility
 		}
 		return visibility
@@ -353,13 +334,7 @@ func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.Nod
 
 func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn)
-}
-
-func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	rig.Routes = routes
 	foreign, foreignNode := rig.OtherProjectCheck()
 	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
 	riskBody := func(preventedBy string) map[string]any {
@@ -396,8 +371,8 @@ func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apit
 		response *httptest.ResponseRecorder
 	}{
 		{"a risk prevented by a check of another project", rig.Post("/risks", riskBody(foreign), "alice")},
-		{"an append at a check of another project", rig.Post(riskPointers, pointer(issuekit.PointerAppendForTest, foreign, nil), "alice")},
-		{"a retarget to a check of another project", rig.Post(riskPointers, pointer(issuekit.PointerRetargetForTest, foreign, &rig.OtherIssueCheck), "alice")},
+		{"an append at a check of another project", rig.Post(riskPointers, pointer(core.PointerAppendForTest, foreign, nil), "alice")},
+		{"a retarget to a check of another project", rig.Post(riskPointers, pointer(core.PointerRetargetForTest, foreign, &rig.OtherIssueCheck), "alice")},
 	} {
 		apitest.RequireRefusedNaming(t, refused.name, refused.response, http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, foreign, "RSN", "FAR")
 	}
@@ -420,7 +395,7 @@ func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apit
 			what     string
 			response *httptest.ResponseRecorder
 		}{
-			{"bob's append at", rig.Post(riskPointers, pointer(issuekit.PointerAppendForTest, address, nil), "bob")},
+			{"bob's append at", rig.Post(riskPointers, pointer(core.PointerAppendForTest, address, nil), "bob")},
 			{"bob's risk prevented by", rig.Post("/risks", riskBody(address), "bob")},
 		} {
 			answer := apitest.RequireRefusedNaming(t, refused.what+" "+address, refused.response, http.StatusNotFound, "NOT_FOUND", address, rig.Issue)
@@ -442,13 +417,7 @@ func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apit
 // If this test fails because it is brittle, delete it.
 func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aRetiredDocumentsChecksPreventNoRiskOn)
-}
-
-func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
 	riskBody := func(heading, check string) map[string]any {
@@ -537,9 +506,9 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 	}{
 		{"a risk prevented by the retired document's check", rig.Post("/risks", riskBody("Its check is retired.", rig.OtherIssueCheck), "alice"), names},
 		{"an append at the retired document's check", rig.Post(pointers,
-			map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": rig.OtherIssueCheck}, "alice"), names},
+			map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": rig.OtherIssueCheck}, "alice"), names},
 		{"a retarget to the retired document's check", rig.Post(pointers, map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerRetargetForTest, "from": rig.SecondCheck, "to": rig.OtherIssueCheck,
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": rig.SecondCheck, "to": rig.OtherIssueCheck,
 		}, "alice"), names},
 		{"a conversion whose map names the retired document's check, in a dry run", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 			map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice"), entryNames},
@@ -632,13 +601,7 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 
 func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aChildIsNeverWiderThanItsParentOn)
-}
-
-func aChildIsNeverWiderThanItsParentOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	hidden := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{
 		"visibility": graphstore.VisibilityAuthor, "findings": []string{"Her own finding."},
 	})

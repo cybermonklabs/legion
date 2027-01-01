@@ -90,6 +90,7 @@ export interface PaneOptions {
   readonly reply: (index: number, request: Request) => readonly Block[];
   readonly boundMs?: number;
   readonly stepMs?: number;
+  readonly config?: readonly string[];
   readonly extensionSource?: string;
   readonly publishResponse?: (body: Readonly<Record<string, unknown>>) => Response | undefined;
 }
@@ -101,7 +102,6 @@ export interface StallPane {
   readonly publishes: () => Record<string, unknown>[];
   readonly frames: () => Record<string, unknown>[];
   readonly running: () => boolean;
-  readonly steer: (message: string) => void;
   settled(): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
@@ -193,7 +193,7 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
       ...deliveryFor(url.pathname, body, `ses_${PROJECT}`),
     });
   });
-  await writeStandinProfile(home, base);
+  await writeStandinProfile(home, base, options.config);
 
   const extensions = [
     path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
@@ -248,7 +248,6 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
 
   const pane: StallPane = {
     pid: rpc.pid,
-    steer: (message) => rpc.send({ type: "steer", message }),
     entries,
     turns: () => turns,
     publishes: () =>

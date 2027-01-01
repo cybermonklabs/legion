@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestTaskFormGraphMigrationOrder(t *testing.T) {
@@ -46,7 +48,9 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 			db := openMigratedTestStore(t, 20261225031718)
 			apply := func(name, sql string) {
 				t.Helper()
-				execScript(t, ctx, db, "apply "+name, sql)
+				if _, err := db.Pool.Exec(ctx, sql); err != nil {
+					t.Fatalf("apply %s: %v", name, err)
+				}
 			}
 			value := func(kind, id, key, want string) {
 				t.Helper()
@@ -132,8 +136,9 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tupleCount()
-			err = runScript(ctx, db, string(readDown))
-			if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || tupleCount() != before {
+			_, err = db.Pool.Exec(ctx, string(readDown))
+			var refused *pgconn.PgError
+			if !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState || tupleCount() != before {
 				t.Fatalf("reader rollback before writer rollback: %v, want refusal with no graph writes", err)
 			}
 			apply("later check and component gates", `

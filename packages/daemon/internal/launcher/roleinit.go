@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,7 +28,7 @@ func (c Config) fixedRoot() string {
 	return FixedRoot
 }
 
-// onRealRoot gives path with the symlinks of root resolved, where path is root or lies below it. Only the image and
+// onRealRoot gives path, which is root or lies below it, with the symlinks of root resolved. Only the image and
 // the pod decide what root leads to, and in the image /var/run is a symlink. A walk that follows no symlink takes
 // the path from here.
 func onRealRoot(root, path string) string {
@@ -39,16 +37,17 @@ func onRealRoot(root, path string) string {
 		return path
 	}
 	rest, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rest) {
+	if err != nil {
 		return path
 	}
 	return filepath.Join(resolved, rest)
 }
 
-func (c Config) tempDir() string { return cmp.Or(c.roleTempDir, RoleTempDir) }
-
-func (c Config) controllerPod() bool {
-	return slices.Equal(c.Roles, []string{string(claim.RoleController)})
+func (c Config) tempDir() string {
+	if c.roleTempDir != "" {
+		return c.roleTempDir
+	}
+	return RoleTempDir
 }
 
 // homeLayers is the directory on the pod's volume that holds the home layer of each role of this
@@ -135,7 +134,7 @@ var roleCoverFlags = []struct {
 	},
 	{
 		flag: "temp-dir", what: "roles' temporary directory",
-		usage: "the directory on the pod's volume that holds each role's own /tmp and /var/tmp, as <dir>/<role>/tmp and <dir>/<role>/var-tmp, and in the controller's pod as <dir>/<pod UID>/<role>/tmp and <dir>/<pod UID>/<role>/var-tmp, which every namespace built from the cover is given an empty filesystem over",
+		usage: "the directory on the pod's volume that holds each role's own /tmp and /var/tmp, as <dir>/<role>/tmp and <dir>/<role>/var-tmp, which every namespace built from the cover is given an empty filesystem over",
 		def:   RoleTempDir,
 		at:    func(c *RoleCover) *string { return &c.TempDir },
 	},
@@ -201,13 +200,6 @@ func brokerKeysForSlot(rolesDir, role string) string {
 	return filepath.Join(rolesDir, RoleBrokerKeysDir, role)
 }
 
-func (c RoleCover) roleTemp(role string) string {
-	if role == string(claim.RoleController) {
-		return filepath.Join(c.TempDir, filepath.Base(c.HomeLayers), role)
-	}
-	return filepath.Join(c.TempDir, role)
-}
-
 type roleReplacementKind int
 
 const (
@@ -248,7 +240,7 @@ func (c RoleCover) replaced() []roleReplacement {
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
 			path: c.systemPath(path), kind: roleBound, carried: true, temporary: true,
-			from: func(role, _ string) string { return filepath.Join(c.roleTemp(filepath.Base(role)), own) },
+			from: func(role, _ string) string { return filepath.Join(c.TempDir, filepath.Base(role), own) },
 		}
 	}
 	memory := func(path string) roleReplacement {

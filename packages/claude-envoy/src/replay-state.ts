@@ -1,5 +1,4 @@
 import { join } from "node:path"
-import { isDeepStrictEqual } from "node:util"
 import {
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
@@ -39,21 +38,14 @@ export interface ReplayStateWriter {
   ledger(snapshot: LedgerSnapshot): Promise<LedgerState | undefined>
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
   idle(): Promise<void>
-  state(): ReplayStateFile
-  areFollowsSaved(): boolean
 }
 
 export function replayStateWriter(file: string, restored: ReplayStateFile): ReplayStateWriter {
   let current: ReplayStateFile = restored
-  let saved: ReplayStateFile = restored
   let writing: Promise<void> = Promise.resolve()
   const write = (next: ReplayStateFile): Promise<void> => {
     current = next
-    const run = writing.then(async () => {
-      const newest = current
-      await writeReplayState(file, newest)
-      saved = newest
-    })
+    const run = writing.then(() => writeReplayState(file, current))
     writing = run.catch(() => undefined)
     return run
   }
@@ -65,14 +57,6 @@ export function replayStateWriter(file: string, restored: ReplayStateFile): Repl
       return undefined
     },
     consumer: (snapshot) => write({ ...current, consumer: snapshot }),
-    async idle() {
-      let landed: Promise<void> | undefined
-      while (landed !== writing) {
-        landed = writing
-        await landed
-      }
-    },
-    state: () => current,
-    areFollowsSaved: () => isDeepStrictEqual(saved.state, current.state),
+    idle: () => writing,
   }
 }

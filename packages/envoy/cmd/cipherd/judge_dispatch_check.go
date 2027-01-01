@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -201,7 +200,6 @@ func checkJudgeDispatch(ctx context.Context, dispatch *judge.Dispatch, issue, as
 
 type judgeCheckReporter struct {
 	base   http.RoundTripper
-	reads  map[string]string
 	report func(resource string, status int)
 }
 
@@ -211,7 +209,14 @@ func (t judgeCheckReporter) RoundTrip(r *http.Request) (*http.Response, error) {
 	if response != nil {
 		status = response.StatusCode
 	}
-	t.report(t.reads[r.URL.String()], status)
+	resource := "issue"
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
+		resource = "spec"
+	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
+		resource = "ask"
+	}
+	t.report(resource, status)
 	return response, err
 }
 
@@ -225,10 +230,7 @@ func judgeCheckReads(ctx context.Context, dispatch *judge.Dispatch, issue, ask s
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	origin := strings.TrimSuffix(dispatch.BaseURL, "/")
-	client.Transport = judgeCheckReporter{base: base, report: report, reads: map[string]string{
-		origin + judge.IssuePath(issue): "issue", origin + judge.SpecPath(issue): "spec", origin + judge.AskPath(ask): "ask",
-	}}
+	client.Transport = judgeCheckReporter{base: base, report: report}
 	reader.HTTP = &client
 	i, issueErr := reader.Issue(ctx, issue)
 	a, askErr := reader.Ask(ctx, ask)
@@ -285,10 +287,10 @@ func checkJudgeAccessAccount(ctx context.Context, base, issue, ask string, accou
 		name, path string
 		want       int
 	}{
-		{"issue", judge.IssuePath(issue), http.StatusUnauthorized},
-		{"spec", judge.SpecPath(issue), http.StatusUnauthorized},
-		{"ask", judge.AskPath(ask), http.StatusUnauthorized},
-		{"membership", projectaccess.MembershipPath(project), http.StatusOK},
+		{"issue", "/api/v1/issues/" + issue, http.StatusUnauthorized},
+		{"spec", "/api/v1/issues/" + issue + "/artifacts/spec/text", http.StatusUnauthorized},
+		{"ask", "/api/v1/asks/" + ask, http.StatusUnauthorized},
+		{"membership", "/api/v1/projects/" + project + "/membership", http.StatusOK},
 	} {
 		status, unauthorized := judgeAccessAccountStatus(ctx, client, base+row.path, token)
 		slog.Info(judgeDispatchCheckCommand, "credential", "access-account", "resource", row.name, "status", status)

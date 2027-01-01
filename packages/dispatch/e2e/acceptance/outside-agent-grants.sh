@@ -4,9 +4,8 @@
 
 full_token_get() {
   local status
-  status=$(printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$OUTSIDE_SWEEP_FULL_TOKEN_FILE")" |
-    curl -q -sS -g --noproxy '*' --max-time 15 -o "$2" -w '%{http_code}' -H @- \
-    "$OUTSIDE_TAILNET_DISPATCH_URL$1" 2>"$work/token.err")
+  status=$(curl -q -sS -g --noproxy '*' --max-time 15 -o "$2" -w '%{http_code}' -H "@$token_header" \
+    "$OUTSIDE_TAILNET_DISPATCH_URL$1" 2>"$work/token.err" </dev/null)
   [ "${#status}" -eq 3 ] || status=000
   printf '%s' "$status"
 }
@@ -16,7 +15,11 @@ token_setup() {
   problem=$(lacking OUTSIDE_SWEEP_FULL_TOKEN_FILE OUTSIDE_TAILNET_DISPATCH_URL)
   [ -n "$problem" ] || [ -r "$OUTSIDE_SWEEP_FULL_TOKEN_FILE" ] ||
     problem="OUTSIDE_SWEEP_FULL_TOKEN_FILE names $OUTSIDE_SWEEP_FULL_TOKEN_FILE, which cannot be read"
-  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins'
+  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory'
+  if [ -z "$problem" ]; then
+    (umask 077 && printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$OUTSIDE_SWEEP_FULL_TOKEN_FILE")" >"$token_header") ||
+      problem='the token header file could not be written'
+  fi
   printf '%s' "$problem"
 }
 

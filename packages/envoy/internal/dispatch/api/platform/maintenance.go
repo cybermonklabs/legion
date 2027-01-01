@@ -8,16 +8,14 @@ import (
 )
 
 func DeleteSweepBatches(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	for {
-		if core.SweepStopped(ctx) {
-			return core.ErrSweepCutoff
-		}
+	for !core.SweepStopped(ctx) {
 		tag, err := pool.Exec(ctx, sql, args...)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() < core.MaintenanceSweepBatch {
-			return nil
+			break
 		}
 	}
+	return nil
 }

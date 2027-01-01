@@ -10,6 +10,7 @@ import (
 )
 
 const databaseGuardChild = "MERGEBOT_TEST_DATABASE_GUARD_CHILD"
+const databaseGuardURL = "MERGEBOT_TEST_DATABASE_GUARD_URL"
 const databaseGuardReached = "database guard reached Postgres"
 
 func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
@@ -26,21 +27,32 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	raw := os.Getenv(storetest.DatabaseURLEnv)
+	if from := os.Getenv(storetest.DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
+		raw = os.Getenv(from)
+	}
 	for _, tc := range []struct {
-		name                      string
-		direct                    bool
+		name, from                string
+		direct, indirect          bool
 		ci, wantFailure, wantSkip bool
 	}{
 		{name: "direct database control", direct: true, ci: true},
-		{name: "no database fails in CI", ci: true, wantFailure: true},
-		{name: "no database skips locally", wantSkip: true},
+		{name: "only indirect database", from: databaseGuardURL, indirect: true, ci: true},
+		{name: "missing indirect target falls back", from: "MERGEBOT_TEST_MISSING_DATABASE", direct: true, ci: true},
+		{name: "empty indirect target falls back", from: databaseGuardURL, direct: true, ci: true},
+		{name: "no database fails in CI", from: databaseGuardURL, ci: true, wantFailure: true},
+		{name: "no database skips locally", from: databaseGuardURL, wantSkip: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]string{
-				storetest.DatabaseURLEnv: "", "GITHUB_ACTIONS": "false", databaseGuardChild: "1",
+				storetest.DatabaseURLEnv: "", storetest.DatabaseURLFromEnv: tc.from,
+				databaseGuardURL: "", "MERGEBOT_TEST_MISSING_DATABASE": "",
+				"GITHUB_ACTIONS": "false", databaseGuardChild: "1",
 			}
 			if tc.direct {
 				values[storetest.DatabaseURLEnv] = raw
+			}
+			if tc.indirect {
+				values[databaseGuardURL] = raw
 			}
 			if tc.ci {
 				values["GITHUB_ACTIONS"] = "true"
@@ -111,7 +123,8 @@ func TestStandaloneDatabaseWitnessesRequireServerInCI(t *testing.T) {
 			for _, ci := range []string{"true", "false"} {
 				t.Run("GITHUB_ACTIONS="+ci, func(t *testing.T) {
 					text, err := runDatabaseTestProcess(t, name, map[string]string{
-						storetest.DatabaseURLEnv: "", databaseGuardChild: "", "GITHUB_ACTIONS": ci,
+						storetest.DatabaseURLEnv: "", storetest.DatabaseURLFromEnv: "",
+						databaseGuardURL: "", databaseGuardChild: "", "GITHUB_ACTIONS": ci,
 					})
 					skipped := strings.Contains(text, "--- SKIP:")
 					if ci == "true" {

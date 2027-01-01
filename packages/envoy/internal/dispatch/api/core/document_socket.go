@@ -3,7 +3,7 @@ package core
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 const DocumentSocketPattern = "/ws/doc/{room}"
@@ -40,7 +40,7 @@ func (s *Server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		switch kind {
 		case CredentialBrokerToken:
 			broker(w, r)
-		case CredentialPersonalToken:
+		case credentialPersonalToken:
 			personal(w, r)
 		case credentialSharedToken, CredentialServiceToken:
 			AuthTimeOf(r.Context()).Name(kind, nil, r)

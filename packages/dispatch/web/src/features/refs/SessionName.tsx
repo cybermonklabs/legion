@@ -81,13 +81,13 @@ export function drawnSessionName(
 export type AgentVariant =
   | {
       kind?: "link" | "static";
-      children?: never;
+      control?: never;
       onNavigate?: MouseEventHandler<HTMLAnchorElement>;
       replace?: boolean;
     }
   | {
       kind: "control";
-      children: (name: ReactNode) => ReactNode;
+      control: (name: ReactNode) => ReactNode;
       onNavigate?: never;
       replace?: never;
     };
@@ -193,7 +193,7 @@ export function SessionAgentName({
   let named: ReactNode;
   let liveLink: ReactNode = null;
   if (variant.kind === "control") {
-    named = variant.children(shownName);
+    named = variant.control(shownName);
     const openLabel = `Open live conversation with ${name}${attribution}`;
     liveLink = (
       <WorkspaceLink

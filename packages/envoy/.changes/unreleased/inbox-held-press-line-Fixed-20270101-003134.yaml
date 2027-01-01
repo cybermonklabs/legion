@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'In the Inbox, a press on Approve, Answer, Reply or Send request for changes that is not sent, because the item or a new version of its document appeared just before it, now says so in one line above the buttons, for example "Not approved: spec.md is now version 2. Press again to approve it." The buttons do not move, and a screen reader reads the line once.'
-time: 2027-01-01T00:31:34Z
-custom:
-  Issue: INFRA-6758

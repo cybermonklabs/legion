@@ -26,7 +26,7 @@ export interface Removal {
 }
 
 /** @internal The number of the save that told a removal. Once an answer from after that no longer names the removal, a list may
- * still call it `saved`, and need not. The same holds where a `stored` still names what its own call has called saved. */
+ * still call it `saved`, and need not. */
 export interface Word {
   readonly savedAt: number;
   readonly isOwed: boolean;
@@ -84,8 +84,7 @@ export function hears(
   const words = new Map(
     [...removals.words].flatMap(([topic, word]) => {
       const isBefore = sent.saves < word.savedAt;
-      if (saved.includes(topic) && !isBefore)
-        return named.has(topic) ? [[topic, { ...word, isOwed: false }]] : [];
+      if (saved.includes(topic) && !isBefore) return [];
       const isOwed = word.isOwed && (told.has(topic) || (isBefore && !added.includes(topic)));
       return [[topic, { ...word, isOwed }]];
     })

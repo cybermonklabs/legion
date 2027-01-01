@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +19,7 @@ import (
 const defaultKeepInterval = 30 * time.Second
 
 func WithKeepInterval(interval time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.keepInterval = cmp.Or(interval, defaultKeepInterval) })
+	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
 }
 
 func WithKeepClock(c clock.Clock) ConnectOption {
@@ -101,7 +100,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
-	js := c.servedJS()
+	js := c.JS()
 	var restored []string
 	if err == nil {
 		if err := c.keeperStep(ctx, func(ctx context.Context) error {
@@ -139,10 +138,10 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
-	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
+	return run(ctx)
 }
 
-func (c *Client) keepBuckets(ctx context.Context, js servedJetStream, buckets []string, replicas int) {
+func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
 	}
@@ -250,12 +249,13 @@ func (c *Client) awaitKeeper() {
 	}
 }
 
-func keepStream(ctx context.Context, logger *slog.Logger, js servedJetStream, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
-	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
+	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return readServedStream(js, Stream) })
 	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
+	info := served.info
 	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
@@ -272,7 +272,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js servedJetStream, cf
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
 	}
-	update, err := updateStream(ctx, logger, js, info, keep, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, keep, func(again *nats.StreamInfo) bool {
 		kept, write := keep(again)
 		return write && reflect.DeepEqual(kept, again.Config)
 	})

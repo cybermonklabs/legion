@@ -58,17 +58,12 @@ func TestArtifactMoveReadsOnlyTheAsksThatNameIt(t *testing.T) {
 			exec(`set local enable_seqscan = off`)
 			exec(`set local enable_mergejoin = off`)
 			for _, mode := range explaintest.PlanCacheModes {
-				move, err := tx.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
+				exec(`savepoint move`)
 				exec(`set local plan_cache_mode = ` + mode)
 				before := rowsReadOf(t, ctx, tx, "asks")
 				exec(`update artifacts set project_key = 'MVTO' where id = '` + document + `'`)
 				fetched := rowsReadOf(t, ctx, tx, "asks") - before
-				if err := move.Rollback(ctx); err != nil {
-					t.Fatal(err)
-				}
+				exec(`rollback to savepoint move`)
 				t.Logf("under %s the move read %d rows of asks", mode, fetched)
 				if !control && fetched != 0 {
 					t.Errorf("under %s the move of a document no ask names read %d rows of asks, want none", mode, fetched)

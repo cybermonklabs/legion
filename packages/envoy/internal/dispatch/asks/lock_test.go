@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -106,7 +105,6 @@ func TestACheckReadsWhatAWriteReadsWhileTheWriteHoldsItsOwner(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.row != "" {
-				facts.LetRowsDiffer(t, database.Pool)
 				if _, err := database.Pool.Exec(ctx, test.row, test.id); err != nil {
 					t.Fatalf("write the row past its node: %v", err)
 				}
@@ -116,7 +114,7 @@ func TestACheckReadsWhatAWriteReadsWhileTheWriteHoldsItsOwner(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the ask for a write: %v", err)
 			}
-			check, err := database.Pool.Snapshot(ctx)
+			check, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
 				t.Fatalf("begin the check: %v", err)
 			}

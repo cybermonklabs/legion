@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { BROKEN_CLIENTS, broken } from "../../test/native/role-orders/broken-clients";
 import { endings, orders } from "../../test/native/role-orders/orders.json";
 import { EARLY_STARTS, playOrder, searchOrders } from "../../test/native/role-orders/search";
 import { EVENTS, type OrderEvent, type OrderLibrary } from "../../test/native/role-orders/world";
@@ -16,13 +15,6 @@ for (const { name, events } of orders) {
   test(name, () => {
     expect(events.filter((event) => !isEvent(event))).toEqual([]);
     expect(playOrder(library, events.filter(isEvent))).toEqual([]);
-  });
-}
-
-for (const [name, { breaks, order, fault }] of Object.entries(BROKEN_CLIENTS)) {
-  test(`the judge finds a library that ${name}`, () => {
-    expect(playOrder(library, order)).toEqual([]);
-    expect(playOrder(broken(library, breaks), order)).toContain(fault);
   });
 }
 

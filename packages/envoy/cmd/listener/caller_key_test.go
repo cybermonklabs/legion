@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -83,9 +82,6 @@ func callerKeyPost(t *testing.T, d *listenerDeps, route string, body any, creden
 	} else {
 		handler = sendHandler(d, logging.New("caller-key"))
 	}
-	routes := http.NewServeMux()
-	privateRoutes{mux: refusalCheckedRoutes{routes}, deps: d}.Handle(path, handler)
-	handler = routes
 	if credential.shared {
 		handler = apiAuth(listenerAPIAuth{token: rigSharedToken, logger: logging.New("caller-key-auth")}, handler)
 		request.Host = "127.0.0.1:9020"
@@ -615,9 +611,7 @@ func callerKeyBindDurable(t *testing.T, harness listenerDeliveryHarness, target 
 		t.Fatalf("subscribe durable delivery handler: %v", err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	flushed, release := clock.WithShownDeadline(testwait.Context(t))
-	t.Cleanup(release)
-	if err := harness.client.Conn.FlushWithContext(flushed); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	name := "caller-key-" + strings.ReplaceAll(target, "_", "-")

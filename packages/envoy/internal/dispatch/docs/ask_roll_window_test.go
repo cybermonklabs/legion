@@ -11,7 +11,6 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow(t *testing.T) {
@@ -49,7 +48,6 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			ask := blockAskOn(t, service, artifactID, "ship")
-			facts.LetRowsDiffer(t, service.store.Pool)
 			test.behind(t, service, ask.ID)
 
 			stored, err := json.Marshal(answer)

@@ -18,7 +18,7 @@ export function WritableDecisionCard({
     decision: model,
     documentId,
     issueKey,
-    name: props.heading,
+    name: props.heading.words,
   });
   return <DecisionCard {...props} change={change} issueKey={issueKey} keep={keep} />;
 }

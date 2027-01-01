@@ -19,7 +19,8 @@ type ratedWant struct {
 }
 
 type projectPlansRead struct {
-	Issues []finishedIssueRead `json:"items"`
+	Project string              `json:"project"`
+	Issues  []finishedIssueRead `json:"issues"`
 }
 
 type finishedIssueRead struct {
@@ -137,7 +138,7 @@ func (read stepRecordsRead) span() (started, ended time.Time) {
 
 func (r *stepRecordsRig) readPlans() (projectPlansRead, error) {
 	var read projectPlansRead
-	if err := r.personRead("/api/v2/projects/"+r.cfg.Project+"/plans?limit=200", &read); err != nil {
+	if err := r.personRead("/api/v1/projects/"+r.cfg.Project+"/plans", &read); err != nil {
 		return projectPlansRead{}, err
 	}
 	return read, nil

@@ -17,7 +17,6 @@ import (
 )
 
 func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testing.T) {
-	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	originalBase := strings.Repeat("b", 40)
@@ -89,7 +88,6 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 			name = "marked launch can submit after its worker binds"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 			team := uuid.NewString()
@@ -127,7 +125,6 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 }
 
 func TestFirstTaskLaunchKeepsItsConfirmedReportRoute(t *testing.T) {
-	t.Parallel()
 	const marked = "?report_write_route=reports"
 	const repository = "acme/widgets"
 	for _, first := range []struct{ name, query, route string }{
@@ -135,7 +132,6 @@ func TestFirstTaskLaunchKeepsItsConfirmedReportRoute(t *testing.T) {
 		{"earlier binding", "", ""},
 	} {
 		t.Run(first.name, func(t *testing.T) {
-			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})

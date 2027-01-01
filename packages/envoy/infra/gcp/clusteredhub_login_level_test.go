@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -55,7 +54,7 @@ func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 				}.Render([]string{strings.TrimPrefix(header, "# ")})
 				require.NoError(t, err)
 				if level != nil || step != natslayout.StepNone {
-					named, err := natslayout.WithFileEntry(authConfHolder(t, hub.Name, step, want), []byte(want))
+					named, err := natslayout.WithFileEntry(hub.Name+"-config", []byte(want))
 					require.NoError(t, err)
 					want = string(named)
 				}
@@ -63,16 +62,6 @@ func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 			})
 		}
 	}
-}
-
-func authConfHolder(t *testing.T, hub string, step natslayout.Step, authConf string) string {
-	t.Helper()
-	if step == natslayout.StepNone {
-		return hub + "-config"
-	}
-	name, err := hubfile.ConfigMapName(hub, []byte(authConf))
-	require.NoError(t, err)
-	return name
 }
 
 func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
@@ -100,7 +89,7 @@ func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
 							require.NotContains(t, hub.AuthConf, natslayout.FileEntryKey)
 						} else {
 							require.NoError(t, err)
-							require.True(t, strings.HasPrefix(entry, authConfHolder(t, hub.Name, step, hub.AuthConf)+" "), "%s", entry)
+							require.True(t, strings.HasPrefix(entry, hub.Name+"-config "), "%s", entry)
 						}
 						texts = append(texts, hub.AuthConf)
 					}

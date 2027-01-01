@@ -13,9 +13,6 @@ import (
 
 const (
 	agentStreamReplayTimeout = 2 * time.Second
-	// A session can need longer for its answer than a view waits before it asks again. At the pace of
-	// relayAgentConversation, this bound leaves a view at most six open requests.
-	agentStreamReplayBound   = 30 * time.Second
 	agentStreamWatchInterval = 10 * time.Second
 	agentStreamBufferBytes   = 8 << 20
 	agentStreamRetry         = time.Second
@@ -72,28 +69,22 @@ func (q *agentStreamQueue) release(size int) {
 type replayAnswer int
 
 const (
-	replayAsked replayAnswer = iota
-	replayNoResponder
+	replayNoResponder replayAnswer = iota
 	replayUnanswered
 	replayAnswered
 )
 
 type AgentStreamReplay struct {
-	frame     agentstream.Frame
-	state     replayAnswer
-	readerErr error
+	frame agentstream.Frame
+	state replayAnswer
 }
 
 func (s *Server) ReplayAgentStream(
-	ctx context.Context, stream core.LiveStreamer, source agentstream.Source, sessionID string,
+	ctx context.Context, source agentstream.Source, sessionID string,
 ) AgentStreamReplay {
-	ctx, cancel := s.Clock().WithTimeout(ctx, agentStreamReplayBound)
+	replayCtx, cancel := s.Clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
-	readerCtx, _, err := s.socketViewContext(ctx, stream)
-	if err != nil {
-		return AgentStreamReplay{readerErr: err}
-	}
-	replay, err := source.Replay(readerCtx, sessionID)
+	replay, err := source.Replay(replayCtx, sessionID)
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		return AgentStreamReplay{state: replayNoResponder}

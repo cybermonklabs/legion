@@ -8,23 +8,21 @@ import { GATED_STEPS } from "./legion-roles";
 type SettingBase = {
   readonly scope: "project" | "deployment";
   readonly read: string;
-  readonly list?: "projects" | "sources";
-};
+} & (
+  | { readonly paged: true; readonly projectField?: string }
+  | { readonly paged?: never; readonly projectField?: never }
+);
 type WritableSetting = SettingBase & {
   readonly write: string;
   readonly sessionQuery?: "always" | "unset";
   readonly noContentOnDelete?: boolean;
 };
 export type DispatchSetting =
-  | (SettingBase & {
-      readonly shape: "readonly";
-      readonly field: string;
-      readonly readOnlyReason: string;
-    })
+  | (SettingBase & { readonly shape: "readonly"; readonly readOnlyReason: string })
   | (WritableSetting & { readonly shape: "source"; readonly field: string })
   | (WritableSetting & {
       readonly shape: "boolean";
-      readonly field: string;
+      readonly projectField: string;
       readonly unset: "false";
     })
   | (WritableSetting & {
@@ -34,7 +32,6 @@ export type DispatchSetting =
     })
   | (WritableSetting & {
       readonly shape: "object";
-      readonly list?: never;
       readonly fields: readonly string[];
       readonly readOnlyFields: readonly string[];
       readonly requiredStringFields?: readonly string[];
@@ -45,7 +42,7 @@ export function dispatchSettingWriteMethods(
   setting: DispatchSetting
 ): readonly ("PUT" | "PATCH" | "DELETE")[] {
   if (setting.shape === "readonly") return [];
-  if (setting.list === "projects") return ["PATCH"];
+  if (setting.projectField !== undefined) return ["PATCH"];
   if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
   return ["PUT"];
 }
@@ -63,45 +60,47 @@ export const DISPATCH_SETTINGS = {
   "default-repository": {
     scope: "project",
     read: "/api/v2/projects",
-    list: "projects",
+    paged: true,
     write: "/api/v2/projects/{key}",
     shape: "string",
     field: "default_repository",
+    projectField: "default_repository",
     unset: "null",
   },
   "default-assignee": {
     scope: "project",
     read: "/api/v2/projects?include=default_assignee",
-    list: "projects",
+    paged: true,
     write: "/api/v2/projects/{key}",
     shape: "string",
     field: "default_assignee",
+    projectField: "default_assignee",
     unset: "unsupported",
     sessionQuery: "always",
   },
   "gated-steps": {
     scope: "project",
     read: "/api/v2/projects",
-    list: "projects",
+    paged: true,
     shape: "readonly",
     readOnlyReason:
       "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
-    field: "gated_steps",
+    projectField: "gated_steps",
   },
   "proven-sessions": {
     scope: "project",
     read: "/api/v2/projects",
-    list: "projects",
+    paged: true,
     write: "/api/v2/projects/{key}",
     shape: "boolean",
-    field: "proven_sessions",
+    projectField: "proven_sessions",
     unset: "false",
     sessionQuery: "unset",
   },
   "architecture-sources": {
     scope: "project",
     read: "/api/v2/projects/{key}/architecture-sources",
-    list: "sources",
+    paged: true,
     write: "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",

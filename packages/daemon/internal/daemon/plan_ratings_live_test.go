@@ -49,22 +49,18 @@ func (l *planRatingsLive) plansKept() (string, int, []byte) {
 	if err != nil {
 		t.Fatalf("parse Dispatch's address %s: %v", l.dispatch.base, err)
 	}
-	path := "/api/v2/projects/" + l.cfg.Project + "/plans"
-	route := path + "?planned_or_rated=true"
-	keeps := func(method string, asked *url.URL) bool {
-		return method == http.MethodGet && asked.Path == path && asked.Query().Get("planned_or_rated") == "true"
-	}
+	route := "/api/v1/projects/" + l.cfg.Project + "/plans"
 	var mu sync.Mutex
 	var reads []keptPlansRead
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
-			if keeps(r.In.Method, r.In.URL) {
+			if r.In.Method == http.MethodGet && r.In.URL.Path == route {
 				r.Out.Header.Set("Accept-Encoding", "identity")
 			}
 		},
 		ModifyResponse: func(response *http.Response) error {
-			if !keeps(response.Request.Method, response.Request.URL) {
+			if response.Request.Method != http.MethodGet || response.Request.URL.Path != route {
 				return nil
 			}
 			body, err := io.ReadAll(response.Body)

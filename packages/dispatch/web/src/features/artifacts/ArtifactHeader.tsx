@@ -157,21 +157,12 @@ export function ArtifactHeader({
             >
               {artifact.name}
             </h2>
-            <CopyRefButton
-              // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
-              className="-my-2 md:-my-0.5"
-              route={documentRoute(artifact, version)}
-            />
+            <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
           </div>
           {artifact.approval === undefined ? null : (
-            <div className="mt-1 any-pointer-coarse:mt-2 xl:any-pointer-coarse:mt-4">
+            <div className="mt-1">
               {}
-              <ApprovalChip
-                artifact={artifact}
-                key={artifact.id}
-                pageVersion={version}
-                variant="header"
-              />
+              <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
             </div>
           )}
         </div>

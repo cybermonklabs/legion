@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,12 @@ import (
 const ReadOnlyProbeKey = "read-only-probe"
 
 var ReadWalkScopeCode = apicode.OAuthScopeRequired.Name()
+
+func GateRefusalOf(response *httptest.ResponseRecorder) RefusalAnswer {
+	var refusal RefusalAnswer
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	return refusal
+}
 
 func NotTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) string {
 	refusal := GateRefusalOf(response)

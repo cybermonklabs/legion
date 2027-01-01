@@ -22,7 +22,6 @@ type contextVector struct {
 	Owner             string      `json:"owner"`
 	BindingGeneration json.Number `json:"binding_generation"`
 	OnBehalfOf        string      `json:"on_behalf_of"`
-	Member            string      `json:"member"`
 	JSON              string      `json:"json"`
 	Ctx               string      `json:"ctx"`
 }
@@ -32,7 +31,7 @@ func (row contextVector) contextID() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return native.ContextID(row.SID, native.NewContextAuthority(row.Scope, row.ReadOnly, row.Projects, row.Owner, generation, row.OnBehalfOf, row.Member))
+	return native.ContextID(row.SID, native.NewContextAuthority(row.Scope, row.ReadOnly, row.Projects, row.Owner, generation, row.OnBehalfOf))
 }
 
 func TestContextIDVectors(t *testing.T) {
@@ -60,13 +59,13 @@ func TestContextIDVectors(t *testing.T) {
 			t.Errorf("%s: ContextID = %q, want a refusal", row.Name, got)
 			continue
 		}
-		for _, text := range []string{row.Owner, row.OnBehalfOf, row.Member} {
+		for _, text := range []string{row.Owner, row.OnBehalfOf} {
 			if text != "" && strings.Contains(err.Error(), text) {
 				t.Errorf("%s: the refusal %q quotes the text that it refuses", row.Name, err)
 			}
 		}
 	}
-	if got, err := native.ContextID("ses_a", native.NewContextAuthority("projects", false, []string{"\xff"}, "", 0, "person:alex@example.com", "")); err == nil {
+	if got, err := native.ContextID("ses_a", native.NewContextAuthority("projects", false, []string{"\xff"}, "", 0, "person:alex@example.com")); err == nil {
 		t.Errorf("ContextID of a project that is not UTF-8 = %q, want a refusal", got)
 	}
 	if got, err := native.ContextID("ses_a", native.ContextAuthority{}); err == nil {

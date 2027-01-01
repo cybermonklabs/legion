@@ -200,7 +200,9 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
-	watchWaits(tx, queued)
+	for _, query := range queued {
+		watchWait(tx, query.SQL)
+	}
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
 		if index != measured {

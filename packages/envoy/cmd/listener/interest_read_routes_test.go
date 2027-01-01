@@ -45,7 +45,9 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 	}{
 		{
 			name: "sessions", path: "/v1/sessions", missStatus: http.StatusOK, list: true,
-			handler: sessionsHandler,
+			handler: func(state *listenerDeps) http.HandlerFunc {
+				return sessionsHandler(state.clk(), state.registry, state.sessions, nil, nil)
+			},
 		},
 		{
 			name: "registry", path: "/v1/registry/", missStatus: http.StatusOK,

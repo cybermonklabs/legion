@@ -252,21 +252,6 @@ func (g Store) onKey(keyVersion string) bool {
 }
 
 func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
-	value, _, err := g.read(ctx, source, opts)
-	return value, err
-}
-
-// ReadVersion checks the version returned with the value against the listed version.
-func (g Store) ReadVersion(ctx context.Context, source, listedVersion string, opts secretstore.ReadOptions) (string, string, error) {
-	value, version, err := g.read(ctx, source, opts)
-	if (err == nil || errors.Is(err, secretstore.ErrValueNotText)) &&
-		(listedVersion == "" || version != source+"/versions/"+listedVersion) {
-		return "", "", errors.New("the payload version differs from the listed version")
-	}
-	return value, version, err
-}
-
-func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, string, error) {
 	words := g.words()
 	if !opts.IncludeDeleted {
 		if err := g.held.verdict(source, func() error {
@@ -283,7 +268,7 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 				return words.Failed("secret manager "+source, err)
 			}
 		}); err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
 	latest := source + "/versions/" + gcpLatest
@@ -291,7 +276,7 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.NotFound:
-		return "", "", words.Missing(err)
+		return "", words.Missing(err)
 	case codes.FailedPrecondition:
 		accessErr := err
 		if err := g.held.verdict(latest, func() error {
@@ -301,17 +286,17 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 			}
 			return words.Failed("secret manager "+latest, accessErr)
 		}); err != nil {
-			return "", "", err
+			return "", err
 		}
-		return "", "", words.Failed("secret manager "+latest, accessErr)
+		return "", words.Failed("secret manager "+latest, accessErr)
 	default:
-		return "", "", words.Failed("secret manager "+latest, err)
+		return "", words.Failed("secret manager "+latest, err)
 	}
 	data := out.GetPayload().GetData()
 	if len(data) == 0 || !utf8.Valid(data) {
-		return "", out.GetName(), words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
+		return "", words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
 	}
-	return string(data), out.GetName(), nil
+	return string(data), nil
 }
 
 func gcpErr(err error) error {

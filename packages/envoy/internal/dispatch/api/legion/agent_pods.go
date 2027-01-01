@@ -50,7 +50,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
-	roster, ok := s.AnsweredRoster(w, r)
+	listed, ok := s.RosterSessions(w, r)
 	if !ok {
 		return
 	}
@@ -59,7 +59,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		named[id] = struct{}{}
 	}
 	ids := make([]string, 0, len(named))
-	for _, session := range roster.Sessions {
+	for _, session := range listed {
 		if _, ok := named[session.SessionID]; ok {
 			ids = append(ids, session.SessionID)
 			delete(named, session.SessionID)

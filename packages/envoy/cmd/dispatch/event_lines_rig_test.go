@@ -19,18 +19,18 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/session"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -114,9 +114,9 @@ type eventLinesRig struct {
 	database  *store.Store
 	process   *dispatchProcess
 	listener  *eventLinesListener
-	publisher *envoybustest.Client
-	roles     *roleresolutiontest.Registry
-	sessions  *roleresolutiontest.SessionRegistry
+	publisher *bus.Client
+	roles     *envoystore.Registry
+	sessions  *session.SessionRegistry
 	started   time.Time
 	project   string
 	issues    map[string]string
@@ -130,8 +130,8 @@ type eventLinesRig struct {
 func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	t.Helper()
 	server, natsURL := testnats.Start(t)
-	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	envoybustest.ProvisionURL(t, natsURL, 1)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	bustest.ProvisionURL(t, natsURL, 1)
 	replica, err := os.Hostname()
 	if err != nil {
 		t.Fatalf("read the host name Dispatch names as its replica: %v", err)
@@ -191,18 +191,17 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 			answered[lineKind{request.caller, request.code}]++
 		}
 	}
-	untilWithin(t, copyBound(t), testwait.Poll, "Dispatch to log a line for each not-found answer it has had", func() (string, bool) {
+	testwait.Holds(copyBound(t), testwait.Poll, func() bool {
 		lines := map[lineKind]int{}
 		for _, line := range notFoundOf(rig.keptLines(t)) {
 			lines[kindOf(line)]++
 		}
-		var missing []string
 		for kind, n := range answered {
 			if lines[kind] < n {
-				missing = append(missing, fmt.Sprintf("%+v: %d of %d", kind, lines[kind], n))
+				return false
 			}
 		}
-		return strings.Join(missing, "\n"), len(missing) == 0
+		return true
 	})
 	marked := time.Now()
 	rig.run.mark("10014", rig.linesBefore(t, marked))
@@ -212,10 +211,10 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	})
 	rig.run.held = watch.answered(bound)
 
-	rig.publisher = envoybustest.TestClient(t, natsURL)
-	conn := envoybustest.ConnectFixture(t, natsURL)
-	rig.roles = roleresolutiontest.OpenRoleRegistry(t, conn)
-	rig.sessions = roleresolutiontest.OpenSessionRegistry(t, conn)
+	rig.publisher = bustest.Client(t, natsURL)
+	conn := bustest.Connect(t, natsURL)
+	rig.roles = listenertest.OpenRoleRegistry(t, conn)
+	rig.sessions = listenertest.OpenSessionRegistry(t, conn)
 	rig.live = map[string]bool{}
 	rig.heartbeat(t)
 	rig.stageIssues(t)
@@ -284,7 +283,7 @@ func (r *eventLinesRig) heartbeat(t *testing.T) {
 				sessions := slices.Collect(maps.Keys(r.live))
 				r.liveMu.Unlock()
 				for _, id := range sessions {
-					_ = r.sessions.Put(id, roleresolution.SessionEntry{MachineID: "event-lines", Title: id, SelfSubscribed: true})
+					_ = r.sessions.Put(id, session.SessionEntry{MachineID: "event-lines", Title: id, SelfSubscribed: true})
 				}
 			}
 		}
@@ -297,7 +296,7 @@ func (r *eventLinesRig) heartbeat(t *testing.T) {
 
 func (r *eventLinesRig) register(t *testing.T, id string) {
 	t.Helper()
-	if err := r.sessions.Put(id, roleresolution.SessionEntry{MachineID: "event-lines", Title: id, SelfSubscribed: true}); err != nil {
+	if err := r.sessions.Put(id, session.SessionEntry{MachineID: "event-lines", Title: id, SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 	r.liveMu.Lock()
@@ -371,10 +370,9 @@ func copyBound(t *testing.T) time.Duration {
 
 func (r *eventLinesRig) requireRoleSend(t *testing.T, fact routeFact, what string) {
 	t.Helper()
-	untilWithin(t, copyBound(t), testwait.Poll, fmt.Sprintf("a role-send line of the %s route (event %s, role %s) once %s", fact.name, fact.eventID, fact.role, what), func() (int, bool) {
-		first := firstRoleSend(r.keptLines(t), fact)
-		return first, first >= 0
-	})
+	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool { return firstRoleSend(r.keptLines(t), fact) >= 0 }) {
+		t.Fatalf("the %s route (event %s, role %s) has no role-send line once %s", fact.name, fact.eventID, fact.role, what)
+	}
 }
 
 func (r *eventLinesRig) linesBefore(t *testing.T, at time.Time) int {
@@ -429,7 +427,7 @@ func (r *eventLinesRig) uncapture(t *testing.T, role string) (forwards <-chan *n
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(holderOf(role))
 	js := r.publisher.JS()
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream's subjects: %v", err)
 	}
@@ -441,7 +439,7 @@ func (r *eventLinesRig) uncapture(t *testing.T, role string) (forwards <-chan *n
 			narrowed = append(narrowed, contracts.LegacyAgentSubject(holderOf(other)))
 		}
 	}
-	before := envoybustest.SetStreamSubjects(t, js, narrowed)
+	before := bustest.SetStreamSubjects(t, js, narrowed)
 	taken := make(chan *natsgo.Msg, 8)
 	observer := testnats.Connect(t, r.server.URL())
 	sub, err := observer.ChanSubscribe(subject, taken)
@@ -453,7 +451,7 @@ func (r *eventLinesRig) uncapture(t *testing.T, role string) (forwards <-chan *n
 	}
 	restore = sync.OnceFunc(func() {
 		_ = sub.Unsubscribe()
-		envoybustest.SetStreamSubjects(t, js, before.Subjects)
+		bustest.SetStreamSubjects(t, js, before.Subjects)
 	})
 	t.Cleanup(restore)
 	return taken, restore
@@ -536,7 +534,7 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 			_ = json.Unmarshal(body.Bytes(), &request)
 			l.mu.Lock()
 			taken := request.TargetSession != "" && l.taken[request.TargetSession]
-			kept := l.kept[request.Topic]
+			kept := l.kept[strings.TrimPrefix(request.Topic, contracts.RoleTopicPrefix)]
 			l.mu.Unlock()
 			if kept {
 				w.WriteHeader(http.StatusAccepted)
@@ -568,7 +566,7 @@ func (l *eventLinesListener) names(role, holder string) {
 func (l *eventLinesListener) keeps(role string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.kept[subjectnamestest.RoleTopic(role)] = true
+	l.kept[role] = true
 }
 
 func (l *eventLinesListener) takes(session string) {
@@ -606,7 +604,7 @@ func (n infoName) String() string {
 	return n.stream + "." + n.durable
 }
 
-var heldDurables = []string{consumernames.DispatchDeliveryDurable, envoybustest.DispatchLegionStateDurable}
+var heldDurables = []string{bus.DispatchDeliveryDurable, bus.DispatchLegionStateDurable}
 
 const heldLookups = 2
 
@@ -627,12 +625,12 @@ func (l ciIntakeLane) reads() []infoName {
 }
 
 var ciLanes = [...]ciIntakeLane{
-	{infoName{cievidence.CopiesStream, envoybustest.DispatchCIDurable}, streamNotFound},
+	{infoName{cievidence.CopiesStream, bus.DispatchCIDurable}, streamNotFound},
 	{infoName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound},
-	{infoName{testnatsstream.NotificationsStream, cievidence.NotificationsDurable}, consumerNotFound},
+	{infoName{bus.Stream, bus.DispatchCINotificationsDurable}, consumerNotFound},
 }
 
-var clickHouseConsumer = infoName{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable}
+var clickHouseConsumer = infoName{bus.Stream, bus.ClickHouseDurable}
 
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
@@ -640,17 +638,13 @@ const (
 	ciReadCaller         = "Client.CIConsumerInfoOn"
 	ciStreamReadCaller   = "Client.CIStreamInfo"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
-	jobRemovalCaller     = "Reconcile.deleteJobConsumerNobodyHolds"
 )
 
 var asynchronousReaders = []string{ciReadCaller, ciStreamReadCaller, clickHouseReadCaller}
 
 func familyOf(caller string) string {
-	switch caller {
-	case ciStreamReadCaller:
+	if caller == ciStreamReadCaller {
 		return "STREAM.INFO"
-	case jobRemovalCaller:
-		return "CONSUMER.DELETE"
 	}
 	return "CONSUMER.INFO"
 }
@@ -664,7 +658,7 @@ func ciLaneStream(name infoName) bool {
 }
 
 func heldDurable(name infoName) bool {
-	return name.stream == testnatsstream.NotificationsStream && slices.Contains(heldDurables, name.durable)
+	return name.stream == bus.Stream && slices.Contains(heldDurables, name.durable)
 }
 
 func watched(name infoName) bool {

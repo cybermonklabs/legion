@@ -113,16 +113,6 @@ func (p *roomPeer) send(edit func(txn *crdt.Transaction)) {
 
 func (p *roomPeer) editTree(edit func(*pmdoc.Node) *pmdoc.Node) {
 	p.t.Helper()
-	p.editTreeStamped(edit, func(tree *pmdoc.Node) { pmdoc.EnsureBlockIDs(tree) })
-}
-
-func (p *roomPeer) editTreeAsAnOldPage(edit func(*pmdoc.Node) *pmdoc.Node) {
-	p.t.Helper()
-	p.editTreeStamped(edit, func(tree *pmdoc.Node) { pmdoc.StampMissingBlockIDs(tree, tree) })
-}
-
-func (p *roomPeer) editTreeStamped(edit func(*pmdoc.Node) *pmdoc.Node, stamp func(*pmdoc.Node)) {
-	p.t.Helper()
 	tree, err := treeOf(p.doc)
 	if err != nil {
 		p.t.Fatalf("read the peer's document: %v", err)
@@ -131,7 +121,7 @@ func (p *roomPeer) editTreeStamped(edit func(*pmdoc.Node) *pmdoc.Node, stamp fun
 	if want == nil {
 		return
 	}
-	stamp(want)
+	pmdoc.EnsureBlockIDs(want)
 	var updateErr error
 	p.send(func(txn *crdt.Transaction) { updateErr = pmdoc.Update(txn, p.fragment, want) })
 	if updateErr != nil {

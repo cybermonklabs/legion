@@ -60,32 +60,7 @@ type repositoryRoleHead struct {
 	commit      string
 	expires     time.Time
 	err         error
-	limit       *githubrest.Answer
 	provisional bool
-}
-
-type heldRefusal struct {
-	error
-	answer githubrest.Answer
-}
-
-func (h *heldRefusal) Unwrap() error { return h.error }
-
-func (h *heldRefusal) As(target any) bool {
-	answer, ok := target.(**githubrest.Answer)
-	if ok {
-		*answer = &h.answer
-	}
-	return ok
-}
-
-func (h *repositoryRoleHead) refusalAt(now time.Time) error {
-	if h.limit == nil {
-		return h.err
-	}
-	left := *h.limit
-	left.RetryAfter = h.expires.Sub(now)
-	return &heldRefusal{error: h.err, answer: left}
 }
 
 type roleListing struct {
@@ -141,7 +116,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		}
 		if started.Before(kept.expires) {
 			r.mu.Unlock()
-			return kept.commit, kept.refusalAt(started)
+			return kept.commit, nil
 		}
 	}
 	event := r.pushes[key]
@@ -163,15 +138,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		loading.expires = now.Add(repositoryCacheRecheckWait)
 	}
 	if err != nil && r.heads[key] == loading {
-		if answer, wait, limited := defaultBranchLimit(err); limited {
-			loading.limit = answer
-			loading.expires = now.Add(wait)
-			err = fmt.Errorf("%w; the daemon reads it again after %s, when GitHub's rate limit ends, or sooner after a push notice for the branch",
-				err, loading.expires.UTC().Format(time.RFC3339))
-			loading.err = err
-		} else {
-			delete(r.heads, key)
-		}
+		delete(r.heads, key)
 	}
 	close(loading.done)
 	r.mu.Unlock()
@@ -198,24 +165,17 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 }
 
 func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
-	return r.readDefinitions(ctx, repo, branch, names, false)
-}
-
-func (r *repositoryRoles) readDefinitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string, fresh bool) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	key := r.branchKey(repo, branch)
 	paths := make([]string, len(names))
 	for i, name := range names {
 		paths[i] = repositoryRolePath(claim.Role(name))
 	}
-	var listing roleListing
-	var err error
-	if fresh {
-		listing, err = r.freshRoleListing(ctx, repo, branch)
-	} else {
-		listing, err = r.listRoleFiles(ctx, repo, key)
+	commit, err := r.head(ctx, repo, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
 	}
-	commit := listing.commit
+	listing, err := r.listRoleFilesAt(ctx, repo, key, commit)
 	switch {
 	case err != nil:
 		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
@@ -236,13 +196,7 @@ func (r *repositoryRoles) readDefinitions(ctx context.Context, repo ghrepo.Repos
 				repositoryRolePath(role), repo, commit, size, prompts.MostRoleFileBytes)}
 			continue
 		}
-		var file roleFile
-		var err error
-		if fresh {
-			file, err = r.fetch(ctx, repo, role, commit, roleFile{})
-		} else {
-			file, err = r.readCurrentAt(ctx, repo, key, role, commit)
-		}
+		file, err := r.readCurrentAt(ctx, repo, key, role, commit)
 		switch {
 		case err != nil:
 			return nil, nil, err
@@ -263,18 +217,6 @@ func (r *repositoryRoles) readDefinitions(ctx context.Context, repo ghrepo.Repos
 		defined = append(defined, definition)
 	}
 	return defined, refused, nil
-}
-
-func (r *repositoryRoles) freshRoleListing(ctx context.Context, repo ghrepo.Repository, branch string) (roleListing, error) {
-	github, err := r.readClient(ctx, repo)
-	if err != nil {
-		return roleListing{}, err
-	}
-	commit, err := readHead(ctx, github, repo, branch)
-	if err != nil {
-		return roleListing{}, err
-	}
-	return r.fetchRoleListing(ctx, github, repo, commit)
 }
 
 func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {

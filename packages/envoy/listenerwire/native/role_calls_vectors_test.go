@@ -163,11 +163,7 @@ func plainHolders(a native.RoleHoldersAnswer) map[string]any {
 		holder["session"], holder["client_instance_id"] = h.Session, h.ClientInstanceID
 		holders = append(holders, holder)
 	}
-	group := func(g native.RoleGroupState) map[string]any {
-		return map[string]any{"side": g.Side, "number": g.Number}
-	}
 	fields["next"], fields["listener_serves_all"], fields["holders"] = orNull(a.Next), a.ListenerServesAll, holders
-	fields["groups"] = map[string]any{"small": group(a.Small), "rest": group(a.Rest)}
 	return fields
 }
 

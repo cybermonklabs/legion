@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -163,6 +162,19 @@ const (
 
 func sectionedPlan(sections ...string) string {
 	return "# Plan\n\n" + strings.Join(sections, "\n")
+}
+
+// A section lifted from last to first is the only section named: the three it passed keep their
+// order, so none of them moved, though each stands one place lower.
+func TestTheChangeSetNamesASectionLiftedToTheTopAsTheOnlyOneMoved(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	artifactID := uploadDocumentVersions(t, handler, "plan.md",
+		sectionedPlan(goalSection, scopeSection, risksSection, rolloutSection),
+		sectionedPlan(rolloutSection, goalSection, scopeSection, risksSection))
+
+	apitest.RequireChanges(t, readChanges(t, handler, artifactID, 1, 2),
+		[]apitest.ServedSection{{Heading: "Rollout", Occurrence: 0, Change: "moved"}}, []apitest.ServedBlockRef{})
 }
 
 // A section that moved and whose text changed is named changed, once, and never moved: its text
@@ -517,7 +529,7 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 	for _, tc := range []struct {
 		name          string
 		before, after string
-		want          []documentswire.ArtifactBlockChange
+		want          []documents.ArtifactBlockChangeForTest
 	}{
 		{
 			name: "a repeated requirement id",
@@ -525,14 +537,14 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 				requirement("r1", "The read is fast."),
 			after: "# Spec\n\n## Requirements\n\n" + requirement("r1", "The read succeeds at once.") +
 				requirement("r1", "The read is fast."),
-			want: []documentswire.ArtifactBlockChange{{ID: "r1", Type: "requirement", Change: "changed"}},
+			want: []documents.ArtifactBlockChangeForTest{{ID: "r1", Type: "requirement", Change: "changed"}},
 		},
 		{
 			name:   "a requirement that shares its id with an ask",
 			before: "# Spec\n\n## Decisions\n\n" + apitest.WaveAsk + "\n" + requirement("wave", "The read succeeds."),
 			after: "# Spec\n\n## Decisions\n\n" + apitest.WaveAsk + "\n" + requirement("wave", "The read succeeds at once.") +
 				requirement("r2", "The read is logged."),
-			want: []documentswire.ArtifactBlockChange{{ID: "r2", Type: "requirement", Change: "added"}},
+			want: []documents.ArtifactBlockChangeForTest{{ID: "r2", Type: "requirement", Change: "added"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

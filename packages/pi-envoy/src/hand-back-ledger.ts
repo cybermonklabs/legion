@@ -1,15 +1,9 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
-import {
-  type EnvoyClient,
-  isBusUnanswered,
-  listenerRoleKey,
-  stopHandBack,
-} from "@legion/envoy-client/transport";
+import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-client/transport";
+import { listenerRoleKey } from "./listener-role-name";
 
 export interface HandBackLedger {
-  readonly handBack: (topic: string, id: string, leftBy?: string) => Promise<void>;
-  readonly owes: (topic: string, id: string) => boolean;
   readonly handBackOrAbandon: (
     topic: string,
     id: string,
@@ -48,12 +42,10 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
 
   const keyOf = (topic: string, id: string): string => `${topic}@${id}`;
 
-  const handBack = async (
-    topic: string,
-    id: string,
-    leftBy = deps.clientInstanceID
-  ): Promise<void> => {
-    await deps.client().unsubscribe({ sessionID: id, topics: [topic], clientInstanceID: leftBy });
+  const handBack = async (topic: string, id: string): Promise<void> => {
+    await deps
+      .client()
+      .unsubscribe({ sessionID: id, topics: [topic], clientInstanceID: deps.clientInstanceID });
   };
 
   const warnRefused = (error: unknown, logFields: Record<string, unknown>): void => {
@@ -66,10 +58,6 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   };
 
   return {
-    handBack,
-
-    owes: (topic, id) => pending.has(keyOf(topic, id)) || abandoned.has(keyOf(topic, id)),
-
     handBackOrAbandon: (topic, id, logFields) =>
       handBack(topic, id).catch((error: unknown) => {
         abandoned.set(keyOf(topic, id), { topic, id });

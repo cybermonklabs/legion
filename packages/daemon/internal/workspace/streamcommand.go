@@ -65,12 +65,7 @@ func (r execRunner) startStream(ctx context.Context, command Command) (*streamCo
 		return nil, fmt.Errorf("workspace command %s has no process starter", strings.Join(command.Argv, " "))
 	}
 	lifetime, stop := context.WithCancel(context.WithoutCancel(ctx))
-	env, err := r.env(command)
-	if err != nil {
-		stop()
-		return nil, err
-	}
-	child, _, err := r.child(lifetime, command, env)
+	child, _, err := r.child(lifetime, command)
 	if err != nil {
 		stop()
 		return nil, err

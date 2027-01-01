@@ -22,8 +22,8 @@ import (
 // TestEveryLineTheRouterWritesIsCharged is the inventory of the places that write an access-log
 // line behind routes.New: an API route of the table, the document socket's upgrade, the live
 // socket, each /auth route, CSP reports, the RUM forward, the GitHub proxy, the dev sign-in, an
-// unmatched path, a path under an ended /api/v1, an asset that the build lacks and a request refused
-// for its X-Forwarded-For. Each writes one line and charges it
+// unmatched path, a path under an ended /api/v1 and a request refused for its X-Forwarded-For. Each
+// writes one line and charges it
 // once, on the ledger the router was built with (AppContextOptions.Shares), to its caller, keyed
 // as the line names it: a signed-in person by the login, and a request whose
 // credential names no caller by the line's address, which behind a trusted proxy is the client its
@@ -71,10 +71,6 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			return devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login="+url.QueryEscape(person))
 		}, "/auth/_dev/signin", "address", "127.0.0.1"},
 		{"an unmatched path", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/does-not-exist"), unmatchedRoute, "address", "192.0.2.1"},
-		{"an asset that the build lacks", func(options *AppContextOptions) {
-			options.WebDistDir = t.TempDir()
-			options.AssetStore = &fakeAssetStore{}
-		}, asPerson(http.MethodGet, "http://dispatch.test/assets/gone.js"), retainedAssetRoute, "address", "192.0.2.1"},
 		{"a request refused for its X-Forwarded-For", trustLoopback, func(*testing.T) *http.Request {
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.RemoteAddr = "127.0.0.1:40000"

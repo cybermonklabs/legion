@@ -21,7 +21,7 @@ func noteRefusalCaller(ctx context.Context, caller ResolvedCaller) {
 	}
 }
 
-func NoteLimitedCaller(r *http.Request) {
+func noteLimitedCaller(r *http.Request) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		noteRefusalCaller(r.Context(), caller)
 	}

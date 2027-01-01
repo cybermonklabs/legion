@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -108,15 +107,15 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 				first = key
 			}
 		}
-		holders := make([]issues.RankHolder, 0, len(holding))
+		holders := make([]dispatch.RankHolder, 0, len(holding))
 		for _, key := range holding {
-			holders = append(holders, issues.RankHolder{Issue: key})
+			holders = append(holders, dispatch.RankHolder{Issue: key})
 		}
-		return dispatch.DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
+		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
 			Project: project, Setting: string(record.BoardRankAlone),
-			Bands: []issues.RankBand{{Band: record.BandAll, Returned: []string{}, Starting: ordered}},
-			First: &first, Holders: holders,
-			ReadSet: issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}},
+			Bands: []dispatch.RankBand{{Band: record.BandAll, Returned: []string{}, Starting: ordered}},
+			First: first, Holders: holders,
+			ReadSet: dispatch.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}},
 			ReadAt:  time.Now(),
 		}}, nil
 	}}
@@ -172,7 +171,7 @@ func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
 	}{
 		{name: "no answer", err: errors.New("test: Dispatch did not answer in time"),
 			reason: "Dispatch did not answer the read: test: Dispatch did not answer in time"},
-		{name: "unread answer", answer: dispatch.DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_TEST_UNREAD", Reason: "the test's board hides an input"}},
+		{name: "unread answer", answer: dispatch.DeliveryRankAnswer{Unread: &dispatch.RankUnread{Code: "RANK_TEST_UNREAD", Reason: "the test's board hides an input"}},
 			reason: "Dispatch could not read the decision: RANK_TEST_UNREAD: the test's board hides an input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

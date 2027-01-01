@@ -26,5 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: forwardMergesResponse{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 			{Condition: apicode.ForwardMergeQueryInvalid, Code: apicode.InvalidQuery}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

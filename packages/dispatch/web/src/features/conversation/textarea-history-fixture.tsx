@@ -1,4 +1,3 @@
-import { Button, GrowingTextarea } from "@legion/design/ui";
 // biome-ignore lint/style/noRestrictedImports: an input method's composition and the browser's own edits have no user-event form, so these fixtures dispatch the events the browser sends for them.
 import { fireEvent, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -38,8 +37,8 @@ function Box({
     write: onText,
   });
   return (
-    <GrowingTextarea
-      label={label}
+    <textarea
+      aria-label={label}
       onChange={(event) =>
         onText(normalize === undefined ? event.target.value : normalize(event.target.value))
       }
@@ -66,17 +65,22 @@ export function Page({ initial = "" }: { initial?: string }): ReactNode {
   return (
     <>
       <Box field={field} label="Draft" onText={setText} text={text} />
-      <Button onClick={() => attach(REFERENCE)}>Attach</Button>
-      <Button
+      <button onClick={() => attach(REFERENCE)} type="button">
+        Attach
+      </button>
+      <button
         onClick={() => {
           attach(REFERENCE);
           attach(SECOND);
         }}
+        type="button"
       >
         Attach two
-      </Button>
-      <Button onClick={() => setText("")}>Send</Button>
-      <Button>Elsewhere</Button>
+      </button>
+      <button onClick={() => setText("")} type="button">
+        Send
+      </button>
+      <button type="button">Elsewhere</button>
     </>
   );
 }
@@ -89,15 +93,16 @@ export function SharedDraft(): ReactNode {
     <>
       <Box draft="answer:ask-1" field={card} label="Card" onText={setText} text={text} />
       <Box draft="answer:ask-1" field={margin} label="Margin" onText={setText} text={text} />
-      <Button
+      <button
         onClick={() => {
           markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
           markHostEdit(card.current, (current) => appendToDraft(current, SECOND));
           setText((current) => appendToDraft(appendToDraft(current, REFERENCE), SECOND));
         }}
+        type="button"
       >
         Land
-      </Button>
+      </button>
     </>
   );
 }
@@ -120,23 +125,27 @@ export function ClearedDraft({ shared }: { shared: boolean }): ReactNode {
       {shared ? (
         <Box draft={draft} field={margin} label="Margin" onText={setText} text={text} />
       ) : null}
-      <Button onClick={clear}>Clear</Button>
-      <Button
+      <button onClick={clear} type="button">
+        Clear
+      </button>
+      <button
         onClick={() => {
           clear();
           setCardShown(false);
         }}
+        type="button"
       >
         Clear and close
-      </Button>
-      <Button
+      </button>
+      <button
         onClick={() => {
           markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
           setText((current) => appendToDraft(current, REFERENCE));
         }}
+        type="button"
       >
         Land
-      </Button>
+      </button>
     </>
   );
 }

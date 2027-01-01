@@ -39,7 +39,6 @@ def request_role_tests(data, declare, env):
         services = ["postgres"],
         tag = "issuerls_previous",
         tags = [
-            "cpu:4",
             "release-comparison",
             "x86_64",
         ],

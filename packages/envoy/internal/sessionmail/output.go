@@ -148,11 +148,17 @@ func OutcomeText(outcome Outcome) string {
 	if outcome.ReportErr == nil {
 		progressText(&out, report.GivenAgain)
 	}
-	if outcome.ReportErr != nil || report.Status != "report" || slices.Contains(report.Unread, "presence") {
+	if outcome.ReportErr != nil || report.Status != "report" || slices.Contains(report.Unread, "presence") || slices.Contains(report.Unread, "mark") {
 		fmt.Fprintln(&out, "The session's present state is unknown.")
 	}
-	if slices.ContainsFunc(report.Reasons, func(reason Reason) bool { return reason.Code == "away" }) {
-		fmt.Fprintln(&out, "delivery: away")
+	delayed := false
+	for _, reason := range report.Reasons {
+		if reason.Code == "away" || reason.Code == "suspended" {
+			fmt.Fprintf(&out, "delivery: %s\n", reason.Code)
+			delayed = true
+		}
+	}
+	if delayed {
 		fmt.Fprintln(&out, "The session gets this mail only at its next start, while retained within 72 hours.")
 	}
 	return out.String()

@@ -1,18 +1,19 @@
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import { isToldByList } from "./answer-gaps";
 import { SESSION } from "./context";
-import { goneOver, type ObservedCopy, shownIn, UNTOUCHED } from "./dropped";
+import { goneOver, type ObservedCopy, shownIn } from "./dropped";
 import type { Facts } from "./facts";
-import { broughtAgain, fullPageFacts, isOwnLoss } from "./full-page";
+import { fullPageFacts, isOwnLoss } from "./full-page";
 import { gapName, type Host } from "./host";
 import type { Seen } from "./judge";
 import { knownDone, movesTo, OTHER_MAILBOX, takenAgain } from "./mailbox";
 import { NO_REFUSED_READS } from "./nothing";
-import { crossesGaps, isPastGaps } from "./page-gaps";
+import { crossesGaps } from "./page-gaps";
 import { lowerPlace, toldSpots } from "./page-place";
-import type { Moment } from "./removals";
-import type { MailRequest } from "./types";
-import { namedWait, waitsStill } from "./waits";
+import type { SessionRequest } from "./types";
+import { namedWait, waitsAt } from "./waits";
+
+type MailRequest = Extract<SessionRequest, { verb: "mail" }>["request"];
 
 function passesOver(
   facts: Facts,
@@ -26,31 +27,21 @@ function passesOver(
   const shownIds = new Set(page.copies.map(({ message_id }) => message_id));
   const isPassed = (id: string, store: string | undefined, seq: bigint) =>
     store === page.mailbox_id && seq <= through && !open.some(({ name }) => name === id);
-  const isAhead = ({ copy, store }: ObservedCopy) =>
-    from === undefined && store === page.mailbox_id && copy.seq > through;
-  const putOff = new Map(
-    [...facts.putOff].filter(([id]) => {
-      const heard = facts.heard.get(id);
-      const isShown = from !== undefined || shownIds.has(id);
-      return isShown || !isPassed(id, heard?.store, heard?.seq ?? 0n);
-    })
-  );
-  const leftOut = [...facts.putOff].flatMap(([id, at]) => {
-    const seq = facts.heard.get(id)?.seq;
-    return putOff.has(id) || seq === undefined ? [] : [{ id, seq, at }];
-  });
   return {
     ...facts,
-    putOff,
-    leftOut: [...facts.leftOut, ...leftOut],
-    copies: facts.copies
-      .filter(
-        ({ isPast, store, copy: { message_id, seq } }) =>
-          shown.has(seq) ||
-          !(from === undefined || (isPast && seq > from)) ||
-          !isPassed(message_id, store, seq)
-      )
-      .map((one) => (isAhead(one) ? { ...one, isBefore: true } : one)),
+    copies: facts.copies.filter(
+      ({ isPast, store, copy: { message_id, seq } }) =>
+        shown.has(seq) ||
+        !(from === undefined || (isPast && seq > from)) ||
+        !isPassed(message_id, store, seq)
+    ),
+    putOff: new Map(
+      [...facts.putOff].filter(([id]) => {
+        const heard = facts.heard.get(id);
+        const isShown = from !== undefined || shownIds.has(id);
+        return isShown || !isPassed(id, heard?.store, heard?.seq ?? 0n);
+      })
+    ),
   };
 }
 
@@ -58,6 +49,16 @@ const aboveRead = (page: SessionMailPage, { after }: MailRequest): SessionMailPa
   ...page,
   copies: page.copies.filter(({ seq }) => seq > (after.get(SESSION) ?? -1n)),
 });
+
+function isPastGaps(
+  { copies, more, retry_after_ms: wait, through }: SessionMailPage,
+  { after }: MailRequest
+): boolean {
+  const end = through.get(SESSION)?.seq;
+  const from = after.get(SESSION);
+  if (end === undefined) return false;
+  return copies.length > 0 || (from !== undefined && end > from) || !(more || wait !== undefined);
+}
 
 /** @internal What a page has shown, for the place that it holds. */
 export const wordsOf = ({ copies, mailbox_id: store }: SessionMailPage) =>
@@ -100,9 +101,8 @@ export function lateFacts(
   const page = aboveRead(given, read);
   if (page.mailbox_id !== facts.store)
     return {
-      ...(after.has(SESSION) ? facts : lowerPlace(facts, page)),
+      ...facts,
       dropped: shownIn(facts, wordsOf(page)),
-      ...namedWait(facts, call, page, now),
       openAt: named === undefined && !after.has(SESSION) ? facts.newest : facts.openAt,
     };
   const crossed = crossesGaps(facts, page);
@@ -117,12 +117,10 @@ export function pageFacts(
     now,
     host,
     read,
-    sent,
   }: {
     readonly now: number;
     readonly host: Host;
     readonly read: MailRequest;
-    readonly sent: Moment;
   }
 ): Facts {
   const isOtherTry =
@@ -130,11 +128,8 @@ export function pageFacts(
   const isBeforeReset = call < facts.droppedThrough;
   const isEnded = call <= facts.invalidatedThrough || isOtherTry || isBeforeReset;
   if (given.gaps_full) {
-    return fullPageFacts(facts, call, given, {
-      host,
-      isLate: isEnded || call <= facts.movedAt,
-      now,
-    });
+    const isLate = isEnded || call <= facts.movedAt;
+    return fullPageFacts(facts, call, given, { host, isLate, now });
   }
   const page = aboveRead(given, read);
   const isAnew = !read.after.has(SESSION);
@@ -190,8 +185,11 @@ export function pageFacts(
     });
     const isSame = (one: ObservedCopy) => one.store === store && one.copy.seq === seq;
     copies = copies.some(isSame)
-      ? copies.map((one) => (isSame(one) ? { ...one, link, ...UNTOUCHED } : one))
-      : [...copies, { store, copy, call, link, signIn: current.signIn, ...UNTOUCHED }];
+      ? copies.map((one) => (isSame(one) ? { ...one, link, isPutOff: false, isPast: false } : one))
+      : [
+          ...copies,
+          { store, copy, call, link, signIn: current.signIn, isPutOff: false, isPast: false },
+        ];
     const known = taken.get(id);
     if (known !== undefined && known.confirmed === undefined && known.store !== store)
       taken.set(id, { ...known, store, seq, link: OTHER_MAILBOX, from: known.from ?? known.store });
@@ -239,10 +237,9 @@ export function pageFacts(
     doubts: stillDoubted,
     isElsewhere: false,
     openAt: call > (current.openAt ?? call) ? undefined : current.openAt,
-    ...namedWait({ ...current, waits: waitsStill(current.waits, store, sent) }, call, page, now),
+    ...namedWait({ ...current, waits: waitsAt(current.waits, "") }, call, page, now),
   };
-  const { broughtGaps, gaps, had } = current;
-  const slept = { ...current.slept, gaps: broughtAgain(current.slept.gaps, page) };
+  const { broughtGaps, gaps, had, slept } = current;
   const after = slept.after !== undefined && call > slept.after ? undefined : slept.after;
   next = {
     ...next,

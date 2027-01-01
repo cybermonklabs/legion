@@ -2,7 +2,7 @@ import {
   DISPATCH_WRITING_BOXES,
   type DispatchWriting,
   type DispatchWritingBox,
-  type DispatchWritingBoxReach,
+  type DispatchWritingBoxRow,
   dispatchWritingBox,
 } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
@@ -166,7 +166,7 @@ export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = 
   "#": [`Issues: ${HOST_TITLE}`],
 };
 
-export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxReach[] {
+export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxRow[] {
   return DISPATCH_WRITING_BOXES.filter((row) => row.box === box && row.covered);
 }
 

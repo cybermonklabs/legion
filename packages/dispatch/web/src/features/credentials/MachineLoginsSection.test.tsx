@@ -99,7 +99,9 @@ function renderPage() {
 test("an expired login whose sessions still run is listed and marked so, and Revoke ends it", async () => {
   const user = userEvent.setup();
   let live = [devbox, stale];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
+    credentials: live,
+  }));
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     live = live.filter((login) => login.credential_id !== id);
   });
@@ -144,10 +146,12 @@ test("revoking a machine login refreshes Live grants", async () => {
     record_id: null,
   };
   let grants = [grant];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => logins);
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockImplementation(
-    async () => grants
-  );
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
+    credentials: logins,
+  }));
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockImplementation(async () => ({
+    grants,
+  }));
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async () => {
     logins = [];
     grants = [];
@@ -185,7 +189,9 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
   jest.useFakeTimers();
   const user = userOnFakeClock();
   let live = [devbox, laptop];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
+    credentials: live,
+  }));
   const revokeAnswer = Promise.withResolvers<void>();
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     await revokeAnswer.promise;
@@ -232,7 +238,9 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
 test("a service's login someone else approved is listed by its service and its approver, and its Revoke says its pods end", async () => {
   const user = userEvent.setup();
   let live = [daemon, devbox];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
+    credentials: live,
+  }));
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     live = live.filter((login) => login.credential_id !== id);
   });
@@ -275,7 +283,9 @@ test("a service's login from a broker that sends no subject is shown as one a pe
   const fromOlderBroker: LauncherCredentialResp = { ...daemon };
   Reflect.deleteProperty(fromOlderBroker, "subject");
   Reflect.deleteProperty(fromOlderBroker, "person");
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([fromOlderBroker]);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [fromOlderBroker],
+  });
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
@@ -306,7 +316,9 @@ test("a service's token login names its ServiceAccount, and its Revoke says what
     host: "legion-system/legion-daemon-legion",
     subject: "system:serviceaccount:legion-system:legion-daemon-legion",
   };
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([tokenLogin]);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [tokenLogin],
+  });
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
@@ -345,11 +357,9 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
     host: "legion-system/legion-daemon-legion",
     subject: "system:serviceaccount:legion-system:legion-daemon-legion",
   };
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([
-    adaPod,
-    adaRolePod,
-    serviceToken,
-  ]);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [adaPod, adaRolePod, serviceToken],
+  });
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
@@ -400,7 +410,9 @@ test("two logins of one service on one host are told apart by their credential i
     issued_at: "2026-10-03T10:00:00Z",
   };
   let live = [daemon, copy];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
+    credentials: live,
+  }));
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     live = live.filter((login) => login.credential_id !== id);
   });
@@ -431,7 +443,9 @@ test("two logins of one service on one host are told apart by their credential i
 test("a machine login approved on the page joins the list", async () => {
   const user = userEvent.setup();
   let live: LauncherCredentialResp[] = [];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
+    credentials: live,
+  }));
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue({
     dispatch_scopes: null,
     approver: "ada@example.com",
@@ -484,7 +498,9 @@ test("a Dispatch sign-in is marked with its approved scopes, an unknown one as i
     { ...laptop, credential_id: "cred-newer", dispatch_scopes: ["person", "triage"] },
     { ...daemon, credential_id: "cred-none", dispatch_scopes: [], service: null },
   ];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue(signIns);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: signIns,
+  });
 
   try {
     renderPage();
@@ -502,7 +518,9 @@ test("a Dispatch sign-in is marked with its approved scopes, an unknown one as i
 });
 
 test("the list says who may revoke a login and what a revoke ends, beside what a sign-in is", async () => {
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([devbox]);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [devbox],
+  });
 
   try {
     renderPage();
@@ -535,7 +553,9 @@ test("a Dispatch sign-in's row names its reason, and its Revoke asks about the s
     dispatch_scopes: ["person"],
     reason: "the release tool",
   };
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([signIn]);
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [signIn],
+  });
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 

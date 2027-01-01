@@ -90,7 +90,3 @@ func (s *Server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }
-
-func NewAgentPublishRecorder() *AgentPublishRecorder {
-	return &AgentPublishRecorder{}
-}

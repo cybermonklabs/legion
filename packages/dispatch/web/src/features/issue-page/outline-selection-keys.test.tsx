@@ -316,7 +316,6 @@ function detailsModel(): MarginSheetModel {
       closedByReader: () => false,
       closeThread: () => {},
       expanded: true,
-      reply: undefined,
       replySending: false,
       thread: undefined,
       toggle: () => {},
@@ -330,7 +329,7 @@ const HOLDS_NO_PANEL = () => {};
 function DetailsFill(): null {
   const fill = useCallback(
     (conversation: ReactNode) => (
-      <IssueMarginCards panelHost={HOLDS_NO_PANEL}>{conversation}</IssueMarginCards>
+      <IssueMarginCards conversation={conversation} panelHost={HOLDS_NO_PANEL} />
     ),
     []
   );

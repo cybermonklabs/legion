@@ -42,5 +42,10 @@ func ExpectAssignee(t *testing.T, got *string, want string) {
 
 func UnassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	t.Helper()
-	return ChangeIssue(t, handler, key, map[string]any{"assignee": nil}, "alice")
+	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
+		map[string]any{"assignee": nil}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("clear the assignee of %s: status=%d body=%s", key, response.Code, response.Body.String())
+	}
+	return DecodeBody[model.Issue](t, response)
 }

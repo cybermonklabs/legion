@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -40,7 +39,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v2/projects/" + rigP + "/controller"
+	path := "/api/v1/projects/" + rigP + "/controller"
 	subject, _ := r.daemonSubject()
 	client, brokerTransport := r.daemonClient(subject)
 	cfg := config.Config{
@@ -108,15 +107,15 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("%s returned %q, want %q (empty means null)", source, *got, want)
 		}
 	}
-	requireBindings := func(p0, status string) legion.ProjectControllerRecord {
+	requireBindings := func(p0, status string) dispatch.ProjectControllerRecord {
 		t.Helper()
-		var got legion.ProjectControllerRecord
+		var got dispatch.ProjectControllerRecord
 		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
 		checkSession("GET controller session", got.Session, p0)
 		checkSession("GET controller status_session", got.StatusSession, status)
 		return got
 	}
-	requireSession := func(want string) legion.ProjectControllerRecord {
+	requireSession := func(want string) dispatch.ProjectControllerRecord {
 		t.Helper()
 		return requireBindings(want, want)
 	}
@@ -244,13 +243,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		held.now, held.clock, other.now = clock.Now, clock, clock.Now
 		entered := make(chan dispatch.ProjectControllerPublication, 1)
 		release := make(chan struct{})
-		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
+		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
 			entered <- sent
 			select {
 			case <-release:
 				return w.putProjectController(ctx, project, sent)
 			case <-ctx.Done():
-				return legion.ProjectControllerRecord{}, ctx.Err()
+				return dispatch.ProjectControllerRecord{}, ctx.Err()
 			}
 		}
 		holdCtx, cancel := context.WithCancel(ctx)
@@ -293,9 +292,9 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	register(st, generation, first.session, true)
 	delayed := outboxOf(w)
 	var pending dispatch.ProjectControllerPublication
-	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
+	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
 		pending = sent
-		return legion.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
+		return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
 	}
 	runOnce(delayed)
 	queued(0)

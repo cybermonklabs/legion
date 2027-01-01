@@ -1,7 +1,6 @@
 import { expect, type Locator } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
-import { insertItems } from "./hand-written-rows";
 import { authorLiteral } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -28,7 +27,7 @@ export async function seedDecisionBody({
 }): Promise<string> {
   const turn =
     askId === undefined ? "null" : sqlLiteral(author.kind === "user" ? "agent" : "human");
-  const seeded = await insertItems(`
+  const seeded = await sql(`
     with seeded as (
       insert into comments (issue_key, author, body, ask_id, reply_to, turn)
       values (${sqlLiteral(issueKey)}, ${authorLiteral(author)}, ${sqlLiteral(body)},

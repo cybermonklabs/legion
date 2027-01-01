@@ -125,13 +125,10 @@ func verifySeedAsks(ctx context.Context, a *api, checks []askSeedCheck) error {
 
 func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObservation, error) {
 	obs := seedObservation{Check: c, Counts: make([]int, len(c.Counts))}
-	base, err := url.Parse(c.Path)
-	if err != nil || !strings.HasPrefix(base.Path, "/api/v2/") {
-		return obs, fmt.Errorf("not a verification route: %q", c.Path)
-	}
-	var answer map[string]any
-	var rows []any
 	path := c.Path
+	if !strings.HasPrefix(path, "/api/v1/") {
+		return obs, fmt.Errorf("not a verification route: %q", path)
+	}
 	for {
 		res := a.call(ctx, "GET", path, who{person: c.Login}, nil)
 		if !res.ok() {
@@ -140,7 +137,7 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 		obs.Bytes += len(res.body)
 		dec := json.NewDecoder(bytes.NewReader(res.body))
 		dec.UseNumber()
-		answer = nil
+		var answer any
 		if err := dec.Decode(&answer); err != nil {
 			return obs, err
 		}
@@ -150,59 +147,31 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 		if c.TextBytes > 0 {
 			obs.TextBytes += seedAnswerTextBytes(answer)
 		}
-		page, isList := answer["items"].([]any)
-		if !isList {
-			break
+		for i, want := range c.Counts {
+			got, err := seedFieldCount(answer, want.Field)
+			if err != nil {
+				return obs, fmt.Errorf("%s: %w", want.Population, err)
+			}
+			obs.Counts[i] += got
 		}
-		rows = append(rows, page...)
-		answer["items"] = rows
-		next, err := nextSeedPage(base, answer, page, len(rows))
-		if err != nil {
-			return obs, fmt.Errorf("GET %s: %w", path, err)
+		if !strings.Contains(c.Path, "state=dismissed") {
+			return obs, nil
 		}
-		if next == "" {
-			break
+		obj, _ := answer.(map[string]any)
+		rawCursor := obj["next_cursor"]
+		cursor, ok := rawCursor.(string)
+		if !ok && rawCursor != nil {
+			return obs, fmt.Errorf("expected a string next_cursor")
 		}
-		if next == path {
-			return obs, fmt.Errorf("GET %s: its next page is itself after %d rows", path, len(rows))
+		if cursor == "" {
+			return obs, nil
+		}
+		next := c.Path + "&cursor=" + url.QueryEscape(cursor)
+		if next == path || obs.Counts[0] > c.Counts[0].Want {
+			return obs, fmt.Errorf("unexpected dismissed cursor after %d rows (want %d)", obs.Counts[0], c.Counts[0].Want)
 		}
 		path = next
 	}
-	for i, want := range c.Counts {
-		got, err := seedFieldCount(answer, want.Field)
-		if err != nil {
-			return obs, fmt.Errorf("%s: %w", want.Population, err)
-		}
-		obs.Counts[i] = got
-	}
-	return obs, nil
-}
-
-func nextSeedPage(base *url.URL, answer map[string]any, page []any, read int) (string, error) {
-	total, counted := answer["total"].(json.Number)
-	query := base.Query()
-	query.Set("limit", strconv.Itoa(listPageLimit(base.String())))
-	switch {
-	case len(page) == 0:
-		if counted && total.String() != strconv.Itoa(read) {
-			return "", fmt.Errorf("the list ends at %d of its %s rows", read, total)
-		}
-		return "", nil
-	case counted:
-		if total.String() == strconv.Itoa(read) {
-			return "", nil
-		}
-		query.Set("offset", strconv.Itoa(read))
-	default:
-		last, _ := page[len(page)-1].(map[string]any)
-		at, _ := last["dismissed_at"].(string)
-		id, _ := last["thread_id"].(string)
-		if at == "" || id == "" {
-			return "", fmt.Errorf("a list with no total, whose last row has no position")
-		}
-		query.Set("before", at+","+id)
-	}
-	return base.Path + "?" + query.Encode(), nil
 }
 
 func seedAnswerTextBytes(value any) int {
@@ -218,7 +187,7 @@ func seedAnswerTextBytes(value any) int {
 			case "body", "question", "subject", "first_line", "text":
 				text, _ := item.(string)
 				n += len(text)
-			case "answer", "previous", "reply", "thread", "replies", "edits", "answers", "items":
+			case "answer", "ask", "comment", "previous", "reply", "thread", "replies", "edits", "answers", "rows":
 				n += seedAnswerTextBytes(item)
 			}
 		}
@@ -226,37 +195,41 @@ func seedAnswerTextBytes(value any) int {
 	return n
 }
 
-func seedFieldCount(answer map[string]any, field string) (int, error) {
+func seedFieldCount(answer any, field string) (int, error) {
 	turn, byTurn := strings.CutPrefix(field, "waiting_on:")
-	if field == "waiting_on_person" || byTurn {
-		rows, ok := answer["items"].([]any)
+	if field == "$" || field == "waiting_on_person" || byTurn {
+		rows, ok := answer.([]any)
 		if !ok {
-			return 0, fmt.Errorf("expected a list for %s", field)
+			return 0, fmt.Errorf("expected a JSON list for %s", field)
 		}
-		var count int
-		people := make(map[string]struct{})
-		for _, item := range rows {
-			row, _ := item.(map[string]any)
-			if byTurn {
+		switch field {
+		case "$":
+			return len(rows), nil
+		case "waiting_on_person":
+			people := make(map[string]struct{})
+			for _, item := range rows {
+				row, _ := item.(map[string]any)
+				person, _ := row["waiting_on_person"].(string)
+				if person == "" {
+					return 0, fmt.Errorf("open ask has no waiting_on_person")
+				}
+				people[person] = struct{}{}
+			}
+			return len(people), nil
+		default:
+			var count int
+			for _, item := range rows {
+				row, _ := item.(map[string]any)
 				if row["waiting_on"] == turn {
 					count++
 				}
-				continue
 			}
-			person, _ := row["waiting_on_person"].(string)
-			if person == "" {
-				return 0, fmt.Errorf("open ask has no waiting_on_person")
-			}
-			people[person] = struct{}{}
-		}
-		if byTurn {
 			return count, nil
 		}
-		return len(people), nil
 	}
-	obj := answer
-	if key, ok := strings.CutPrefix(field, "thread."); ok {
-		obj, _ = obj["thread"].(map[string]any)
+	obj, _ := answer.(map[string]any)
+	if key, ok := strings.CutPrefix(field, "ask."); ok {
+		obj, _ = obj["ask"].(map[string]any)
 		field = key
 	}
 	key, kind, byKind := strings.Cut(field, ":")

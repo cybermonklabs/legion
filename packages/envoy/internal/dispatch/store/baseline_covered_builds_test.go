@@ -1,9 +1,8 @@
-//go:build testhooks
-
 package store
 
 import (
 	"context"
+	"math"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -60,7 +59,7 @@ func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 	ctx := context.Background()
 	files, set := coveredSet(t)
 	held := func(store *Store) *Store {
-		store.largeTableBytes = -1
+		store.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
 		store.migrations = set
 		return store
 	}

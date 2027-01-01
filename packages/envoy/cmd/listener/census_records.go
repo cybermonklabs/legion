@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -32,6 +33,8 @@ const (
 	censusBodyDecoded   = "decoded"
 	censusBodyUndecoded = "undecoded"
 )
+
+const censusSuppliedBytes = 256
 
 const censusProcessRecordInterval = 60 * time.Second
 
@@ -210,17 +213,10 @@ func (w *registrationWriter) Write(p []byte) (int, error) {
 func (w *registrationWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
-	for {
-		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return w
-		}
-		next := wrapped.Unwrap()
-		if next == nil {
-			return w
-		}
-		w = next
+	if wrapped, ok := w.(*registrationWriter); ok {
+		return wrapped.ResponseWriter
 	}
+	return w
 }
 
 // recordRegistrationAnswer writes the record of a registration whose answer is sent while its handler
@@ -238,10 +234,21 @@ func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequ
 	}
 	note := wrapped.note
 	note.decoded = true
-	note.sessionID, note.plugin, note.pluginVersion = callerText(body.SessionID), callerText(body.Plugin), callerText(body.PluginVersion)
+	note.sessionID, note.plugin, note.pluginVersion = censusSupplied(body.SessionID), censusSupplied(body.Plugin), censusSupplied(body.PluginVersion)
 	note.topics = len(body.Topics)
 	note.resume = body.Delivery != nil && body.Delivery.Resume != nil
 	note.instanceEmpty = strings.TrimSpace(body.ClientInstanceID) == ""
+}
+
+func censusSupplied(s string) string {
+	cut := len(s)
+	if cut > censusSuppliedBytes {
+		cut = censusSuppliedBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+	}
+	return s[:cut]
 }
 
 func noteRegistrationAnswer(w http.ResponseWriter, value any) {

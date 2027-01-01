@@ -35,7 +35,6 @@ const (
 	handBackReleaseWait       = 2 * time.Second
 	handBackClearWait         = 250 * time.Millisecond
 	handBackReadWait          = 250 * time.Millisecond
-	handBackReadEvery         = 20 * time.Millisecond
 	receiveFlushWait          = time.Second
 	handBackMax               = inflightGrace + inflightCancelWait + receiveFlushWait + handBackRelayWritesWait + handBackReleaseWait + handBackDrainWait + handBackReadWait + handBackClearWait
 	receiveQueueCapacity      = 2 * consumerMaxAckPending
@@ -55,7 +54,6 @@ type receiveConfig struct {
 	inProgressEvery time.Duration
 	inflightGrace   time.Duration
 	handBackDelay   time.Duration
-	handBackRead    time.Duration
 }
 
 func productionReceiveConfig() receiveConfig {
@@ -69,7 +67,6 @@ func productionReceiveConfig() receiveConfig {
 		inProgressEvery: inProgressEvery,
 		inflightGrace:   inflightGrace,
 		handBackDelay:   handBackDelay,
-		handBackRead:    handBackReadWait,
 	}
 }
 
@@ -335,9 +332,6 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 	}
 	acquisition := r.bindings.acquire()
 	defer acquisition.discard()
-	if l != nil {
-		acquisition.underLease(l.Status().Between, anotherBuildsDurable)
-	}
 	var info *nats.ConsumerInfo
 	var subject string
 	take := &durableTake{start: start}
@@ -647,9 +641,6 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	r.term, r.state = t, receiveActive
 	r.mu.Unlock()
 	r.relays.setOwned(true)
-	if r.lease != nil && acquisition != nil {
-		r.lease.relayedAfter(acquisition.between)
-	}
 	go t.handle(r)
 	go t.keepAlive(r.timing.inProgressEvery)
 	return nil

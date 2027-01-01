@@ -428,7 +428,7 @@ func plainAnswer(body []*pmdoc.Node, ask asks.Ask) bool {
 	if ask.Answer == nil {
 		return false
 	}
-	answer := model.AskAnswer{Selected: ask.Answer.Selected}.Line()
+	answer := strings.Join(ask.Answer.Selected, ", ")
 	if ask.Answer.Text != nil && strings.TrimSpace(*ask.Answer.Text) != "" {
 		answer = *ask.Answer.Text
 	}

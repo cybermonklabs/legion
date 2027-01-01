@@ -1,5 +1,4 @@
 import { restoreRetiredBuildsBlock, retiredBuildsTable } from "./build-retirement";
-import { changeItems } from "./hand-written-rows";
 import { sql } from "./psql";
 
 export function sqlLiteral(value: string): string {
@@ -37,12 +36,13 @@ export async function setCreatedAt(
   id: string,
   iso: string
 ): Promise<void> {
-  const change = `UPDATE ${table} SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`;
-  await (table === "comments" ? changeItems(change) : sql(change));
+  await sql(
+    `UPDATE ${table} SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`
+  );
 }
 
 export async function setCommentAuthorService(commentId: string, service: string): Promise<void> {
-  await changeItems(
+  await sql(
     `UPDATE comments SET author = author || jsonb_build_object('service', ${sqlLiteral(service)}) WHERE id = ${sqlLiteral(commentId)}::uuid`
   );
 }

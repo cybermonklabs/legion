@@ -32,7 +32,7 @@ func protectedTestNames() []protectedTestName {
 	pair := func(name, family, key string) {
 		names = append(names, protectedTestName{name: name, family: family, key: key}, protectedTestName{name: name + "%2", family: family, key: key})
 	}
-	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events", "delivery-pull-requests"} {
+	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events"} {
 		pair(name, "dispatch", "")
 	}
 	names = append(names,
@@ -45,13 +45,7 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
 		protectedTestName{name: "catchup-retirements", family: "catchup"},
-	)
-	for topic := 1; topic <= 12; topic++ {
-		names = append(names, protectedTestName{name: fmt.Sprintf("catchup-topic-%d", topic), family: "catchup"})
-	}
-	names = append(names,
 		protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"},
-		protectedTestName{name: "catchup-old-mail", family: "catchup", stream: "ENVOY_MAILBOXES"},
 	)
 	for generation := 1; generation <= 32; generation++ {
 		names = append(names, protectedTestName{name: fmt.Sprintf("keep-to-max-age-g%d", generation), family: "retention", generation: generation})
@@ -218,7 +212,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
 	require.NoError(t, err)
-	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, tableDaemonAccount)
+	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	current := protectedTestGeneration(t, bus.RetentionDurable)
 	for label, grant := range grants {
@@ -245,7 +239,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 			case "Operator(released)":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased)
 			default:
-				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") {
+				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") || strings.HasPrefix(label, "DaemonGenerationGrant(") {
 					owner, kind = natsgrant.DaemonOwner(), "daemon"
 				}
 				for _, machine := range machines {
@@ -444,13 +438,6 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	ownerProjects[0] = "AB2"
 	all := natsgrant.Permissions{Publish: []string{">"}}
 	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", protectedTestGeneration(t, bus.RetentionDurable)), pc.Deny(all, owner).PublishDeny)
-}
-
-func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T) {
-	subject, err := listenerwire.ProjectWakeSubject("INFRA", true)
-	require.NoError(t, err)
-	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
-		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
 }
 
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {

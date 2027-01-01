@@ -1,7 +1,6 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
-  DOCUMENT_BUSY_CLOSE_CODE,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
@@ -12,7 +11,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
 import type { Awareness } from "y-protocols/awareness";
-import type { Doc } from "yjs";
+import { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
 import { openPendingEdits } from "./pending-edits";
@@ -26,7 +25,6 @@ import {
   startPendingSync,
   unsavedEntriesOfRows,
 } from "./pending-sync";
-import { createProofDoc } from "./proof-doc";
 import type { UnloadRow } from "./unload-fallback";
 
 export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
@@ -82,7 +80,6 @@ export interface ConnectionCallbacks {
   schemaCreatable: number;
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
-  onBusy(busy: boolean): void;
   onOutsideSchema(): void;
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
   readUnreadInput?(): void;
@@ -157,7 +154,7 @@ export function createDocumentConnection({
   callbacks,
 }: DocumentConnectionOptions): DocumentConnection {
   let sync: PendingSync | undefined;
-  const doc = createProofDoc({ gcFilter: () => sync?.mayCollect() ?? true });
+  const doc = new Doc({ gcFilter: () => sync?.mayCollect() ?? true });
   let destroyed = false;
   let announced = false;
   let provider: HocuspocusProvider;
@@ -173,14 +170,9 @@ export function createDocumentConnection({
   };
   const replaceAfter = (socket: WebSocket, ms: number) => {
     clearFocusTimer();
-    const unsent = socket.bufferedAmount;
     const replace = () => {
       focusTimer = undefined;
       if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
-        return;
-      }
-      if (socket.bufferedAmount < unsent) {
-        replaceAfter(socket, ms);
         return;
       }
       if (silent?.opened === false) {
@@ -294,12 +286,10 @@ export function createDocumentConnection({
         admitted = { readOnly, socket };
       }
       sync?.authenticated(readOnly);
-      callbacks.onBusy(false);
       callbacks.onAdmission(readOnly);
       notifyAdmitted();
     },
     onClose: ({ event }) => {
-      callbacks.onBusy(event.code === DOCUMENT_BUSY_CLOSE_CODE);
       if (isUpdateRefusedClose(event)) {
         provider.disconnect();
         callbacks.readUnreadInput?.();

@@ -12,13 +12,11 @@ import grants from "../../../contracts/fixtures/native-session-grant.json";
 import { rightsTo } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
 import { NatsCluster, type ServerIndex } from "../../test/native/nats-cluster";
-import { userOf } from "../../test/native/nats-users";
 import services from "../../test/native/service-grants.json";
 import { useNatsServerDirectory } from "../../test/nats-server";
-import type { MailHost, RoleGiven } from "../native/host";
-import { MailLinks } from "../native/mail-links";
-import { openRoleMail, type RoleMail } from "../native/mail-open";
-import { NativeMail } from "../native/native-mail";
+import type { RoleGiven, RoleHost } from "../native/host";
+import { openRoleMail, RoleLinks } from "../native/role-links";
+import { RoleMail } from "../native/role-mail";
 import { HOST_CALLS_MAX } from "../native/row";
 
 const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
@@ -41,14 +39,34 @@ const PRESENCE: EnvoyPresence = {
   capabilities: ["ordinary"],
 };
 
+interface Grant {
+  readonly publish: readonly string[];
+  readonly subscribe: readonly string[];
+  readonly publish_deny?: readonly string[];
+  readonly subscribe_deny?: readonly string[];
+}
+
 const contextOf = (rights: CanonicalScope) => tokenAnswerContextId(rights, SESSION);
+
+function userOf(name: string, grant: Grant, context = ""): string {
+  const list = (subjects: readonly string[] = []) =>
+    JSON.stringify(
+      subjects.map((subject) =>
+        subject.replaceAll(grants.session_id, SESSION).replaceAll(grants.context_id, context)
+      )
+    );
+  return `{ user: "${name}", password: "${name}", permissions: {
+    publish: { allow: ${list(grant.publish)}, deny: ${list(grant.publish_deny)} }
+    subscribe: { allow: ${list(grant.subscribe)}, deny: ${list(grant.subscribe_deny)} }
+  } }`;
+}
 
 const AUTHORIZATION = `authorization { users: [
 ${userOf("service", services.role_service)}
 ${userOf("storage", services.role_storage)}
 ${userOf("read-service", services.catchup_answer)}
-${userOf(contextOf(FIRST), grants, { session: SESSION, context: contextOf(FIRST) })}
-${userOf(contextOf(LATER), grants, { session: SESSION, context: contextOf(LATER) })}
+${userOf(contextOf(FIRST), grants, contextOf(FIRST))}
+${userOf(contextOf(LATER), grants, contextOf(LATER))}
 ] }`;
 
 describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS servers", () => {
@@ -196,7 +214,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
         connection.protocol.disconnect();
       }
     };
-    const links = new MailLinks({
+    const links = new RoleLinks({
       session: SESSION,
       process: PRESENCE.client_instance_id,
       presence: () => PRESENCE,
@@ -212,7 +230,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     const fromLostPage: string[] = [];
     const open: RoleGiven[] = [];
     const reportedInsideSend: boolean[] = [];
-    const host: MailHost = {
+    const host: RoleHost = {
       give: (item) => {
         const name = item.kind === "copy" ? item.envelope.payload_summary : "gap";
         given.push(name);
@@ -223,7 +241,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       tell: () => {},
       tellSession: () => {},
     };
-    const running = new NativeMail({
+    mail = new RoleMail({
       session: SESSION,
       process: PRESENCE.client_instance_id,
       wire: {
@@ -245,7 +263,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       host,
       log: () => {},
     });
-    mail = running;
+    const running = mail;
     links.start({
       up: () => running.up(),
       heartbeatUp: () => running.heartbeatUp(),

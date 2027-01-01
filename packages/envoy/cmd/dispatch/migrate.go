@@ -99,7 +99,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	broker := events.NewBroker()
 	env := releasePassEnv{
 		Database: database, Build: build,
-		DecisionsStepHold: boot.DecisionsStepHold, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
+		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
@@ -141,7 +141,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}
-	buildSearchIndexesWhereSmall(ctx, database, boot, searchIndexLines{
+	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
 		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
@@ -163,16 +163,23 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(ctx, boot.migrateWaitLimit(timeout))
-	defer cancel()
+	if !boot.MigrateWaitOnce {
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ctx = waitCtx
+	}
 	var database *store.Store
 	defer func() {
 		if database != nil {
 			database.Pool.Close()
 		}
 	}()
-	retry := time.NewTicker(2 * time.Second)
-	defer retry.Stop()
+	var retry <-chan time.Time
+	if !boot.MigrateWaitOnce {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		retry = ticker.C
+	}
 	databaseMissing := []string{"database"}
 	missing := databaseMissing
 	for ctx.Err() == nil {
@@ -191,10 +198,12 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		} else if ctx.Err() == nil {
 			missing = databaseMissing
 		}
-		boot.afterMigrateWaitPass(cancel)
+		if retry == nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-		case <-retry.C:
+		case <-retry:
 		}
 	}
 	for _, name := range missing {

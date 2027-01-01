@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -131,9 +130,9 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 				t.Errorf("%s finished while the search had read its graph and not yet walked it", row.name)
 			}
 			comments, documents, shape, degraded := w.searchAnswerOf(t, target, held)
-			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest || degraded != "" {
+			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest || degraded != "" {
 				t.Errorf("the search answered the comments %v and documents %v with shape %q marked %q, want %s and %s by meaning with %q, unmarked",
-					comments, documents, shape, degraded, w.comment, w.document, searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest)
+					comments, documents, shape, degraded, w.comment, w.document, core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest)
 			}
 			if err := r.wait(t, row.name+" to finish once the search ended"); err != nil {
 				t.Fatalf("%s: %v", row.statement, err)
@@ -208,7 +207,7 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 	}
 	w.prewarm(t, project)
 	if comments, documents, shape := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
-		shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest {
+		shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest {
 		t.Fatalf("control: after the pass that read the new graph the search answered the comments %v and documents %v with shape %q", comments, documents, shape)
 	}
 }

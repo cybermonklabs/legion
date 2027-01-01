@@ -593,9 +593,8 @@ func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing
 	require.NoError(t, err)
 	handling, err := json.Marshal(map[string]any{"publication": pub, "key": key, "token": token, "at": at})
 	require.NoError(t, err)
-	for _, row := range []struct{ session, directGet, planted string }{
-		{"ses_control", "", ""}, {"ses_headers", "{}", ""}, {"ses_no_headers", `{"no_hdr":true}`, ""},
-		{"ses_undecodable", "{}", "no colon\r\n"}, {"ses_early_end", "{}", "\r\nAfter: the block's first empty line\r\n"},
+	for _, row := range []struct{ session, directGet string }{
+		{"ses_control", ""}, {"ses_headers", "{}"}, {"ses_no_headers", `{"no_hdr":true}`},
 	} {
 		originSubject := "envoy.private.direct_send.origin." + row.session + "." + message + ".1"
 		handlingSubject := "envoy.private.direct_send.handled." + row.session + "." + message + ".1.stream-a.17.event-a"
@@ -626,19 +625,12 @@ func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing
 			require.ErrorContains(t, refusal, handlingSubject)
 		}
 		claim.Subject = "$KV." + bus.InterestBucket + "." + row.session
-		if row.planted == "" {
-			publishMsg(t, "host", host, claim)
-			awaitStored(t, hub.js, "KV_"+bus.InterestBucket, claim.Subject, "the planted source value")
-		} else {
-			block := "NATS/1.0\r\n" + natsgo.MsgIdHdr + ": " + handlingSubject + "\r\n" + row.planted + "\r\n"
-			testnats.PublishHeaderBlock(t, hub.server.URL(), hub.seeds["host"], claim.Subject, []byte(block), claim.Data)
-		}
+		publishMsg(t, "host", host, claim)
+		awaitStored(t, hub.js, "KV_"+bus.InterestBucket, claim.Subject, "the planted source value")
 		require.NoError(t, host.PublishRequest("$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+"."+claim.Subject, handlingSubject, []byte(row.directGet)))
-		if row.planted == "" {
-			awaitStored(t, hub.js, bus.Stream, handlingSubject, "the server-written handling record")
-		}
+		awaitStored(t, hub.js, bus.Stream, handlingSubject, "the server-written handling record")
 		got, event, err := reader.DirectSendReceivedAt(ctx, row.session, message, 1, key, token)
-		require.ErrorContains(t, err, "invalid direct Send record", row.session)
+		require.ErrorContains(t, err, "invalid direct Send record")
 		require.True(t, got.IsZero())
 		require.Empty(t, event)
 	}

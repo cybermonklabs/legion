@@ -50,6 +50,13 @@
 ["TestPlanDocumentReadsTheOwnerOfATaskBlock"]	300
 ["TestPlanDocumentReadsTheParentOfATaskBlock"]	300
 ["TestProjectDefaultRepoReadsDispatchsProjectList"]	300
+["TestPutPlanWritesThePlanUnderTheDaemonSession"]	300
+["TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute"]	300
+["TestPutStepExperimentWritesTheVariantOnItsOwnRoute"]	300
+["TestPutStepRatingWritesTheRatingOnTheRatingRoute"]	300
+["TestPutStepSendsAnswersOnlyWhereKnown"]	300
+["TestPutStepWritesAnEndUnderTheNamesTheRouteReads"]	300
+["TestPutStepWritesTheRecordUnderTheDaemonSession"]	300
 ["TestReadsCarryTheClaimHolder"]	300
 ["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300
 ["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300

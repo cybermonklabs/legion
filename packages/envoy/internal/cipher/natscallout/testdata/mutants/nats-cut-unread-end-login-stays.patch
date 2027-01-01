@@ -12,4 +12,4 @@
 +	if false && decision.EndUnread {
  		left = min(left, unreadEndLife)
  	}
- 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {

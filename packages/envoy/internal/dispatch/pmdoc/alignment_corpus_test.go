@@ -1,4 +1,4 @@
-//go:build corpus && testhooks
+//go:build corpus
 
 package pmdoc
 

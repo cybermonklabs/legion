@@ -30,7 +30,7 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 	rig.sup.deps.Clock = clock
 	rig.sup.deps.Specs = reuseModelSpecs{specs{models: []string{stepRecordsModel}}}
 	const issue, task, attempt, agent = custodyTestIssue, "@plan", custodyTestAttempt, "report-planner"
-	_, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
+	lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{
-		Token: worker, Project: rig.project, Issue: issue, Tree: issue,
+		Token: worker, Project: rig.project, Issue: issue, Tree: issue, TreeEpoch: lifecycle.Epoch,
 		Role: claim.RolePlanner, State: supervise.StateQueued,
 	})
 	if err != nil {

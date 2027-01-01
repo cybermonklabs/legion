@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -359,8 +358,8 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
 		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},
@@ -455,8 +454,8 @@ func TestTheSettlersCIStateAtEachOpenHeadIsTheResultsRoutesSubjectStateInLegacyM
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
 		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},

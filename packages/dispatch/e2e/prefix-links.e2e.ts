@@ -8,7 +8,7 @@ import {
   getArtifactText,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
-import { insertItems } from "./hand-written-rows";
+import { sql } from "./psql";
 import {
   ANCHOR,
   conversationTurn,
@@ -30,9 +30,9 @@ function short(id: string): string {
 
 async function twinComment(id: string, body: string): Promise<string> {
   const twin = `${short(id)}-1111-4111-8111-111111111111`;
-  await insertItems(
+  await sql(
     `create temporary table twin_comment as select * from comments where id = '${id}'`,
-    `update twin_comment set id = '${twin}', body = '${body}', created_at = now(), node_kind = null, node_address = null`,
+    `update twin_comment set id = '${twin}', body = '${body}', created_at = now()`,
     "insert into comments select * from twin_comment",
     "drop table twin_comment"
   );

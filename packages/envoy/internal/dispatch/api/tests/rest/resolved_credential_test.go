@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,12 +72,12 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 
 // TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt holds each layer behind the
 // route's caller gate that reads a limited credential, to hold it to less than its route (among
-// them a delegation-only token's write, GateDelegatedWrite, and a person's pod's token's decision,
+// them a delegation-only token's write, gateDelegatedWrite, and a person's pod's token's decision,
 // askKit.Caller) or to admit a CI job's results token alone (callerResultsToken's late
-// part, RefusingGate), that admits a credential that holds person past the step writer's late part
+// part, refusingGate), that admits a credential that holds person past the step writer's late part
 // (gateDaemonWriter) or a
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
-// broker token names (withinProjectScope, WriteNeedsASignedInPerson, holdToSight's write branch),
+// broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
 // (withDocumentWriter) or reads who asks for a session's conversations
 // (conversationViewer), to the caller the gate admitted (admittedCredential,
@@ -112,7 +108,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	machineToken := model.Actor{Kind: "session", ID: "s-machine", Service: new("example/machine"), Proven: true,
 		Credential: &model.Credential{Session: "s-machine", ProjectScope: ciphertoken.ProjectScopePerson}}
 	decodedState := func(request *http.Request, state string) *http.Request {
-		return requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
+		return api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
 	}
 	approveOnly := &model.Credential{ApproveOnly: true, Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	personalCaller := model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}}
@@ -125,14 +121,14 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	}{
 		{"the approve-only state gate, for an approve-only token sending a state the list does not name",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", ApproveStates: []string{"answered"}}}), next)
+				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(approveOnly, http.MethodPut, "/api/v2/widgets/w1/state"), "declined")
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", ApproveApprovalAsks: true}, Version: core.ApiV2ForTest}), next))
+				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
@@ -240,7 +236,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the delegated write's gate, for a delegation-only token",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return api.ServerGateDelegatedWriteForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
-					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Delegation: core.DelegationResolveForTest}}), nil, next)
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}, Delegation: core.DelegationResolveForTest}), nil, next)
 			},
 			func() *http.Request {
 				return decided(&model.Credential{Delegated: true}, http.MethodPost, "/api/v1/comments/c1/resolve")
@@ -365,14 +361,14 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	}
 	writing := func(fields core.UpdateIssueInput) layer {
 		return answering(func(served *api.ServerForTest, r *http.Request) error {
-			_, err := issuekit.Of(served.Server).WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
+			_, err := served.WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
 			return err
 		})
 	}
 	reading := func(id string) layer {
 		return func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				if conversationkit.Of(served.Server).RequireMessageV2(w, r, id) {
+				if served.RequireMessageV2(w, r, id) {
 					next(w, r)
 				}
 			}
@@ -382,7 +378,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		return api.ServerGateDelegatedWriteForTest(served, route, nil, next)
 	}
 	delegatedV2 := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
-		return api.ServerGateDelegatedWriteForTest(served, route, usecases.MustV2DecoderForTest(route), next)
+		return api.ServerGateDelegatedWriteForTest(served, route, api.MustV2DecoderForTest(route), next)
 	}
 	keyed := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 		keyed := api.ServerKeyedWritesForTest(served, route, next)
@@ -407,9 +403,9 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			delegatedV1, http.StatusForbidden, "DELEGATION_ONLY_TOKEN"},
 		{"a delegated /api/v1 write that replies to a comment", http.MethodPost, "/api/v1/issues/{key}/comments", `{"body":"Please look.","reply_to":"` + held + `"}`, delegated,
 			delegatedV1, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, proven,
+		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, proven,
 			api.ServerGateControllerRuleForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, ofProject,
+		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, ofProject,
 			api.ServerWithinProjectScopeForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of a message by what is no id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading("no-message"), http.StatusNotFound, "MESSAGE_NOT_FOUND"},
 		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
@@ -436,7 +432,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		for named, database := range map[string]*store.Store{"no store": nil, "a store with no pool": {}} {
 			t.Run(row.name+" on "+named, func(t *testing.T) {
 				served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler), Store: database}})
-				route := *requestkit.RouteMountedAtForTest(routes, row.method, row.pattern)
+				route := *api.RouteMountedAtForTest(routes, row.method, row.pattern)
 				request := apitest.RawJSONRequest(row.method, "/requested", row.body)
 				request.Header.Set("Authorization", "DPoP presented")
 				request.SetPathValue("key", "ACME")

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -116,23 +115,20 @@ func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (merge
 }
 
 type mergeStateReadiness struct {
-	listener       atomic.Pointer[mergestate.Listener]
-	missed         atomic.Bool
-	opened         chan struct{}
-	requireDurable bool
+	listener atomic.Pointer[mergestate.Listener]
+	missed   atomic.Bool
+	opened   chan struct{}
 }
 
-func newMergeStateReadiness(requireDurable bool) *mergeStateReadiness {
-	return &mergeStateReadiness{opened: make(chan struct{}), requireDurable: requireDurable}
+func newMergeStateReadiness() *mergeStateReadiness {
+	return &mergeStateReadiness{opened: make(chan struct{})}
 }
 
 func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
 	s.missed.Store(true)
-	if listener := s.listener.Load(); listener != nil {
+	listener := s.listener.Load()
+	if listener != nil {
 		return listener.Observe(ctx, event, body)
-	}
-	if s.requireDurable && (event == "push" || event == "pull_request") {
-		return errors.New("merge-state store is not open")
 	}
 	return nil
 }

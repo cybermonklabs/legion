@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "dir.go",
         "help.go",
+        "private_names.go",
         "reads.go",
         "remotes.go",
         "route.go",

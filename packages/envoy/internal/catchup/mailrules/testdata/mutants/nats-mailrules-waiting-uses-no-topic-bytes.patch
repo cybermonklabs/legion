@@ -3,12 +3,8 @@
 # must fail: TestWaitingTopicsShareTheStoredListLimit
 --- a/packages/envoy/internal/catchup/mailrules/topic_list.go
 +++ b/packages/envoy/internal/catchup/mailrules/topic_list.go
-@@ -56,7 +56,7 @@
- 		total += listedBytes(refusal.Topic)
- 	}
+@@ -78,3 +78,3 @@
  	for _, waiting := range list.Waiting {
--		total += listedBytes(waiting.Topic)
+-		add(waiting.Topic)
 +		_ = waiting
  	}
- 	return max(total, len("[]"))
- }

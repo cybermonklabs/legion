@@ -417,7 +417,7 @@ func TestIntakeKeepsUpWithABurstOfDeliveryEvents(t *testing.T) {
 		mu.Lock()
 		fetches[id]++
 		mu.Unlock()
-		testwait.Span(t, burstFetchLatency, "the span is the load, GitHub's latency on each fetch of the burst")
+		testwait.Pause(burstFetchLatency)
 		mustEncode(t, w, smallRun(id, time.Now().UTC()))
 	})
 

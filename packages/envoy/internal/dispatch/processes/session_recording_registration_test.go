@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -51,7 +50,7 @@ func TestEachProcessRegistersThatItRecordsSessionUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("once the other process has deregistered", 1, 0)
-	processestest.AgeHeartbeat(t, database, first.ID, PruneAge+time.Minute)
+	ageHeartbeat(t, database, first.ID, PruneAge+time.Minute)
 	if _, err := prune(ctx, database.Pool); err != nil {
 		t.Fatal(err)
 	}

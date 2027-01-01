@@ -101,9 +101,11 @@ export function DocumentPage(): ReactNode {
     );
     if (isArtifactDeleted(artifact.error)) {
       return (
-        <DeletedDocumentRoute owner={{ project: documentRoute.project }} slug={documentRoute.slug}>
-          {missing}
-        </DeletedDocumentRoute>
+        <DeletedDocumentRoute
+          missing={missing}
+          owner={{ project: documentRoute.project }}
+          slug={documentRoute.slug}
+        />
       );
     }
     if (artifact.error instanceof ApiError && artifact.error.status === 404) return missing;

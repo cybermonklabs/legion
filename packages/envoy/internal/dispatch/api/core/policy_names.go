@@ -4,6 +4,8 @@ type (
 	//go:fix inline
 	CallerRule = Caller
 	//go:fix inline
+	callerKind = CallerKind
+	//go:fix inline
 	writeScope = WriteScope
 	//go:fix inline
 	IdRoute = IDRoute
@@ -35,7 +37,7 @@ type (
 	//go:fix inline
 	SightClassForAPI = SightClass
 	//go:fix inline
-	DocumentOwnerKindForAPI = DocumentOwnerKind
+	documentOwnerKind = DocumentOwnerKind
 	//go:fix inline
 	CliBinding = CLIBinding
 	//go:fix inline
@@ -192,6 +194,8 @@ const (
 	//go:fix inline
 	KindStreamForAPI = KindStream
 
+	//go:fix inline
+	DefaultListLimitForAPI = DefaultListLimit
 	//go:fix inline
 	MaxListLimitForAPI = MaxListLimit
 

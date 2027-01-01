@@ -61,7 +61,7 @@ func TestTheBitsMigrationEmptiesTheVectorsOnlyWhereTheirFillNeverRan(t *testing.
 				}
 				migrated := make(chan error, 1)
 				go func() { migrated <- migrate() }()
-				awaitMigrationLockWait(t, db, BackendPID(batch))
+				awaitMigrationLockWait(t, db, batch.Conn().PgConn().PID())
 				if err := batch.Commit(ctx); err != nil {
 					t.Fatalf("commit the batch: %v", err)
 				}

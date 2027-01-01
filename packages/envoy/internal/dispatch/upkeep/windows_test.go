@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +65,7 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						must(t, first.Commit(t.Context()))
 						err := testwait.Receive(t, "the second window writer to acquire its slot", finished)
 						if secondLevel == pgx.RepeatableRead {
-							sqlState(t, err, pgerrcode.SerializationFailure)
+							sqlState(t, err, "40001")
 							must(t, second.Rollback(t.Context()))
 							second = begin(t, f, secondLevel)
 							must(t, secondWrite(second))
@@ -222,7 +221,7 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 
 	write := begin(t, f, pgx.ReadCommitted)
 	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
-	sqlState(t, tryLockSlot(t, f, slot), pgerrcode.LockNotAvailable)
+	sqlState(t, tryLockSlot(t, f, slot), "55P03")
 }
 
 func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
@@ -268,7 +267,7 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 					exec(t, tx, `update `+table+` set `+tc.set+` where kind = $1 and id = $2`, kind, id)
 					err := tryLockSlot(t, f, upkeep.ItemSlot(kind, id))
 					if tc.locks {
-						sqlState(t, err, pgerrcode.LockNotAvailable)
+						sqlState(t, err, "55P03")
 					} else {
 						must(t, err)
 					}
@@ -278,14 +277,14 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 	}
 }
 
-// The older shape is seeded before the activation, because embedding_windows_enqueue does not write
-// it once upkeep is active.
 func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%t", marking), func(t *testing.T) {
 			f := openFixture(t, false)
 			if !marking {
 				registerOlder(t, f)
+			} else {
+				exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 			}
 			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 			slot := upkeep.ItemSlot(kind, id)
@@ -304,9 +303,6 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 				where e.kind = $1 and e.id = $2`, kind, id).Scan(&reachable))
 			if !reachable {
 				t.Fatal("the two writers did not leave the blank old shape with a matched queued text")
-			}
-			if marking {
-				exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 			}
 			exec(t, f.Pool, `delete from search_upkeep_marks`)
 			tx := begin(t, f, pgx.ReadCommitted)
@@ -331,7 +327,7 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 			}
 			err := tryLockSlot(t, f, slot)
 			if marking {
-				sqlState(t, err, pgerrcode.LockNotAvailable)
+				sqlState(t, err, "55P03")
 			} else {
 				must(t, err)
 			}
@@ -436,7 +432,7 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 			for _, id := range ids {
 				err := tryLockSlot(t, f, upkeep.ItemSlot(kind, id))
 				if id == changed {
-					sqlState(t, err, pgerrcode.LockNotAvailable)
+					sqlState(t, err, "55P03")
 				} else {
 					must(t, err)
 				}
@@ -492,7 +488,8 @@ func ageFillBesideAHeldWindow(t *testing.T, owner bool) {
 		storetest.HoldUpkeepSlot(t, pass, "document_block", held.PrimaryArtifactID)
 	}
 	w, _ := f.worker(t)
-	treatAsAutovacuum(t, w, pass)
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type, application_name
+		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, pass)))
 	must(t, testwait.Receive(t, "the activation to finish while "+held.Key+"'s pass holds its document",
 		async(func() error { return w.Activate(ctx) })))
 	aged := func(window string) int {

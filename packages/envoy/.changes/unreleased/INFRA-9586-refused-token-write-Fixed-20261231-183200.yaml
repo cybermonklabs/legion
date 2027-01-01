@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A duty hold of Dispatch whose write of a new token the database refused leaves a later hold of the
-  same process alone when it ends. Before, that end could delete the later hold's row, or let it
-  lapse, so another process could take the duty over too early.
-time: 2026-12-31T18:32:00Z
-custom:
-    Issue: INFRA-9586

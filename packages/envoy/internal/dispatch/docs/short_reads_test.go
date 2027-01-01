@@ -82,7 +82,7 @@ type shortRead struct {
 type shortReadFixture struct {
 	reader *Service
 	writer *PgVersioned
-	rooms  store.SeparatePool
+	rooms  *pgxpool.Pool
 	gate   *rowFetchGate
 	reads  []shortRead
 	big    []shortRead
@@ -230,15 +230,13 @@ func (f *shortReadFixture) requireRoomsUntouched(t *testing.T, before acquireCou
 	}
 }
 
-func (f *shortReadFixture) documentChecks(t *testing.T) *pgxpool.Stat {
-	t.Helper()
+func (f *shortReadFixture) documentChecks() (*pgxpool.Stat, bool) {
 	for _, pool := range f.reader.store.Pool.Stats() {
 		if pool.Name == documentChecksName {
-			return pool.Stat
+			return pool.Stat, true
 		}
 	}
-	t.Fatalf("the store has no pool named %s", documentChecksName)
-	return nil
+	return nil, false
 }
 
 //nolint:paralleltest // it holds each short read to two seconds, which the package's parallel tests would spend on its behalf.
@@ -283,7 +281,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 	testwait.Eventually(t, "the row fetch of each big room to hold a document-checks connection", func() bool {
 		return f.gate.holds() == documentChecksConnections
 	})
-	full := f.documentChecks(t)
+	full, _ := f.documentChecks()
 	type started struct {
 		read shortRead
 		id   uint64
@@ -313,7 +311,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if after := f.documentChecks(t); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
+	if after, _ := f.documentChecks(); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
 		t.Error("no read waited for a document-checks connection: the pool was never full, so this test shows nothing")
 	}
 	f.requireRoomsUntouched(t, before)

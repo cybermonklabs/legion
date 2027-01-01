@@ -16,13 +16,15 @@ import (
 // ErrInvalidSend refuses a send that can never be taken as it is. A repeat of it gets the same error.
 var ErrInvalidSend = errors.New("the send cannot be taken")
 
-const daemonNotices = "notifications.envoy.kept.daemon."
+const (
+	daemonNotices = "notifications.envoy.kept.daemon."
+	takenOverKey  = "agent.takeover."
+)
 
 type message struct {
 	id      string
 	eventID string
 	body    []byte
-	asks    rolelease.Delivery
 	record  rolelease.CopyRecord
 }
 
@@ -40,7 +42,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
-	m.eventID, m.body, m.asks = item.EventID, body, deliveryOf(item.Payload)
+	m.eventID, m.body = item.EventID, body
 	lane := ""
 	if by.Kind == rolelease.CallerDaemon {
 		project := strings.ToUpper(by.Principal)
@@ -66,8 +68,8 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 		return item, sent, item.Validate()
 	}
 	eventID := id.Keyed(copyID)
-	if by.Kind == rolelease.CallerSession || by.Kind == rolelease.CallerUnnamed {
-		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) {
+	if by.Kind == rolelease.CallerSession {
+		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, takenOverKey) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
 		item = e.sessionText(by.Session, item)
@@ -91,15 +93,8 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 	}
 	item := contracts.MessageEnvelope(said, stated.Topic, stated.DedupeKey)
 	item.IssuedAt = e.now().UnixMilli()
-	if session != "" {
-		item.Sender = &contracts.EnvelopeSender{SessionID: session}
-	}
+	item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	return item
-}
-
-func deliveryOf(payload string) rolelease.Delivery {
-	mode, err := native.DeliveryMode(payload)
-	return rolelease.Delivery{Asked: mode != "" || err != nil, Mode: mode}
 }
 
 func projectsOf(origin string, text []byte) (projects []string, placed bool) {

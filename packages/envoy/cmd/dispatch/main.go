@@ -11,6 +11,7 @@ import (
 )
 
 type buildOptions struct {
+	marks                []eventline.Option
 	limits               delivery.IntakeLimits
 	grace                time.Duration
 	githubRateFirstAfter time.Duration
@@ -26,12 +27,14 @@ func mustBuildSettings() buildOptions {
 	return build
 }
 
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func main() {
 	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()
 	logOutsideTurns()
 	if len(os.Args) > 1 {
-		os.Exit(subcommandMain(os.Args[1:], build.holds.eventMarks()))
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
 	} else {
 		serveDispatch(build)
 	}
@@ -40,7 +43,7 @@ func main() {
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
 	startup.holds.beforeLines()
-	startLines(startup.holds.eventMarks())
+	startLines(startup.marks)
 	startup.holds.afterLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)
@@ -67,7 +70,7 @@ func (state *startupState) exit(code int) {
 	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
 		receipts.Close()
 	}
-	state.stopping.wait("log lines", state.closeLogLines)
+	state.closeLogLines()
 	state.lines.StopLog()
 	os.Exit(code)
 }
@@ -80,14 +83,14 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 }
 
 func runDispatch(startup *startupState) {
-	defer startup.stopping.end()
-	defer startup.stopping.wait("log lines", startup.startLogLines())
+	defer startup.startLogLines()()
 	defer startup.holds.stopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
-	defer startup.stopping.wait("access lines", startup.startAccessLines())
-	closeNATS := startup.connectMessageBus()
-	defer startup.stopping.wait("NATS connections", closeNATS)
+	defer startup.startAccessLines()()
+	closeStream, closeNATS := startup.connectMessageBus()
+	defer closeNATS()
+	defer closeStream()
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -106,18 +109,16 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
-		closeTogether(closePrivateProjects, startup.closeRooms)
-	})
+	defer closeTogether(closePrivateProjects, startup.closeRooms)
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
-		startup.stopping.wait(jobs[jobCIReconcile].name+", "+jobs[jobCIVerify].name, stopGitHubLoops)
-		startup.stopping.wait(jobs[jobGitHubRatePublisher].name, startup.stopGitHubRate)
+		stopGitHubLoops()
+		startup.stopGitHubRate()
 	}()
-	startup.startDelivery()
+	waitIntakes := startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, startup.intakes)
+		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)

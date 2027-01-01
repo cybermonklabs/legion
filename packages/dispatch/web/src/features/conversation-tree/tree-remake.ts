@@ -1,5 +1,4 @@
 import type { AskRead, Comment } from "../../api/types";
-import { parseDispatchReference } from "../refs/routes";
 import type { ConversationNode } from "./conversation-wire";
 
 type AskFields = Pick<
@@ -26,10 +25,12 @@ type StoredRow = Pick<ConversationNode, "responds_to" | "under" | "visibility">;
 
 const isSet = (value: unknown): boolean => value !== undefined && value !== null;
 
+const ISSUE_ITSELF = /^dispatch:\/\/[^/]+$/;
+
 function standsWhereHeld(node: StoredRow, answered: string | undefined, place: Place): boolean {
   if (node.under !== undefined) return node.under === place.under;
   if (answered !== undefined) return place.under.endsWith(answered);
-  return parseDispatchReference(place.under)?.kind === "issue";
+  return ISSUE_ITSELF.test(place.under);
 }
 
 export function askAgain(

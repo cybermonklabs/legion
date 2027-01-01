@@ -15,6 +15,7 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
   overPageBoxLimit,
@@ -44,7 +45,7 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
+import { useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
@@ -303,7 +304,7 @@ interface DeclineDrawn {
   readonly open: boolean;
   readonly palette: AskPalette;
   readonly setOpen: (open: boolean) => void;
-  readonly submitGuard: AskSubmitGuard;
+  readonly submitGuard: SubmitGuard;
 }
 
 function OwnDeclineControl({
@@ -344,10 +345,9 @@ function DeclineView({
             held?.discard();
             write.reset();
             setOpen(false);
-            submitGuard.cancelled();
           }}
           onSubmit={(note) =>
-            submitGuard.guard("decline", () => {
+            submitGuard.guard(() => {
               held?.supersede();
               write.mutate({
                 ask,

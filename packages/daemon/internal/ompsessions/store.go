@@ -15,7 +15,6 @@ const (
 	StoreVolume      StoreKind = "pvc"
 	StorePostgres    StoreKind = "postgres"
 	StoreCloudSQLIAM StoreKind = "cloudsql-iam"
-	StoreRDSIAM      StoreKind = "rds-iam"
 )
 
 type Store struct {
@@ -28,8 +27,6 @@ type Database struct {
 	Instance, Name, User      string
 	ImpersonateServiceAccount string
 	WriterAudience            string
-	Host, Region, CAFile      string
-	Port                      uint16
 }
 
 func ValidInstance(name string) bool {
@@ -67,9 +64,7 @@ func WriterAudienceIDs(audience string) (pool, provider string, valid bool) {
 	return ids[1], ids[2], true
 }
 
-func (k StoreKind) InDatabase() bool {
-	return k == StorePostgres || k == StoreCloudSQLIAM || k == StoreRDSIAM
-}
+func (k StoreKind) InDatabase() bool { return k == StorePostgres || k == StoreCloudSQLIAM }
 
 func (s Store) InDatabase() bool { return s.Kind.InDatabase() }
 

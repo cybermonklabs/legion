@@ -3,11 +3,12 @@
 # must fail: TestTheRigAdmitsEveryServiceKind
 --- a/packages/envoy/infra/core/live_rig_test.go
 +++ b/packages/envoy/infra/core/live_rig_test.go
-@@ -232,7 +232,6 @@
- 	{natsgrant.KindDispatchListener, "dispatch-listener/" + rigDispatch + "/*", natscred.ServiceUser, ""},
+@@ -230,8 +230,7 @@
+ 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
  	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
  	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 -	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
  	{natsgrant.KindBrokerWake, "broker-wake/-/*", natscred.ServiceUser, bus.BrokerWakeInbox},
  	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
  	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
+ 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},

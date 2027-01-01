@@ -2,55 +2,12 @@
 
 package delivery
 
-import (
-	"context"
-	"time"
-)
+import "time"
 
 type intakeHooks struct{}
 
-func (*intakeHooks) runAfterHoldSchedule(_, _, _ *time.Duration) {}
+func (intakeHooks) shortSchedule() (ttl, renew, poll time.Duration, short bool) {
+	return 0, 0, 0, false
+}
 
-func (*intakeHooks) runBeforeStandbyReport(*bindThrottle) {}
-
-func (*intakeHooks) runAfterStopArmed() {}
-
-func (*intakeHooks) runBeforeRelease() {}
-
-func (*intakeHooks) runAfterAttempt(*heldDurable) {}
-
-func (*intakeHooks) runBeforeRetryWait(*heldDurable, time.Duration) {}
-
-func (*intakeHooks) runAfterCheck() {}
-
-func (*intakeHooks) runBeforeSettingsWait() {}
-
-func (*intakeHooks) runAfterSettingsPass(bool) {}
-
-func (*intakeHooks) runAfterRecordWatchAttach() {}
-
-type ciIntakeHooks struct{}
-
-func (*ciIntakeHooks) runBeforeCommit() error { return nil }
-
-func (*ciIntakeHooks) runBeforeFetchRecord() error { return nil }
-
-func (*ciIntakeHooks) runAfterFetch(context.Context, int, error) {}
-
-func (*ciIntakeHooks) runAfterBatch(int) {}
-
-func (*ciIntakeHooks) runAfterWatch() {}
-
-func (*ciIntakeHooks) runBeforeCreate() error { return nil }
-
-type deliveryHooks struct{}
-
-func (*deliveryHooks) runBeforeHandBackPublish() {}
-
-func (*deliveryHooks) runAfterHandBackAdmitted() {}
-
-type durableHooks struct{}
-
-func (*durableHooks) runAfterBound() {}
-
-func (*durableHooks) runBeforeAttempt() {}
+func (intakeHooks) reportsEveryStandby() bool { return false }

@@ -136,7 +136,6 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 			require.ErrorIs(t, err, natsserver.ErrConfigReloadNotSupported)
 			require.ErrorContains(t, err, "AuthCallout")
 		}
-		require.NoError(t, h.signIn(index), "after the reload of server %d", index)
 	}
 	h.requireLevels(t, runs...)
 }
@@ -195,13 +194,13 @@ func (h *levelHubs) requireSignIns(t *testing.T, when string) {
 
 func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	t.Helper()
-	h.cluster.AwaitInterest(t, authSubject)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var (
-		workers sync.WaitGroup
-		mu      sync.Mutex
-		faults  []error
+		workers  sync.WaitGroup
+		mu       sync.Mutex
+		faults   []error
+		admitted atomic.Int64
 	)
 	for worker := range 4 {
 		workers.Go(func() {
@@ -215,6 +214,8 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 					mu.Lock()
 					faults = append(faults, err)
 					mu.Unlock()
+				} else {
+					admitted.Add(1)
 				}
 				select {
 				case <-ctx.Done():
@@ -229,6 +230,7 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 		cancel()
 		workers.Wait()
 		require.NoError(t, errors.Join(faults...))
+		require.Positive(t, admitted.Load(), "no client signed in")
 	}
 }
 
@@ -307,7 +309,6 @@ func requireLoginLevel(t *testing.T, service *Service, want int) {
 
 type olderService struct {
 	conn         *nats.Conn
-	queue        string
 	issuer, xkey nkeys.KeyPair
 	signed       atomic.Int64
 	refused      atomic.Int64
@@ -319,17 +320,12 @@ const olderUser = "older/service"
 
 func startOlderService(t *testing.T, urls []string, keys testnats.CalloutKeys) *olderService {
 	t.Helper()
-	return startOlderServiceAt(t, urls, keys, 0)
-}
-
-func startOlderServiceAt(t *testing.T, urls []string, keys testnats.CalloutKeys, level int) *olderService {
-	t.Helper()
 	pair := func(seed string) nkeys.KeyPair {
 		key, err := nkeys.FromSeed([]byte(seed))
 		require.NoError(t, err)
 		return key
 	}
-	o := &olderService{issuer: pair(keys.IssuerSeed), xkey: pair(keys.XKeySeed), queue: natslevel.Queue(level)}
+	o := &olderService{issuer: pair(keys.IssuerSeed), xkey: pair(keys.XKeySeed)}
 	user := pair(keys.ServiceSeed)
 	conn, err := nats.Connect(strings.Join(urls, ","), nats.Nkey(keys.ServicePublic, user.Sign), nats.DontRandomize(), nats.IgnoreDiscoveredServers(),
 		nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Name("envoy-broker-callout older"),
@@ -350,7 +346,7 @@ func (o *olderService) ask() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	before := o.sub
-	o.sub, _ = o.conn.QueueSubscribe(authSubject, o.queue, o.answer)
+	o.sub, _ = o.conn.QueueSubscribe(authSubject, "envoy-auth", o.answer)
 	if before != nil {
 		_ = before.Drain()
 	}
@@ -399,10 +395,6 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		{"the first level", noLevel, 0},
 		{"a first raise", noLevel, 1},
 		{"a raise", 0, 1},
-		{"level 1 to 2", 1, 2},
-		{"level 2 to 3", 2, 3},
-		{"level 3 to 4", 3, 4},
-		{"level 4 to 5", 4, 5},
 		{"a lowering", 1, 0},
 	} {
 		t.Run(move.name, func(t *testing.T) {
@@ -412,24 +404,7 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 			for index := range current {
 				current[index], _ = startLevelService(t, h.urls(index), h.keys)
 			}
-			olderLevel := 0
-			if move.from > 0 && move.to > move.from {
-				olderLevel = move.from
-			}
-			older := []*olderService{startOlderServiceAt(t, h.urls(1), h.keys, olderLevel), startOlderServiceAt(t, h.urls(2), h.keys, olderLevel)}
-			signed := func() (total int64) {
-				for _, service := range older {
-					total += service.signed.Load()
-				}
-				return total
-			}
-			if olderLevel > 0 {
-				testwait.Until(t, "a previous-level service to sign a client in before the roll", func() (int64, bool) {
-					h.requireSignIns(t, "before the roll")
-					count := signed()
-					return count, count > 0
-				})
-			}
+			older := []*olderService{startOlderService(t, h.urls(1), h.keys), startOlderService(t, h.urls(2), h.keys)}
 			levels := []int{move.from, move.from, move.from}
 
 			stop := h.signIns(t)
@@ -454,6 +429,12 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 				requireLoginLevel(t, service, move.to)
 			}
 
+			signed := func() (total int64) {
+				for _, service := range older {
+					total += service.signed.Load()
+				}
+				return total
+			}
 			before := signed()
 			h.requireSignIns(t, "after the last restart")
 			if move.to == 0 {
@@ -469,10 +450,10 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 				service.awaitRefused(t, fmt.Sprintf("the hub to refuse older service %d on its next connection", index))
 			}
 			h.requireSignIns(t, "after the older services connected again")
-			older = append(older, startOlderServiceAt(t, h.urls(0), h.keys, olderLevel))
+			older = append(older, startOlderService(t, h.urls(0), h.keys))
 			older[2].awaitRefused(t, "the hub to refuse an older service that starts late")
 			h.requireSignIns(t, "after an older service started late")
-			require.Equal(t, before, signed(), "older services signed clients in at level %d", move.to)
+			require.Equal(t, before, signed(), "older services signed clients in at level 1")
 		})
 	}
 }
@@ -627,7 +608,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	files := newLevelFiles(t)
 	hub := withHubTimeout(t, "jetstream {}\n"+files.text(t, 1, false), patientTimeout(t))
 	server, url := testnats.StartConfig(t, hub, []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
-	r := newPlacementRig(t, config.NATSServiceKinds()...)
+	r := newPlacementRig(t, hubServiceKinds(t)...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	settings := serviceSettings(t, url, files.keys)
 	settings.Services = r.services
@@ -636,7 +617,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	_, err := connectSession(t, url, r.session, nil)
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {

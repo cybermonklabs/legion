@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -8,21 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func openSessionTuplesStoreWithDeadlockTimeout(t *testing.T, timeout string) *Store {
-	t.Helper()
-	database, _ := withSessionTuples(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["deadlock_timeout"] = timeout
-	}))
-	return database
-}
 
 type sessionStepResult struct {
 	state SessionTuplesState
@@ -154,7 +142,7 @@ func TestSessionTuplesProof06InsertWaitsForFirstUseThenHoldsOnlyNode(t *testing.
 }
 
 func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
-	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
+	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "final-step", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('final-step','carol')`)
@@ -204,7 +192,7 @@ func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
 }
 
 func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
-	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
+	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "step-waits", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('step-waits','carol')`)
@@ -227,7 +215,7 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 }
 
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
-	database := openSessionTuplesStoreWithDeadlockTimeout(t, "8s")
+	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")
@@ -269,7 +257,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := testwait.Receive(t, "step to give way", step)
-	if result.err == nil || ReadSQLState(result.err).Is(pgerrcode.DeadlockDetected) || !ReadSQLState(result.err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled, TransactionTimeout) {
+	if result.err == nil || ReadSQLState(result.err).Is("40P01") || !ReadSQLState(result.err).Is("55P03", "57014", "25P04") {
 		t.Fatalf("step error=%v, want bounded give-way and never 40P01", result.err)
 	}
 	if err := testwait.Receive(t, "graph write after step gives way", written); err != nil {
@@ -283,7 +271,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 }
 
 func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
-	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
+	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "versioned", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('versioned','carol')`)

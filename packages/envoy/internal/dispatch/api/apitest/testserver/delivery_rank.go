@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -17,13 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func RequireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []issueswire.RankBand) issueswire.DeliveryRankDecision {
+func RequireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []deliveryrank.BandEntries) issues.DeliveryRankDecisionForTest {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("rank decision: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeStrict[issueswire.DeliveryRankDecision](t, response)
-	if answer.Project != project || answer.Setting != string(deliveryrank.BoardRankAlone) || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, bands) {
+	answer := apitest.DecodeStrict[issues.DeliveryRankDecisionForTest](t, response)
+	if answer.Project != project || answer.Setting != deliveryrank.BoardRankAlone || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, bands) {
 		t.Fatalf("rank answer %s, want project %s, board_rank_alone, bands %+v and snapshot time", response.Body.String(), project, bands)
 	}
 	return answer

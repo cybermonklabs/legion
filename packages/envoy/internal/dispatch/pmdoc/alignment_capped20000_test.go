@@ -1,4 +1,4 @@
-//go:build capped20000 && testhooks
+//go:build capped20000
 
 package pmdoc
 

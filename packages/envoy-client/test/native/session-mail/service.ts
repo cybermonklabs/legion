@@ -14,7 +14,6 @@ import { Transport } from "./transport";
 import type {
   Clock,
   Delivery,
-  Entry,
   Fault,
   Frame,
   LiveFault,
@@ -71,7 +70,6 @@ export class SessionService {
             notices: [],
             topicRules: new Map(),
             cameBy: new Map(),
-            movedUnder: new Map(),
             oldTopics: new Map(),
             emptyLooks: new Map(),
             holds: {},
@@ -177,15 +175,9 @@ export class SessionService {
     else this.#state.topicRules.set(topic, structuredClone(rule));
   }
 
-  /** @internal The end of the stay on this path. A loss that fan-out can tell by now is noted in the session's record. */
-  endStay(session: string): void {
-    this.#ledger.settle(session);
-  }
-
   /** @internal The move's mailbox and handovers are outside the read-service model. */
   move(session: string, place: bigint, topics: readonly string[] = []): void {
     this.#state.cameBy.set(session, place);
-    this.#state.movedUnder.set(session, this.#state.log.id);
     this.#state.oldTopics.set(session, [...topics]);
     const record = this.#ledger.record(session);
     record.place_set_for = place;
@@ -202,10 +194,8 @@ export class SessionService {
     return this.#fanout.store(session, message)?.seq;
   }
 
-  copyAgain(session: string, id: string): bigint {
-    const copy = this.#fanout.copyAgain(session, id);
-    if (copy === undefined) throw new Error("no list to copy by");
-    return copy.seq;
+  copyAgain(session: string, id: string): void {
+    if (this.#fanout.copyAgain(session, id) === undefined) throw new Error("no list to copy by");
   }
 
   storeGap(
@@ -243,10 +233,6 @@ export class SessionService {
     } = {}
   ): SessionMailPageGap {
     return this.#ledger.note(session, options);
-  }
-
-  entries(session: string, from = 0): Entry[] {
-    return structuredClone((this.#state.mailboxes.entries.get(session) ?? []).slice(from));
   }
 
   list(session: string) {

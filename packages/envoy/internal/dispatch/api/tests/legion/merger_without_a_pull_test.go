@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TestAGeneratedRoleWithoutAPullKeepsItsFirstPlace(t *testing.T) {
+func TestAMergerWithoutAPullKeepsItsFirstPlace(t *testing.T) {
 	t.Parallel()
-	for _, role := range []string{"merger", "retro"} {
-		testAGeneratedRoleWithoutAPullKeepsItsFirstPlace(t, role)
-	}
-}
-
-func testAGeneratedRoleWithoutAPullKeepsItsFirstPlace(t *testing.T, role string) {
 	for _, tc := range []struct {
 		name string
 		next map[string]any
@@ -34,7 +28,7 @@ func testAGeneratedRoleWithoutAPullKeepsItsFirstPlace(t *testing.T, role string)
 		{"another repository", map[string]any{"repository": "o/elsewhere", "revision": apitest.TaskWorkflowHead}, http.StatusConflict},
 		{"another commit", map[string]any{"repository": apitest.SettlementRepo, "revision": apitest.LifecycleNextHead}, http.StatusConflict},
 	} {
-		t.Run(role+"/"+tc.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.HoldSettlementRepository(t)
@@ -47,27 +41,27 @@ func testAGeneratedRoleWithoutAPullKeepsItsFirstPlace(t *testing.T, role string)
 			review, reviewer := f.Take(t, "review", f.Team), f.Worker(t, "session-pull-free-reviewer")
 			f.ReportReview(t, review, f.ConfirmRevision(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
 			slots := generatedRoleSlots(f.Workflow(t), "work", "review")
-			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == role && slot.Ready })
+			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
 			if at < 0 {
-				t.Fatalf("the reviewed work has no ready %s: %+v", role, slots)
+				t.Fatalf("the reviewed work has no ready merger: %+v", slots)
 			}
-			attempt := testserver.TakeGeneratedRolesTask(t, f, slots[at])
-			f.ConfirmRevision(t, attempt, f.Worker(t, "session-pull-free-"+role), apitest.TaskWorkflowHead)
-			first := *apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Launches[0].Placement
-			apitest.WantStatus(t, "retire the "+role+"'s launch 1", f.Call(t, http.MethodDelete,
-				"/runs/"+attempt+"/launches/1", f.Daemon, nil), http.StatusOK)
-			worker := f.Worker(t, "session-pull-free-"+role+"-2")
-			apitest.WantStatus(t, "launch 2 of the "+role+" at "+tc.name, f.Call(t, http.MethodPut,
-				"/runs/"+attempt+"/launches/2"+apitest.DurableReportBind, f.Daemon, apitest.WithFields(map[string]any{
+			merger := testserver.TakeGeneratedRolesTask(t, f, slots[at])
+			f.ConfirmRevision(t, merger, f.Worker(t, "session-pull-free-merger"), apitest.TaskWorkflowHead)
+			first := *apitest.TaskAttemptIn(t, f.Workflow(t), merger).Launches[0].Placement
+			apitest.WantStatus(t, "retire the merger's launch 1", f.Call(t, http.MethodDelete,
+				"/runs/"+merger+"/launches/1", f.Daemon, nil), http.StatusOK)
+			worker := f.Worker(t, "session-pull-free-merger-2")
+			apitest.WantStatus(t, "launch 2 of the merger at "+tc.name, f.Call(t, http.MethodPut,
+				"/runs/"+merger+"/launches/2"+apitest.DurableReportBind, f.Daemon, apitest.WithFields(map[string]any{
 					"team_run": f.Team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
-					"readiness_revision": f.LaunchRevision(t, attempt),
+					"readiness_revision": f.LaunchRevision(t, merger),
 				}, tc.next)), tc.want)
 			if tc.want != http.StatusOK {
 				return
 			}
-			launches := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Launches
+			launches := apitest.TaskAttemptIn(t, f.Workflow(t), merger).Launches
 			if len(launches) != 2 || !reflect.DeepEqual(*launches[1].Placement, first) {
-				t.Fatalf("the %s's launches are %+v, want launch 2 at launch 1's place %+v", role, launches, first)
+				t.Fatalf("the merger's launches are %+v, want launch 2 at launch 1's place %+v", launches, first)
 			}
 		})
 	}

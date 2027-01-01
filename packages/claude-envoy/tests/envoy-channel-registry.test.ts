@@ -200,12 +200,7 @@ test("a resumed server rebuilds the interests its session id already registered 
   try {
     expect(subscribes).toEqual([[directSubject, "notifications.dispatch.issue.DSP-3", issueTopic]])
     expect([...nats.subscriptions.keys()]).toEqual(["notifications.envoy.deliver.ses_claude"])
-    expect(await session.follow([issueTopic])).toEqual({
-      added: [],
-      already: ["notifications.dispatch.issue.DSP-3", issueTopic],
-      refused: [],
-      warnings: [],
-    })
+    expect(await session.follow([issueTopic])).toEqual({ added: [], warnings: [] })
   } finally {
     await session.shutdown()
   }
@@ -247,7 +242,7 @@ test("a registration in flight when a topic is unsubscribed cannot write it back
     const unfollowing = session.unfollow([dropped])
     await settled()
     release.resolve()
-    expect(await unfollowing).toEqual({ removed: [dropped], kept: [] })
+    expect(await unfollowing).toEqual({ removed: [dropped] })
     await following
     expect([...entry].sort()).toEqual([directSubject, kept])
   } finally {
@@ -647,17 +642,6 @@ test("a registration that reached no listener, and the end of that outage, are t
     { notice: "Envoy inbound unavailable", status: true },
     { notice: "Envoy inbound restored", status: true },
   ])
-})
-
-test("both status lines of an outage of the listener name the session and the same outage", async () => {
-  const { told } = await registrationsThroughOutage(0)
-  const [began, ended] = told.map(({ line }) => line)
-  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) } as const
-  expect({ began, ended }).toEqual({
-    began: { ...about, isOver: false },
-    ended: { ...about, isOver: true },
-  })
-  expect(ended?.outage).toBe(began?.outage)
 })
 
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
@@ -1243,7 +1227,7 @@ test("registers a topic no compiled stream subject captures, however it was foll
         { topics },
       )
 
-    expect(await subscribe(["notifications.y.z.>"])).toMatchObject({ warnings: [] })
+    expect(await subscribe(["notifications.y.z.>"])).not.toHaveProperty("warnings")
     expect(subscribes.at(-1)).toEqual([
       directSubject,
       "notifications.team",
@@ -1268,8 +1252,6 @@ test("registers a topic no compiled stream subject captures, however it was foll
 
     expect(await session.follow(["notifications.w.v.>", "notifications.lxspec.probe"])).toEqual({
       added: ["notifications.w.v", "notifications.w.v.>"],
-      already: ["notifications.lxspec.probe"],
-      refused: [],
       warnings: [uncapturedTopicWarning("notifications.lxspec.probe", "ses_claude")],
     })
   } finally {
@@ -1301,7 +1283,7 @@ test("the Claude and Codex channel tools register and remove a short topic by it
     const answer = await executeEnvoyTool(runtime, "envoy_subscribe", {
       topics: ["github.acme.widgets.pr.7.>"],
     })
-    expect(answer).toMatchObject({ added: expect.arrayContaining([full]) })
+    expect(answer).toMatchObject({ topics: expect.arrayContaining([full]) })
     expect(session.topics()).toContain(full)
     const removed = await executeEnvoyTool(runtime, "envoy_unsubscribe", {
       topics: ["github.acme.widgets.pr.7.>"],
@@ -1335,10 +1317,7 @@ test("a subscribe whose registration fails answers its error, and a restart foll
     })
     expect(answer).toEqual({
       added: ["notifications.dispatch.issue.DSP-4", topic],
-      already: [],
-      refused: [],
-      warnings: [],
-      registration_error: "the listener is down",
+      registrationError: "the listener is down",
     })
     expect(first.topics()).toContain(topic)
   } finally {
@@ -1378,7 +1357,7 @@ test("an unsubscribe of a role's topic drops the follow and sends the listener n
     await session.follow([roleTopic])
     const all = await executeEnvoyTool(runtime, "envoy_unsubscribe", {})
     expect(releases).toEqual([[issueTopic]])
-    expect(all).toEqual({ removed: [issueTopic, roleTopic], kept: [directSubject] })
+    expect(all).toEqual({ removed: [issueTopic, roleTopic], kept: [] })
   } finally {
     await session.shutdown()
   }
@@ -1408,7 +1387,7 @@ test("an unsubscribe whose release fails answers its error, and a restart does n
     expect(answer).toEqual({
       removed: [topic],
       kept: [],
-      registration_error: "the listener is down",
+      registrationError: "the listener is down",
     })
     expect(first.topics()).not.toContain(topic)
   } finally {
@@ -1479,7 +1458,7 @@ test("a topic unfollowed before the first good read of the interests is not adop
     expect(answer).toEqual({
       removed: [topic],
       kept: [],
-      registration_error: "the listener is down",
+      registrationError: "the listener is down",
     })
     expect(session.topics()).not.toContain(topic)
     expect(entry.has(topic)).toBe(true)
@@ -1542,7 +1521,7 @@ test("with records, a topic unfollowed before the first good read of the interes
     )
     expect(await session.follow([topic])).toMatchObject({
       added: [topic],
-      registration_error: "listener degraded",
+      registrationError: "listener degraded",
     })
     expect(entry.has(topic)).toBe(true)
     releasing = false
@@ -1556,7 +1535,7 @@ test("with records, a topic unfollowed before the first good read of the interes
     expect(answer).toEqual({
       removed: [topic],
       kept: [],
-      registration_error: "the listener is down",
+      registrationError: "the listener is down",
     })
     expect(session.topics()).not.toContain(topic)
     expect(entry.has(topic)).toBe(true)
@@ -1594,7 +1573,7 @@ test("an unsubscribe of an explicit empty topic list removes nothing, and one wi
     expect(session.topics()).toEqual([directSubject, ...followed])
 
     const all = await executeEnvoyTool(runtime, "envoy_unsubscribe", {})
-    expect(all).toEqual({ removed: followed, kept: [directSubject] })
+    expect(all).toEqual({ removed: followed, kept: [] })
     expect(releases).toEqual([followed])
     expect(session.topics()).toEqual([directSubject])
   } finally {
@@ -1602,14 +1581,16 @@ test("an unsubscribe of an explicit empty topic list removes nothing, and one wi
   }
 })
 
-test("a followed topic is never unsubscribed, in whichever form the record keeps it", async () => {
+test("a followed topic the record keeps in its old form is never unsubscribed, where a rewritten one would be", async () => {
   const followed = legacyDispatchIssueSubject("INFRA-12", ">")
-  expect(canonicalTopic(followed).canonical).toBe("notifications.dispatch.issue.INFRA.INFRA-12.>")
-  for (const { name, store } of [
-    { name: "as the caller wrote it", store: (topic: string) => topic },
+  const rewritten = canonicalTopic(followed).canonical
+  expect(rewritten).toBe("notifications.dispatch.issue.INFRA.INFRA-12.>")
+  for (const { name, store, unsubscribed } of [
+    { name: "as the caller wrote it", store: (topic: string) => topic, unsubscribed: false },
     {
       name: "rewritten to the new form",
       store: (topic: string) => canonicalTopic(topic).canonical,
+      unsubscribed: true,
     },
   ]) {
     const stateDirectory = scratchState()
@@ -1641,7 +1622,8 @@ test("a followed topic is never unsubscribed, in whichever form the record keeps
       await session.follow([followed])
       const followedAt = reads
       await waitFor(async () => reads >= followedAt + 3, `three heartbeats with the record ${name}`)
-      expect(unsubscribes, name).toEqual([])
+      expect(unsubscribes.includes(rewritten), name).toBe(unsubscribed)
+      if (!unsubscribed) expect(unsubscribes, name).toEqual([])
       expect(session.topics(), name).toContain(followed)
     } finally {
       await session.shutdown()

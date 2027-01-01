@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 )
@@ -43,16 +41,6 @@ func reconnectingOn(conn *nats.Conn, err error) error {
 	return err
 }
 
-type maybeSent struct{ error }
-
-func (e maybeSent) Unwrap() error { return e.error }
-
-func mayHaveGoneOut(err error) bool {
-	var sent maybeSent
-	var flush flushFailed
-	return errors.As(err, &sent) || errors.As(err, &flush) || errors.Is(err, ErrPublishUnconfirmed)
-}
-
 type namedRequests struct {
 	nats.JetStreamContext
 	conn             *nats.Conn
@@ -67,7 +55,7 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 	return jetStreamOn(conn, 0, opts...)
 }
 
-func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (servedJetStream, error) {
+func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
 	opts = slices.Clone(opts)
 	if bucketCreateWait != 0 {
 		opts = append(opts, nats.MaxWait(bucketCreateWait))
@@ -79,31 +67,31 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, opts: &opts}, nil
 }
 
-func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) servedJetStream {
+func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	switch wrapped := js.(type) {
 	case namedRequests:
-		return wrapped
+		return js
 	case refusalReads:
-		wrapped.servedJetStream = namedJetStream(conn, wrapped.servedJetStream)
+		wrapped.JetStreamContext = namedJetStream(conn, wrapped.JetStreamContext)
 		return wrapped
 	case contextRequests:
-		wrapped.servedJetStream = namedJetStream(conn, wrapped.servedJetStream)
+		wrapped.JetStreamContext = namedJetStream(conn, wrapped.JetStreamContext)
 		return wrapped
 	}
 	return namedRequests{JetStreamContext: js, conn: conn}
 }
 
-func unwatchedJetStream(js servedJetStream) servedJetStream {
+func unwatchedJetStream(js nats.JetStreamContext) nats.JetStreamContext {
 	switch wrapped := js.(type) {
 	case namedRequests:
 		wrapped.unwatched = true
 		return wrapped
 	case refusalReads:
 		wrapped.unwatched = true
-		wrapped.servedJetStream = unwatchedJetStream(wrapped.servedJetStream)
+		wrapped.JetStreamContext = unwatchedJetStream(wrapped.JetStreamContext)
 		return wrapped
 	case contextRequests:
-		wrapped.servedJetStream = unwatchedJetStream(wrapped.servedJetStream)
+		wrapped.JetStreamContext = unwatchedJetStream(wrapped.JetStreamContext)
 		return wrapped
 	}
 	return js
@@ -111,7 +99,7 @@ func unwatchedJetStream(js servedJetStream) servedJetStream {
 
 var errNoTraceOptions = errors.New("the bus holds no options to build a traced copy of it")
 
-func tracedJetStream(js nats.JetStreamContext, trace nats.ClientTrace) (servedJetStream, error) {
+func tracedJetStream(js nats.JetStreamContext, trace nats.ClientTrace) (nats.JetStreamContext, error) {
 	switch wrapped := js.(type) {
 	case namedRequests:
 		if wrapped.opts != nil {
@@ -123,11 +111,11 @@ func tracedJetStream(js nats.JetStreamContext, trace nats.ClientTrace) (servedJe
 			return wrapped, nil
 		}
 	case contextRequests:
-		traced, err := tracedJetStream(wrapped.servedJetStream, trace)
+		traced, err := tracedJetStream(wrapped.JetStreamContext, trace)
 		if err != nil {
 			return nil, err
 		}
-		wrapped.servedJetStream = traced
+		wrapped.JetStreamContext = traced
 		return wrapped, nil
 	}
 	return nil, fmt.Errorf("bus: JetStream context %T: %w", js, errNoTraceOptions)
@@ -140,7 +128,7 @@ func jetStreamUnwatched(js nats.JetStreamContext) bool {
 	case refusalReads:
 		return wrapped.unwatched
 	case contextRequests:
-		return jetStreamUnwatched(wrapped.servedJetStream)
+		return jetStreamUnwatched(wrapped.JetStreamContext)
 	}
 	return false
 }
@@ -236,14 +224,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 			return true
 		}
 	}
-	reconnecting, answered := readWithin(ctx, unsent)
-	if mayHaveGoneOut(err) {
-		if answered && reconnecting {
-			return fmt.Errorf("%w: %w", &connectionLost{client: clientOwning(conn)}, err)
-		}
-		return err
-	}
-	if answered && !reconnecting {
+	if reconnecting, answered := readWithin(ctx, unsent); answered && !reconnecting {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err, conn: conn}
@@ -343,7 +324,7 @@ func (j namedRequests) DeleteStream(stream string, opts ...nats.JSOpt) error {
 
 func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return messageOrError(func() (*nats.RawStreamMsg, error) { return j.JetStreamContext.GetLastMsg(stream, subject, opts...) })
+		return j.JetStreamContext.GetLastMsg(stream, subject, opts...)
 	})
 }
 
@@ -493,25 +474,6 @@ var readFloor atomic.Int64
 
 func init() { readFloor.Store(int64(ConnLockWait)) }
 
-func subscribedWithin(ctx context.Context, subscribe func() (*nats.Subscription, error)) (*nats.Subscription, bool, error) {
-	var (
-		sub     *nats.Subscription
-		err     error
-		settled atomic.Bool
-	)
-	readWithin(ctx, func() struct{} {
-		sub, err = subscribe()
-		if !settled.CompareAndSwap(false, true) && err == nil {
-			_ = sub.Unsubscribe()
-		}
-		return struct{}{}
-	})
-	if settled.CompareAndSwap(false, true) {
-		return nil, false, nil
-	}
-	return sub, true, err
-}
-
 func endReplies(sub *nats.Subscription, replied bool) {
 	if replied {
 		_ = sub.Unsubscribe()
@@ -531,24 +493,6 @@ func connecting(conn *nats.Conn) bool {
 
 func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return messageOrError(func() (*nats.RawStreamMsg, error) { return j.JetStreamContext.GetMsg(stream, seq, opts...) })
+		return j.JetStreamContext.GetMsg(stream, seq, opts...)
 	})
-}
-
-const noPointer = "runtime error: invalid memory address or nil pointer dereference"
-
-func messageOrError(read func() (*nats.RawStreamMsg, error)) (message *nats.RawStreamMsg, err error) {
-	defer func() {
-		switch failure := recover().(type) {
-		case nil:
-		case runtime.Error:
-			if failure.Error() != noPointer {
-				panic(failure)
-			}
-			message, err = nil, fmt.Errorf("%w: nats.go took a message from an answer that holds none: %w", jetstream.ErrInvalidJetStreamResponse, failure)
-		default:
-			panic(failure)
-		}
-	}()
-	return read()
 }

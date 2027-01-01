@@ -221,6 +221,7 @@ export async function claimRoleAgainOnBusy(
     readonly firstDelayMs?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly maxAttempts?: number | undefined;
+    readonly claimAgain?: (error: unknown) => boolean;
   }
 ): Promise<void> {
   const retryState: RoleClaimRetryState = { conditioned: false, legacy: false };
@@ -230,7 +231,8 @@ export async function claimRoleAgainOnBusy(
       await claim(retryState);
       return;
     } catch (error) {
-      const reason = claimAgainReason(error);
+      const reason =
+        options.claimAgain?.(error) === true ? "did not land" : claimAgainReason(error);
       if (reason === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
       retryState.conditioned = !retryState.legacy;
@@ -263,19 +265,15 @@ const CLAIMED_AGAIN: Record<string, true> = {
 };
 
 export function claimAgainReason(error: unknown): "was answered 503" | "did not land" | undefined {
-  let reason: "did not land" | undefined;
   for (let failure = error; failure instanceof Error; failure = failure.cause) {
     if (failure.name === "EnvoyApiError") {
       return answered503(failure) ? "was answered 503" : undefined;
     }
-    if (failure.name === "EnvoyCredentialError" || olderCredentialError(failure)) return undefined;
-    if (CLAIMED_AGAIN[failure.name] === true) reason = "did not land";
+    if (CLAIMED_AGAIN[failure.name] === true && !(failure.cause instanceof Error)) {
+      return "did not land";
+    }
   }
-  return reason;
-}
-
-function olderCredentialError({ name, message, cause }: Error): boolean {
-  return name === "EnvoyUnansweredError" && cause instanceof Error && message === messageFor(cause);
+  return undefined;
 }
 
 function answered503(error: Error): boolean {

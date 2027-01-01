@@ -267,14 +267,10 @@ print("probe: done", flush=True)
 	controllerLiveLateGo      = "late-go"
 )
 
-// TestControllerPodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs
-// the controller pod's guard on this machine's own memory, as the container's first process.
-// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
-//
-//nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("set " + memoryGuardLiveEnv + "=1 to run the controller pod's live guard test as the container's first process")
+		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
 	}
 	out := &controllerLiveLog{}
 	judged := false
@@ -396,7 +392,7 @@ func (r *controllerLiveRun) prepare() string {
 		return err.Error()
 	}
 	page := uint64(os.Getpagesize())
-	r.settings = memoryguard.ControllerStart()
+	r.settings = memoryguard.ControllerDefaults()
 	r.limit = limit
 	r.mark = controllerLiveShare(limit, r.settings.ActPercent)
 	r.hold = int(limit / 4 / page * page)
@@ -471,12 +467,13 @@ func (r *controllerLiveRun) startGeneration() string {
 	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	cfg := oneRole(r.t, Config{
-		Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-controller", PodUID: "pod-live",
+	cfg := Config{
+		Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-controller",
+		Role: "controller", PodUID: "pod-live", PrivateDir: shortTempDir(r.t),
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
-	}, "controller", token)
+	}
 	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		guard.Observe = r.watch.observe
 		sink := guard.Sink
@@ -2179,14 +2176,10 @@ const (
 	issueLiveSandbox             = "legion-legion-legion-208"
 )
 
-// TestIssuePodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs an
-// issue pod's guard on this machine's own memory, as the container's first process.
-// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
-//
-//nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("set " + memoryGuardLiveEnv + "=1 to run the issue pod's live guard test as the container's first process")
+		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
 	}
 	out := &controllerLiveLog{}
 	judged := false

@@ -53,7 +53,8 @@ func TestANewOldPluginSessionRegistersAfterAFailedFirstPass(t *testing.T) {
 
 			requireConsumer(t, rig.subscribe(t, registration))
 			stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-			expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+			expireReceiptWait(t, fake)
+			fake.AwaitArmedAt(t, "the relay's pause after the unanswered frame", fake.Now().Add(relayPauseFirst))
 
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 			requireConsumer(t, rig.subscribe(t, registration))

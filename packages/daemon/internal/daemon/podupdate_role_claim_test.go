@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,49 +105,38 @@ func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	}
 }
 
-func (r *podUpdateRig) limitHeldWaitLines() []map[string]any {
+func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
 	r.t.Helper()
-	return loggedMessages(r.t, r.logs.String(), limitHeldWaitLine)
-}
-
-func (r *podUpdateRig) wantLimitHeldWait(what string, line map[string]any, role claim.Role) string {
-	r.t.Helper()
-	if roles, _ := line["roles"].([]any); len(roles) == 0 || roles[0] != string(role) {
-		r.t.Errorf("%s: the line names the roles %v, want the %s first", what, line["roles"], role)
-	}
-	if line["issue"] != podUpdateIssue || line["round"] != podUpdateRound || line["pod"] != podUpdatePod {
-		r.t.Errorf("%s: the line names issue %v, round %v and pod %v, want %s, %s and %s", what, line["issue"], line["round"], line["pod"],
-			podUpdateIssue, podUpdateRound, podUpdatePod)
-	}
-	if line["limit"] != string(limitPodUpdateOpenRounds) || line["limitValue"] != float64(1) {
-		r.t.Errorf("%s: the line names the limit %v (%v), want %s (1), the limit that holds the round back", what, line["limit"], line["limitValue"],
-			limitPodUpdateOpenRounds)
-	}
-	waits := fmt.Sprint(line["waits"])
-	for _, want := range []string{string(role), podUpdateIssue, podUpdatePod} {
-		if !strings.Contains(waits, want) {
-			r.t.Errorf("%s: the line's wait %q does not name %q", what, waits, want)
+	var held []record.ControllerNotice
+	for _, notice := range r.notices() {
+		if notice.Kind == record.PodWaitHeldNotice {
+			held = append(held, notice)
 		}
 	}
-	return waits
+	return held
 }
 
-func (r *podUpdateRig) wantLimitHeldWaitLoggedOnce(what string, role claim.Role) string {
+func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string {
 	r.t.Helper()
-	lines := r.limitHeldWaitLines()
-	if len(lines) != 1 {
-		r.t.Fatalf("%s: the limit's hold of the round was logged %d times (%+v), want once", what, len(lines), lines)
+	notices := r.podWaitHeldNotices()
+	if len(notices) != 1 {
+		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
-	return r.wantLimitHeldWait(what, lines[0], role)
+	if notices[0].Role != role {
+		r.t.Errorf("%s: the notice is of %q, want %q", what, notices[0].Role, role)
+	}
+	for _, want := range []string{string(role), podUpdateIssue, podUpdatePod} {
+		if !strings.Contains(notices[0].Reason, want) {
+			r.t.Errorf("%s: the notice %q does not name %q", what, notices[0].Reason, want)
+		}
+	}
+	return notices[0].Reason
 }
 
 func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 	r.t.Helper()
-	if notices := r.podWaitHeldReasons(); len(notices) != 0 {
-		r.t.Errorf("%s: the controller was told %q, want nothing", what, notices)
-	}
-	if lines := r.limitHeldWaitLines(); len(lines) != 0 {
-		r.t.Errorf("%s: the sweeps logged a limit's hold of the round %+v, want none", what, lines)
+	if notices := r.podWaitHeldNotices(); len(notices) != 0 {
+		r.t.Errorf("%s: the controller was told %+v, want nothing", what, notices)
 	}
 }
 
@@ -199,8 +189,6 @@ func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 
 	next.refuseRoleThePodLacks(checkerRole)
 	next.refusedFirstLaunch(checkerRole)
-	// A running subagent holds the pod, so the round that opens again stays open to be read.
-	next.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	next.sweepsSettled(2)
 	opened := next.awaitRound(claim.RoleImplementer, podUpdateRound)
 	if opened.UpdateReasons != checkerRolesDrift {
@@ -228,7 +216,7 @@ func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {
 	rig.wantPodWaitToldNothing("the sweep opened the round")
 }
 
-func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsLoggedOnce(t *testing.T) {
+func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
@@ -236,16 +224,15 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsLoggedOnce(t *testing.T) {
 	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer)
-	rig.wantLimitHeldWaitLoggedOnce("two sweeps while the limit holds the round back", checkerRole)
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the sweeps told the controller %+v, want nothing", notices)
+	if told := rig.wantPodWaitToldOnce("two sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
+		t.Errorf("the notice %q does not name the limit that holds the round back", told)
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 }
 
-func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsLoggedOnce(t *testing.T) {
+func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
@@ -253,7 +240,9 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsLoggedOnce(t *testing.T) {
 	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer, checkerRole)
-	rig.wantLimitHeldWaitLoggedOnce("the sweeps while the limit holds the round back", checkerRole)
+	if told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
+		t.Errorf("the notice %q does not name the limit that holds the round back", told)
+	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.tick()
 	if opened := rig.awaitRound(claim.RoleImplementer, podUpdateRound); opened.UpdateReasons != checkerRolesDrift {
@@ -261,7 +250,7 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsLoggedOnce(t *testing.T) {
 	}
 }
 
-func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsLoggedNothingOfIt(t *testing.T) {
+func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
 	for _, tc := range []struct {
@@ -298,22 +287,22 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsLoggedNothingOfIt(t *t
 				rig.wantPodWaitToldNothing("the sweeps while the limit holds back the round the implementer waits on")
 				return
 			}
-			told := rig.wantLimitHeldWaitLoggedOnce("the sweeps while the limit holds the round back", checkerRole)
+			told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole)
 			if strings.Contains(told, string(claim.RoleImplementer)) {
-				t.Errorf("the line's wait %q names the implementer, a role the pod was built with", told)
+				t.Errorf("the notice %q names the implementer, a role the pod was built with", told)
 			}
 		})
 	}
 }
 
-func TestALaterWaitTheSameLimitHoldsBackIsLoggedAgain(t *testing.T) {
+func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
 	row := rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
-	rig.wantLimitHeldWaitLoggedOnce("two sweeps while the limit holds the round back", checkerRole)
+	rig.wantPodWaitToldOnce("two sweeps while the limit holds the round back", checkerRole)
 
 	rig.startTried(row, "Dispatch is down", false)
 	rig.sweepsSettled(1)
@@ -321,16 +310,18 @@ func TestALaterWaitTheSameLimitHoldsBackIsLoggedAgain(t *testing.T) {
 	rig.startTried(row, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer)
-	lines := rig.limitHeldWaitLines()
-	if len(lines) != 2 {
-		t.Fatalf("the limit's hold of the round was logged %d times (%+v), want twice: once for each wait the limit held back", len(lines), lines)
+	notices := rig.podWaitHeldNotices()
+	if len(notices) != 2 {
+		t.Fatalf("the controller was told %d pod-wait-held notices (%+v), want two: one of each wait the limit held back", len(notices), notices)
 	}
-	for i, line := range lines {
-		rig.wantLimitHeldWait(fmt.Sprintf("line %d", i+1), line, checkerRole)
+	for i, notice := range notices {
+		if notice.Role != checkerRole || !strings.Contains(notice.Reason, "pod_update_max_open_rounds (1)") {
+			t.Errorf("notice %d is of %q and reads %q, want the checker's, naming the limit that holds the round back", i+1, notice.Role, notice.Reason)
+		}
 	}
 }
 
-func TestALaterClaimsWaitAddedToALimitsLoggedMarkIsNotLoggedAgain(t *testing.T) {
+func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	t.Parallel()
 	const criticRole = claim.Role("critic")
 	criticWaits := pods.StartWaitsForPodPrefix + "critic of " + podUpdateIssue + ": the pod " + podUpdatePod +
@@ -343,29 +334,52 @@ func TestALaterClaimsWaitAddedToALimitsLoggedMarkIsNotLoggedAgain(t *testing.T) 
 
 	criticRow := rig.startWaits(criticRole, criticWaits, true)
 	rig.sweepsSettled(2)
-	rig.wantLimitHeldWaitLoggedOnce("two sweeps while only the critic's start waits", criticRole)
+	rig.wantPodWaitToldOnce("two sweeps while only the critic's start waits", criticRole)
 
 	rig.clock.advance(time.Minute)
 	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
-	if lines := rig.limitHeldWaitLines(); len(lines) != 2 {
-		t.Fatalf("after the checker's claim began waiting the limit's hold was logged %+v, want two lines, the second of the checker", lines)
+	if notices := rig.podWaitHeldNotices(); len(notices) != 2 || notices[1].Role != checkerRole {
+		t.Fatalf("after the checker's claim began waiting the controller was told %+v, want two notices, the second of the checker", notices)
 	}
 
 	rig.startTried(criticRow, "Dispatch is down", false)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer, checkerRole)
-	lines := rig.limitHeldWaitLines()
-	if len(lines) != 2 {
-		t.Fatalf("after the critic's wait ended the limit's hold was logged %d times (%+v), want twice: the checker's wait never ended", len(lines), lines)
+	notices := rig.podWaitHeldNotices()
+	if len(notices) != 2 {
+		t.Fatalf("after the critic's wait ended the controller was told %d pod-wait-held notices (%+v), want two: the checker's wait never ended", len(notices), notices)
 	}
 	for i, want := range []claim.Role{criticRole, checkerRole} {
-		rig.wantLimitHeldWait(fmt.Sprintf("line %d", i+1), lines[i], want)
+		if notices[i].Role != want || !strings.Contains(notices[i].Reason, "pod_update_max_open_rounds (1)") {
+			t.Errorf("notice %d is of %q and reads %q, want %q naming the limit that holds the round back", i+1, notices[i].Role, notices[i].Reason, want)
+		}
 	}
 }
 
-func TestAHeldPodWaitLineNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
+func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
+	t.Parallel()
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
+	enqueue := rig.s.plan.enqueue
+	var refused atomic.Bool
+	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+		if notice, ok := payloads[0].(record.ControllerNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
+			return false, nil
+		}
+		return enqueue(ctx, issue, payloads...)
+	}
+	rig.sweepsSettled(1)
+	rig.wantPodWaitToldNothing("a sweep whose notice the store wrote nothing of")
+	rig.clock.advance(time.Minute)
+	rig.sweepsSettled(2)
+	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
+}
+
+func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slotWaits := func(r *podUpdateRig) int64 {
@@ -414,12 +428,12 @@ func TestAHeldPodWaitLineNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 					return rows
 				})
 				rig.sweepsSettled(2)
-				told := rig.wantLimitHeldWaitLoggedOnce("two sweeps while "+holder.name+" holds the round back", w.role)
+				told := rig.wantPodWaitToldOnce("two sweeps while "+holder.name+" holds the round back", w.role)
 				if !strings.Contains(told, w.want) {
-					t.Errorf("the line's wait %q does not say %q", told, w.want)
+					t.Errorf("the notice %q does not say %q", told, w.want)
 				}
 				if w.refused != "" && strings.Contains(told, w.refused) {
-					t.Errorf("the line's wait %q says %q", told, w.refused)
+					t.Errorf("the notice %q says %q", told, w.refused)
 				}
 			})
 		}
@@ -478,7 +492,7 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 	}
 }
 
-func TestAPodWaitSaysNoPlanNamedARoleItsReadingDidNotAsk(t *testing.T) {
+func TestAPodWaitNoticeSaysNoPlanNamedARoleItsReadingDidNotAsk(t *testing.T) {
 	t.Parallel()
 	const prober claim.Role = "prober"
 	const unasked = "without a slot or a role this start needs"

@@ -16,9 +16,9 @@ import (
 	"sync"
 	"testing"
 
-	cerrdefs "github.com/containerd/errdefs"
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/client"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/client"
+	"github.com/docker/docker/errdefs"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -113,9 +113,10 @@ func newExecEngine(t *testing.T, fixture execFixtureCase) (*execEngine, *testcon
 		t.Logf("exec lifecycle (%s): %s", fixture, strings.Join(events, " -> "))
 	})
 	var dialer net.Dialer
-	cli, err := client.New(
+	cli, err := client.NewClientWithOpts(
+		client.WithHTTPClient(&http.Client{Transport: &http.Transport{}}),
 		client.WithHost("tcp://"+server.Listener.Addr().String()),
-		client.WithAPIVersion("1.51"),
+		client.WithVersion("1.51"),
 		client.WithDialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dialer.DialContext(ctx, network, address)
 			if err != nil {
@@ -194,12 +195,12 @@ func (e *execEngine) stop() {
 func (e *execEngine) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1.51/containers/canary-container/exec":
-		var options container.ExecCreateRequest
+		var options container.ExecOptions
 		if err := json.NewDecoder(r.Body).Decode(&options); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if !slices.Equal(options.Cmd, []string{"sh", "-c", e.fixture.script()}) || !options.AttachStdout || !options.AttachStderr || options.Tty {
+		if !slices.Equal(options.Cmd, []string{"sh", "-c", e.fixture.script()}) || !options.AttachStdout || !options.AttachStderr || options.Detach || options.Tty {
 			e.record("reject-exec-options")
 			http.Error(w, fmt.Sprintf("unexpected exec options: %+v", options), http.StatusBadRequest)
 			return
@@ -255,7 +256,7 @@ func (e *execEngine) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *execEngine) attach(w http.ResponseWriter, r *http.Request) {
-	var options container.ExecStartRequest
+	var options container.ExecAttachOptions
 	if err := json.NewDecoder(r.Body).Decode(&options); err != nil || options.Detach || options.Tty {
 		http.Error(w, "expected an attached non-TTY exec", http.StatusBadRequest)
 		return
@@ -428,7 +429,6 @@ func afterExecEOF[T any](t *testing.T, engine *execEngine, run func(testing.TB) 
 }
 
 func TestShellWaitsForExecCompletion(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		fixture    execFixtureCase
@@ -459,7 +459,6 @@ func TestShellWaitsForExecCompletion(t *testing.T) {
 }
 
 func TestRefusedInUsesCompletedExecStatus(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		fixture execFixtureCase
 		want    string
@@ -484,7 +483,6 @@ func TestRefusedInUsesCompletedExecStatus(t *testing.T) {
 }
 
 func TestShellReportsExecStreamError(t *testing.T) {
-	t.Parallel()
 	engine, started := newExecEngine(t, execStreamError)
 	_, recorder := afterExecEOF(t, engine, func(tb testing.TB) execShellResult {
 		code, output := shell(tb, started)(execStreamError.script())
@@ -504,13 +502,12 @@ func TestShellReportsExecStreamError(t *testing.T) {
 }
 
 func TestShellReportsExecCreateError(t *testing.T) {
-	t.Parallel()
 	engine, started := newExecEngine(t, execHostname)
 	_, recorder := afterExecEOF(t, engine, func(tb testing.TB) execShellResult {
 		code, output := shell(tb, started)("test -s /not-the-fixture-command")
 		return execShellResult{code, output}
 	})
-	if len(recorder.messages) != 1 || len(recorder.errors) != 1 || !cerrdefs.IsInvalidArgument(recorder.errors[0]) {
+	if len(recorder.messages) != 1 || len(recorder.errors) != 1 || !errdefs.IsInvalidParameter(recorder.errors[0]) {
 		t.Fatalf("shell did not report the engine's exec-create rejection: %v", recorder.messages)
 	}
 	if engine.ctx.Err() != nil {

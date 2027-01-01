@@ -8,7 +8,7 @@ export class LoopSlice {
   }
 
   async next(): Promise<void> {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     this.#start = performance.now();
   }
 }

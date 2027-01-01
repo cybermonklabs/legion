@@ -19,8 +19,6 @@ type NewAsk struct {
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
 	Under                   *Under
-	// Sent is the actor that the request named, or nil.
-	Sent *model.Actor
 }
 
 // Under is the dispatch:// address that a new ask names as the node it is written under, or "" where
@@ -60,10 +58,8 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	var lock store.OwnerLock
 	var status *string
 	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
-		if lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner); err != nil {
-			return err
-		}
-		return a.Server.ClaimQuoted(ctx, tx, ask.Owner, ask.Quote)
+		lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner)
+		return err
 	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
@@ -100,12 +96,9 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
-		written.Ask, written.Sent = opened, ask.Sent
+		written.Ask = opened
 		if opening.Under != nil {
 			written.Under = opening.Under.Address
-		}
-		if err := ledger.AfterWrites(func(b *store.WriteBatch) error { return a.Server.KeepOpened(ctx, b, written) }); err != nil {
-			return err
 		}
 		if quoted.VersionEvent != nil {
 			version, err := quoted.VersionEvent()

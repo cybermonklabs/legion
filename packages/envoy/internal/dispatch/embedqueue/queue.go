@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,7 +39,6 @@ type Deps struct {
 	ReleaseTimeout time.Duration
 	Clock          clock.Clock
 	proven         *proof
-	ready          *readiness
 	enqueued       chan struct{}
 	pace           *embed.RateLimitedEmbedder
 	depsHooks
@@ -89,7 +87,7 @@ func (d Deps) embedDocuments(ctx context.Context, texts []string) ([][]float32, 
 	var vectors [][]float32
 	var err error
 	if d.pace != nil {
-		vectors, err = d.pace.Embed(ctx, texts, embed.InputDocument)
+		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, d.clock().Sleep)
 	} else {
 		vectors, err = embed.Bounded(d.Embedder, callBound, d.clock()).Embed(ctx, texts, embed.InputDocument)
 	}
@@ -136,55 +134,16 @@ var errQueueGateOff = errors.New("the embedding queue gate is off")
 
 var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
 
-type readiness struct{ asked atomic.Pointer[time.Time] }
-
-func (r *readiness) keep(asked time.Time) {
-	if r != nil {
-		r.asked.Store(&asked)
-	}
-}
-
-func (r *readiness) stands(now time.Time) bool {
-	if r == nil {
-		return false
-	}
-	asked := r.asked.Load()
-	return asked != nil && now.Sub(*asked) < gateInterval
-}
-
-func (d Deps) askReady(ctx context.Context, db upkeep.Leases) error {
-	asked := d.clock().Now()
-	gate, err := upkeep.ReadGate(ctx, db)
-	if err != nil {
-		return err
-	}
-	if !gate.On {
-		return errQueueGateOff
-	}
-	if err := duty.CheckHolder(ctx, db, HoldName, d.Holder, false); err != nil {
-		return err
-	}
-	own := d.Embedder.Identity()
-	active, err := activeIdentity(ctx, db, own)
-	if err != nil {
-		return err
-	}
-	if active != own {
-		return errIdentityInactive
-	}
-	d.ready.keep(asked)
-	return nil
-}
-
 func (d Deps) batchReady(ctx context.Context) (bool, error) {
-	if d.ready.stands(d.clock().Now()) {
-		return true, nil
+	gate, err := upkeep.ReadGate(ctx, d.Store.Pool)
+	if err != nil || !gate.On {
+		return false, err
 	}
-	err := d.askReady(ctx, d.Store.Pool)
-	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
-		return false, nil
+	if err := duty.CheckHolder(ctx, d.Store.Pool, HoldName, d.Holder, false); err != nil {
+		return false, err
 	}
-	return err == nil, err
+	active, _, err := d.embedderActive(ctx)
+	return active, err
 }
 
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {

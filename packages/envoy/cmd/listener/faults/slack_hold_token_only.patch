@@ -1,12 +1,11 @@
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -32,6 +32,9 @@
- }
+@@ -91,7 +91,7 @@
  
- func privateFrameVerdict(held mailAccess, private visible.PrivateList, scope copyScope) frameVerdict {
-+	if held.noToken {
-+		private = visible.PrivateList{State: visible.ListWhole}
-+	}
- 	verdict := visible.Judge(privateReader(scope.reader, held), private, scope.copied)
- 	if verdict.Answer == visible.Cut {
- 		projected := json.RawMessage(verdict.Data)
+ func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
+ 	if scope.refusal == "" {
+-		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
++		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass && !held.noToken {
+ 			return verdict
+ 		}
+ 	}

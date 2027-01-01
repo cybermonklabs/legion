@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `blockPointersProblem` and `parseBlockPointerValue` take `dispatch://requirement/<uuid>` in a
-  `plan_task`'s `serves`, as the Dispatch server does, and `isRequirementNodeAddress` tells such an
-  address.
-time: 2026-12-30T13:43:52Z
-custom:
-  Issue: INFRA-1253

@@ -47,10 +47,10 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	var read servedIssue
 	getJSON(t, current, "/api/v1/issues/"+issue, &read)
 	spec := read.PrimaryArtifactID
-	first := blockAskOf(t, current, issue, "first")
-	second := blockAskOf(t, current, issue, "second")
-	third := blockAskOf(t, current, issue, "third")
-	blockAskOf(t, current, issue, "fourth")
+	first := settledAskOf(t, current, issue, "first")
+	second := settledAskOf(t, current, issue, "second")
+	third := settledAskOf(t, current, issue, "third")
+	settledAskOf(t, current, issue, "fourth")
 
 	answerThrough(t, current, first, "Ship", "Ship the first now.")
 	answerThrough(t, current, second, "Hold", "Hold the second.")
@@ -148,14 +148,9 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 
 func previousReadsAnswersFromTheServer(t *testing.T, build previousBuild) bool {
 	t.Helper()
-	var current blockManifest
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &current); err != nil {
-		t.Fatalf("decode this build's block manifest: %v", err)
-	}
-	left, declared := current.declared()["decision"]
+	left, declared := pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: "decision"}.Versions()
 	if !declared {
 		t.Fatal("this build's schema declares no decision type, whose since is the version at which answers left the markdown")
 	}
-	since, _ := left.numbers()
-	return readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version >= since
+	return readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version >= left.Since
 }

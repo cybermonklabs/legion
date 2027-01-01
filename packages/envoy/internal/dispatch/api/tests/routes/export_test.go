@@ -7,14 +7,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route core.Route) string { return core.RouteRouteForTest(&route).Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule core.Caller) string { return requestkit.CallerRuleAuthForTest(rule) }
+func CallerAuth(rule core.Caller) string { return api.CallerRuleAuthForTest(rule) }
 
 func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	var declared []core.RouteDeclForTest
@@ -73,7 +72,8 @@ func TheStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.Route)
 	theStoreAddsNoReachAndNoReadChangesShape(t, api.ComposedRoutesForTest(served, nil))
 }
 
-// TheGoingTableHoldsOnlyRowsItCanCall is TestTheGoingTableHoldsOnlyRowsItCanCall's walk.
-func TheGoingTableHoldsOnlyRowsItCanCall(t *testing.T, served []core.Route) {
-	theGoingTableHoldsOnlyRowsItCanCall(t, api.ComposedRoutesForTest(served, nil))
+// TheV2GoingTableIsTheSuccessorsOfTheV1Table is TestTheV2GoingTableIsTheSuccessorsOfTheV1Table's
+// walk.
+func TheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, served []core.Route) {
+	theV2GoingTableIsTheSuccessorsOfTheV1Table(t, api.ComposedRoutesForTest(served, nil))
 }

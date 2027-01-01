@@ -13,8 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -103,12 +102,12 @@ func (h *BetweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		return context.WithValue(ctx, relatedMatchKey{}, data.SQL == h.After)
 	}
 	switch data.SQL {
-	case searchkit.RelatedKeywordMatchesQueryForTest:
+	case core.RelatedKeywordMatchesQueryForTest:
 		if !h.Leg {
 			return context.WithValue(ctx, relatedMatchKey{}, true)
 		}
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.Acted)
-	case searchkit.RelatedOtherProjectsSQLForTest:
+	case core.RelatedOtherProjectsSQLForTest:
 		if h.Leg {
 			h.run()
 		}
