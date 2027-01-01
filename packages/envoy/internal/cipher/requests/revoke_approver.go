@@ -68,20 +68,38 @@ import (
 // record.AnyoneApprover without the rule. So the transaction decides only on the enrollment and
 // approver the rule judged, and starts again from the rule when either moved, at most
 // revokeJudgeAttempts times, and then answers ErrGrantMoving, having revoked nothing.
+// The rule and the member kind of one attempt are one decision (settled), so a loss of access that
+// comes while the second is read takes from the person what the rule gave.
 func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor string) error {
+	type answered struct {
+		judged   grantJudged
+		standing approverStanding
+		// kindErr is why the member kind could not be read. It admits that the grant exists, so it is
+		// settled (atDecision).
+		kindErr error
+	}
 	for attempt := 1; ; attempt++ {
-		judged, err := m.hideUnseenGrant(ctx, grantID, login)
-		if err != nil {
+		got, err := settled(ctx, func(ctx context.Context) (answered, error) {
+			judged, err := m.hideUnseenGrant(ctx, grantID, login)
+			if err != nil {
+				return answered{}, err
+			}
+			standing, err := m.revokeApproves(ctx, login, judged)
+			return answered{judged, standing, err}, nil
+		})
+		switch {
+		case err != nil:
 			return err
+		case got.kindErr != nil:
+			return got.kindErr
 		}
-		standing, err := m.revokeApproves(ctx, login, judged)
-		if err != nil {
-			return err
+		if got.standing.unread != nil && ctx.Err() == nil {
+			m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", got.standing.unread)
 		}
 		if m.testRevokeHook != nil {
 			m.testRevokeHook()
 		}
-		err = m.revokeJudged(ctx, grantID, login, actor, judged, standing)
+		err = m.revokeJudged(ctx, grantID, login, actor, got.judged, got.standing)
 		if !errors.Is(err, errGrantMovedSinceJudged) {
 			return err
 		}
@@ -120,11 +138,13 @@ const revokeJudgeAttempts = 3
 // ended 1.5 seconds into the request: the person rule's kept project answers are read by 2.5
 // seconds (projectaccess's keptReadTimeout, 1 second); the member-kind read, whose context has then
 // ended, answers at once and reads its kept row by 3.5 seconds; and the transaction (revokeJudged)
-// has what is left, about 2.5 seconds while the kept reads take the milliseconds they take on a
-// database that answers. The reserve is measured from the request's deadline, not from each
-// attempt's start: a second or third attempt, which runs only when an adoption moved the grant
-// between the rule and the transaction (revokeJudgeAttempts), starts past it, so its reads answer
-// at once from the cache or the kept answers, and add their kept reads and their transaction alone.
+// has what is left, about 2.5 seconds while the kept reads and the second look at the counts of
+// losses (settled) take the milliseconds they take on a database that answers. The reserve is
+// measured from the request's deadline, not from each attempt's start: a second or third attempt,
+// which runs only when an adoption moved the grant between the rule and the transaction
+// (revokeJudgeAttempts), and the second run of an attempt that a loss of access overtook can start
+// past it. Their reads then answer at once from the cache or the kept answers, neither of which
+// gives back what a loss took, and add their kept reads and their transaction alone.
 const revokeReadReserve = 2500 * time.Millisecond
 
 // revokeJudged is RevokeByApprover's transaction, for the grant as the person rule judged it, and
@@ -206,7 +226,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 		}
 		kind = "grant.withheld"
 	}
-	if ended && standing.unchecked && !asOperator {
+	if ended && standing.unread != nil && !asOperator {
 		detail["member_kind_unchecked"] = true
 	}
 	if err := audit(ctx, tx, kind, session, requestID, &grantID, actor, detail); err != nil {
@@ -483,12 +503,12 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // deadline passing, a transport failure, a 408 or a 429, a gateway's 502, 503 or 504, one of
 // Dispatch's own codes for its outage, or a 500 naming no code or INTERNAL, which Dispatch answers
 // while its database fails), unlike every other read of a person's member kind, and only for the
-// person the grant names as its approver. It then approves, logs it (RevokeUncheckedMessage) and
-// answers it unchecked, so the grant.revoked audit row says member_kind_unchecked (revokeJudged). A
-// revoke only takes access away and releases nothing, and a revoke refused through an outage would
-// delay the person ending a grant that leaks; what it costs is that a person Dispatch calls a
-// restricted member could end a grant that names them as its approver while Dispatch does not
-// answer. So it asks Dispatch itself (projectaccess.AskedNow), never answered by a failure an
+// person the grant names as its approver. It then approves and answers why the kind is unread:
+// RevokeByApprover logs it (RevokeUncheckedMessage), and the grant.revoked audit row says
+// member_kind_unchecked (revokeJudged). A revoke only takes access away and releases nothing, and a
+// revoke refused through an outage would delay the person ending a grant that leaks; what it costs
+// is that a person Dispatch calls a restricted member could end a grant that names them as its
+// approver while Dispatch does not answer. So it asks Dispatch itself (projectaccess.AskedNow), never answered by a failure an
 // earlier read kept. Every other failure is an answer that lasts until somebody fixes it (Dispatch
 // refusing the broker's own account, a kind this broker does not know, a status, a code or a body
 // it cannot read, a certificate or a name that does not resolve), or a caller that went away, which
@@ -522,10 +542,7 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 	if named, _ := namedOnGrant(login, approver, judged.operator); !named || !projectaccess.Unanswered(err) {
 		return approverStanding{}, err
 	}
-	if ctx.Err() == nil {
-		m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
-	}
-	return approverStanding{approves: true, unchecked: true}, nil
+	return approverStanding{approves: true, unread: err}, nil
 }
 
 // RevokeUncheckedMessage is logged, at WARN, for each revoke that goes ahead although Dispatch did

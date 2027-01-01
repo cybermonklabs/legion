@@ -1,0 +1,14 @@
+# nats-loss-tmp-page-number: prints the two numbers of the page.
+# package: ./internal/cipher/approval/
+# must fail: TestFurtherRequestsCostThePageNoReadOfTheCountsOfLosses
+--- a/packages/envoy/internal/cipher/approval/project_page_test.go
++++ b/packages/envoy/internal/cipher/approval/project_page_test.go
+@@ -137,7 +137,7 @@
+ 		return kept.counts.Load() - before
+ 	}
+ 	alone := opens()
+-	if with := opens(asks("ben-second-box"), asks("ben-third-box"), asks("ben-fourth-box")); alone == 0 || with != alone {
++	if with := opens(asks("ben-second-box"), asks("ben-third-box"), asks("ben-fourth-box")); alone >= 0 || with != alone {
+ 		t.Errorf("the page read the counts of losses %d times for its own request, and %d times with three further ones; want the same", alone, with)
+ 	}
+ }

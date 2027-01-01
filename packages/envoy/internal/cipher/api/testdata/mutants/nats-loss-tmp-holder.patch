@@ -1,0 +1,14 @@
+# nats-loss-tmp-holder: the session that holds a request is checked like any other.
+# package: ./internal/cipher/api/
+# must fail: TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas/the_holder_whose_reason_cites_a_private_project_it_does_not_name_still_reads_and_releases
+--- a/packages/envoy/internal/cipher/requests/hide.go
++++ b/packages/envoy/internal/cipher/requests/hide.go
+@@ -277,7 +277,7 @@
+ // (rowFactsRead.done): the decision that follows, the owner check's, makes its own reading.
+ func (m *Machine) HideRequestFromSession(ctx context.Context, requestID, enrollmentID string) error {
+ 	read, err := m.scanRowFacts(ctx, requestKey, requestID)
+-	if err != nil || read.facts.holder.ID == enrollmentID {
++	if err != nil {
+ 		return err
+ 	}
+ 	return m.hideFromSession(ctx, enrollmentID, read.done(m))

@@ -110,12 +110,7 @@ func (l *look) of(names []accesscount.Name, read func(context.Context, []accessc
 		asked := slices.Collect(maps.Keys(l.expected))
 		clear(l.expected)
 		now, err := read(l.ctx, asked)
-		for _, name := range asked {
-			l.counts[name] = uncounted
-			if err == nil {
-				l.counts[name] = now[name]
-			}
-		}
+		maps.Copy(l.counts, orUncounted(asked, now, err))
 	}
 	counts := accesscount.Counts{}
 	for _, name := range names {
@@ -137,25 +132,35 @@ func (l *look) moved() bool {
 		return false
 	}
 	before, names := l.counts, slices.Collect(maps.Keys(l.counts))
-	l.counts = accesscount.Counts{}
-	now, err := l.read(context.WithoutCancel(l.ctx), names)
+	read, err := l.read(context.WithoutCancel(l.ctx), names)
+	now := orUncounted(names, read, err)
+	l.counts = now
 	if err != nil {
+		l.counts = accesscount.Counts{}
 		for _, name := range names {
 			l.expected[name] = true
 		}
-		return slices.ContainsFunc(names, func(name accesscount.Name) bool { return l.asked[name] && before[name] != uncounted })
-	}
-	for _, name := range names {
-		l.counts[name] = now[name]
 	}
 	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return l.asked[name] && before[name] != now[name] })
+}
+
+// orUncounted answers the count of each of names in read, or uncounted for each where the read failed.
+func orUncounted(names []accesscount.Name, read accesscount.Counts, err error) accesscount.Counts {
+	counts := accesscount.Counts{}
+	for _, name := range names {
+		counts[name] = uncounted
+		if err == nil {
+			counts[name] = read[name]
+		}
+	}
+	return counts
 }
 
 type endedWithTokenKey struct{}
 
 // EndedWithToken is ctx for a caller of Client.MemberKind that lets a person in only with a token of
 // theirs that the database calls good. The loss that limits a person ends each token of theirs, so a full
-// in memory lets nobody in there who was limited since, and the question reads no count.
+// in memory lets nobody in there who was limited since, and it is taken without a read of the counts.
 func EndedWithToken(ctx context.Context) context.Context {
 	return context.WithValue(ctx, endedWithTokenKey{}, true)
 }
@@ -184,11 +189,7 @@ func (c *Client) counts(ctx context.Context, names ...accesscount.Name) accessco
 		return counts
 	}
 	decision.Move()
-	counts = accesscount.Counts{}
-	for _, name := range names {
-		counts[name] = uncounted
-	}
-	return counts
+	return orUncounted(names, nil, err)
 }
 
 func (c *Client) readCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
