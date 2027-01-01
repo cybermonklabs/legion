@@ -1785,15 +1785,26 @@ func (r *specRun) postedOnPull(number int, heads []string, patterns ...string) [
 	return found
 }
 
-// checkRunBodies is each check run Dispatch created on head, for an assertion's observation.
+// checkRunBodies is each write of a check run that Dispatch created on head, in order, for an
+// assertion's observation: the POST that created the run and each PATCH of it, as "METHOD time body",
+// so a result that a later PATCH replaced does not read as the last word.
 func (r *specRun) checkRunBodies(head string) []string {
 	var bodies []string
+	checks := runtimeRepoPath + "/check-runs"
+	ids := map[string]bool{}
 	for _, call := range r.h.recorder.all() {
-		var asked runtimeCheck
-		if call.Method == http.MethodPost && strings.SplitN(call.URL, "?", 2)[0] == runtimeRepoPath+"/check-runs" &&
-			json.Unmarshal([]byte(call.Body), &asked) == nil && asked.Head == head {
-			bodies = append(bodies, call.Body)
+		path := strings.SplitN(call.URL, "?", 2)[0]
+		var asked, created runtimeCheck
+		switch {
+		case call.Method == http.MethodPost && path == checks && json.Unmarshal([]byte(call.Body), &asked) == nil && asked.Head == head:
+			if json.Unmarshal([]byte(call.Answer), &created) == nil && created.ID != 0 {
+				ids[strconv.FormatInt(created.ID, 10)] = true
+			}
+		case call.Method == http.MethodPatch && ids[strings.TrimPrefix(path, checks+"/")]:
+		default:
+			continue
 		}
+		bodies = append(bodies, call.Method+" "+call.At.UTC().Format(time.RFC3339Nano)+" "+call.Body)
 	}
 	return bodies
 }
@@ -1903,6 +1914,33 @@ func TestMergeBotRehearsalSpecPagesMatchThePager(t *testing.T) {
 		if got := line.pages(); got != tc.pages {
 			t.Errorf("%s: pages() = %v, want %v: %s", tc.name, got, tc.pages, tc.line)
 		}
+	}
+}
+
+// TestMergeBotRehearsalSpecCheckRunBodiesShowEachPatch checks that the observation of the check runs
+// on a head shows each write in order: the POST that created a run and each PATCH of it, so a success
+// that a later PATCH replaced cannot read as the last word. A run on another head stays out.
+func TestMergeBotRehearsalSpecCheckRunBodiesShowEachPatch(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2027, 1, 1, 20, 45, 22, 0, time.UTC)
+	checks := runtimeRepoPath + "/check-runs"
+	h := &mergeBotRuntime{}
+	for _, call := range []runtimeHTTP{
+		{At: at, Method: http.MethodPost, URL: checks, Status: http.StatusCreated,
+			Body:   `{"head_sha":"head-2","name":"merge-window","conclusion":"success","output":{"title":"No ready pull request of higher delivery rank conflicts with #2"}}`,
+			Answer: `{"id":7,"name":"merge-window","head_sha":"head-2"}`},
+		{At: at.Add(time.Second), Method: http.MethodPost, URL: checks, Status: http.StatusCreated,
+			Body: `{"head_sha":"head-3","name":"merge-window","conclusion":"success"}`, Answer: `{"id":8,"name":"merge-window","head_sha":"head-3"}`},
+		{At: at.Add(7 * time.Second), Method: http.MethodPatch, URL: checks + "/7", Status: http.StatusOK,
+			Body: `{"output":{"title":"#2 conflicts with main: GitHub holds it until main is merged in"}}`},
+		{At: at.Add(8 * time.Second), Method: http.MethodPatch, URL: checks + "/8", Status: http.StatusOK, Body: `{"conclusion":"failure"}`},
+	} {
+		h.recorder.add(call)
+	}
+	got := (&specRun{h: h}).checkRunBodies("head-2")
+	if len(got) != 2 || !strings.HasPrefix(got[0], "POST ") || !strings.Contains(got[0], "No ready pull request") ||
+		!strings.HasPrefix(got[1], "PATCH ") || !strings.Contains(got[1], "#2 conflicts with main") {
+		t.Fatalf("checkRunBodies(head-2) = %q; want the POST that created run 7, then its PATCH, and nothing of head-3's run 8", got)
 	}
 }
 
