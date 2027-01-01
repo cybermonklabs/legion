@@ -1501,7 +1501,7 @@ func restartRows() []restartRow {
 			r.losesNextAnswer(t, 1, func() {})
 			r.vanishes(t)
 			r.reads(t, byRepair)
-			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, repairFloor{}, repairAfterRegistration)
 		}},
 		{name: "the relay's restart gets no answer to its create, and a read outside the lock finds the consumer first", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.holdsMessage(t)
@@ -1734,7 +1734,7 @@ func restartRows() []restartRow {
 			r.registers(t)
 			r.vanishes(t)
 			r.reads(t, byRepair)
-			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, repairFloor{}, repairAfterRegistration)
 			r.ends(t)
 			r.deletes(t)
 		}},
@@ -1791,7 +1791,7 @@ func restartRows() []restartRow {
 			r.registers(t)
 			r.vanishes(t)
 			r.reads(t, byRepair)
-			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, repairFloor{}, repairAfterRegistration)
 		}},
 		{name: "a registration makes the consumer, the session ends, and another listener deletes it", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.vanishes(t)

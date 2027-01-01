@@ -162,7 +162,10 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // The floor the repair uses is the floor the delete recorded, and it is one value because one
 // call records it and answers it (bus.SessionConsumers.Delete): the consumer it was read from
 // is gone, so nothing moves that floor again, and the consumer that comes back comes back where
-// the session's own resume record says it stopped. A delete that recorded nothing - a session
+// the session's own resume record says it stopped. The floor counts only for a record that names
+// the consumer it was read from (registeredTarget): this delete goes by name, so it can take a
+// consumer that a registration on another listener created after that read, at a start at or below
+// the floor, and that session is owed what it asked for again. A delete that recorded nothing - a session
 // id that names no consumer, a consumer the stream no longer held with no pending start behind
 // it - answers 0, and the repair then starts at the start the session's record names alone,
 // which is that session's own answer and never above its floor (registeredTarget).
@@ -226,9 +229,20 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	m.awaitCreate(ctx, sessionID)
 	for {
 		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
-		switch {
-		case errors.Is(err, nats.ErrKeyNotFound):
+		registered := err == nil
+		if errors.Is(err, nats.ErrKeyNotFound) {
 			m.forgetKept(sessionID)
+			if m.beforeConsumerDelete != nil {
+				m.beforeConsumerDelete(sessionID)
+			}
+			registered, err = m.keepSettledPosition(locked, d.sessions.RefreshFromLeader, sessionID, evidence)
+		}
+		switch {
+		case registered:
+			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
+				slog.String("session_id", sessionID))
+			m.failed.forget(sessionID)
+			return consumerHeld
 		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
 			continue
 		case err != nil:
@@ -236,16 +250,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			m.failed.keep(sessionID)
 			return consumerUnread
-		default:
-			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
-				slog.String("session_id", sessionID))
-			m.failed.forget(sessionID)
-			return consumerHeld
 		}
-		if m.beforeConsumerDelete != nil {
-			m.beforeConsumerDelete(sessionID)
-		}
-		m.keepSettledPosition(locked, sessionID, evidence)
 		if m.looks.remembers(sessionID) {
 			listed = nil
 		}
@@ -277,7 +282,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		}
 		created := false
 		for {
-			repair := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
+			repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: deleted.Floor, created: deleted.CreatedAt}, repairAfterDelete)
 			created = created || repair.created
 			if repair.gone {
 				m.looks.forget(sessionID)
@@ -336,7 +341,7 @@ func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDep
 			return
 		}
 		logRewriteFailed(m.logger, sessionID, outcome, err)
-		if errors.Is(err, nats.ErrConnectionClosed) {
+		if errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrRequestLostWithConnection) {
 			break
 		}
 	}

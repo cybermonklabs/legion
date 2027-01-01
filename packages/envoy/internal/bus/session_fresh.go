@@ -568,6 +568,9 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 		answer.Owed = owedBy(deleted.Info)
 		s.forgetEnd(endOf{sessionID: sessionID})
 	}
+	if deleted.Info != nil {
+		answer.CreatedAt = deleted.Info.Created
+	}
 	return answer, s.freshAnswer(sessionID, err)
 }
 

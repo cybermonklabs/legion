@@ -443,7 +443,7 @@ func TestARecreationARestartLeftUnfinishedIsReportedOnce(t *testing.T) {
 				case registered, registerCreates:
 					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 				case repairCreates:
-					r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterCreate)
+					r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, repairFloor{}, repairAfterCreate)
 				case anotherRelay:
 					r.relays.runExited(r.run, relayCancelNotOurs)
 					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))

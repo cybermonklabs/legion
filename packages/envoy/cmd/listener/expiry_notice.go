@@ -313,7 +313,7 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		noticeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, min(ends.Sub(d.clk().Now()), knownRecordWriteBound()))
 		defer cancel()
 		notice, err = relays.judgeExpiryNotice(noticeCtx, body.SessionID, answer.Delivery.StreamID,
-			expiryAsk{confirmed: confirmedGap(body), gone: gone, made: registered.consumerMade, first: registered.streamFirst, from: registered.consumerStart})
+			expiryAsk{confirmed: confirmedGap(body), gone: gone, made: registered.consumerCreatedAt, first: registered.streamFirst, from: registered.consumerStart})
 	}
 	if err != nil {
 		logger.Warn("listener could not judge a session's expired mail; its next registration asks again",
