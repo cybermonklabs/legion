@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -824,7 +825,8 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 
 func TestPodUpdateJoinsAClaimThatBeganToWaitOnItsPodWhileATurnHoldsTheRound(t *testing.T) {
 	t.Parallel()
-	const held = "supervise: every worker of this update round has answered; the replacement waits for the turns still running"
+	// Since #19287 a round asks no worker; a turn that runs holds the round's pod as a "working" hold of backgroundWaitLine.
+	const held = backgroundWaitLine
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued})
 	rig.drifts(podUpdateDrift)
 	rig.tick()
@@ -841,8 +843,9 @@ func TestPodUpdateJoinsAClaimThatBeganToWaitOnItsPodWhileATurnHoldsTheRound(t *t
 	}
 	rig.tick()
 	rig.settleAll()
-	if lines := loggedLines(t, rig.logs.String(), held); len(lines) == 0 {
-		t.Fatalf("premise: no sweep held round %s for the implementer's turn", podUpdateRound)
+	lines := loggedLines(t, rig.logs.String(), held)
+	if !slices.ContainsFunc(lines, func(line map[string]any) bool { working, _ := line["working"].([]any); return len(working) > 0 }) {
+		t.Fatalf("premise: no sweep held round %s for the implementer's turn (%d lines %q: %v)", podUpdateRound, len(lines), held, lines)
 	}
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 }
