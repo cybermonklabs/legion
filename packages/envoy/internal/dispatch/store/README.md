@@ -1342,7 +1342,7 @@ The comparison ends at the line `compared`; the lines after it say what else the
 It does not run any more once the tables are gone.
 
 **The graph census's comment pass states the node of a comment that has none.**
-The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a backlog spreads over ticks.
+The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentRows`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a backlog spreads over ticks.
 It states the node, the facts and the author of each comment that names no node.
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
 

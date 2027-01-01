@@ -218,6 +218,8 @@ func countUnmarked(ctx context.Context, database *store.Store, kind objectKind) 
 
 const objectReadStatementTimeout = 340 * time.Second
 
+const commentPassBatches = 4
+
 func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
 	batch := &pgx.Batch{}
 	store.QueueBoundedRead(batch, objectReadStatementTimeout)
@@ -236,7 +238,7 @@ type ObjectPass struct {
 }
 
 // WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
-// the rows that remain, and its comment pass (writeCommentPass), for docs' block-index tick, which
+// the rows that remain, and its comment pass (writeCommentRows), for docs' block-index tick, which
 // runs it where a build before this one may have written rows with no node (docs'
 // readEventsAfterCursor): on every tick while a process of another build serves and the first tick
 // after one did, on a tick whose events leave the store a row with no node or a node with no row
@@ -251,7 +253,7 @@ type ObjectPass struct {
 // commentPassBatches beside them, zero being no bound for either, so one tick never holds the
 // block-index lease for the whole backlog a first deploy leaves: it answers More where either
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
-// rows the last one marked. A kind or an arm of the comment pass that fails holds back none of the
+// rows the last one marked. A kind that fails, the comments among them, holds back none of the
 // others: the run goes on to them and answers every failure joined, and the next run reads the
 // failed one's rows again. A row the store refuses because it holds the row's node in another
 // project is left, before any transaction opens, and answered in Moved, and every other row of its
@@ -276,8 +278,8 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 			failed = append(failed, err)
 		}
 	}
-	comments, more, err := writeCommentPass(ctx, database, commentBudget)
-	pass.Rows += comments
+	comments, more, err := writeCommentRows(ctx, database, commentBudget)
+	pass.Rows += comments.Rows
 	pass.More = pass.More || more
 	if err != nil {
 		failed = append(failed, err)
