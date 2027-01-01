@@ -201,11 +201,9 @@ processRowWithSetup(
       return storeAnswer("");
     });
     try {
+      // The service serves once one model worker has loaded; that worker answers the Timeline
+      // summary, and the preview needs none. The other workers and the writer load during the row.
       await settled("the Ask service to start serving", fixture.service.ready);
-      await until("the Ask service to report all read workers loaded", async () => {
-        const response = await fetch(fixture.at(apiRoutes.health));
-        return response.status === 200 && (await response.json()).state === "ready";
-      });
       return { ...fixture, asked: asked.promise, events };
     } catch (cause) {
       await fixture.stop();
@@ -338,10 +336,6 @@ async function launchFixture() {
   const fixture = await startAsk(() => storeAnswer(""));
   try {
     await settled("the Ask service to start serving", fixture.service.ready);
-    await until("the service to report its read workers ready", async () => {
-      const response = await fetch(fixture.at(apiRoutes.health));
-      return response.status === 200 && (await response.json()).state === "ready";
-    });
     return patchable(fixture);
   } catch (cause) {
     await fixture.stop();
