@@ -1077,8 +1077,9 @@ BROWSER_SPLIT_SPECS = {
         ],
     },
     "e2e/scroll-box-names.e2e.ts": {
-        "seconds": 110,
+        "seconds": 176,
         "size": "small",
+        "workers": 3,
         "shards": [
             2186,
             2187,
@@ -1086,6 +1087,11 @@ BROWSER_SPLIT_SPECS = {
             2192,
             2193,
             2194,
+            2214,
+            2215,
+            2216,
+            2217,
+            2218,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {
