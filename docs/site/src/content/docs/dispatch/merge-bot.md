@@ -854,6 +854,10 @@ each unit not merged yet it:
    optional layers and the stack still needs tested layers, the bot validates the tested unit again
    and makes at most one more write for that unit alone. A refusal for the tested unit stops the
    landing. A failed read or an unconfirmed outcome waits for the next step.
+   The bot records, in the database, each chain that the landing made a stack of, with the head of
+   each layer. Where a person unstacks such a stack while the landing runs, also across a restart,
+   the landing makes no stack of the chain again and stops; a stack that a person made, and then
+   unstacked, the landing makes again. A later landing does not read that record.
    A singleton whose upper layers could not join can merge directly once the bot confirms it is
    outside a GitHub stack. Otherwise the bot posts no success in that step and waits for the
    window to read the tested unit's stack. The unit then merges as a GitHub stack's unit (step 6),
@@ -1119,6 +1123,9 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 `merge_bot_stack_conversions` records each chain made by hand that the bot made a GitHub stack of
 before a group held its upper layers: the repository and each layer's number and head, bottom
 first.
+`merge_bot_landing_stacks` records each chain made by hand that a landing made a GitHub stack of:
+the repository, the staging and each layer's number and head, bottom first. Its rows go with the
+staging.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
 Its `base_runs` records the base run and attempt numbers used in the comparison.
 `merge_bot_queue_reads` stores exact queue membership and ordered entries, including each entry's state and held-verdict flag.

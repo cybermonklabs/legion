@@ -244,4 +244,10 @@ type LandStore interface {
 	// a chain a person unstacked until one of its heads changes (unstackedChain).
 	RecordStackConversion(ctx context.Context, repo string, chain []Member) error
 	StackConversions(ctx context.Context, repo string, bottom Member) ([][]Member, error)
+	// RecordLandingStack records that the landing of staging made a GitHub stack of chain, bottom
+	// first at its heads, right before its merge (makeStack); LandingStacks is each chain that
+	// landing recorded whose bottom layer is bottom at its head, so that the landing stops, and
+	// makes no stack again, where a person unstacks a stack it made.
+	RecordLandingStack(ctx context.Context, repo string, staging uuid.UUID, chain []Member) error
+	LandingStacks(ctx context.Context, repo string, staging uuid.UUID, bottom Member) ([][]Member, error)
 }

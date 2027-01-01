@@ -263,6 +263,7 @@ meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that 
 merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
 merge_bot_judgements duty | the merge bot's place in judging each repository, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
+merge_bot_landing_stacks event | each chain of pull requests made by hand that a landing of the merge bot made a GitHub stack of, at the heads that it stacked | nearest merge_bot_stack_conversions: its rows are the stacks the bot made before any group held the chain, which every later landing reads, while a landing reads only the stacks that it made itself, and its rows go with its test commit
 merge_bot_marks duty | the merge bot's place in each of its kinds of work on a repository
 merge_bot_merges event | each merge that the merge bot made or tried
 merge_bot_outcome_claims duty | when the merge bot last worked out outcomes, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks

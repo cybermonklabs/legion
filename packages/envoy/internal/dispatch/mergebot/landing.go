@@ -1105,8 +1105,12 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 		if readErr != nil {
 			return true, readErr
 		}
-		if unstackedChain(recorded, live, open) {
-			return true, l.fail(ctx, fmt.Sprintf("a person unstacked %v, which the bot made a GitHub stack of at these heads; the bot makes no stack of it again until a head of it changes", chain))
+		made, readErr := l.store.LandingStacks(ctx, l.s.Repo, l.s.ID, live[0])
+		if readErr != nil {
+			return true, readErr
+		}
+		if unstackedChain(append(recorded, made...), live, open) {
+			return true, l.fail(ctx, fmt.Sprintf("a person unstacked %v, which the bot made a GitHub stack of at these heads, so the landing makes no stack of it again", chain))
 		}
 		if err := l.store.LeaseStands(ctx); err != nil {
 			return true, err
@@ -1120,7 +1124,7 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 			err = l.writes.AddToStack(send, l.s.Repo, stack.Number, chain[len(open):], workflows)
 		}
 		if err == nil {
-			return true, nil
+			return true, l.store.RecordLandingStack(ctx, l.s.Repo, l.s.ID, live)
 		}
 		again, readErr := l.writes.StackOf(send, l.s.Repo, chain[0])
 		if readErr != nil {
@@ -1130,7 +1134,7 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 			return true, l.fail(ctx, reason)
 		}
 		if startsWith(again.Open, chain) {
-			return true, nil
+			return true, l.store.RecordLandingStack(ctx, l.s.Repo, l.s.ID, live)
 		}
 		var refusal *MergeRefusal
 		if !errors.As(err, &refusal) {

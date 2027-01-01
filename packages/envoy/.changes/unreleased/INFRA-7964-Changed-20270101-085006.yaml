@@ -10,6 +10,9 @@ body: |-
   stack. After a person unstacks a chain the bot made a stack of, the bot makes
   none again until a head of the chain changes; the new table
   `merge_bot_stack_conversions` records those chains, so a restart keeps that.
+  Where a person unstacks the stack a landing made while that landing runs, the
+  landing stops instead of making the stack again; the new table
+  `merge_bot_landing_stacks` records, for the landing, the stacks it made.
   Dispatch no longer reads `DISPATCH_MERGE_BOT_STACKS`: the
   server warns where it is set and starts, and `config check` and `migrate`
   accept any value of it. No group leaves a layer out with the reason
