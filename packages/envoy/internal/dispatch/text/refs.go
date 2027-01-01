@@ -783,7 +783,7 @@ func parseDispatch(value string) (Ref, bool) {
 	if ref, ok, addressed := parseStoreAddress(key, tail); addressed {
 		return ref, ok
 	}
-	if !projectKeyPattern.MatchString(key) || !found {
+	if !IsProjectKey(key) || !found {
 		return Ref{}, false
 	}
 	if id, ok := strings.CutPrefix(tail, "component/"); ok {
@@ -1180,7 +1180,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		return agentArtifactPage(parts[1], parts[3], query)
 	}
 	if len(parts) != 4 || parts[0] != "projects" || parts[2] != "documents" ||
-		!projectKeyPattern.MatchString(parts[1]) {
+		!IsProjectKey(parts[1]) {
 		return Ref{}, false
 	}
 	slug, err := url.PathUnescape(parts[3])

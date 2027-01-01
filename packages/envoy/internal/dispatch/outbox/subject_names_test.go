@@ -206,7 +206,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Take the flaky test next."}}, Notify: true,
 				})
-				forgetRecipients(t, database, []int64{event.ID})
+				storetest.ForgetRecipients(t, database, event.ID)
 				if _, err := database.Pool.Exec(t.Context(), `
 					update event_delivery_state set published_destinations = $2, refused_destinations = $3 where id = $1
 				`, event.ID, earlier.published, earlier.refused); err != nil {
