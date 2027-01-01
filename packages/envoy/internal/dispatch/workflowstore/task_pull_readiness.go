@@ -74,7 +74,7 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, b
 }
 
 func (o *taskPullWindowReadiness) handReview() string {
-	if o.Rules == nil || o.Rules.Reviews == nil || o.Rules.Reviews.Approvals > 0 || o.Rules.Reviews.CodeOwners {
+	if o.Rules == nil || o.Rules.Reviews == nil || o.Rules.Reviews.Approvals > 0 || o.Rules.Reviews.CodeOwners || o.Rules.Reviews.RequiredReviewers {
 		return ""
 	}
 	return "NONE"

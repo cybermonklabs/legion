@@ -145,7 +145,7 @@ func (pr PullRequest) handLayer() bool {
 }
 
 func (r ReviewRules) requireReview() bool {
-	return r.Approvals > 0 || r.CodeOwners
+	return r.Approvals > 0 || r.CodeOwners || r.RequiredReviewers
 }
 
 func handAdmission(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
