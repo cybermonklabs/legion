@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,10 +56,12 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 	s := ordinaryGradeSources{settings: settings, secretStore: values, secretPrefix: prefix, app: app, http: client, budget: st}
 	engine := &ordinarygrade.InstallEngine{
 		Policy: ordinarygrade.InstallPolicy{
-			Allows:               s.allowsInstall,
-			GitHubInstallationID: settings.GitHubInstallationID,
-			ProtectedWorkflow:    settings.ProtectedWorkflow,
-			ProtectedWorkflowRef: settings.ProtectedWorkflowRef,
+			Allows:                s.allowsInstall,
+			GitHubInstallationID:  settings.GitHubInstallationID,
+			ProtectedWorkflow:     settings.ProtectedWorkflow,
+			ProtectedWorkflowRef:  settings.ProtectedWorkflowRef,
+			SharedRepository:      settings.SharedLayoutRepository,
+			SharedLauncherActorID: settings.SharedLauncherActorID,
 		},
 		GitHub: s,
 	}
@@ -106,11 +109,15 @@ func (s ordinaryGradeSources) configuredInstaller(actor ordinarygrade.InstallAct
 
 // allowsRead applies the same static scope to a stored admission, and requires the admission's
 // installation and protected workflow to be the configured ones. An admission whose actor is not
-// a configured installer now is not read, whenever it was stored.
+// a configured installer now is not read, whenever it was stored, and neither is a shared launch
+// whose branch creation's account is not the configured shared launcher now.
 func (s ordinaryGradeSources) allowsRead(admission ordinarygrade.InstallAdmission) bool {
 	return admission.InstallClaim.Valid() && admission.InstallationID == s.settings.GitHubInstallationID &&
 		admission.ProtectedWorkflow == s.settings.ProtectedWorkflow && admission.ProtectedWorkflowRef == s.settings.ProtectedWorkflowRef &&
-		s.allowsInstall(admission.Actor, admission.Install.InstallRequest)
+		s.allowsInstall(admission.Actor, admission.Install.InstallRequest) &&
+		(admission.Install.Mode != ordinarygrade.InstallSharedLaunch ||
+			s.settings.SharedLauncherActorID > 0 && admission.Install.LauncherActorID == s.settings.SharedLauncherActorID &&
+				strings.EqualFold(admission.Install.Repository, s.settings.SharedLayoutRepository))
 }
 
 // installToken mints the read token for the request's repository ID and refuses a request whose
@@ -144,9 +151,9 @@ func ordinaryGradeRepositoryPath(repository string) (string, bool) {
 
 // ReadInstallEvent finds the request's activity ID in the newest activity of the request's ref,
 // at most three pages of 100, each a read under a lease of the durable budget (get). It fills the
-// event from GitHub's answer. It reads with the token installToken minted for the request's
-// repository ID, after GitHub named that ID's repository as the request does. An answer it cannot
-// decode is unknown.
+// event from GitHub's answer, its actor's account ID included, 0 where GitHub names no actor. It
+// reads with the token installToken minted for the request's repository ID, after GitHub named
+// that ID's repository as the request does. An answer it cannot decode is unknown.
 func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallEvent, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok {
@@ -169,6 +176,9 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 			After     string `json:"after"`
 			Type      string `json:"activity_type"`
 			Timestamp string `json:"timestamp"`
+			Actor     *struct {
+				ID int64 `json:"id"`
+			} `json:"actor"`
 		}
 		if jsonv2.Unmarshal(answer.body, &rows) != nil {
 			return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("decode GitHub's activity", nil)
@@ -177,10 +187,14 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 			if row.ID != req.Push.EventID {
 				continue
 			}
-			return ordinarygrade.InstallEvent{
+			event := ordinarygrade.InstallEvent{
 				Ref: row.Ref, Type: row.Type,
 				Push: ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp},
-			}, nil
+			}
+			if row.Actor != nil {
+				event.ActorID = row.Actor.ID
+			}
+			return event, nil
 		}
 		next := ordinaryGradeNextCursor(answer.header)
 		if next == "" {
@@ -267,6 +281,46 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 	}
 	return ordinarygrade.InstallCaller{WorkflowID: workflow.ID, Path: file.Path, Blob: file.SHA}, nil
+}
+
+// ReadInstallRun reads the attempt of the caller's run that a shared launch names,
+// `GET /repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}`, under a lease of the durable
+// budget (get), with a token installToken mints as for ReadInstallEvent. It fills the run from
+// GitHub's answer. An answer it cannot decode is unknown, and a 404 is a refusal: the installer
+// chose the run from GitHub's answers after the push, so GitHub knows a run that it names.
+func (s ordinaryGradeSources) ReadInstallRun(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallRun, error) {
+	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
+	if !ok || req.CreationRunID <= 0 || req.CreationRunAttempt <= 0 {
+		return ordinarygrade.InstallRun{}, ordinarygrade.ErrInstallUnverified
+	}
+	token, err := s.installToken(ctx, req)
+	if err != nil {
+		return ordinarygrade.InstallRun{}, err
+	}
+	answer, err := s.get(ctx, req, repository+"/actions/runs/"+strconv.FormatInt(req.CreationRunID, 10)+
+		"/attempts/"+strconv.FormatInt(req.CreationRunAttempt, 10), token)
+	if err != nil {
+		return ordinarygrade.InstallRun{}, err
+	}
+	type repositoryID struct {
+		ID int64 `json:"id"`
+	}
+	var run struct {
+		ID             int64        `json:"id"`
+		Attempt        int64        `json:"run_attempt"`
+		WorkflowID     int64        `json:"workflow_id"`
+		Event          string       `json:"event"`
+		HeadBranch     string       `json:"head_branch"`
+		HeadSHA        string       `json:"head_sha"`
+		Repository     repositoryID `json:"repository"`
+		HeadRepository repositoryID `json:"head_repository"`
+	}
+	if jsonv2.Unmarshal(answer.body, &run) != nil {
+		return ordinarygrade.InstallRun{}, ordinarygrade.UnknownEvidence("decode GitHub's workflow run", nil)
+	}
+	return ordinarygrade.InstallRun{ID: run.ID, Attempt: run.Attempt, RepositoryID: run.Repository.ID,
+		HeadRepositoryID: run.HeadRepository.ID, WorkflowID: run.WorkflowID, Event: run.Event,
+		HeadBranch: run.HeadBranch, HeadSHA: run.HeadSHA}, nil
 }
 
 // get reads one GitHub answer for the admission of req under a lease of the durable budget

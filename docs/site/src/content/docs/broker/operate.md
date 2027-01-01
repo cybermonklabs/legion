@@ -2741,7 +2741,7 @@ The broker leaves ordinary Linux grade admission and reads unavailable by defaul
 Until it is set, each ordinary grade route answers `503 install_unverified`, "ordinary grade evidence is unavailable".
 Each `503` of these routes, that one included, writes `broker: <operation> failed error=…` at ERROR with the cause that the answer leaves out ([Health and logs](#health-and-logs)).
 Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to a private JSON file on each broker replica.
-The file names each of these deployment values, and no other field: the broker refuses to start with a file that lacks one of them or has any other field.
+The file names each of these deployment values, and no other field: the broker refuses to start with a file that lacks one of them, other than the optional `shared_launcher_actor_id`, or has any other field.
 
 | Field | Value |
 | --- | --- |
@@ -2751,6 +2751,7 @@ The file names each of these deployment values, and no other field: the broker r
 | `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
 | `publication_bucket` | The Cloud Storage bucket of the protected publication's retained results, which every roster row names. |
 | `shared_layout_repository` | The one repository, as `owner/name`, whose retained results use the shared layout; GitHub's names are compared without regard to case. |
+| `shared_launcher_actor_id` | Optional. The positive numerical GitHub account ID of the shared launcher: the one account whose creation of a run's progress branch in `shared_layout_repository` the broker admits as a shared launch. Without it the broker admits no shared launch. Name only an account that no one but the launcher can push as. |
 | `installers` | The people who may admit an installation: one or more objects, each `{"operator": "<email>"}`, the person's email in lower case, as they sign in and as `BROKER_POD_OPERATORS` names them (such as `operator@example.com`), each named once. |
 
 For example:
@@ -2782,27 +2783,32 @@ The policy load still logs `agent secret policy refused` for it once at start.
 
 **Admission.** `POST /v1/linux/ordinary/installs` takes the installer's authenticated request.
 The request is the authority for the operation: no clearance, lock, maker or launch record is read.
-The broker checks the installer's scope (a configured installer, for a repository of `github_owner`) and then reads, per admission:
+The broker checks the installer's scope (a configured installer, for a repository of `github_owner`).
+A shared launch must also be in `shared_layout_repository`, on the experiment's progress branch `refs/heads/runs/<experiment_id>/progress`, with a push whose `after` is the run's `start`, and the file must name `shared_launcher_actor_id`; otherwise it is `403 install_unverified` before any GitHub read.
+The broker then reads, per admission:
 
-- an installation token for the request's numerical repository ID, `POST /app/installations/{github_installation_id}/access_tokens`, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository. The broker asks for one token before the activity read and another before the caller reads;
-- the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated launch and `push` for a migration;
+- an installation token for the request's numerical repository ID, `POST /app/installations/{github_installation_id}/access_tokens`, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository. The broker asks for one token before the activity read, another before the caller reads and, for a shared launch, another before the run read;
+- the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated or shared launch and `push` for a migration. For a shared launch, the activity's `actor.id` must be `shared_launcher_actor_id`; an activity that names no actor is refused;
 - the caller file at the pushed commit, `GET /repos/{owner}/{repo}/contents/{caller path}?ref={after}`, whose path and blob must be the request's;
-- the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path.
+- the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path;
+- for a shared launch alone, the caller's run attempt that the request names, `GET /repos/{owner}/{repo}/actions/runs/{creation_run_id}/attempts/{creation_run_attempt}`: its `id` and `run_attempt` must be the request's, its `repository.id` and `head_repository.id` the request's repository ID, its `workflow_id` the caller workflow's ID, its `event` `push`, its `head_branch` the progress branch and its `head_sha` the pushed commit. The installer chooses the run after the push; the broker reads every fact of it. The run's actor is not compared: the activity's actor is the launcher's one account.
 
-That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow, and two more, up to nine, when the broker first reads the rate limit (below).
+That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow, and two more, up to nine, when the broker first reads the rate limit (below). A shared launch adds a token request and the run read, seven to nine, up to eleven.
 The token requests are signed with the App's key, not the installation token, so they do not spend the installation's allowance.
-The three to five reads spend it, and each takes a lease of the durable budget, as a roster read does (below): it spends the installation allowance (`remaining`) under the same reserve floor of 5,000 calls and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`).
+The three to five reads, four to six for a shared launch, spend it, and each takes a lease of the durable budget, as a roster read does (below): it spends the installation allowance (`remaining`) under the same reserve floor of 5,000 calls and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`).
 So, by the budget's count, the 5,000 calls of the reserve floor stay for the installation's other users whatever ordinary grades do: admissions, rosters and forwards.
 When the stored budget has no current rate window, the broker first reads GitHub's rate limit, with one more installation token and `GET /rate_limit`, which spend none of the allowance, and opens the window.
 When the in-flight limit refuses a read's lease, the read waits for a free slot, trying again every 50 milliseconds, as a roster read does, until the request's own 45-second bound ([Request bounds](#request-bounds)) ends.
 When the budget refuses the lease for another reason, the reserve floor or a rate it cannot verify, or the wait for a slot runs out, the broker sends nothing more for the admission, and the admission is `503 install_unverified`, which the installer retries.
 A request that GitHub's decoded answers contradict is `403 install_unverified`: asking again gives the same answer.
-That is the case when the token request answers `422` (the repository ID is not in the installation) or names another repository for the ID, when GitHub answers `404` for the activity or the caller file, when the activity is not in the newest 300 events of the ref, when the caller path holds a directory or any other entry that is not a file, when the workflow is at another path, and when any other fact differs from the request.
+That is the case when the token request answers `422` (the repository ID is not in the installation) or names another repository for the ID, when GitHub answers `404` for the activity, the caller file or a shared launch's run attempt, when the activity is not in the newest 300 events of the ref, when the caller path holds a directory or any other entry that is not a file, when the workflow is at another path, when a shared launch's branch creation names another account or none, and when any other fact differs from the request.
+The installer names a shared launch's run after GitHub lists it, so a `404` for that run is a refusal too.
 Any other failure is `503 install_unverified`, "ordinary grade evidence is unavailable", and the installer retries it by running the same `experiment.py ci <id> --ordinary` again: a network error, a `5xx`, a rate limit, an answer the broker cannot decode, or any other failed token request.
 A `404` to the token request is one of these: GitHub gives it for an installation ID that the App cannot see, so check `github_installation_id` in the deployment file, not the run's repository.
 A `404` for the workflow is one too: the broker reads the workflow only after GitHub showed the caller file at the pushed commit, so the `404` means that GitHub has not registered the workflow yet.
 The store admits at most one operation of a run at a time: it locks the run's binding row, answers an exact replay of a stored operation with the stored admission, refuses the same operation with other facts, and admits a new operation only when its push is strictly later than every stored admission of the run.
 An equal or earlier push is `403 install_unverified`.
+A shared launch's operation is its branch creation, keyed `shared_launch:<activity ID>`: the same creation with another run attempt is refused, and a `503` leaves nothing stored, so the installer sends the same request again without a new push.
 
 **Who may admit, and what binds.** Only a session that acts for a configured installer may admit. The installer's `experiment.py ci <id> --ordinary` is the approval of the operation.
 
@@ -2812,6 +2818,7 @@ An equal or earlier push is `403 install_unverified`.
 - The request's pins (release, wrapper, release commit, grading image, workflow commit, caller path and blob) are the installer's statement. The broker binds them to GitHub only through the caller file's blob at the pushed commit, and it compares that blob with no approved caller.
 - So the broker does not stop a grade that the caller made itself. A caller file can call the protected workflow under any job ID and define a job of its own named `grade / merge`, and the broker picks the producer by the job's name alone (**Roster**, below) and reads no result object. The writer stops such a grade: a grade counts only when the protected results bucket holds the grading job's own copy of the result, byte for byte equal to the bound artifact's result. Keep the writer's `LINUX_ORDINARY_GRADE_WRITER` switch off until a writer release with that check is deployed.
 - A dedicated launch's `maker_request_id` and `maker_run_id` are also the installer's statement, and the broker checks neither: the maker request ID is only the operation's key.
+- A shared launch carries no maker field. What binds it is the account GitHub names for the branch creation, which must be `shared_launcher_actor_id`, and the caller's run of that push, `creation_run_id` and `creation_run_attempt`. The admission records the account as `launcher_actor_id`, and the roster and every read ignore a stored shared launch whose account the file does not name now. GitHub names the account that pushed: when the launcher pushes with a key or token that others also hold, their branch creation names the same account, so name an account only the launcher can push as.
 - The first admission of a run binds its run UUID to the repository ID and ref, and no other run can then bind that repository and ref (`unique (repository_id, ref)` on `ordinary_grade_install_bindings`).
 - A later push admitted as a new operation of the same run replaces the current admission.
 
@@ -2917,7 +2924,7 @@ A newer admission of the same run is current and listed.
 Its body is `{"run_uuid": "<32 lower-case hex digits>", "push": "<the install push's after revision, 40 lower-case hex digits>"}`, and it takes no query.
 
 - Only a session that acts for a configured installer may ask, as for an admission. Any other session, the writer and an experiment pod among them, is `403 install_unverified` before the broker reads the body, and nothing is stored.
-- The broker finds the run's stored admission whose install push has that `after`. Exactly one match stores the request with the operator the session acts for and the time in whole seconds, on that admission's row of `ordinary_grade_installs`.
+- The broker finds the run's stored admission whose install push has that `after`. Exactly one match stores the request with the operator the session acts for and the time in whole seconds, on that admission's row of `ordinary_grade_installs`. For a launch, dedicated or shared, that `after` is the commit that created the branch, a shared launch's `start`; the all-zero `before` names no admission.
 - The answer is `200` with `{"admission_id": …, "retire_requested": {"push": …, "requested_at": "<RFC 3339, UTC>"}}`. The same request again is `200` with the stored request unchanged. A stored request is never changed or withdrawn, whoever asks.
 - No match is `404 install_unknown`. A broker without this route answers `404` with no `code`, so the installer can tell the two apart.
 - More than one match, such as the same commit pushed again after a force-push, is `409 install_ambiguous`, and nothing is stored.

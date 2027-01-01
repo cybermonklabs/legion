@@ -614,8 +614,9 @@ func routes() []apiRoute {
 		// workflow pins and exact push. Only a session that acts for a configured installer may
 		// admit, for a repository of the configured owner; any other session, the writer among
 		// them, is 403 install_unverified before any GitHub read and stores nothing. The broker
-		// reads the push and the caller file from GitHub through its own App. A new operation must
-		// push after every admission of its run.
+		// reads the push and the caller file from GitHub through its own App, and for a shared
+		// launch the branch creation's account and the caller's run. A new operation must push
+		// after every admission of its run.
 		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
 		// List verified installations and their scheduled observation tickets, cutoffs and read
 		// budgets. With exactly one admission, observation and previous query parameter, resume

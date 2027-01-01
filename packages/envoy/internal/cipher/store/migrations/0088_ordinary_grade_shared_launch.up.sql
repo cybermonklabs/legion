@@ -1,0 +1,20 @@
+-- packages/envoy/internal/cipher/store/migrations/0088_ordinary_grade_shared_launch.up.sql
+-- A shared launch is stored as a launch: the creation of its run's progress branch, GitHub
+-- activity of type branch_creation, as a dedicated launch is. 0082's check bound each mode to its
+-- activity type and named no shared launch, so it refused every shared launch row. It is replaced
+-- by one that also binds shared_launch to branch_creation, and binds every other mode as 0082 did.
+--
+-- The check only widens and rewrites no row. Every stored row met 0082's check, which Postgres
+-- validated, and so meets this one; it is added NOT VALID, so the table is not read again under
+-- the lock. It still holds every row written from now on. The drop and the add take ACCESS
+-- EXCLUSIVE on ordinary_grade_installs for the catalog change alone, under the runner's one
+-- transaction and its lock timeout.
+--
+-- A broker of the release before this one writes no shared launch and serves unchanged over the
+-- migrated table. It refuses to read a stored shared launch, which it takes for an invalid row;
+-- a shared launch is stored only by a broker of this release whose configuration names the shared
+-- launcher's account.
+alter table ordinary_grade_installs drop constraint ordinary_grade_installs_check;
+alter table ordinary_grade_installs add constraint ordinary_grade_installs_mode_event
+    check ((mode in ('dedicated_launch', 'shared_launch') and event_type = 'branch_creation')
+        or (mode in ('pod_migration', 'owner_migration') and event_type = 'push')) not valid;

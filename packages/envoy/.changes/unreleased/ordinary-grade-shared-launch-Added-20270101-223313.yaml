@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The broker can admit a shared launch of an ordinary Linux grade (`mode` `shared_launch`), which it refused before. It admits one only when GitHub shows each fact: the creation of the experiment's progress branch `refs/heads/runs/<experiment_id>/progress` in `shared_layout_repository`, at the run's `start`, by the account that the new optional `shared_launcher_actor_id` names, and the caller's run attempt that the request names in `creation_run_id` and `creation_run_attempt`, a push run of the caller workflow on that branch at that commit. A fact GitHub does not show is `403 install_unverified`; a read that fails is `503`, and the installer sends the same request again without a new push.
+  Without `shared_launcher_actor_id` the broker admits no shared launch and reads nothing from GitHub for one. No deployment sets it yet.
+  The admission records the account as `launcher_actor_id`, and no read uses a stored shared launch whose account the configuration does not name now. Its retire request names its creation commit.
+  Migration `0088` lets `ordinary_grade_installs` store a shared launch as a `branch_creation`. A broker of the release before it refuses to read a stored shared launch.
+time: 2027-01-01T22:33:13Z
+custom:
+  Issue: ordinary-grade-shared-launch

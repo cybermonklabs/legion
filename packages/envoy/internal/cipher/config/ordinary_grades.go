@@ -23,8 +23,10 @@ const ordinaryGradeSetting = "BROKER_ORDINARY_GRADE_CONFIG_FILE"
 // secret name (uppercase, or dotted) of that App, which the broker reads as its own credential.
 // PublicationBucket is the protected publication's retained result bucket the writer reads.
 // SharedLayoutRepository is the one repository, owner/name, whose retained results use the shared
-// layout; every other repository's use the ordinary layout. Installers are the only sessions that
-// may admit an installation.
+// layout; every other repository's use the ordinary layout, and it is the one repository of shared
+// launches. SharedLauncherActorID is the GitHub account ID that alone creates the progress branches
+// of shared launches there; it is optional, and without it the broker admits no shared launch.
+// Installers are the only sessions that may admit an installation.
 type OrdinaryGrades struct {
 	Writer                 OrdinaryGradeWriter      `json:"writer"`
 	GitHubInstallationID   int64                    `json:"github_installation_id"`
@@ -34,6 +36,7 @@ type OrdinaryGrades struct {
 	ProtectedWorkflowRef   string                   `json:"protected_workflow_ref"`
 	PublicationBucket      string                   `json:"publication_bucket"`
 	SharedLayoutRepository string                   `json:"shared_layout_repository"`
+	SharedLauncherActorID  int64                    `json:"shared_launcher_actor_id,omitzero"`
 	Installers             []OrdinaryGradeInstaller `json:"installers"`
 }
 
@@ -104,6 +107,9 @@ func (c OrdinaryGrades) validate(services map[string]string) error {
 	}
 	if owner, name, ok := strings.Cut(c.SharedLayoutRepository, "/"); !ok || !githubname.ValidLogin(owner) || !githubname.ValidRepositoryName(name) {
 		return errors.New("set shared_layout_repository to the owner/name of the repository whose results use the shared layout")
+	}
+	if c.SharedLauncherActorID < 0 {
+		return errors.New("set shared_launcher_actor_id to the positive GitHub account ID of the shared launcher, or leave it out")
 	}
 	return c.validateInstallers()
 }

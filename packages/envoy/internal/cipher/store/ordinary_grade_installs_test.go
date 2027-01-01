@@ -2,8 +2,11 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -387,5 +390,104 @@ func TestOrdinaryGradeRetireRequestOnASupersededAdmission(t *testing.T) {
 	if err != nil || retired.AdmissionID != newerAdmission.AdmissionID || retired.Push != strings.Repeat("9", 40) || retired.Operator != operator {
 		t.Errorf("retire request on a retired admission that is still its run's latest = %+v, %v; want admission %s, push %s and %s",
 			retired, err, newerAdmission.AdmissionID, strings.Repeat("9", 40), operator)
+	}
+}
+
+// ordinarySharedLaunchClaim is a shared launch's claim: the creation of the experiment's progress
+// branch at the run's start, by the launcher's account, with the caller's run of that push.
+func ordinarySharedLaunchClaim() ordinarygrade.InstallClaim {
+	claim := ordinaryInstallClaim()
+	claim.Install.RunUUID = "cccccccccccccccccccccccccccccccc"
+	claim.Install.Mode, claim.Install.OperationID = ordinarygrade.InstallSharedLaunch, ""
+	claim.Install.Ref = "refs/heads/runs/example-run/progress"
+	claim.Install.Push.Before = strings.Repeat("0", 40)
+	claim.Install.Start = claim.Install.Push.After
+	claim.Install.CreationRunID, claim.Install.CreationRunAttempt = 96, 1
+	claim.Install.LauncherActorID = 97
+	claim.EventType = "branch_creation"
+	return claim
+}
+
+// A shared launch is stored as the creation of its branch: its operation is its activity ID, an
+// exact retry returns the stored admission, and the same branch creation with another run attempt
+// is refused. The admission reads back with its launcher account and its run. Its retire request
+// names its creation commit; the all-zero commit before the branch names no admission.
+func TestOrdinaryGradeSharedLaunchClaimAndRetireRequest(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	claim := ordinarySharedLaunchClaim()
+	if !claim.Valid() {
+		t.Fatalf("fixture shared launch claim is not valid: %+v", claim)
+	}
+	admitted, err := st.ClaimOrdinaryGradeInstall(ctx, claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var operation, mode, eventType string
+	if err := st.Pool.QueryRow(ctx, `select operation_id, mode, event_type from ordinary_grade_installs where admission_id = $1`,
+		admitted.AdmissionID).Scan(&operation, &mode, &eventType); err != nil ||
+		operation != "shared_launch:93" || mode != "shared_launch" || eventType != "branch_creation" {
+		t.Fatalf("stored shared launch = %q %q %q, %v; want shared_launch:93, shared_launch and branch_creation", operation, mode, eventType, err)
+	}
+	if again, err := st.ClaimOrdinaryGradeInstall(ctx, claim); err != nil || again.AdmissionID != admitted.AdmissionID {
+		t.Errorf("exact retry of the shared launch = %+v, %v; want admission %s", again, err, admitted.AdmissionID)
+	}
+	rerun := claim
+	rerun.Install.CreationRunAttempt = 2
+	if other, err := st.ClaimOrdinaryGradeInstall(ctx, rerun); !errors.Is(err, ordinarygrade.ErrInstallUnverified) {
+		t.Errorf("the same branch creation with another run attempt = %+v, %v; want ErrInstallUnverified", other, err)
+	}
+	read, found, err := st.GetOrdinaryGradeInstall(ctx, admitted.AdmissionID)
+	if err != nil || !found || read.InstallClaim != claim {
+		t.Fatalf("read shared admission = %+v, %v, %v; want the claim %+v", read, found, err, claim)
+	}
+	const operator = "operator@example.com"
+	if refused, err := st.RequestOrdinaryGradeRetirement(ctx, claim.Install.RunUUID, strings.Repeat("0", 40), operator); !errors.Is(err, store.ErrOrdinaryGradeInstallUnknown) {
+		t.Errorf("retire request naming the all-zero commit before the branch = %+v, %v; want ErrOrdinaryGradeInstallUnknown", refused, err)
+	}
+	requested, err := st.RequestOrdinaryGradeRetirement(ctx, claim.Install.RunUUID, claim.Install.Start, operator)
+	if err != nil || requested.AdmissionID != admitted.AdmissionID || requested.Push != claim.Install.Start {
+		t.Errorf("retire request naming the creation commit = %+v, %v; want admission %s", requested, err, admitted.AdmissionID)
+	}
+}
+
+// The table binds each mode to its activity type: a launch, dedicated or shared, is a branch
+// creation and a migration is a push. Each row here is stored straight into the table, past the
+// claim's own check, and the allowed pairs are the control that shows the row is otherwise whole.
+func TestOrdinaryGradeInstallModeBindsItsEventType(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	claim := ordinarySharedLaunchClaim()
+	if _, err := st.ClaimOrdinaryGradeInstall(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		mode, eventType string
+		allowed         bool
+	}{
+		{"shared_launch", "branch_creation", true},
+		{"dedicated_launch", "branch_creation", true},
+		{"pod_migration", "push", true},
+		{"owner_migration", "push", true},
+		{"shared_launch", "push", false},
+		{"dedicated_launch", "push", false},
+		{"pod_migration", "branch_creation", false},
+		{"owner_migration", "branch_creation", false},
+		{"another_launch", "branch_creation", false},
+	} {
+		_, err := st.Pool.Exec(ctx, `insert into ordinary_grade_installs
+				(run_uuid, operation_id, mode, repository_id, event_id, pushed_at, actor, install,
+				installation_id, protected_workflow, protected_workflow_ref, event_type)
+			values ($1, $2, $3, 92, $4, now(), '{}', '{}', 95, 'example/project/.github/workflows/protected.yaml', 'refs/tags/grade', $5)`,
+			claim.Install.RunUUID, fmt.Sprintf("direct-%d", i), tc.mode, 1000+i, tc.eventType)
+		var refused *pgconn.PgError
+		switch {
+		case tc.allowed && err != nil:
+			t.Errorf("control: a %s row of a %s stored straight = %v; want it stored", tc.mode, tc.eventType, err)
+		case !tc.allowed && (!errors.As(err, &refused) || refused.Code != "23514" || refused.ConstraintName != "ordinary_grade_installs_mode_event"):
+			t.Errorf("a %s row of a %s stored straight = %v; want the check ordinary_grade_installs_mode_event (23514) to refuse it", tc.mode, tc.eventType, err)
+		}
 	}
 }

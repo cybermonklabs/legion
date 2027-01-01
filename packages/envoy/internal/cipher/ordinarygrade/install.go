@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,7 +21,8 @@ var (
 
 // InstallMode names the installer's operation. The broker checks the same scope and GitHub facts
 // for every mode it admits; the mode sets the operation key and the type of GitHub activity that
-// the push must be. The broker reads no other record for any mode.
+// the push must be. A shared launch also needs its launcher's account and the caller's run, which
+// GitHub reports. The broker reads no other record for any mode.
 type InstallMode string
 
 const (
@@ -28,8 +30,12 @@ const (
 	// branch_creation. Its operation key is the maker request ID that the installer names. The
 	// broker does not read the maker or its run.
 	InstallDedicatedLaunch InstallMode = "dedicated_launch"
-	// InstallSharedLaunch is reserved for a shared launcher with verifiable authority. The broker
-	// refuses it.
+	// InstallSharedLaunch is the push that creates a shared run's progress branch,
+	// refs/heads/runs/<experiment>/progress, in the configured shared repository, at the run's start:
+	// GitHub activity of type branch_creation whose actor is the configured shared launcher's
+	// account. The installer also names the caller's workflow run that GitHub started for that push,
+	// and its attempt; the broker reads the run. Its operation key is the branch creation's activity
+	// ID. Without a configured launcher account the broker refuses it.
 	InstallSharedLaunch InstallMode = "shared_launch"
 	// InstallPodMigration is a push to the existing branch: GitHub activity of type push. Its
 	// operation key is the installer's operation ID. The broker does not check a workload lease.
@@ -122,7 +128,8 @@ func (p InstallPush) At() time.Time {
 	return readForwardTime(p.Timestamp)
 }
 
-// InstallRequest is the closed installer handoff. OperationID is required for migrations.
+// InstallRequest is the closed installer handoff. OperationID is required for migrations, and the
+// creation run and its attempt for a shared launch.
 type InstallRequest struct {
 	InstallIdentity
 	InstallPins
@@ -136,14 +143,25 @@ type InstallRequest struct {
 	MakerRunID int64 `json:"maker_run_id,omitempty"`
 	// The operation identifier for a migration.
 	OperationID string `json:"operation_id,omitempty"`
+	// The ID of the caller's workflow run that GitHub started for a shared launch's branch creation.
+	// The installer chooses it after the push; the broker reads the run.
+	CreationRunID int64 `json:"creation_run_id,omitempty"`
+	// The attempt of that run that the installer names. The broker reads that attempt.
+	CreationRunAttempt int64 `json:"creation_run_attempt,omitempty"`
 }
 
-// OperationKey returns the immutable operation identifier within an MLflow run.
+// OperationKey returns the immutable operation identifier within an MLflow run. A shared launch's
+// is its branch creation's activity ID after "shared_launch:", which no installer's operation ID
+// can be, since those take no colon.
 func (r InstallRequest) OperationKey() string {
-	if r.Mode == InstallDedicatedLaunch {
+	switch r.Mode {
+	case InstallDedicatedLaunch:
 		return r.MakerRequestID
+	case InstallSharedLaunch:
+		return string(InstallSharedLaunch) + ":" + strconv.FormatInt(r.Push.EventID, 10)
+	default:
+		return r.OperationID
 	}
-	return r.OperationID
 }
 
 // AdmittedInstall augments the handoff with the independently verified caller workflow ID.
@@ -151,6 +169,9 @@ type AdmittedInstall struct {
 	InstallRequest
 	// The independently verified numerical ID of the caller workflow.
 	WorkflowID int64 `json:"workflow_id"`
+	// The GitHub account ID that GitHub names as the creator of a shared launch's branch, which the
+	// broker's configuration names as the shared launcher; 0 for every other mode.
+	LauncherActorID int64 `json:"launcher_actor_id,omitempty"`
 }
 
 // InstallClaim is the verified operation and the immutable facts needed to authorize its reuse.
@@ -166,11 +187,14 @@ type InstallClaim struct {
 }
 
 // Valid checks that a claim has every field required for storage and forwarding.
-// A dedicated launch is the branch's creation. A migration is a push to the existing branch.
+// A dedicated launch is the branch's creation. A migration is a push to the existing branch. A
+// shared launch is the branch's creation by the launcher's account, which the claim names, and
+// only a shared launch names one.
 func (c InstallClaim) Valid() bool {
 	return c.Install.valid() && c.Actor.valid() && c.Install.WorkflowID > 0 && c.InstallationID > 0 &&
 		ValidInstallProtection(c.ProtectedWorkflow, c.ProtectedWorkflowRef) &&
-		c.EventType != "" && c.EventType == installEventType(c.Install.Mode)
+		c.EventType != "" && c.EventType == installEventType(c.Install.Mode) &&
+		c.Install.LauncherActorID >= 0 && (c.Install.Mode == InstallSharedLaunch) == (c.Install.LauncherActorID > 0)
 }
 
 // InstallAdmission names the stored claim. Observation tickets have their own identifiers.
@@ -199,7 +223,10 @@ func DecodeInstallRequest(body io.Reader) (InstallRequest, error) {
 	_, makerRequest := object["maker_request_id"]
 	_, makerRun := object["maker_run_id"]
 	_, operation := object["operation_id"]
-	if makerRequest != (request.Mode == InstallDedicatedLaunch) || makerRun != makerRequest || operation != request.Mode.migration() {
+	_, creationRun := object["creation_run_id"]
+	_, creationAttempt := object["creation_run_attempt"]
+	if makerRequest != (request.Mode == InstallDedicatedLaunch) || makerRun != makerRequest || operation != request.Mode.migration() ||
+		creationRun != (request.Mode == InstallSharedLaunch) || creationAttempt != creationRun {
 		return InstallRequest{}, ErrInvalidInstallRequest
 	}
 	return request, nil
@@ -229,12 +256,19 @@ func (r InstallRequest) valid() bool {
 		!forwardCommit(r.Push.After) || r.Push.Before == r.Push.After || r.Push.EventID <= 0 || !forwardTime(r.Push.At()) {
 		return false
 	}
+	if r.Mode != InstallSharedLaunch && (r.CreationRunID != 0 || r.CreationRunAttempt != 0) {
+		return false
+	}
 	switch r.Mode {
 	case InstallDedicatedLaunch:
 		return r.Push.Before == forwardZero && r.OperationID == "" && r.MakerRunID > 0 &&
 			installMakerRequestID.MatchString(r.MakerRequestID) && r.MakerRequestID != "00000000-0000-0000-0000-000000000000"
 	case InstallSharedLaunch:
-		return r.Push.Before == forwardZero && r.OperationID == "" && r.MakerRunID == 0 && r.MakerRequestID == ""
+		// The branch is the experiment's progress branch, and the push that creates it is the
+		// run's start.
+		return r.Push.Before == forwardZero && r.OperationID == "" && r.MakerRunID == 0 && r.MakerRequestID == "" &&
+			r.CreationRunID > 0 && r.CreationRunAttempt > 0 && branch == "runs/"+r.ExperimentID+"/progress" &&
+			r.Push.After == r.Start
 	case InstallPodMigration, InstallOwnerMigration:
 		return forwardCommit(r.Push.Before) && installOperationID.MatchString(r.OperationID) && r.MakerRunID == 0 && r.MakerRequestID == ""
 	default:

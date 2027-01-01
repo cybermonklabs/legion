@@ -3,27 +3,35 @@ package ordinarygrade
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
 // InstallPolicy is supplied by the broker adapter. Allows checks the authenticated actor and
 // the deployment's allowed repositories before any reader can run. The numeric installation and
 // protected reusable workflow coordinates constrain the facts the readers can use.
+// SharedRepository (owner/name, compared without regard to case) is the one repository of shared
+// launches, and SharedLauncherActorID the GitHub account ID whose branch creation there is a
+// shared launch; 0 admits no shared launch.
 type InstallPolicy struct {
-	Allows               func(InstallActor, InstallRequest) bool
-	GitHubInstallationID int64
-	ProtectedWorkflow    string
-	ProtectedWorkflowRef string
+	Allows                func(InstallActor, InstallRequest) bool
+	GitHubInstallationID  int64
+	ProtectedWorkflow     string
+	ProtectedWorkflowRef  string
+	SharedRepository      string
+	SharedLauncherActorID int64
 }
 
 // InstallEvent is the repository activity that GitHub reports for the installation push. The
-// reader fills the ref, push and type from GitHub's activity answer. It reads with a token scoped
-// to the request's repository ID, minted only after GitHub named that ID's repository as the
-// request does; that mint is the binding of the request's repository name to its ID.
+// reader fills the ref, push, type and actor from GitHub's activity answer. It reads with a token
+// scoped to the request's repository ID, minted only after GitHub named that ID's repository as
+// the request does; that mint is the binding of the request's repository name to its ID. ActorID
+// is the account ID that GitHub names as the activity's actor, 0 where it names none.
 type InstallEvent struct {
-	Ref  string
-	Push InstallPush
-	Type string
+	Ref     string
+	Push    InstallPush
+	Type    string
+	ActorID int64
 }
 
 // InstallCaller is the caller workflow file that GitHub reports at the pushed revision, and the
@@ -34,11 +42,24 @@ type InstallCaller struct {
 	Path, Blob string
 }
 
-// InstallGitHubReader reads the exact installation activity and the exact caller file through
-// the broker's own GitHub App installation, scoped to the request's repository ID.
+// InstallRun is the attempt of a shared launch's caller run that GitHub reports for the request's
+// run ID and attempt. The reader fills every field from GitHub's answer, read with a token as for
+// InstallEvent: the run's ID and attempt, the IDs of its repository and of the repository its
+// push came from, its workflow's ID, the event that started it, and its branch and commit.
+type InstallRun struct {
+	ID, Attempt                    int64
+	RepositoryID, HeadRepositoryID int64
+	WorkflowID                     int64
+	Event, HeadBranch, HeadSHA     string
+}
+
+// InstallGitHubReader reads the exact installation activity, the exact caller file and, for a
+// shared launch, the caller's run, through the broker's own GitHub App installation, scoped to the
+// request's repository ID.
 type InstallGitHubReader interface {
 	ReadInstallEvent(ctx context.Context, req InstallRequest) (InstallEvent, error)
 	ReadInstallCaller(ctx context.Context, req InstallRequest) (InstallCaller, error)
+	ReadInstallRun(ctx context.Context, req InstallRequest) (InstallRun, error)
 }
 
 // InstallStore atomically claims a verified operation for its run.
@@ -48,7 +69,8 @@ type InstallStore interface {
 
 // InstallEngine verifies an install request for a caller already authenticated by the broker.
 // The installer's authenticated request is the authority for the operation. GitHub supplies the
-// exact push and caller facts. The store admits at most one current operation for each run.
+// exact push and caller facts, and for a shared launch the launcher's account and the caller's
+// run. The store admits at most one current operation for each run.
 type InstallEngine struct {
 	Policy InstallPolicy
 	GitHub InstallGitHubReader
@@ -57,11 +79,18 @@ type InstallEngine struct {
 }
 
 // Admit verifies the authenticated actor's scope, the exact pushed facts, and the claim's
-// place in its run's admissions.
+// place in its run's admissions. A shared launch is refused before any read unless the policy
+// names a launcher account and the request's repository is the shared repository; GitHub must then
+// name that account as the branch creation's actor, and report the caller's run that the request
+// names as the run of that push.
 func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req InstallRequest) (InstallAdmission, error) {
-	if e == nil || req.Mode == InstallSharedLaunch || !req.valid() || !actor.valid() ||
+	if e == nil || !req.valid() || !actor.valid() ||
 		e.Policy.GitHubInstallationID <= 0 || !ValidInstallProtection(e.Policy.ProtectedWorkflow, e.Policy.ProtectedWorkflowRef) ||
 		e.GitHub == nil || e.Store == nil || !e.InScope(ctx, actor, req) {
+		return InstallAdmission{}, ErrInstallUnverified
+	}
+	shared := req.Mode == InstallSharedLaunch
+	if shared && (e.Policy.SharedLauncherActorID <= 0 || !strings.EqualFold(req.Repository, e.Policy.SharedRepository)) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	now := e.now()
@@ -72,7 +101,7 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 	if err != nil || ctx.Err() != nil {
 		return InstallAdmission{}, installReadError(ctx, err)
 	}
-	if !validEvent(event, req) {
+	if !validEvent(event, req) || shared && event.ActorID != e.Policy.SharedLauncherActorID {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	caller, err := e.GitHub.ReadInstallCaller(ctx, req)
@@ -82,8 +111,19 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 	if !validCaller(caller, req) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
+	install := AdmittedInstall{InstallRequest: req, WorkflowID: caller.WorkflowID}
+	if shared {
+		run, err := e.GitHub.ReadInstallRun(ctx, req)
+		if err != nil || ctx.Err() != nil {
+			return InstallAdmission{}, installReadError(ctx, err)
+		}
+		if !validRun(run, req, caller) {
+			return InstallAdmission{}, ErrInstallUnverified
+		}
+		install.LauncherActorID = event.ActorID
+	}
 	return e.Store.ClaimOrdinaryGradeInstall(ctx, InstallClaim{
-		Install: AdmittedInstall{InstallRequest: req, WorkflowID: caller.WorkflowID}, Actor: actor,
+		Install: install, Actor: actor,
 		InstallationID: e.Policy.GitHubInstallationID, ProtectedWorkflow: e.Policy.ProtectedWorkflow,
 		ProtectedWorkflowRef: e.Policy.ProtectedWorkflowRef, EventType: event.Type,
 	})
@@ -101,11 +141,11 @@ func (e *InstallEngine) now() time.Time {
 	return time.Now()
 }
 
-// installReadError keeps a refusal a refusal: GitHub reported the event or the caller missing,
-// the repository ID outside the installation, or another name for it. Any other failure (a
-// network error, a 5xx, a rate limit, a lease the broker's GitHub budget refused, an answer that
-// cannot be decoded, an ended request) is unavailable evidence, which the route answers 503 so the
-// installer retries, with the failure as its cause (UnknownEvidence).
+// installReadError keeps a refusal a refusal: GitHub reported the event, the caller or the run
+// missing, the repository ID outside the installation, or another name for it. Any other failure
+// (a network error, a 5xx, a rate limit, a lease the broker's GitHub budget refused, an answer
+// that cannot be decoded, an ended request) is unavailable evidence, which the route answers 503
+// so the installer retries, with the failure as its cause (UnknownEvidence).
 func installReadError(ctx context.Context, err error) error {
 	if errors.Is(err, ErrInstallUnverified) || errors.Is(err, ErrForwardDenied) {
 		return err
@@ -128,7 +168,7 @@ func validEvent(event InstallEvent, req InstallRequest) bool {
 
 func installEventType(mode InstallMode) string {
 	switch {
-	case mode == InstallDedicatedLaunch:
+	case mode == InstallDedicatedLaunch, mode == InstallSharedLaunch:
 		return "branch_creation"
 	case mode.migration():
 		return "push"
@@ -141,4 +181,16 @@ func installEventType(mode InstallMode) string {
 // ID of the workflow at that path.
 func validCaller(c InstallCaller, req InstallRequest) bool {
 	return c.Path == req.CallerPath && c.Blob == req.CallerBlob && c.WorkflowID > 0
+}
+
+// validRun compares the facts GitHub's answer for a shared launch's run attempt supplies: the run
+// and attempt the request names, in the request's repository, of a push from that repository, of
+// the caller's workflow, started by a push, on the request's branch at the pushed commit. Since
+// the branch is new, the push is its creation.
+func validRun(run InstallRun, req InstallRequest, caller InstallCaller) bool {
+	branch, ok := strings.CutPrefix(req.Ref, "refs/heads/")
+	return ok && run.ID == req.CreationRunID && run.Attempt == req.CreationRunAttempt &&
+		run.RepositoryID == req.RepositoryID && run.HeadRepositoryID == req.RepositoryID &&
+		run.WorkflowID == caller.WorkflowID && run.Event == "push" && run.HeadBranch == branch &&
+		run.HeadSHA == req.Push.After
 }

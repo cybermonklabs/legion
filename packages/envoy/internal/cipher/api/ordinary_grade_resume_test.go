@@ -179,6 +179,10 @@ func (p *ordinaryGradeBackendProbe) ReadInstallCaller(context.Context, ordinaryg
 	return ordinarygrade.InstallCaller{}, p.call("install caller")
 }
 
+func (p *ordinaryGradeBackendProbe) ReadInstallRun(context.Context, ordinarygrade.InstallRequest) (ordinarygrade.InstallRun, error) {
+	return ordinarygrade.InstallRun{}, p.call("install run")
+}
+
 func (p *ordinaryGradeBackendProbe) ClaimOrdinaryGradeInstall(context.Context, ordinarygrade.InstallClaim) (ordinarygrade.InstallAdmission, error) {
 	return ordinarygrade.InstallAdmission{}, p.call("claim")
 }

@@ -10,9 +10,10 @@ import (
 )
 
 // The ordinary grade configuration names the writer, the broker's own GitHub App installation
-// and secret, the protected workflow, the publication bucket, the shared layout repository and the
-// installers, and nothing else: the evidence and clearance buckets, their issuers, the maker IDs
-// and the download hosts are gone. An installer is a person, by their email in lower case: a
+// and secret, the protected workflow, the publication bucket, the shared layout repository, the
+// optional shared launcher's GitHub account and the installers, and nothing else: the evidence and
+// clearance buckets, their issuers, the maker IDs and the download hosts are gone. An installer is
+// a person, by their email in lower case: a
 // Kubernetes service account, and a machine identity, which is what an experiment pod's session
 // enrolls with, cannot be named. Every name here is invented.
 func TestOrdinaryGradeConfiguration(t *testing.T) {
@@ -52,6 +53,12 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 	if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("valid configuration = %+v, %v; want %+v", got, err, want)
 	}
+	// The shared launcher's account is optional: the valid file has none, and with one the
+	// configuration names it.
+	withLauncher, err := load(strings.Replace(valid, `"publication_bucket"`, `"shared_launcher_actor_id": 98765, "publication_bucket"`, 1))
+	if want := 98765; err != nil || withLauncher == nil || withLauncher.SharedLauncherActorID != int64(want) {
+		t.Fatalf("configuration with a shared launcher = %+v, %v; want the account %d", withLauncher, err, want)
+	}
 	for _, tc := range []struct{ name, old, new string }{
 		{"a removed evidence bucket", `"publication_bucket"`, `"evidence_bucket": "example-evidence", "publication_bucket"`},
 		{"removed download hosts", `"publication_bucket"`, `"download_hosts": ["example.blob.core.windows.net"], "publication_bucket"`},
@@ -71,6 +78,8 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 		{"an installer that is a machine identity", `"operator@example.com"`, `"experiments@example.invalid#thumbprint"`},
 		{"an installer named twice", installers, `"installers": [` + installer + `, ` + installer + `]`},
 		{"an installer named by issuer and subject", installer, `{"issuer": "` + issuer + `", "subject": "system:serviceaccount:example:installer"}`},
+		{"a negative shared launcher account", `"publication_bucket"`, `"shared_launcher_actor_id": -1, "publication_bucket"`},
+		{"a shared launcher account as a login", `"publication_bucket"`, `"shared_launcher_actor_id": "launcher[bot]", "publication_bucket"`},
 		{"an installer with another member", installer, `{"operator": "operator@example.com", "kind": "pod"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
