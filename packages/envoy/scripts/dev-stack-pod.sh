@@ -162,7 +162,7 @@ answers() {
 }
 
 up() {
-  local log phase exports ports
+  local log phase exports ports forward
   find_own
   if [ -z "$JOB_UID" ]; then
     JOB_UID="$(create)"
@@ -199,8 +199,11 @@ up() {
       kill $(jobs -p)
       sleep 1
     done' "$POD" "${ports//$'\n'/ }" "${KUBE[@]}" >/dev/null 2>&1 </dev/null &
-    answers --retry 30 --retry-delay 1 --retry-all-errors ||
+    forward=$!
+    answers --retry 30 --retry-delay 1 --retry-all-errors || {
+      kill -- "-$forward" 2>/dev/null || :
       refuse "$DISPATCH does not answer as $JOB: another program of this machine may have that port"
+    }
   fi
   trap - EXIT
   [ -z "${BUILD_DIR:-}" ] || rm -rf "$BUILD_DIR"

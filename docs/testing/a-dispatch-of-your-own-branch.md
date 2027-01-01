@@ -27,6 +27,7 @@ Run `down` when you finish earlier.
 - After a change to the code, run `down` and then `up`: the second build takes only the time of what changed.
 
 - When your pod was replaced, or an address stops answering, `up <name>` connects to the running stack again.
+  Only its owner can use `up` and `down` on a stack: the owner is the name of your machine, so in a pod with a new name set `DEV_STACK_OWNER` to the owner that `list` prints.
 
 - When a test needs a part that the stack does not have, start that part or its stand-in beside the stack, or add it to `packages/envoy/scripts/dev-stack.sh`.
   "No environment runs my feature" is no reason to stop or to wait for a deployment.
