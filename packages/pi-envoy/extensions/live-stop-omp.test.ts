@@ -417,3 +417,37 @@ test.skipIf(skip)(
     );
   }
 );
+
+test.skipIf(skip)(
+  "a real host Stop is answered while another agent's card waits, and a second Stop ends the turn that the card then starts",
+  async () => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const card = `Read this card after the Stop: ${randomUUID()}`;
+    await session.card(card);
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)).toEqual({
+      ...stopped,
+      withdrawn: [behindID],
+    });
+    const started = await session.nextModel("the turn that the card starts after the Stop");
+    expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
+    const cardTurn = await session.runningAfter(3);
+    expect(cardTurn).not.toBe(turnId);
+
+    expect(await session.interrupt(cardTurn)).toEqual(stopped);
+    await session.waitForIdle();
+    await session.observe("the card's stopped turn frame", () => session.frames[4]);
+    expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false, true, false]);
+    expect(
+      session.requests.filter((request) => request.path === "/anthropic/v1/messages")
+    ).toHaveLength(2);
+  }
+);

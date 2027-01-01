@@ -4,6 +4,12 @@ body: |-
   the next start that it may be a repeat.
   As a Codex session stops, the record of a message that waits behind a slower save is saved too.
   Before, the next start could show that message again.
+  In Claude Code, a Stop that comes just as a message arrives stops that message too. Before, the
+  message could slip past it.
+  In Claude Code, a side question that is already saved is asked and answered also where its
+  connection to Envoy closes. Before, it could stop there and wait to be sent again.
+  In Codex, a side question is asked in the thread that it was sent to, also where Codex changes to
+  another thread just before. Before, the new thread was asked.
 time: 2026-12-31T19:00:00Z
 custom:
   Issue: INFRA-8612
