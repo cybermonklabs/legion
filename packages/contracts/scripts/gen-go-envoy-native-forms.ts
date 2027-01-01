@@ -8,7 +8,7 @@ import {
 } from "../src/envoy-native-forms";
 import { blockComment, goWordList } from "./gen-go-words";
 
-export type Root = "exported" | "hidden";
+export type Root = "exported" | "hidden" | "message";
 
 export function renderGoForms(
   forms: Forms,
@@ -78,13 +78,14 @@ function isForm(forms: Forms, field: FormField): boolean {
 }
 
 function goType(forms: Forms, field: FormField): string {
+  if (field.many !== undefined) return `[]${goItemType(forms, field)}`;
   if (isForm(forms, field)) {
     if (field.exactly !== undefined) return `[${field.exactly}]${field.kind}`;
     return standsAlways(field) ? field.kind : `*${field.kind}`;
   }
   switch (field.kind) {
     case "uint":
-    case "ms":
+    case "int":
       return "uint64";
     case "time":
       return "int64";
@@ -99,6 +100,10 @@ function goType(forms: Forms, field: FormField): string {
     default:
       return "string";
   }
+}
+
+function goItemType(forms: Forms, { many: _, ...one }: FormField): string {
+  return isForm(forms, one) ? one.kind : goType(forms, one);
 }
 
 function nonZero(forms: Forms, field: FormField): string {
@@ -138,10 +143,12 @@ function conditions(
   standing: Standing,
   side: "read" | "write"
 ): { readonly allowed: string; readonly required: string } {
-  const { field, gate, unless, optionalWith, absentWith, onlyWith } = standing;
-  const open = gate === undefined ? [] : [`v.${gate.go} > 0`];
-  const unblocked: string[] = [];
-  if (unless !== undefined) unblocked.push(isZero(forms, unless));
+  const { field, gate, beside, unless, optionalWith, absentWith, onlyWith } = standing;
+  const open = [
+    ...(gate === undefined ? [] : [`v.${gate.go} > 0`]),
+    ...(beside === undefined ? [] : [nonZero(forms, beside)]),
+  ];
+  const unblocked = unless.map((other) => isZero(forms, other));
   const holds = (word: FormField, holding: string, not: boolean): string =>
     side === "read"
       ? `${not ? "!" : ""}r.holds(${JSON.stringify(word.name)}, ${JSON.stringify(holding)})`
@@ -177,8 +184,8 @@ function readExpression(field: FormField): string {
       return `r.uintText(${k}, ${least(field)})`;
     case "time":
       return `r.timeText(${k}, ${least(field)})`;
-    case "ms":
-      return `r.integerWithin(${k}, ${least(field)}, JSONSequenceMax)`;
+    case "int":
+      return `r.integerWithin(${k}, ${least(field)}, ${field.max ?? "JSONSequenceMax"})`;
     case "store":
       return `r.storeID(${k})`;
     case "stream":
@@ -189,8 +196,12 @@ function readExpression(field: FormField): string {
       return `r.matching(${k}, isPriorID, "a random id or empty")`;
     case "digest":
       return `r.digest(${k})`;
+    case "checksum":
+      return `r.matching(${k}, isChecksum, "a checksum")`;
     case "text":
       return `r.text(${k}, ${bound(field)}, true)`;
+    case "session":
+      return `r.session(${k})`;
     case "list":
       return `r.listObject(${k}, ${bound(field)})`;
     case "word": {
@@ -226,12 +237,18 @@ function readStatement(forms: Forms, standing: Standing): string {
   const checks: string[] = [];
   if (field.kind === "true")
     checks.push(`if !${value} { r.fail("%s must be true when present", ${k}) }`);
-  if (standing.zeroUnless !== undefined)
+  if (standing.notAbove !== undefined)
     checks.push(
-      `if v.${standing.zeroUnless.go} == "" && ${value} != 0 { r.fail("%s is not 0 while %s is empty", ${k}, ${JSON.stringify(standing.zeroUnless.name)}) }`
+      `if ${value} > v.${standing.notAbove.go} { r.fail("%s is above %s", ${k}, ${JSON.stringify(standing.notAbove.name)}) }`
     );
   let assign: string;
-  if (isForm(forms, field) && field.exactly !== undefined) {
+  if (field.many !== undefined) {
+    const item = isForm(forms, field)
+      ? `*read${field.kind}(r.object(${k}, r.fields[${k}]))`
+      : readExpression(field);
+    assign = `${value} = readMany(r, ${k}, func(r *recordReader) ${goItemType(forms, field)} { return ${item} })`;
+    if (field.many === "some") checks.push(`if len(${value}) == 0 { r.fail("%s is empty", ${k}) }`);
+  } else if (isForm(forms, field) && field.exactly !== undefined) {
     assign = `if items := r.array(${k}); len(items) != ${field.exactly} { r.fail("%s is not %d values", ${k}, ${field.exactly}) } else { for i := range ${value} { ${value}[i] = *read${field.kind}(r.object(${k}, items[i])) } }`;
   } else if (isForm(forms, field)) {
     assign = `${value} = ${standsAlways(field) ? "*" : ""}read${field.kind}(r.object(${k}, r.fields[${k}]))`;
@@ -271,7 +288,10 @@ export function goPlainText(field: FormField, value: string): string {
     case "id":
     case "prior_id":
     case "digest":
+    case "checksum":
+    case "session":
     case "word":
+    case "subject":
     case "project":
     case "project_key":
       return value;
@@ -295,13 +315,18 @@ function writeStatement(forms: Forms, name: string, field: FormField): string {
   const k = JSON.stringify(field.name);
   const value = `v.${field.go}`;
   let write: string;
-  if (isForm(forms, field) && field.exactly !== undefined) {
+  if (field.many !== undefined) {
+    const item = isForm(forms, field)
+      ? `write${field.kind}(&item)`
+      : `appendJSONString(nil, ${field.kind === "text" ? "item" : goPlainText(field, "item")})`;
+    write = `o.raw(${k}, markList(${value}, func(item ${goItemType(forms, field)}) []byte { return ${item} }))`;
+  } else if (isForm(forms, field) && field.exactly !== undefined) {
     write = `o.raw(${k}, markList(${value}[:], func(item ${field.kind}) []byte { return write${field.kind}(&item) }))`;
   } else if (isForm(forms, field)) {
     write = `o.raw(${k}, write${field.kind}(${standsAlways(field) ? "&" : ""}${value}))`;
   } else {
     switch (field.kind) {
-      case "ms":
+      case "int":
         write = `o.number(${k}, ${value})`;
         break;
       case "true":
@@ -370,13 +395,13 @@ function knownChecks(forms: Forms, name: string): string {
 }
 
 function rootFunctions(forms: Forms, name: string, root: Root): string {
-  const exported = root === "exported";
+  const exported = root !== "hidden";
   const decode = `${exported ? "D" : "d"}ecode${name}`;
   const encode = exported ? "Encode" : "encode";
   const known = knownChecks(forms, name);
   const optional = fieldsOf(forms, name).filter((field) => field.readOptional !== undefined);
   const reads = [
-    `${decode} reads a stored ${name} and refuses what its form does not hold.`,
+    `${decode} reads a ${root === "message" ? "" : "stored "}${name} and refuses what its form does not hold.`,
     ...optional.map(
       (field) => `It leaves ${field.go} nil where the stored ${field.name} is absent or malformed.`
     ),
@@ -386,7 +411,7 @@ function rootFunctions(forms: Forms, name: string, root: Root): string {
       ? decode
       : `func(raw []byte) (${name}, error) {\nback, err := ${decode}(raw)\n${known}return back, err\n}`;
   return `${exported ? `${blockComment(reads, "// ").join("\n")}\n` : ""}func ${decode}(raw []byte) (${name}, error) {
-r := readRecord(${JSON.stringify(name)}, raw, ${name}MaxBytes)
+r := readRecord(${JSON.stringify(name)}, raw, ${root === "message" ? 0 : `${name}MaxBytes`})
 r.refuseRepeatedMember(raw${optional.map((field) => `, ${JSON.stringify(field.name)}`).join("")})
 v := read${name}(r)
 return *v, r.failed()

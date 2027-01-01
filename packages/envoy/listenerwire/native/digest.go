@@ -159,6 +159,10 @@ func isRandomID(value string) bool {
 	return isLowerHex(value, randomIDHexLength)
 }
 
+func isChecksum(value string) bool {
+	return isLowerHex(value, checksumHexLength)
+}
+
 func isLowerHex(value string, length int) bool {
 	if len(value) != length {
 		return false

@@ -3,7 +3,7 @@
 # must fail: TestJudge/own-subject-under-a-private-project
 --- a/packages/envoy/internal/visible/projects.go
 +++ b/packages/envoy/internal/visible/projects.go
-@@ -49,9 +49,7 @@
+@@ -58,9 +58,7 @@
  	if isForm {
  		named = append(named, contracts.SubjectProjects(text.Topic)...)
  	}

@@ -7,7 +7,7 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -400,7 +400,7 @@
+@@ -522,7 +522,7 @@
  }
  
  func (r Reader) names(project string) bool {

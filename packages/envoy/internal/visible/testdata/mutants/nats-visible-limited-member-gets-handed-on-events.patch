@@ -6,7 +6,7 @@
 # must fail: TestJudge/limited-team-origin-on-own-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -479,7 +479,7 @@
+@@ -573,7 +573,7 @@
  		kind == contracts.SlackEvents && c.text.Source == "slack" ||
  		kind == contracts.ChannelEvents && c.text.Source == "ghostwispr"
  	return source || contracts.VisibilityEventFamily(c.frame.Subject()) == kind ||

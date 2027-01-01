@@ -5,7 +5,7 @@
 # must fail: TestJudge/limited-meeting-not-known
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -463,7 +463,7 @@
+@@ -557,7 +557,7 @@
  func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
  	worst, public := seen, r.seesBeyondRights()
  	if copied.isOf(contracts.ChannelEvents) || copied.isOf(contracts.SlackEvents) {
