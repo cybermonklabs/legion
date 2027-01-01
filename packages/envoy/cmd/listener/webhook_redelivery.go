@@ -85,9 +85,12 @@ func (r *webhookRedelivery) refreshKey(logger *slog.Logger) {
 // (redeliver.ListingValidator), so a listener started later sends each such page with the kept
 // ETag and GitHub answers an unchanged page with a 304, as main's Dispatch got while its one
 // process kept every page's answer; ListingValidator states the bucket's bound on reads, writes
-// and keys.
-func (r *webhookRedelivery) keepListingDurably(state func(context.Context) (bus.KeyValue, error)) {
-	r.conditional.KeepDurably(redeliver.ListingValidator(state, r.hook))
+// and keys. It answers the store, which the listener's stop flushes
+// (redeliver.FlushListingValidator).
+func (r *webhookRedelivery) keepListingDurably(state func(context.Context) (bus.KeyValue, error)) githubapp.DurableRead {
+	listing := redeliver.ListingValidator(state, r.hook)
+	r.conditional.KeepDurably(listing)
+	return listing
 }
 
 func (r *webhookRedelivery) keyAttrs() []slog.Attr {
@@ -241,7 +244,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 
 func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, settler *redeliverySettler, client *bus.Client, replicas int, holder string, logger *logging.Logger) <-chan struct{} {
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
-	settings.keepListingDurably(redeliveryState(client, replicas))
+	listing := settings.keepListingDurably(redeliveryState(client, replicas))
 	sweeper.Dispatch = client
 	sweeper.Holder = holder
 	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",
@@ -264,6 +267,9 @@ func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, se
 	}
 	go func() {
 		loops.Wait()
+		// The sweep has stopped: write the pages it read since the store's last Save, so that a
+		// listener started later places them as this one would have. It sends GitHub nothing.
+		redeliver.FlushListingValidator(context.Background(), listing)
 		close(done)
 	}()
 	return done

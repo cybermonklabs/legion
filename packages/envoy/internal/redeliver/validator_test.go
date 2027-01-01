@@ -972,6 +972,76 @@ func TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage(t *testing.T) {
 	}
 }
 
+// Where the count is full of full pages, none of them evictable, the Save of a page it may evict,
+// the listing's last page, evicts that page, the one evictable page kept, and no full page
+// (validatorPages's named limit): the last page costs at most 1 charged full GET at its next read,
+// and the full pages none. Here, as in TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage,
+// the ceiling is lowered to 4 pages and the bytes to 4 times validatorBytes/validatorPages, 16 KiB,
+// the share of a page, and a listener reads 4 compact full pages, f1 to f4, each of 100 short
+// attempts naming a next page, then last, of 37 short attempts naming none. Each full page must
+// charge main less than the share of a page, so that validatorPages such pages fit within
+// validatorBytes and the count, not the bytes, binds; the 5 pages must charge main within the
+// bytes; and last's answer must be evictable. The index must then name exactly f4, f3, f2 and f1,
+// the last page evicted. A listener started later, with the same bounds, reads f1 to f4, then
+// last: it must send f1 to f4 each with its ETag, answered 304, and last with none, answered 200,
+// so its full GETs are exactly 1, last's. Fails with the control whose count never evicts the page
+// saved (controls/round8/validator-count-saved-never-a-candidate.patch): the last page's Save
+// evicts f1, the full page used least recently, so the index names last, f4, f3 and f2, and the
+// later listener reads f1 in full too.
+func TestTheCountEvictsThePageSavedWhereNoOtherPageIsEvictable(t *testing.T) {
+	t.Parallel()
+	const share = validatorBytes / validatorPages
+	state, _ := validatorBucket(t)
+	_, pemText := githubtest.Key(t)
+	cursors := []string{"f1", "f2", "f3", "f4", "last"}
+	var served []servedPage
+	for _, cursor := range cursors[:4] {
+		served = append(served, servedPage{cursor: cursor, attempts: 100, next: cursor + "-next", short: true})
+	}
+	github := newPagedListing(t, append(served, servedPage{cursor: "last", attempts: 37, short: true})...)
+	validator := func() *listingValidator {
+		v := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+		v.maxPages, v.maxBytes, v.usedEvery = 4, 4*share, 0
+		return v
+	}
+	first := validator()
+	saves := &savedAnswers{DurableRead: first}
+	readPages(t, github, listingReader(t, pemText, github.server.URL, saves), cursors...)
+	named := savedCursors(t, saves, cursors...)
+	var total int64
+	for _, answer := range saves.all() {
+		charge, cursor := mainCharge(t, answer.value), named[readID(answer.key)]
+		total += charge
+		if cursor != "last" && charge >= share {
+			t.Fatalf("UNKNOWN: %s charges main %d bytes, want less than the share of a page, %d: validatorPages such pages pass validatorBytes, so the bytes, not the count, bind",
+				cursor, charge, share)
+		}
+		if evict := evictable(answer.value); evict != (cursor == "last") {
+			t.Fatalf("UNKNOWN: %s's answer reads as evictable: %t, want the last page alone evictable", cursor, evict)
+		}
+	}
+	if total > 4*share {
+		t.Fatalf("UNKNOWN: the 5 pages charge main %d bytes, past the store's %d: the bytes, not the count, could evict", total, 4*share)
+	}
+	if got, want := indexCursors(t, first, named), []string{"f4", "f3", "f2", "f1"}; !slices.Equal(got, want) {
+		t.Errorf("after the last page's Save the index names %q, want %q: the last page, the one evictable page, evicted, and every full page kept", got, want)
+	}
+
+	later := readPages(t, github, listingReader(t, pemText, github.server.URL, validator()), cursors...)
+	if want := []pageAsk{
+		{cursor: "f1", sent: `"f1"`, status: http.StatusNotModified},
+		{cursor: "f2", sent: `"f2"`, status: http.StatusNotModified},
+		{cursor: "f3", sent: `"f3"`, status: http.StatusNotModified},
+		{cursor: "f4", sent: `"f4"`, status: http.StatusNotModified},
+		{cursor: "last", status: http.StatusOK},
+	}; !slices.Equal(later, want) {
+		t.Errorf("the later listener's requests were %+v, want %+v: each full page revalidated for free, and the last page, which the count evicted, read in full", later, want)
+	}
+	if got, want := fullGets(later), map[string]int{"last": 1}; !maps.Equal(got, want) {
+		t.Errorf("the later listener's full GETs per page were %v, want %v: 1 for the last page the count evicted, none for a full page", got, want)
+	}
+}
+
 // Where the count must evict and none of the pages it may evict is evictable, it evicts the page
 // used least recently of them all, never the page saved (validatorPages's named limit).
 // Here place runs with a ceiling of 2 pages and validatorBytes over an index of 2 pages, neither
@@ -1643,13 +1713,14 @@ func TestARefreshAgeRunsFromTheBucketsTime(t *testing.T) {
 // A page a listener reads, answered 304, keeps the place that read gave it across a restart of
 // the listener before its next Save, as main's LRU, which outlived the listener, kept it: the
 // listener writes the pages it loaded since its last Save to validator.used (flushUsed), and the
-// next Save of any process puts them first. Here the first listener, whose validator writes
-// validator.used 10 ms after a Load, reads p1, p2 and p3, in full, then p1 again, answered 304.
-// It must keep exactly 3 answers, and validator.used must come to name p1 alone. A listener
-// started later, whose byte bound is what the 3 pages charge, then reads p4, of 50 attempts, which
-// charges no more than p2: its Save must leave the index naming exactly p4, p1 and p3, in that
-// order, p2 evicted, and validator.used deleted. A third listener must then read p1 with 1 request
-// that sends its ETag, answered 304, and p2 with 1 request that sends none, answered 200. Fails
+// next Save of any process puts them first. Here the first listener, whose validator starts its
+// write of validator.used 10 ms after a Load (quickUsedEvery), reads p1, p2 and p3, in full, then
+// p1 again, answered 304. It must keep exactly 3 answers, and, once its writes end
+// (awaitUsedWrites), validator.used must name p1 alone. A listener started later, whose byte bound
+// is what the 3 pages charge, then reads p4, of 50 attempts, which charges no more than p2: its
+// Save must leave the index naming exactly p4, p1 and p3, in that order, p2 evicted, and
+// validator.used deleted. A third listener must then read p1 with 1 request that sends its ETag,
+// answered 304, and p2 with 1 request that sends none, answered 200. Fails
 // with the control whose Save ignores the pages validator.used names
 // (controls/round6/validator-save-ignores-the-noted-pages.patch): p1 keeps the place of its first
 // read, the least recent, and is evicted, so its next read is a full GET, 1 charged, where main's
@@ -1670,7 +1741,7 @@ func TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound(t *testing.T) {
 		}
 	}
 	first := ListingValidator(open, "").(*listingValidator)
-	first.usedEvery = 10 * time.Millisecond
+	first.usedEvery = quickUsedEvery
 	firstSaves := &savedAnswers{DurableRead: first}
 	firstClient := listingReader(t, pemText, github.server.URL, firstSaves)
 	for _, cursor := range []string{"p1", "p2", "p3", "p1"} {
@@ -1681,10 +1752,14 @@ func TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound(t *testing.T) {
 		t.Fatalf("UNKNOWN: the first listener kept %d answers, want 3: its 304 to p1 saved, so its own Save placed p1 and validator.used shows nothing", len(kept))
 	}
 	p1, p2, p3 := readID(kept[0].key), readID(kept[1].key), readID(kept[2].key)
-	testwait.Eventually(t, "the first listener to write p1 to validator.used", func() bool {
-		entry, err := raw.Get(first.usedKey())
-		return err == nil && slices.Equal(decodeUsed(entry.Value()), []uint64{p1})
-	})
+	awaitUsedWrites(t, first)
+	entry, err := raw.Get(first.usedKey())
+	if err != nil {
+		t.Fatalf("once the first listener's writes ended validator.used reads %v, want the key its write made", err)
+	}
+	if got, want := decodeUsed(entry.Value()), []uint64{p1}; !slices.Equal(got, want) {
+		t.Fatalf("once the first listener's writes ended validator.used names %x, want %x, p1 alone", got, want)
+	}
 	charges := map[uint64]int64{}
 	var bound int64
 	for _, entry := range indexEntries(t, first) {
@@ -1729,13 +1804,15 @@ func TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound(t *testing.T) {
 // A page whose place a stop of its listener loses (ListingValidator's named limit, recency) costs
 // at most 1 charged full GET, at its next read, once, and no other page costs one. Here a first
 // listener reads 3 full pages, p1, p2 and p3, in full, then reads again, each answered 304, the
-// pages the row names, and stops. Where it reads p1 again less than validatorUsedEvery before the
-// stop, here an hour, its write of validator.used has not run: it must have noted p1 alone, and
-// validator.used must hold nothing. Where it reads p1 and then p2 again with validatorUsedPages
-// lowered to 1, validator.used must come to name p2 alone, the newest. A listener started later,
-// whose byte bound is what the 3 pages charge, then reads p4, of 50 attempts, which charges no
-// more than p2: its Save must leave the index naming exactly p4 and then the 2 pages other than p1
-// in the row's order, p1 evicted, since it keeps the place its first read gave it, and
+// pages the row names, and stops with no stop write (FlushListingValidator), as a listener killed
+// stops. Where it reads p1 again less than validatorUsedEvery before the stop, here an hour, its
+// write of validator.used has not run: it must have noted p1 alone, and validator.used must hold
+// nothing. Where it reads p1 and then p2 again with validatorUsedPages lowered to 1 and its write
+// starting 10 ms after a Load (quickUsedEvery), then, once its writes end (awaitUsedWrites),
+// validator.used must hold a key, and that key must name p2 alone, the newest. A listener started
+// later, whose byte bound is what the 3 pages charge, then reads p4, of 50 attempts, which charges
+// no more than p2: its Save must leave the index naming exactly p4 and then the 2 pages other than
+// p1 in the row's order, p1 evicted, since it keeps the place its first read gave it, and
 // validator.used deleted. A third listener, with the same bound, then reads p2 and p3, each with
 // its ETag, answered 304, and p1 with none, answered 200, the 1 charged full GET the stop costs;
 // and a fourth reads p1, p2 and p3, each with its ETag, answered 304. Over the third and fourth
@@ -1743,8 +1820,8 @@ func TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound(t *testing.T) {
 // one page more than it must (controls/round7/validator-byte-cut-one-more.patch): p4's Save
 // evicts the page before p1 too, which the third listener reads in full; and, where
 // validatorUsedPages is lowered, with the control that writes the oldest pages noted to
-// validator.used, not the newest (controls/round7/validator-used-keeps-the-oldest.patch):
-// validator.used names p1, never p2 alone.
+// validator.used, not the newest (controls/round7/validator-used-keeps-the-oldest.patch): once the
+// writes end, the key names p1, not p2, which the check of the key's IDs reports.
 func TestAPageWhoseRecencyAStopLosesIsReadInFullOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1757,7 +1834,7 @@ func TestAPageWhoseRecencyAStopLosesIsReadInFullOnce(t *testing.T) {
 	}{
 		{name: "p1 read again less than usedEvery before the stop", usedEvery: time.Hour, again: []string{"p1"},
 			index: []string{"p4", "p3", "p2"}},
-		{name: "p1 then p2 read again past usedPages", usedEvery: 10 * time.Millisecond, usedPages: 1, again: []string{"p1", "p2"},
+		{name: "p1 then p2 read again past usedPages", usedEvery: quickUsedEvery, usedPages: 1, again: []string{"p1", "p2"},
 			used: []string{"p2"}, index: []string{"p4", "p2", "p3"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1798,10 +1875,14 @@ func TestAPageWhoseRecencyAStopLosesIsReadInFullOnce(t *testing.T) {
 				for _, cursor := range row.used {
 					want = append(want, ids[cursor])
 				}
-				testwait.Eventually(t, "the first listener to write the newest usedPages pages it noted to validator.used", func() bool {
-					entry, err := raw.Get(first.usedKey())
-					return err == nil && slices.Equal(decodeUsed(entry.Value()), want)
-				})
+				awaitUsedWrites(t, first)
+				entry, err := raw.Get(first.usedKey())
+				if err != nil {
+					t.Fatalf("once the first listener's writes ended validator.used reads %v, want the key its writes made", err)
+				}
+				if got := decodeUsed(entry.Value()); !slices.Equal(got, want) {
+					t.Errorf("once the first listener's writes ended validator.used names %x, want %x: the newest usedPages pages noted, %q", got, want, row.used)
+				}
 			}
 			charge := map[string]int64{}
 			var bound int64
@@ -1853,6 +1934,166 @@ func TestAPageWhoseRecencyAStopLosesIsReadInFullOnce(t *testing.T) {
 				t.Errorf("the later listeners' full GETs per page were %v, want %v: 1 for the page whose place the stop lost, none for the others", got, want)
 			}
 		})
+	}
+}
+
+// A write of validator.used that lands lands within validatorUsedEvery, 10 seconds, of the Load
+// that set it (validatorUsedEvery): it starts validatorUsedEvery less githubapp.DurableReadTimeout,
+// 8 seconds, after that Load and ends, landed or failed, validatorUsedEvery after it (flushBy),
+// however long it waited to start. Here a listener's validator must start its write 8 seconds after
+// a Load. A validator whose usedEvery is an hour, so that its timer does not run in the test, saves
+// a page and loads it: a write must then be pending, set to end an hour after the Load. Run with
+// its end a second past, the write must leave validator.used holding nothing, log exactly 1 line
+// at WARN naming validator.used, and set itself to run again; run with its end ahead, it must leave
+// validator.used naming the page. Fails with the control that starts the write validatorUsedEvery
+// after the Load (controls/round8/validator-used-starts-at-usedEvery.patch): it starts 10 seconds
+// after, so a write that takes its 2 seconds lands 12 seconds after the Load; with the control that
+// gives the write DurableReadTimeout from its start, not its end
+// (controls/round8/validator-used-write-past-its-end.patch): the write run past its end lands; and
+// with the control that sets the end DurableReadTimeout later
+// (controls/round8/validator-used-ends-past-usedEvery.patch).
+func TestAWriteOfThePagesUsedEndsWithinUsedEveryOfTheLoad(t *testing.T) {
+	t.Parallel()
+	if got := ListingValidator(nil, "").(*listingValidator).flushDelay(); got != 8*time.Second || got+githubapp.DurableReadTimeout != validatorUsedEvery {
+		t.Errorf("a listener's validator starts its write of validator.used %v after a Load, want 8s: validatorUsedEvery, %v, less DurableReadTimeout, %v",
+			got, validatorUsedEvery, githubapp.DurableReadTimeout)
+	}
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	logged := &validatorLog{}
+	v := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+	v.usedEvery, v.log = time.Hour, logged.logger()
+	t.Cleanup(func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if v.flush != nil {
+			v.flush.Stop()
+		}
+	})
+	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?cursor=used&per_page=100"
+	if _, err := v.Save(ctx, read, []byte("page"), 0); err != nil {
+		t.Fatalf("save the page: %v", err)
+	}
+	before := time.Now()
+	if value, _, err := v.Load(ctx, read); err != nil || string(value) != "page" {
+		t.Fatalf("UNKNOWN: the Load answered %q (%v), want the page, which a Load that finds it notes", value, err)
+	}
+	after := time.Now()
+	v.mu.Lock()
+	pending, by := v.flush != nil, v.flushBy
+	v.mu.Unlock()
+	if earliest, latest := before.Add(time.Hour), after.Add(time.Hour); !pending || by.Before(earliest) || by.After(latest) {
+		t.Errorf("after the Load a write is pending: %t, to end at %s, want one to end usedEvery, an hour, after the Load, from %s to %s",
+			pending, by.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano))
+	}
+
+	v.mu.Lock()
+	v.flushBy = time.Now().Add(-time.Second)
+	v.mu.Unlock()
+	v.flushUsed()
+	if _, err := raw.Get(v.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Errorf("a write run past its end left validator.used reading %v, want no key: a write lands within usedEvery of the Load or not at all", err)
+	}
+	if warnings := logged.warnings(); len(warnings) != 1 || !strings.Contains(warnings[0], " key="+v.usedKey()+" ") {
+		t.Errorf("a write run past its end logged %q at WARN, want exactly 1 line naming key=%s", warnings, v.usedKey())
+	}
+	v.mu.Lock()
+	again := v.flush != nil
+	v.flushBy = time.Now().Add(githubapp.DurableReadTimeout)
+	v.mu.Unlock()
+	if !again {
+		t.Errorf("a write run past its end set itself to run again: %t, want true while its page stays noted", again)
+	}
+	v.flushUsed()
+	entry, err := raw.Get(v.usedKey())
+	if err != nil {
+		t.Fatalf("UNKNOWN: a write run with its end ahead left validator.used reading %v, want the key: the check of a write past its end cannot tell it from a write that never lands", err)
+	}
+	if got, want := decodeUsed(entry.Value()), []uint64{readID(read)}; !slices.Equal(got, want) {
+		t.Errorf("a write run with its end ahead left validator.used naming %x, want %x, the page loaded", got, want)
+	}
+}
+
+// A listener that stops gracefully writes the pages its validator noted since its last Save to
+// validator.used once more, after its sweep has stopped (FlushListingValidator), so a page read
+// less than validatorUsedEvery before the stop keeps its place for a listener started later, and
+// it drops the write pending. Here a validator whose write would start an hour after a Load saves 2
+// pages and loads the first again: a write must be pending and validator.used must hold nothing.
+// FlushListingValidator must then leave validator.used naming exactly the page loaded, and no write
+// pending. Fails with the control whose stop writes nothing
+// (controls/round8/validator-stop-writes-nothing.patch): validator.used holds no key.
+func TestAGracefulStopWritesThePagesUsedSinceTheLastSave(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	v := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+	v.usedEvery = time.Hour
+	t.Cleanup(func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if v.flush != nil {
+			v.flush.Stop()
+		}
+	})
+	read := func(page int) string {
+		return "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?cursor=v1_" + strconv.Itoa(page) + "&per_page=100"
+	}
+	for page := 1; page <= 2; page++ {
+		if _, err := v.Save(ctx, read(page), []byte("page"), 0); err != nil {
+			t.Fatalf("save page %d: %v", page, err)
+		}
+	}
+	if value, _, err := v.Load(ctx, read(1)); err != nil || string(value) != "page" {
+		t.Fatalf("UNKNOWN: the Load of page 1 answered %q (%v), want the page, which a Load that finds it notes", value, err)
+	}
+	v.mu.Lock()
+	pending := v.flush != nil
+	v.mu.Unlock()
+	if _, err := raw.Get(v.usedKey()); !pending || !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("UNKNOWN: before the stop a write is pending: %t, and validator.used reads %v, want a write pending and no key", pending, err)
+	}
+
+	FlushListingValidator(ctx, v)
+	entry, err := raw.Get(v.usedKey())
+	if err != nil {
+		t.Fatalf("after the stop's write validator.used reads %v, want the key naming the page loaded", err)
+	}
+	if got, want := decodeUsed(entry.Value()), []uint64{readID(read(1))}; !slices.Equal(got, want) {
+		t.Errorf("after the stop's write validator.used names %x, want %x, page 1 alone", got, want)
+	}
+	v.mu.Lock()
+	pending = v.flush != nil
+	v.mu.Unlock()
+	if pending {
+		t.Errorf("after the stop's write a write is still pending, want none: the stop's write drops it")
+	}
+}
+
+// A Save whose read of validator.used fails places its own process's pages alone and leaves the
+// key to the next Save, and the failed read is logged (readUsed). Here readUsed reads the key, which
+// holds nothing, with a live context: it must answer no pages and revision 0 and log nothing at
+// WARN; then with a context already canceled, so the read fails: it must answer no pages and
+// revision 0 and log exactly 1 line at WARN naming validator.used. Fails with the control that logs
+// the failed read below WARN (controls/round8/validator-used-read-failure-unlogged.patch): it logs
+// no line at WARN.
+func TestAFailedReadOfThePagesUsedIsLogged(t *testing.T) {
+	t.Parallel()
+	state, _ := validatorBucket(t)
+	logged := &validatorLog{}
+	v := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+	v.log = logged.logger()
+	if pages, revision := v.readUsed(t.Context(), state); pages != nil || revision != 0 || len(logged.warnings()) != 0 {
+		t.Fatalf("UNKNOWN: a read of validator.used, which holds nothing, answered %x at revision %d and logged %q at WARN, want none, 0 and no line",
+			pages, revision, logged.warnings())
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	pages, revision := v.readUsed(canceled, state)
+	if pages != nil || revision != 0 {
+		t.Errorf("a failed read of validator.used answered %x at revision %d, want none and 0", pages, revision)
+	}
+	if warnings := logged.warnings(); len(warnings) != 1 || !strings.Contains(warnings[0], " key="+v.usedKey()+" ") {
+		t.Errorf("a failed read of validator.used logged %q at WARN, want exactly 1 line naming key=%s", warnings, v.usedKey())
 	}
 }
 
@@ -2037,6 +2278,24 @@ func (f *failingLoads) saved() ([]string, []error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.keys), slices.Clone(f.errs)
+}
+
+// quickUsedEvery is a usedEvery whose write of validator.used starts 10 ms after a Load and has
+// githubapp.DurableReadTimeout to end, as a listener's write has (flushDelay).
+const quickUsedEvery = githubapp.DurableReadTimeout + 10*time.Millisecond
+
+// awaitUsedWrites waits until v has no write of validator.used pending or running: none is set
+// (flush is nil) while usedMu, which a write holds from its start until it has ended or set itself
+// to run again (writeNoted), is free. validator.used then holds what v's last write wrote.
+func awaitUsedWrites(t *testing.T, v *listingValidator) {
+	t.Helper()
+	testwait.Eventually(t, "the listener's writes of validator.used to end", func() bool {
+		v.usedMu.Lock()
+		defer v.usedMu.Unlock()
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.flush == nil
+	})
 }
 
 // validatorLog is the output of a logger a test gives a validator: the lines slog's text handler

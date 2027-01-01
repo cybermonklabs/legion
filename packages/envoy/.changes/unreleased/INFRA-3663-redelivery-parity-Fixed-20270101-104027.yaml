@@ -14,19 +14,22 @@ body: |-
   charged exactly as Dispatch's conditional reads charged them and 65,536 pages, so a restarted
   listener sends each page conditionally and GitHub answers an unchanged page with a free 304. Past
   65,536 pages it evicts the least recently used page that is the listing's last page or holds
-  fewer than 100 deliveries, never a full page while such a page is kept: at most 1 charged full GET
-  per such page evicted. Named limit: where more than 65,536 pages are kept within 1 GiB and none of
-  them is a last or partly filled page, it evicts the least recently used page, at most 1 charged
-  full GET per page so evicted; Dispatch's memory, bounded by bytes alone (at most 1 GiB, 256 MiB
-  for a Dispatch of 4 GiB, shared with its other conditional reads), evicted such pages too only
-  where their charge passed that bound. A page read since the last save keeps its place across a
-  restart: the listener writes the pages it read to `validator.used` at most once every 10 seconds,
-  and the next save puts them first. Named limit: a page read less than 10 seconds before its
-  listener stops, and, past 32,767 pages read since the last save, each but the newest 32,767, keep
-  the place the last save gave them: at most 1 charged full GET per such page, only where the byte
-  bound or the count evicts it before its next read. Dispatch, which ran the sweep, kept every place
-  across a stop of the listener; a stop of Dispatch lost every kept answer, which the bucket keeps
-  across it, so Dispatch shares a stop of the listener only where it stopped too. A page GitHub
+  fewer than 100 deliveries, the page just saved only where no other such page is kept, and never a
+  full page while such a page is kept: at most 1 charged full GET per such page evicted, at its
+  next read. Named limit: where more than 65,536 pages are kept within 1 GiB and none of them is a
+  last or partly filled page, it evicts the least recently used page, at most 1 charged full GET
+  per page so evicted; Dispatch's memory, bounded by bytes alone (at most 1 GiB, 256 MiB for a
+  Dispatch of 4 GiB, shared with its other conditional reads), evicted such pages too only where
+  their charge passed that bound. A page read since the last save keeps its place across a
+  restart: the listener writes the pages it read to `validator.used` at most once every 8 seconds,
+  each write ending within 10 seconds of the first read it names since the last write, and once
+  more when it stops gracefully, and the next save puts them first; a failed read or write of
+  `validator.used` is logged. Named limit: a page read less than 10 seconds before its listener
+  stops, and, past 32,767 pages read since the last save, each but the newest 32,767, keep the place
+  the last save gave them: at most 1 charged full GET per such page, only where the byte bound or
+  the count evicts it before its next read. Dispatch, which ran the sweep, kept every place across a
+  stop of the listener; a stop of Dispatch lost every kept answer, which the bucket keeps across it,
+  so Dispatch shares a stop of the listener only where it stopped too. A page GitHub
   redirects keeps the answer of each URL that answered it as a page of its own, under the SHA-256 of
   that URL's key, so a restarted listener sends each redirected request with its ETag, as Dispatch
   did, and the bucket holds no text of any URL. It reads a page's kept answer before the page's
@@ -51,7 +54,7 @@ body: |-
   kept its answers in memory with no write that could fail, had no such entry. For a page of one key
   the listener makes 1 NATS read a page and 1 more for each URL a redirect names, 4 reads and 2
   writes for each page it saves, 3 reads and 2 writes for each refresh, and at most 1 read and 1
-  write of `validator.used` per 10 seconds of reads.
+  write of `validator.used` per 8 seconds of reads and 1 of each at a graceful stop.
   `envoy-dispatch redeliver-webhooks --since <d> [--dry-run]` and `--continuous` run the sweep with
   the database and NATS while no Dispatch server runs, as before the move; the `ci-backfill` Job now
   carries `DISPATCH_REDELIVERY_HOOK`. A dry run saves no backoff and no strike. Each sweep reports

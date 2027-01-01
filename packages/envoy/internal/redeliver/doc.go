@@ -239,21 +239,23 @@
 //     deliveries, a partly filled page, or holds no answer the client packed; at most
 //     validatorPages pages and validatorBytes charged. Past validatorBytes a Save evicts the pages
 //     used least recently, as main's byte LRU did; past validatorPages it evicts the evictable page
-//     used least recently, or, where none is evictable, the page used least recently.
-//     validator.index.<gen>.<part> holds each later share of the index. validator.used holds a
-//     version byte, 1, then the 8-byte IDs of the pages loaded since the last Save, oldest first, at
-//     most validatorUsedPages: a listener writes it, by compare-and-set, at most once every
-//     validatorUsedEvery, 10 seconds, while its Loads find answers, and a Save puts those pages
-//     first in the index and then deletes it by compare-and-set, so a page read before a restart
-//     keeps its place. The listener writes validator.<page> by compare-and-set over the revision it
-//     last read, so an answer saved from an older read never replaces a newer one, and only once
-//     that write won writes validator, by compare-and-set, naming the page at the revision its
-//     write answered, and only while validator.<page>, which it reads after each read of the index,
-//     is still at that revision; where that index write fails it deletes the page's keys and writes
-//     validator once, without the page where it names the page at that revision or an earlier
-//     one, and as it read it otherwise, so a Save that read the index before loses its
-//     compare-and-set and reads the page again. It deletes an evicted page's keys only where its
-//     first key is still at the revision the index named. It reads a page's keys before each page,
+//     used least recently, the page it saves only where no other page kept is evictable, or, where
+//     none is evictable, the page used least recently. validator.index.<gen>.<part> holds each
+//     later share of the index. validator.used holds a version byte, 1, then the 8-byte IDs of the
+//     pages loaded since the last Save, oldest first, at most validatorUsedPages: a listener writes
+//     it, by compare-and-set, at most once every 8 seconds while its Loads find answers, each write
+//     ending within validatorUsedEvery, 10 seconds, of the first Load it names since the last
+//     write, and once more at a graceful stop; a Save puts those pages first in the index and then
+//     deletes it by compare-and-set, so a page read before a restart keeps its place. The listener
+//     writes validator.<page> by compare-and-set over the revision it last read, so an answer saved
+//     from an older read never replaces a newer one, and only once that write won writes
+//     validator, by compare-and-set, naming the page at the revision its write answered, and only
+//     while validator.<page>, which it reads after each read of the index, is still at that
+//     revision; where that index write fails it deletes the page's keys and writes validator once,
+//     without the page where it names the page at that revision or an earlier one, and as it read
+//     it otherwise, so a Save that read the index before loses its compare-and-set and reads the
+//     page again. It deletes an evicted page's keys only where its first key is still at the
+//     revision the index named. It reads a page's keys before each page,
 //     and those of a URL a redirect names between the trips of the page's request, with the
 //     request's end moved as late as that read took, and, where the answer is an hour old or more,
 //     saves it again; after each full answer that carries an ETag, after a 304 that changes the
@@ -262,8 +264,9 @@
 //     page's first key, writes the index, deletes validator.used where it named pages and deletes
 //     the keys of the pages it evicts: for pages of one key, 1 read a page, and 1 more for each URL
 //     a redirect names, and 4 reads and 2 writes for each page it saves, a refresh 3 reads and 2
-//     writes, and at most 1 read and 1 write of validator.used per 10 seconds of Loads that find
-//     answers. Dispatch and the operator's command neither read nor write them.
+//     writes, and at most 1 read and 1 write of validator.used per 8 seconds of Loads that find
+//     answers, and 1 of each at a graceful stop. Dispatch and the operator's command neither read
+//     nor write them.
 //   - counted.<batch>: a report of the sweep's GitHub calls Dispatch claimed, then counted, on its
 //     GitHub rate counter (bus.DispatchRedeliveryRequest.Batch). Before it counts the report, an
 //     attempt of Dispatch's creates the key holding "claimed <token> <ms>", its own token and the
