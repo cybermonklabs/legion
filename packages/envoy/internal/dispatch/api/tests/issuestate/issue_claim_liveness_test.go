@@ -287,7 +287,7 @@ func (l *stalledListener) unregistered() *apitest.EnvoySessions {
 		Unregistered: func() []listenerwire.UnregisteredSession {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			return []listenerwire.UnregisteredSession{{SessionID: "session-one", Title: "worker session-one", LastSeen: l.lastSeen.UnixMilli()}}
+			return []listenerwire.UnregisteredSession{{SessionID: "session-one", Title: "worker session-one", LastSeen: l.lastSeen.UnixMilli(), Roles: []string{}}}
 		},
 	}
 }

@@ -573,3 +573,65 @@ test("the shell scenario keeps a thread's read mark, and the Inbox counts it rea
     unanswered: [`PUT /api/v1/me/threads/${thread?.id}/unread: no endpoint takes this request`],
   });
 });
+
+test("the shell scenario answers a search from the texts it holds, with or without keywords_only, and nothing when no text holds a typed word", async () => {
+  const scenario = shellScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const [lease, mirror, notice] = scenario.world.threads;
+  const search = async (query: string) =>
+    (await fetch(`${running.url}/api/v2/search-results?${query}`)).json();
+
+  const keywords = await search("q=MIRROR&keywords_only=true");
+  const fused = await search("q=mirror&number_project=INFRA");
+  const words = await search("q=timeout+notice+wording&keywords_only=true");
+  const option = await search("q=hold");
+  const none = await search("q=astrolabe&keywords_only=true");
+  const refused = [
+    await fetch(`${running.url}/api/v2/search-results?q=-mirror`),
+    await fetch(`${running.url}/api/v2/search-results?q=INFRA-7`),
+  ];
+
+  const owner = { key: "INFRA-7", kind: "issue", status: "triage", title: "Mirror restart" };
+  expect(keywords).toMatchObject({
+    items: [
+      { href: "/issues/INFRA-7", id: "INFRA-7", kind: "issue", owner, snippet: "Mirror restart" },
+      {
+        ask: { state: "answered" },
+        href: `/issues/INFRA-7/asks/${mirror?.id}`,
+        id: mirror?.id,
+        kind: "ask",
+        owner,
+        snippet: "Wait for the mirror restart, or restart it now?",
+      },
+      {
+        href: `/issues/INFRA-7/comments/${mirror?.replies[0]?.id}`,
+        id: mirror?.replies[0]?.id,
+        kind: "comment",
+        owner,
+        snippet: "The mirror is still syncing.",
+      },
+    ],
+    total: 3,
+  });
+  expect(fused).toEqual(keywords);
+  expect(words).toMatchObject({
+    items: [
+      { href: "/issues/CORE-9", kind: "issue" },
+      { href: `/issues/CORE-9/asks/${notice?.id}`, kind: "ask" },
+      { href: `/issues/CORE-9/comments/${notice?.replies[0]?.id}`, kind: "comment" },
+    ],
+  });
+  expect(option).toMatchObject({
+    items: [{ href: `/issues/CORE-12/asks/${lease?.id}`, kind: "ask" }],
+  });
+  expect(none).toMatchObject({ items: [], total: 0 });
+  expect(refused.map(({ status }) => status)).toEqual([501, 501]);
+  expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
+    checked: 5,
+    offContract: [],
+    unanswered: [
+      "GET /api/v2/search-results?q=-mirror: a search of anything but plain words is not modelled",
+      "GET /api/v2/search-results?q=INFRA-7: a search of anything but plain words is not modelled",
+    ],
+  });
+});
