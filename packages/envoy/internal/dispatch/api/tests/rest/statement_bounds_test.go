@@ -163,7 +163,7 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 
 	counter := &apitest.StatementCounter{}
 	since := counter.Mark()
-	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, false); err != nil {
+	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, nil, false); err != nil {
 		t.Fatalf("read the priorities: %v", err)
 	}
 	counter.Mu.Lock()
