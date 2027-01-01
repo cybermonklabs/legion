@@ -1,9 +1,10 @@
-package main
+// Package losshttp_test takes access away in Dispatch and asks Dispatch and the listener's own program,
+// with the token of who lost it, until both refuse.
+package losshttp_test
 
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,6 +30,8 @@ const (
 	lossAskedEvery = 250 * time.Millisecond
 
 	lossOwner = "owner@example.com"
+
+	listenerReady = `"msg":"envoy-listener ready (NATS connected)"`
 )
 
 type lossHTTP struct {
@@ -36,7 +41,7 @@ type lossHTTP struct {
 	logins    *ciphertest.Client
 	tokenFile string
 	tokensAt  string
-	listener  *brokerRig
+	listener  *listenertest.Listener
 	projects  int
 	elsewhere lossCaller
 }
@@ -48,7 +53,7 @@ type lossCaller struct {
 
 func newLossHTTP(t *testing.T) *lossHTTP {
 	t.Helper()
-	s := &lossHTTP{clock: clocktest.New(time.Now()), dispatch: lossdispatchtest.New(t)}
+	s := &lossHTTP{clock: clocktest.New(time.Now().UTC().Truncate(time.Second)), dispatch: lossdispatchtest.New(t)}
 	file := func(name, token string) string {
 		path := filepath.Join(t.TempDir(), name)
 		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
@@ -56,22 +61,32 @@ func newLossHTTP(t *testing.T) *lossHTTP {
 		}
 		return path
 	}
-	s.broker = ciphertest.NewRig(t, ciphertest.WithDispatchAccess(s.dispatch.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", file("broker", s.dispatch.Token)), s.clock.Now))
+	s.broker = ciphertest.NewRig(t, ciphertest.WithPatientDispatchAccess(t, s.dispatch.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", file("broker", s.dispatch.Token)), s.clock.Now))
 	s.logins = ciphertest.NewClient(t, s.broker.URL, strings.TrimPrefix(s.broker.URL, "http://"))
 	s.logins.UIToken, s.logins.DPoP = s.broker.UIToken, cipherclient.NewDPoPTransport
 	s.tokenFile = file("dispatch", s.broker.UIToken)
 	s.tokensAt = s.dispatch.ServeTokensOf(t, s.broker.URL, s.tokenFile, s.clock.Now)
 
-	rig, tokens := delegationListener(t, s.broker, ciphertest.NewSigningKey(t))
-	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: s.broker.URL, Account: tokens.config.account(), Origins: tokens.config.origins(), Replay: tokens.proofs,
-		ServesDelegation: true, AsksCurrentProjects: true, Address: listenerSourceAddress, Now: s.clock.Now,
+	s.listener = listenertest.Start(t, listenertest.Options{
+		Binary: listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+			"main.relayLifecycleBuild=controlled",
+			"main.brokerTokenGiveUpBuild=none",
+			"main.storeRequestWaitBuild=2h0m0s",
+			"main.sendRequestBudgetBuild=2h0m0s",
+		}}),
+		NATSURL: testnats.URL(t), MachineID: "losshttp", PublicURL: true, Observe: true,
+		Env: []string{
+			"ENVOY_AGENT_SECRETS_URL=" + s.broker.URL,
+			"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + file("listener", s.broker.ListenerToken),
+			"ENVOY_OBSERVATION_CLOCK_START=" + s.clock.Now().Format(time.RFC3339),
+		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokens.verifier.Store(verifier)
-	s.listener = rig
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's log:\n%s", s.listener.Output.String())
+		}
+	})
+	s.listener.WaitForOutput(t, listenerReady)
 
 	s.dispatch.AddPeople(t, lossOwner, "stays@example.com")
 	s.elsewhere = s.signsIn(t, "stays@example.com", s.publicProject(t))
@@ -113,17 +128,27 @@ func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
 	return lossCaller{proofs: ciphertokentest.NewCallerWith(t, key), token: traded.AccessToken}
 }
 
+func (s *lossHTTP) advance(t *testing.T, d time.Duration) {
+	t.Helper()
+	s.clock.Advance(d)
+	s.listener.Control.SetNamedClock(t, "token-lifecycle", s.clock.Now())
+}
+
 func (s *lossHTTP) ask(t *testing.T, who lossCaller) map[string]int {
 	t.Helper()
-	signed := who.proofs.Signed(t, http.MethodGet, s.tokensAt+"/api/v1/whoami", who.token)
-	answer, err := http.DefaultClient.Do(signed.WithContext(testwait.Context(t)))
-	if err != nil {
-		t.Fatalf("ask Dispatch: %v", err)
+	answers := map[string]int{}
+	for service, route := range map[string]string{
+		"Dispatch": s.tokensAt + "/api/v1/whoami", "the listener": s.listener.URL + "/v1/sessions",
+	} {
+		signed := who.proofs.Signed(t, http.MethodGet, route, who.token)
+		answer, err := http.DefaultClient.Do(signed.WithContext(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("ask %s: %v", service, err)
+		}
+		answer.Body.Close()
+		answers[service] = answer.StatusCode
 	}
-	answer.Body.Close()
-	recorder := httptest.NewRecorder()
-	s.listener.handler.ServeHTTP(recorder, brokerTokenRequest(t, who.proofs, http.MethodGet, "/v1/sessions", who.token, ""))
-	return map[string]int{"Dispatch": answer.StatusCode, "the listener": recorder.Code}
+	return answers
 }
 
 func (s *lossHTTP) requireTaken(t *testing.T, when string, who lossCaller) {
@@ -156,12 +181,12 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 			}
 			loses := s.signsIn(t, person, project)
 			s.requireTaken(t, "before the loss", loses)
-			s.clock.Advance(oauthwire.MaxAcceptedValidFor)
+			s.advance(t, oauthwire.MaxAcceptedValidFor)
 
 			part.lose(t, project, person)
-			s.clock.Advance(lossToldAfter - time.Millisecond)
+			s.advance(t, lossToldAfter-time.Millisecond)
 			s.requireTaken(t, "just before the broker is told", loses)
-			s.clock.Advance(time.Millisecond)
+			s.advance(t, time.Millisecond)
 			s.tellBroker(t)
 			last := map[string]time.Duration{}
 			for after := lossToldAfter; after <= lossBound+lossToldAfter; after += lossAskedEvery {
@@ -175,7 +200,7 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 					}
 				}
 				s.requireTaken(t, after.String()+" after another person's loss", s.elsewhere)
-				s.clock.Advance(lossAskedEvery)
+				s.advance(t, lossAskedEvery)
 			}
 			for route, passed := range last {
 				t.Logf("%s took its last request %s after the loss", route, passed)
