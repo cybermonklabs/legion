@@ -655,6 +655,15 @@ func (h *mergeBotRuntime) startServer() {
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
 	}
+	if !h.scenario.BuildService {
+		// pr-title, which the rules require, runs on pull requests alone, never on a test branch:
+		// the deployment's own list names the check the test branch's CI posts (spec R21).
+		list := mergebot.CIOKCheck
+		if h.scenario.OneCIJob {
+			list = mergebot.CICheck
+		}
+		env["DISPATCH_MERGE_BOT_STAGING_CHECKS"] = string(runtimeJSON(h.t, map[string][]string{runtimeRepo: {list}}))
+	}
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)
 	h.process.waitHealthy(h.t)

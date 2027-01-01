@@ -107,6 +107,30 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 	return jobs
 }
 
+// actionsChecksAt is the check run of each job of each Actions run at sha, at the run's newest
+// attempt: GitHub Actions (App 15368) posts one check run per job, named as the job, with the job's
+// id, status and conclusion.
+func (h *mergeBotRuntime) actionsChecksAt(sha string) []runtimeCheck {
+	var checks []runtimeCheck
+	for _, id := range sortedRuntimeRunIDs(h.runs) {
+		run := h.runs[id]
+		if run.SHA != sha {
+			continue
+		}
+		for _, job := range h.jobs(run, max(run.Attempt, 1)) {
+			item := job.(map[string]any)
+			if run.Attempt > 1 && h.scenario.Failure != "" {
+				// A later attempt of a failed run passes, as its jobs listing says.
+				item["conclusion"] = "success"
+			}
+			check := runtimeCheck{ID: item["id"].(int64), Name: item["name"].(string), Head: sha, Status: item["status"].(string), Conclusion: item["conclusion"].(string)}
+			check.App.ID = 15368
+			checks = append(checks, check)
+		}
+	}
+	return checks
+}
+
 func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
 	p := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
 	for _, call := range h.recorder.all() {
@@ -394,13 +418,18 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return 404, []byte(`{}`)
 	case strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/check-runs")
+		h.startPushRuns()
 		checks := []runtimeCheck{}
-		for _, c := range h.checks {
+		for _, c := range append(slices.Clone(h.checks), h.actionsChecksAt(sha)...) {
 			if c.Head == sha && (r.URL.Query().Get("check_name") == "" || r.URL.Query().Get("check_name") == c.Name) {
 				checks = append(checks, c)
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/status"):
+		// The runtime's CI posts no commit status: the combined status holds none.
+		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/status")
+		return encode(map[string]any{"sha": sha, "state": "pending", "total_count": 0, "statuses": []any{}})
 	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
 		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
@@ -451,6 +480,16 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return 404, []byte(`{}`)
+	case path == runtimeRepoPath+"/actions/runs":
+		// Every Actions run at a commit, of any workflow and event (ActionsRunsOfChecks).
+		h.startPushRuns()
+		runs := []any{}
+		for _, id := range sortedRuntimeRunIDs(h.runs) {
+			if run := h.runs[id]; r.URL.Query().Get("head_sha") == "" || run.SHA == r.URL.Query().Get("head_sha") {
+				runs = append(runs, h.runJSON(run, false))
+			}
+		}
+		return encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
 	case strings.HasPrefix(path, runtimeRepoPath+"/actions/runs/"):
 		parts := strings.Split(strings.TrimPrefix(path, runtimeRepoPath+"/actions/runs/"), "/")
 		id, _ := strconv.ParseInt(parts[0], 10, 64)

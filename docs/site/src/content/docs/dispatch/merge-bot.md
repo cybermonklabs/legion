@@ -64,6 +64,25 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
+- `DISPATCH_MERGE_BOT_STAGING_CHECKS` is a JSON object from `owner/name` to a list of check names,
+  such as `{"acme/widgets": ["ci-ok"]}`: a deployment's own list of the checks that must pass at a
+  GitHub-tested staging commit. A repository it names no list for takes the checks that its default
+  branch's rules require, less `merge-window`, `merge-order`, `dispatch-verification` and
+  `merge-bot`, which Dispatch posts on pull request heads alone. Name a list where a required check
+  does not run on a test branch, such as a check of pull requests alone (`pr-title`): a listed
+  check that never comes leaves each group with no result. The bot finds each listed check by its
+  name and by the App the rules take it from, never by a job's name. `success`, `neutral` and
+  `skipped` pass, at least one check must end with `success`, `cancelled`, `stale` and
+  `startup_failure` are no result, and any other end fails the group. Where the rules were not
+  read, or the list is empty, no GitHub-tested group starts. A repository outside
+  `DISPATCH_MERGE_WINDOW_REPOS`, one named twice, an empty list, a name twice or with spaces at an
+  end, or a check Dispatch posts refuses startup.
+- `DISPATCH_MERGE_BOT_CHECK_WAIT` is a Go duration, 10 minutes by default, above zero and under
+  15 minutes: how long the bot waits for a listed check that is missing or still runs at a
+  GitHub-tested staging commit, from the staging run's completion. After the wait the bot reads the
+  checks again and waits once more; a check that has not ended then gives the run no result, so the
+  bot tests the same commit again, at most twice, and then the group ends. A landing that finds a
+  listed check running again waits as long from the staging's pass, and then does not merge.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
