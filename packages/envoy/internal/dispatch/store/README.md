@@ -670,7 +670,7 @@ An index that is built while it has the option keeps every part of its build as 
 
 Each process reads every few seconds how many segments each index has. With `DISPATCH_SEARCH_INDEX_JOINS=steps` it steps on an index only where one of its levels has eight or more: a search waits while a step publishes its join, and a join of fewer segments is not worth that wait.
 Segments of more than 512 MB are then not joined with each other: each makes a search up to about 1.5 ms slower, and a build of the index anew makes one segment of them (without the option).
-The step after a large join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps` it therefore runs in many short steps of a second each, and of five seconds for one in 32 (`searchIndexCompaction.step`).
+The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for one in 32, or for one in eight where the joined segments had at most 64 MB each (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
