@@ -39,7 +39,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
 	if err != nil {
-		return nil, false, true, false
+		b.log().Warn("dispatch: merge bot: the window input was not read at the run's end; the run waits for the next pass",
+			"repo", s.Repo, "staging", s.ID, "error", err)
+		return nil, false, false, false
 	}
 	if input != seen.evaluation.InputFingerprint {
 		return nil, false, false, false

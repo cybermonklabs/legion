@@ -82,11 +82,10 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 			want := mergebot.StagingPassed
 			if !ready {
 				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
-				want = mergebot.StagingNotReady
 			}
 			r.step(t)
-			if st := r.first(t); st.Verdict != want || len(st.Pushes) != 1 {
-				t.Fatalf("new input did not decide from its own facts: %+v, want %s", st, want)
+			if st := r.first(t); st.Verdict != want || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != map[bool]int{true: 0, false: 1}[ready] {
+				t.Fatalf("new input did not decide from its own facts: %+v, want %s with #1 gone unless it is ready", st, want)
 			}
 		})
 	}

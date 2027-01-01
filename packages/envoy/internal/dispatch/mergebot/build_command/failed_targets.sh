@@ -31,7 +31,8 @@ def option_key(options):
     ignored = {"build_event_json_file", "build_event_binary_file", "build_event_text_file",
                "repository_cache", "disk_cache", "remote_cache", "remote_executor", "bes_backend",
                "credential_helper", "google_credentials", "google_default_credentials",
-               "tls_client_certificate", "tls_client_key", "tls_certificate", "invocation_id"}
+               "tls_client_certificate", "tls_client_key", "tls_certificate", "invocation_id",
+               "cache_test_results"}
     stable = []
     deleted = []
     for option in options:

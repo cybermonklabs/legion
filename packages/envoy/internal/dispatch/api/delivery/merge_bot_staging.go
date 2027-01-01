@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -43,7 +44,7 @@ type mergeBotStagingV2 struct {
 type mergeBotStagingPushV2 struct {
 	N          int                   `json:"n"`
 	Ref        string                `json:"ref"`
-	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry"`
+	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry,second_run"`
 	IntendedAt time.Time             `json:"intended_at"`
 	SentAt     *time.Time            `json:"sent_at"`
 	Run        int64                 `json:"run"`
@@ -51,6 +52,8 @@ type mergeBotStagingPushV2 struct {
 	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
 	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
 	Build      *mergeBotBuildRunV2   `json:"build,omitempty"`
+	Named      []string              `json:"named,omitempty"`
+	NamedOf    int                   `json:"named_of,omitempty"`
 }
 
 type mergeBotMainRunV2 struct {
@@ -118,7 +121,7 @@ type mergeBotStagingCancelV2 struct {
 type mergeBotStagingLeftV2 struct {
 	Number  int    `json:"number"`
 	Head    string `json:"head"`
-	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left"`
+	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict,stale_stack,not_ready,failed_alone,layer_below_left,refused"`
 	Run     int64  `json:"run"`
 	Test    string `json:"test"`
 	Told    bool   `json:"told"`
@@ -231,7 +234,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
-			p.BaseRuns = push.BaseRuns
+			p.BaseRuns, p.Named, p.NamedOf = push.BaseRuns, slices.Clone(push.Named), push.NamedOf
 			if p.BaseRuns == nil {
 				p.BaseRuns = []mergebot.BaseRun{}
 			}
@@ -247,6 +250,9 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 					return mergeBotStagingsV2{}, err
 				}
 				build := mergeBotBuildRunOf(events, nil)
+				if why := mergebot.ForeignBuildPlan(events, staging, push); why != "" && build.Result != nil && build.Result.Outcome != "none" {
+					build.Result.Outcome, build.Result.Reason, build.Result.BaseRuns = "none", why, nil
+				}
 				p.Build = &build
 			}
 			row.Pushes[j] = p
@@ -350,7 +356,7 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 		}
 		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
 			if i > resultAt && cause == nil {
-				cause = e.Cause
+				cause = cmp.Or(e.Cause, e.BaseComparison)
 			}
 			continue
 		}

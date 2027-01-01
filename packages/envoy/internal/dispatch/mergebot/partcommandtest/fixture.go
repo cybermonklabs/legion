@@ -77,7 +77,7 @@ test)
 		printf 'oom_kill 1\n' >"$MB_TEST_OOM_ROOT/proc/vmstat"
 	fi
 	[[ ${*: -${#labels[@]}} == "${labels[*]}" ]]
-	base='' metadata_base='' other=''
+	base='' metadata_base='' other='' nocache=''
 	if [[ ${#labels[@]} == 2 ]]; then other=file://$SPECIMEN_LOGS/pkg/other_test/test.log; fi
 	for arg; do
 		case $arg in
@@ -86,17 +86,20 @@ test)
 		--build_metadata=BASE_SHA=*) metadata_base=${arg#--build_metadata=BASE_SHA=} ;;
 		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=LEGION_BASE_SHA=} ;;
 		--test_output=*) test_output=${arg#*=} ;;
+		--nocache_test_results) nocache=no ;;
 		esac
 	done
 	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --argjson failure "${SPECIMEN_FAILURE:-null}" \
 		--argjson build_exit "${SPECIMEN_BUILD_EXIT:-1}" --arg other "$other" \
-		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" '
+		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" \
+		--arg nocache "$nocache" '
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$metadata_base}}},
 		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":(
 			[{"optionName":"test_output","optionValue":$output},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}] +
 			(if $base != "" then [{"optionName":"repo_env","optionValue":("LEGION_BASE_SHA="+$base)}] else [] end) +
-			(if $metadata_base != "" then [{"optionName":"build_metadata","optionValue":("BASE_SHA="+$metadata_base)}] else [] end)
+			(if $metadata_base != "" then [{"optionName":"build_metadata","optionValue":("BASE_SHA="+$metadata_base)}] else [] end) +
+			(if $nocache != "" then [{"optionName":"cache_test_results","optionValue":$nocache}] else [] end)
 		)}}]}},
 		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
 		(if $failure == null then

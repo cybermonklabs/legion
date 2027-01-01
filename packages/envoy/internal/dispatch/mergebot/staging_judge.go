@@ -65,14 +65,14 @@ type causeCache struct {
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
 
-func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
-	return stagingCauseOfRuns(ctx, reads, repo, []GroupRun{run}, members, cache)
+func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {
+	return stagingCauseOfRuns(ctx, reads, repo, []GroupRun{run}, members, timedOut, cache)
 }
 
 // stagingCauseOfRuns finds the cause of a red staging from the failed-test files of runs, the
 // Actions run and attempt behind each failed check of its list, read as one run's failures. With no
-// run there is no file, so the cause is unknown.
-func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs []GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+// run there is no file, so the cause is unknown. timedOut names a job that ended at its time limit.
+func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs []GroupRun, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {
 	var failures RunFailures
 	for _, run := range runs {
 		read, err := readRunFailures(ctx, reads, repo, run, cache)
@@ -90,10 +90,14 @@ func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs
 			return Cause{}, err
 		}
 	}
-	return failures.StagingCause(changes, nil), nil
+	return failures.stagingCause(changes, nil, timedOut), nil
 }
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {
+	return f.stagingCause(changes, base, "")
+}
+
+func (f RunFailures) stagingCause(changes []MemberChange, base []BaseFile, timedOut string) Cause {
 	if slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
 		// The cached listing stays whole: drop setup-only jobs from a copy.
 		f.Jobs = slices.DeleteFunc(slices.Clone(f.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
@@ -101,7 +105,7 @@ func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause
 		// but cannot erase a test target's independently known attribution.
 		f.Cancelled = true
 	}
-	cause := FindStagingCause(f.Jobs, changes, base)
+	cause := findCause(f.Jobs, changes, true, validBaseFiles(base), timedOut)
 	cause.Cancelled = f.Cancelled
 	return cause
 }

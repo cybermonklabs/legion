@@ -30,7 +30,7 @@ func TestStagingHoldReadsOnlyThreeRowsOfTheExactUnit(t *testing.T) {
 	}
 	s := New(pool)
 	h, err := s.StagingHold(t.Context(), "acme/widgets", []mergebot.Member{{Number: 1, Head: "head-1"}})
-	if err != nil || h.Count != 3 || h.BaseSHA != "base-5" {
+	if err != nil || h.Count != 3 {
 		t.Fatalf("bounded history = %+v %v", h, err)
 	}
 	h, err = s.StagingHold(t.Context(), "acme/widgets", []mergebot.Member{{Number: 1, Head: "changed-head"}})
@@ -69,6 +69,49 @@ func TestStagingHoldReadsOnlyThreeRowsOfTheExactUnit(t *testing.T) {
 		t.Fatalf("history lookup did not use its unit index: %s", plan)
 	}
 	t.Logf("actual bounded lookup plan:\n%s", plan)
+}
+
+// An unknown ending holds its unit only until a run that held all the unit's heads passes after
+// it. A pass before the ending, a discarded pass and a pass of another head keep the hold; a later
+// pass of a group with those heads ends it; and an unknown ending after that pass holds the unit
+// again, counted from one.
+func TestStagingHoldCountsOnlyUnknownEndingsAfterTheLastPass(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	s := New(pool)
+	unit := []mergebot.Member{{Number: 1, Head: "head-1"}}
+	ended := 0
+	end := func(verdict, members string, discarded bool) {
+		t.Helper()
+		ended++
+		if _, err := pool.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at,discarded_at)
+			values('acme/widgets',gen_random_uuid(),gen_random_uuid(),'base',$1::jsonb,'[]',$2::text,now()+$3::int*interval '1 second',case when $4::boolean then now() end)`,
+			members, verdict, ended, discarded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(after string, count int) {
+		t.Helper()
+		whole, err := s.StagingHold(t.Context(), "acme/widgets", unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alone, err := s.StagingUnitHold(t.Context(), "acme/widgets", unit)
+		if err != nil || whole.Count != count || alone.Count != count {
+			t.Fatalf("after %s: hold %+v and unit hold %+v, %v; want %d", after, whole, alone, err, count)
+		}
+	}
+	end("passed", `[{"number":1,"head":"head-1"}]`, false)
+	end("unknown", `[{"number":1,"head":"head-1"}]`, false)
+	want("a pass before the unknown ending", 1)
+	end("passed", `[{"number":1,"head":"head-1"},{"number":2,"head":"head-2","lower":1}]`, true)
+	want("a discarded pass", 1)
+	end("passed", `[{"number":1,"head":"other-head"}]`, false)
+	want("a pass of another head", 1)
+	end("passed", `[{"number":3,"head":"head-3"},{"number":1,"head":"head-1"},{"number":2,"head":"head-2","lower":1}]`, false)
+	want("a later pass of a group with the unit's head", 0)
+	end("unknown", `[{"number":1,"head":"head-1"}]`, false)
+	want("an unknown ending after that pass", 1)
 }
 
 func TestStartStagingCannotRaceANewUnitHold(t *testing.T) {

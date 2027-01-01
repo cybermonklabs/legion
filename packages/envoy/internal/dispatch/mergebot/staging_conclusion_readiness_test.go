@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			case "failed_check_not_listed":
 				failed = false
 				pr.GitHubReadiness.HeadChecks.Contexts[1].Conclusion = "FAILURE"
-				r.readiness.Evaluation.Admissions = nil
+				r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(r.readiness.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 1 })
 			case "missing_member":
 				failed = false
 				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
@@ -74,12 +75,10 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 			st := r.first(t)
-			want := mergebot.StagingNotReady
-			if kind == "ready_control" || kind == "recovers" {
-				want = mergebot.StagingPassed
-			}
-			if st.Verdict != want {
-				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
+			ready := kind == "ready_control" || kind == "recovers"
+			left := departures(t, r, st.ID)
+			if st.Verdict != mergebot.StagingPassed || ready != (len(left) == 0) || !ready && (len(left) != 1 || left[1].reason != mergebot.LeftNotReady) {
+				t.Fatalf("conclusion verdict=%s, departures %+v; want a pass with #1 gone not_ready unless it is ready; %s", st.Verdict, left, r.logs.String())
 			}
 			if kind == "failed_check_not_listed" {
 				if got := departures(t, r, st.ID)[1].test; got != "check_not_passed: pr-title" {
@@ -132,8 +131,8 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
 	st := r.first(t)
-	if st.Verdict != mergebot.StagingNotReady {
-		t.Fatalf("the claimed issue's failing result ended staging with %s, want not_ready", st.Verdict)
+	if st.Verdict != mergebot.StagingPassed || len(departures(t, r, st.ID)) != 1 {
+		t.Fatalf("the claimed issue's failing result ended staging with %s, want a pass with #1 alone gone", st.Verdict)
 	}
 	if got := departures(t, r, st.ID)[1]; got.issue != "CLAIM-1" || got.test != "issue_results_not_passed" {
 		t.Fatalf("departure = %+v, want CLAIM-1 and issue_results_not_passed", got)
@@ -186,6 +185,38 @@ func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 	r.step(t)
 	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
 		t.Fatalf("the saved conclusion did not resume after its judgement arrived: %+v", st)
+	}
+}
+
+type windowInputFails struct {
+	landingStore
+	fail *atomic.Bool
+}
+
+func (s windowInputFails) StagingWindowInput(ctx context.Context, repo string) (string, error) {
+	if s.fail.Load() {
+		return "", errors.New("the window input read failed")
+	}
+	return s.landingStore.StagingWindowInput(ctx, repo)
+}
+
+func TestStagingConclusionWithAnUnreadWindowInputWaitsAndResumes(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	fail := &atomic.Bool{}
+	r.b.Stagings = windowInputFails{landingStore: r.s, fail: fail}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	fail.Store(true)
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(departures(t, r, st.ID)) != 0 {
+		t.Fatalf("an unread window input ended the concluded run: %+v, departures %v", st, departures(t, r, st.ID))
+	}
+	fail.Store(false)
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+		t.Fatalf("the saved conclusion did not resume after the window input was read: %+v", st)
 	}
 }
 

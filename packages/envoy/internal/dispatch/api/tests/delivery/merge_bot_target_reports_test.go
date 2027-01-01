@@ -242,10 +242,11 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 // TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging: a build staging tests a pull
 // request that ranks by VAULT-1. Its push's build run stores a test log, a pod of its worker ends with
 // a container message that names a failed test, the run loses its Job over that log and ends with no
-// result for a missing test output. Once VAULT is private, bob reads on the staging page the run's
-// outcome, its Job, the pod, the container's exit code and the states, but not the result's reason,
-// the Job's lost reason, the stored object's name or the container's message, which name the batch's
-// test. Alice reads the bytes of before, and so does bob while VAULT is public.
+// result for a missing test output, and a second run names that test. Once VAULT is private, bob
+// reads on the staging page the run's outcome, its Job, the pod, the container's exit code, the
+// states and the second run with its first push, but not the result's reason, the Job's lost
+// reason, the stored object's name, the container's message or the second run's target, which name
+// the batch's test. Alice reads the bytes of before, and so does bob while VAULT is public.
 func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -272,6 +273,11 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 			t.Fatalf("record build event %s: %v", event.Kind, err)
 		}
 	}
+	second := mergebot.StagingPush{N: 2, Ref: fmt.Sprintf("automation/merge-bot-build/%s/2", s.ID), Reason: mergebot.PushSecondRun,
+		Named: []string{targetReportFixtureLabel}, NamedOf: 1}
+	if ok, err := records.IntendPush(t.Context(), s.Repo, s.ID, 1, 0, second); err != nil || !ok {
+		t.Fatalf("intend the second run: %t, %v", ok, err)
+	}
 	var started time.Time
 	if err := db.Pool.QueryRow(t.Context(), `select started_at from merge_bot_stagings where id=$1`, s.ID).Scan(&started); err != nil {
 		t.Fatalf("read the staging's start: %v", err)
@@ -279,7 +285,8 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 	target := "/api/v2/merge-bot/staging?repo=acme/widgets&day=" + started.UTC().Format(time.DateOnly)
 	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
 	before := outsiderAnswer(t, handler, alice(target))
-	for _, word := range []string{testLog, targetReportFixtureLabel, failure, `"exit_code":3`, `"outcome":"none"`, `"end":"lost"`, job, s.ID.String()} {
+	for _, word := range []string{testLog, targetReportFixtureLabel, failure, `"exit_code":3`, `"outcome":"none"`, `"end":"lost"`, job, s.ID.String(),
+		`"named":["` + targetReportFixtureLabel + `"]`} {
 		if !strings.Contains(before, word) {
 			t.Fatalf("the staging page lacks %q before VAULT is private: %s", word, before)
 		}
@@ -301,7 +308,8 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 			t.Errorf("the staging page shows bob %q of a pull request of VAULT's: %s", word, outside)
 		}
 	}
-	for _, word := range []string{`"outcome":"none"`, `"end":"lost"`, job, `"generation":5`, `"uid":"uid-p"`, `"exit_code":3`, s.ID.String(), s.SHA} {
+	for _, word := range []string{`"outcome":"none"`, `"end":"lost"`, job, `"generation":5`, `"uid":"uid-p"`, `"exit_code":3`, s.ID.String(), s.SHA,
+		`"reason":"second_run"`, `"named":[""]`, `"named_of":1`} {
 		if !strings.Contains(outside, word) {
 			t.Errorf("the staging page no longer shows bob %q: %s", word, outside)
 		}

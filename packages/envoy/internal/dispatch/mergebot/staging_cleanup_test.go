@@ -127,7 +127,7 @@ func TestStagingCleanupContinuesAfterOneFailedNotice(t *testing.T) {
 	r.step(t)
 	var told int
 	var cleaned bool
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where staging=$1 and number=100`, prior).Scan(&told); err != nil {
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where staging=$1 and number=100 and told_at is not null`, prior).Scan(&told); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.p.QueryRow(t.Context(), `select refs_deleted_at is not null from merge_bot_stagings where id=$1`, prior).Scan(&cleaned); err != nil {

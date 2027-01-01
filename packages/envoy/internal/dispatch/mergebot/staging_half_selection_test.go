@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,7 +33,7 @@ func TestStagingChangedLowerHeadConsumesTheEmptyHalfAndMakesProgress(t *testing.
 	}
 }
 
-func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member, base string, verdict mergebot.StagingVerdict, halves [][]int) mergebot.Staging {
+func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member, base string, verdict mergebot.StagingVerdict, halves [][]int, left ...mergebot.StagingLeft) mergebot.Staging {
 	t.Helper()
 	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: base, Members: members}
 	if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
@@ -43,7 +44,7 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 			t.Fatal(ok, err)
 		}
 	} else {
-		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, nil, halves, mergebot.ModeLand); err != nil || !ok {
+		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, left, halves, mergebot.ModeLand); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
@@ -53,6 +54,91 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 		}
 	}
 	return s
+}
+
+func seedFailedAlone(t *testing.T, r *stagingRig, m mergebot.Member, base string) {
+	t.Helper()
+	seedSelectionEnding(t, r, []mergebot.Member{m}, base, mergebot.StagingLeaves, nil, mergebot.StagingLeft{Number: m.Number, Head: m.Head, Reason: mergebot.LeftFailedAlone})
+}
+
+// A half whose selection shrinks to a unit that must run alone on main starts that unit outside
+// the half: the half stays pending, and its other members run as the half after it. A bot that
+// starts the run alone as the half uses the half up, and its other members lose their place.
+func TestStagingARunAloneLeavesItsHalfPending(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	r.g.everyRun(redStagingJobs())
+	r.step(t)
+	all := r.all(t)
+	alone := all[len(all)-1]
+	if len(all) != 3 || !slices.Equal(stagingNumbers(alone.Members), []int{1}) || alone.HalfOf != uuid.Nil {
+		t.Fatalf("stagings = %+v; want #1 alone outside the split's half; %s", all, r.logs.String())
+	}
+	if consumed := consumedHalves(t, r, split.ID); len(consumed) != 0 {
+		t.Fatalf("split %s consumed halves %v; want both pending after #1 ran alone", split.ID, consumed)
+	}
+	requireFailedAloneStaging(t, r, 3)
+	r.step(t)
+	all = r.all(t)
+	if half := all[len(all)-1]; len(all) != 4 || half.HalfOf != split.ID || !slices.Equal(stagingNumbers(half.Members), []int{2}) {
+		t.Fatalf("stagings = %+v; want the rest of the first half next; %s", all, r.logs.String())
+	}
+}
+
+// The same holds where the unit lies beyond the latest group's size, so the bot reads its head
+// again and selects a second time from the members the first selection kept. The second selection
+// sees the unit alone and cannot see that it cut the half; the first one's answer stands.
+func TestStagingARunAloneBeyondTheGroupsSizeLeavesItsHalfPending(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	r.group.Members = r.group.Members[1:]
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: "head-1", Reason: mergebot.LeftOutBeyondSize}}
+	r.recordGroup(t)
+	r.g.pull[1] = mergebot.PullRequestState{Head: "head-1"}
+	seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	r.g.everyRun(redStagingJobs())
+	r.step(t)
+	all := r.all(t)
+	alone := all[len(all)-1]
+	if len(all) != 3 || !slices.Equal(stagingNumbers(alone.Members), []int{1}) || alone.HalfOf != uuid.Nil {
+		t.Fatalf("stagings = %+v; want #1 alone outside the split's half; %s", all, r.logs.String())
+	}
+	if consumed := consumedHalves(t, r, split.ID); len(consumed) != 0 {
+		t.Fatalf("split %s consumed halves %v; want both pending after #1 ran alone", split.ID, consumed)
+	}
+	requireFailedAloneStaging(t, r, 3)
+	r.step(t)
+	all = r.all(t)
+	if half := all[len(all)-1]; len(all) != 4 || half.HalfOf != split.ID || !slices.Equal(stagingNumbers(half.Members), []int{2}) {
+		t.Fatalf("stagings = %+v; want the rest of the first half next; %s", all, r.logs.String())
+	}
+}
+
+// In stage mode a unit whose run alone passes does not merge, and the pass ends its hold: the
+// split's halves then start in board order, the unit back in its half. A hold that still counts
+// the unknown ending before the pass shrinks every selection to the unit again, which the bot
+// does not run twice at one base, so no half starts.
+func TestStagingAPassingRunAloneFreesItsUnitForTheLaterHalves(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	r.g.everyRun(greenStagingJobs())
+	r.step(t)
+	all := r.all(t)
+	if alone := all[len(all)-1]; len(all) != 3 || !slices.Equal(stagingNumbers(alone.Members), []int{1}) || alone.Verdict != mergebot.StagingPassed {
+		t.Fatalf("stagings = %+v; want #1 to pass alone first; %s", all, r.logs.String())
+	}
+	for _, want := range [][]int{{1, 2}, {3, 4}} {
+		r.step(t)
+		all = r.all(t)
+		if half := all[len(all)-1]; half.HalfOf != split.ID || !slices.Equal(stagingNumbers(half.Members), want) {
+			t.Fatalf("stagings = %+v; want the half %v next; %s", all, want, r.logs.String())
+		}
+	}
 }
 
 func TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI(t *testing.T) {
@@ -66,10 +152,10 @@ func TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI(t *testing.T) {
 			old := seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "old-source", mergebot.StagingSplits, [][]int{{1}, {2}})
 			seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer-source", mergebot.StagingSplits, [][]int{{10}, {11}})
 			seedSelectionEnding(t, r, r.group.Members[1:], r.group.BaseSHA, mergebot.StagingPassed, nil)
-			seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+			seedFailedAlone(t, r, r.group.Members[0], r.group.BaseSHA)
 			if emptyFallback {
 				for _, m := range r.group.Members[1:] {
-					seedSelectionEnding(t, r, []mergebot.Member{m}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+					seedFailedAlone(t, r, m, r.group.BaseSHA)
 				}
 			}
 			r.g.pull[10] = mergebot.PullRequestState{Head: "head-10"}
@@ -104,7 +190,7 @@ func TestStagingHalfRetirementsRespectTheStepBoundAndResume(t *testing.T) {
 		seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, string(rune('a'+n)), mergebot.StagingSplits, [][]int{{1}, {2}})
 	}
 	newer := seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer", mergebot.StagingSplits, [][]int{{10}, {11}})
-	seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	seedFailedAlone(t, r, r.group.Members[0], r.group.BaseSHA)
 	if _, _, _, err := r.s.NextHalf(t.Context(), stagingRepo, nil); err != mergebot.ErrStagingHalfSelectionBudget {
 		t.Fatalf("retirements exceeded their per-step bound: %v", err)
 	}

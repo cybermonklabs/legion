@@ -2,17 +2,23 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,13 +48,118 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	return r
 }
 
-func startIssueTeller(t *testing.T, r *stagingRig) {
+const (
+	tellAppID   int64 = 7341
+	tellAppSlug       = "dispatch-merge-bot"
+)
+
+type pullRequestComments struct {
+	mu       sync.Mutex
+	posted   []postedComment
+	loseNext bool
+	dropNext bool
+	unlisted int
+	refuse   func(number int) error
+	refused  map[int]int
+}
+
+type postedComment struct {
+	number   int
+	comment  githubapp.IssueComment
+	unlisted int
+}
+
+func (c *pullRequestComments) AppIdentity(context.Context) (int64, string, error) {
+	return tellAppID, tellAppSlug, nil
+}
+
+func (c *pullRequestComments) Comments(_ context.Context, _ string, number int) ([]githubapp.IssueComment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []githubapp.IssueComment
+	for i := range c.posted {
+		p := &c.posted[i]
+		if p.number != number {
+			continue
+		}
+		if p.unlisted > 0 {
+			p.unlisted--
+			continue
+		}
+		out = append(out, p.comment)
+	}
+	return out, nil
+}
+
+func (c *pullRequestComments) Comment(_ context.Context, _ string, number int, body string) (githubapp.IssueComment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dropNext {
+		c.dropNext = false
+		return githubapp.IssueComment{}, errors.New("GitHub took no comment")
+	}
+	if c.refuse != nil {
+		if err := c.refuse(number); err != nil {
+			if c.refused == nil {
+				c.refused = map[int]int{}
+			}
+			c.refused[number]++
+			return githubapp.IssueComment{}, err
+		}
+	}
+	comment := githubapp.IssueComment{ID: int64(len(c.posted) + 1), Body: body, UserLogin: tellAppSlug + "[bot]"}
+	c.posted = append(c.posted, postedComment{number: number, comment: comment})
+	if c.loseNext {
+		c.loseNext = false
+		c.posted[len(c.posted)-1].unlisted = c.unlisted
+		return githubapp.IssueComment{}, errors.New("GitHub's answer to the comment was lost")
+	}
+	return comment, nil
+}
+
+func (c *pullRequestComments) add(number int, comment githubapp.IssueComment) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	comment.ID = int64(len(c.posted) + 1)
+	c.posted = append(c.posted, postedComment{number: number, comment: comment})
+}
+
+func (c *pullRequestComments) bodies(number int) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var bodies []string
+	for _, p := range c.posted {
+		if p.number == number {
+			bodies = append(bodies, p.comment.Body)
+		}
+	}
+	return bodies
+}
+
+func (c *pullRequestComments) refusedWrites(number int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refused[number]
+}
+
+func startIssueTeller(t *testing.T, r *stagingRig) *pullRequestComments {
+	t.Helper()
+	return startIssueTellerOn(t, r, nil)
+}
+
+func startIssueTellerOn(t *testing.T, r *stagingRig, now *clocktest.Fake) *pullRequestComments {
 	t.Helper()
 	database := &store.Store{Pool: r.p}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker})
+	comments := &pullRequestComments{}
+	deps := core.Deps{Store: database, Docs: documents, Events: broker}
+	if now != nil {
+		deps.Clock = now
+	}
+	r.b.Teller = delivery.NewMergeBotTeller(deps).WithPullRequestComments(comments)
+	return comments
 }
 
 func issueCommentBodies(t *testing.T, r *stagingRig) []string {
@@ -97,9 +208,7 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				} else {
 					r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 					r.step(t)
-					if phase == "staging" {
-						r.g.jobs[100] = greenStagingJobs()
-					}
+					r.g.jobs[100] = greenStagingJobs()
 				}
 				staging := r.first(t)
 				if !staging.EndedAt.IsZero() || len(staging.Members) != 1 || staging.Members[0].Head != head ||
@@ -119,6 +228,7 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				r.group.Members = nil
 				if early {
 					r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: head, Rank: pr.Rank, Reason: reason}}
+					notReadyInWindow(r, 1, reason)
 					r.recordGroup(t)
 				}
 				pr.Rank.HasIssue, pr.Rank.IssueKey = tc.issue != "", tc.issue
@@ -455,20 +565,162 @@ func TestMergeBotTellsTheIssueAgainForANewGroup(t *testing.T) {
 	}
 }
 
-func TestMergeBotTellsTheIssueNothingForAPullRequestWithNoIssue(t *testing.T) {
+func TestMergeBotTellsThePullRequestWhenThereIsNoIssue(t *testing.T) {
 	t.Parallel()
 	r := issueTellingRig(t, "")
+	comments := startIssueTeller(t, r)
+	comments.loseNext, comments.unlisted = true, 1
 	r.step(t)
-	var n int
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where comment_id is null`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("unlinked tell rows = %d: %v", n, err)
+	if posts := comments.bodies(2); len(posts) != 1 {
+		t.Fatalf("#2's pull request comments after a lost answer = %q; want the one comment GitHub took", posts)
+	}
+	r.step(t)
+	if posts := comments.bodies(2); len(posts) != 1 {
+		t.Fatalf("#2's pull request comments after a list that does not show the comment GitHub took yet = %q; want that one comment", posts)
+	}
+	r.step(t)
+	posts := comments.bodies(2)
+	if len(posts) != 1 || !strings.HasPrefix(posts[0], "#2 at bbbbbbbbbbbb left merge bot staging ") || !strings.Contains(posts[0], "\nReason: ") {
+		t.Fatalf("#2's pull request comments = %q; want one comment with the departure and its reason", posts)
 	}
 	if bodies := issueCommentBodies(t, r); len(bodies) != 0 {
-		t.Fatalf("unexpected comments %q", bodies)
+		t.Fatalf("the issue got comments %q; want the pull request's comment alone", bodies)
+	}
+	requirePullRequestTell(t, r, "github:1")
+	left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("untold = %+v: %v", left, err)
+	}
+}
+
+func requirePullRequestTell(t *testing.T, r *stagingRig, want string) {
+	t.Helper()
+	var commentID string
+	if err := r.p.QueryRow(t.Context(), `select coalesce(comment_id,'') from merge_bot_tells where repo=$1 and number=2`, stagingRepo).Scan(&commentID); err != nil || commentID != want {
+		t.Fatalf("#2's tell row holds comment %q (%v); want the pull request comment %s", commentID, err, want)
+	}
+}
+
+func TestMergeBotTellsThePullRequestOnlyThroughItsOwnComment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		others []githubapp.IssueComment
+		posts  int
+		want   string
+	}{
+		{"another_author", []githubapp.IssueComment{{UserLogin: "mallory"}, {UserLogin: "other-app[bot]", AppID: 99}}, 3, "github:3"},
+		{"written_through_the_app", []githubapp.IssueComment{{UserLogin: "alice", AppID: tellAppID}}, 1, "github:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := issueTellingRig(t, "")
+			comments := startIssueTeller(t, r)
+			teller := r.b.Teller
+			r.b.Teller = nil
+			r.step(t)
+			r.b.Teller = teller
+			first := "#2 at bbbbbbbbbbbb left merge bot staging " + r.first(t).ID.String() + " on acme/widgets.\n"
+			for _, c := range tc.others {
+				c.Body = first + "Reason: a comment that another writer made.\n"
+				comments.add(2, c)
+			}
+			r.step(t)
+			posts := comments.bodies(2)
+			if len(posts) != tc.posts || !strings.HasPrefix(posts[len(posts)-1], first) {
+				t.Fatalf("#2's pull request comments = %q; want %d, the last one the departure", posts, tc.posts)
+			}
+			requirePullRequestTell(t, r, tc.want)
+		})
+	}
+}
+
+func TestMergeBotTellsThePullRequestAgainOnceAFailedWriteSettles(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) (*stagingRig, *pullRequestComments, *clocktest.Fake) {
+		t.Helper()
+		r := issueTellingRig(t, "")
+		now := clocktest.New(time.Now())
+		comments := startIssueTellerOn(t, r, now)
+		comments.dropNext = true
+		r.step(t)
+		if posts := comments.bodies(2); len(posts) != 0 {
+			t.Fatalf("#2's pull request comments after a write GitHub took none of = %q; want none", posts)
+		}
+		return r, comments, now
+	}
+	t.Run("waits_while_github_may_still_show_it", func(t *testing.T) {
+		t.Parallel()
+		r, comments, now := start(t)
+		now.Advance(mergewindow.CheckCreateSettledAfter - time.Second)
+		r.step(t)
+		if posts := comments.bodies(2); len(posts) != 0 {
+			t.Fatalf("#2's pull request comments %s after the first write = %q; want none before %s", mergewindow.CheckCreateSettledAfter-time.Second, posts, mergewindow.CheckCreateSettledAfter)
+		}
+		left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100)
+		if err != nil || !slices.ContainsFunc(left, func(l mergebot.StagingLeft) bool { return l.Number == 2 }) {
+			t.Fatalf("untold = %+v: %v; want #2's departure still to tell", left, err)
+		}
+	})
+	t.Run("writes_once_after_the_wait", func(t *testing.T) {
+		t.Parallel()
+		r, comments, now := start(t)
+		now.Advance(mergewindow.CheckCreateSettledAfter)
+		r.step(t)
+		r.step(t)
+		if posts := comments.bodies(2); len(posts) != 1 || !strings.HasPrefix(posts[0], "#2 at bbbbbbbbbbbb left merge bot staging ") {
+			t.Fatalf("#2's pull request comments %s after the first write = %q; want the departure once", mergewindow.CheckCreateSettledAfter, posts)
+		}
+		requirePullRequestTell(t, r, "github:1")
+	})
+}
+
+func TestMergeBotTellsThePullRequestOnceFromTwoBots(t *testing.T) {
+	t.Parallel()
+	r := issueTellingRig(t, "")
+	comments := startIssueTeller(t, r)
+	teller := r.b.Teller
+	r.b.Teller = nil
+	r.step(t)
+	r.b.Teller = teller
+	second := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: teller}
+	var wg sync.WaitGroup
+	for _, bot := range []*mergebot.Bot{r.b, second} {
+		wg.Add(1)
+		go func() { defer wg.Done(); mergebot.StagingStepForTest(t.Context(), bot, stagingRepo) }()
+	}
+	wg.Wait()
+	r.step(t)
+	if posts := comments.bodies(2); len(posts) != 1 {
+		t.Fatalf("#2's pull request comments from two bots = %q; want one", posts)
 	}
 	left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100)
 	if err != nil || len(left) != 0 {
 		t.Fatalf("untold = %+v: %v", left, err)
+	}
+}
+
+func TestMergeBotTellsAnUnknownUnitAsNoDepartureAndItsFailedRunAloneOnce(t *testing.T) {
+	t.Parallel()
+	r := issueTellingRig(t, "TEST-1")
+	r.group.Members = r.group.Members[1:2]
+	r.recordGroup(t)
+	delete(r.g.failures, 100)
+	r.g.everyRun(redStagingJobs())
+	r.step(t)
+	requireUnknownStaging(t, r, 1)
+	r.step(t)
+	requireFailedAloneStaging(t, r, 2)
+	r.step(t)
+	all := r.all(t)
+	bodies := issueCommentBodies(t, r)
+	notice := "#2 at bbbbbbbbbbbb stays with the merge bot after staging " + all[0].ID.String() + " on acme/widgets.\n"
+	departure := "#2 at bbbbbbbbbbbb left merge bot staging " + all[1].ID.String() + " on acme/widgets.\nReason: its staging held only it"
+	if len(bodies) != 2 || !strings.HasPrefix(bodies[0], notice) || !strings.HasPrefix(bodies[1], departure) {
+		t.Fatalf("TEST-1 comments = %q; want the unknown notice %q, then the departure %q", bodies, notice, departure)
+	}
+	if strings.Contains(bodies[0], " left ") {
+		t.Errorf("the unknown notice says the pull request left: %s", bodies[0])
 	}
 }
 
@@ -477,11 +729,87 @@ func TestMergeBotTellsTheIssueRollsBackTheRowWhenTheCommentFails(t *testing.T) {
 	r := issueTellingRig(t, "TEST-999")
 	r.step(t)
 	var n int
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells`).Scan(&n); err != nil || n != 0 {
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where told_at is not null`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("failed comment left %d tell rows: %v", n, err)
 	}
 	left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100)
 	if err != nil || len(left) != 1 || left[0].IssueKey != "TEST-999" {
 		t.Fatalf("untold = %+v: %v", left, err)
+	}
+}
+
+func TestMergeBotTellsANewDepartureAfterAHundredItCannotTell(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"refused", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}, true},
+		{"failing", &githubapp.StatusError{Status: http.StatusBadGateway, Body: `{"message":"Server Error"}`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := issueTellingRig(t, "")
+			comments := startIssueTeller(t, r)
+			teller := r.b.Teller
+			r.b.Teller = nil
+			r.step(t)
+			r.b.Teller = teller
+			older := uuid.MustParse("00000000-0000-7000-8000-000000000001")
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,started_at,ended_at)
+				values($1,$2,$3,'base','[]','[]','leaves',now()-interval '1 day',now()-interval '1 day')`, stagingRepo, older, r.group.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
+				select $1,$2,n,repeat('c',40),'','own_failure',1,'//pkg:x_test' from generate_series(1001,1101) n`, stagingRepo, older); err != nil {
+				t.Fatal(err)
+			}
+			comments.refuse = func(number int) error {
+				if number > 1000 {
+					return tc.err
+				}
+				return nil
+			}
+			r.step(t)
+			r.step(t)
+			if posts := comments.bodies(2); len(posts) != 1 || !strings.HasPrefix(posts[0], "#2 at bbbbbbbbbbbb left merge bot staging ") {
+				t.Fatalf("#2's pull request comments behind 101 departures GitHub answers %v = %q; want its departure once", tc.err, posts)
+			}
+			var commentID string
+			if err := r.p.QueryRow(t.Context(), `select coalesce(comment_id,'') from merge_bot_tells where repo=$1 and number=2`, stagingRepo).Scan(&commentID); err != nil || !strings.HasPrefix(commentID, "github:") {
+				t.Fatalf("#2's tell row holds comment %q (%v); want the pull request comment", commentID, err)
+			}
+			r.step(t)
+			left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending := 0
+			for _, l := range left {
+				if l.Number > 1000 {
+					pending++
+				}
+			}
+			if !tc.refused {
+				if pending != 101 {
+					t.Fatalf("%d of the 101 departures whose writes failed are still to tell; want each, to try again", pending)
+				}
+				return
+			}
+			if pending != 0 {
+				t.Fatalf("%d of the departures GitHub refused are still to tell; want none", pending)
+			}
+			for number := 1001; number <= 1101; number++ {
+				if writes := comments.refusedWrites(number); writes != 1 {
+					t.Fatalf("#%d's comment was written %d times; want one write, which GitHub refused", number, writes)
+				}
+			}
+			var told int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and staging=$2 and number between 1001 and 1101 and comment_id is null and told_at is not null`,
+				stagingRepo, older).Scan(&told); err != nil || told != 101 {
+				t.Fatalf("%d of the 101 departures GitHub refused are recorded as told with no comment (%v); want each", told, err)
+			}
+		})
 	}
 }

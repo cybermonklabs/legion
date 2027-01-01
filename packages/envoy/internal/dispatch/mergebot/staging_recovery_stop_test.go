@@ -394,10 +394,11 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 	}
 }
 
-// A stored timeout is the run's cause where a later jobs read shows the job only cancelled: failed
-// targets of the run that name a member blame no member, since a job stopped at its time limit
-// leaves its own targets unknown.
-func TestStagingPushRunAStoredTimeoutBlamesNoMember(t *testing.T) {
+// A stored timeout is an unknown part of the run where a later jobs read shows the job only
+// cancelled, and under #17621 (finding 12) it proves no member and blames none: a member that a
+// complete failed-test file proves leaves beside it, and the others run again together. Here the
+// file names member 2.
+func TestStagingPushRunAStoredTimeoutLetsAProvenMemberLeave(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
@@ -408,8 +409,10 @@ func TestStagingPushRunAStoredTimeoutBlamesNoMember(t *testing.T) {
 	s := r.first(t)
 	var verdict string
 	err := r.p.QueryRow(t.Context(), `select verdict from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict)
-	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(recoveryLeft(t, r)) != 0 || err != nil || verdict != "unknown" {
-		t.Fatalf("a stored timeout let the run's failed targets blame a member: run cause %q, %v; %+v; %s", verdict, err, s, r.logs.String())
+	left := recoveryLeft(t, r)
+	if s.Verdict != mergebot.StagingLeaves || len(s.Pushes) != 1 || len(s.Cancels) != 0 || err != nil || verdict != "leaves" ||
+		len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftOwnFailure {
+		t.Fatalf("a stored timeout beside a file that proves #2: run cause %q, %v; departures %+v; %+v; want #2 alone to leave; %s", verdict, err, left, s, r.logs.String())
 	}
 }
 

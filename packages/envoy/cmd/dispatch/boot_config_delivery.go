@@ -39,6 +39,7 @@ type deliveryBootConfig struct {
 	CancelApp                      *auth.AppConfig
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
+	MergeBotSecondRun              bool
 	IntakeTakeDeadline             clock.Deadline
 	DeliveryReconcileInterval      time.Duration
 	ParentPullRequestReadEvery     time.Duration
@@ -110,6 +111,13 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 				break
 			}
 		}
+	}
+	switch strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_SECOND_RUN")) {
+	case "", "off":
+	case "on":
+		boot.MergeBotSecondRun = true
+	default:
+		problems.invalid("DISPATCH_MERGE_BOT_SECOND_RUN", errors.New(`DISPATCH_MERGE_BOT_SECOND_RUN must be unset, empty, "off" or "on"`))
 	}
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
