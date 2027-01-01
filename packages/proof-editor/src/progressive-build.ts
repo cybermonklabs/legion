@@ -73,12 +73,6 @@ interface Placed {
   readonly ms: number;
 }
 
-/**
- * Part of what a batch costs is the plugins' work over the whole document, which a smaller batch
- * pays again and does not shorten. Two batches of clearly different sizes tell that part from the
- * cost of the blocks. Where that part leaves the blocks less than half of the budget, they may take
- * as long as it does, or a long document on a slow computer would end at one block for each batch.
- */
 function nextBatch(placed: readonly Placed[]): number {
   const last = placed.at(-1);
   if (last === undefined || last.blocks === 0) return FIRST_BATCH_BLOCKS;
@@ -89,16 +83,24 @@ function nextBatch(placed: readonly Placed[]): number {
       Math.round(blocks / MAX_BATCH_GROWTH),
       Math.min(Math.round(size), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS)
     );
-  const tellsApart = (size: number): boolean => size >= 2 * blocks || 2 * size <= blocks;
+  const apart = (size: number): number => Math.max(size / blocks, blocks / size);
+  const tellsApart = (size: number): boolean => apart(size) >= 2;
   const byMean = within((BATCH_BUDGET_MS * blocks) / ms);
-  const other = placed.slice(-RECENT_BATCHES).findLast((batch) => tellsApart(batch.blocks));
+  const other = placed
+    .slice(1)
+    .slice(-RECENT_BATCHES)
+    .filter((batch) => tellsApart(batch.blocks))
+    .reduce<Placed | undefined>(
+      (most, batch) =>
+        most === undefined || apart(batch.blocks) >= apart(most.blocks) ? batch : most,
+      undefined
+    );
   if (other === undefined) {
     if (tellsApart(byMean)) return byMean;
     return blocks === 1 ? 2 : Math.floor(blocks / 2);
   }
   const slope = (ms - other.ms) / (blocks - other.blocks);
   if (slope < 0) return byMean;
-  // The slope of two equal costs can be -0.
   const perBlock = Math.max(0, Math.min(ms / blocks, slope));
   const standing = ms - perBlock * blocks;
   return within(Math.max(BATCH_BUDGET_MS - standing, standing) / perBlock);

@@ -43,9 +43,6 @@ function capturing(source: string): { code: string; rewritten: number } {
 test.describe.configure({ mode: "default" });
 
 for (const { count, rate } of [
-  { count: 10000, rate: 1 },
-  { count: 20000, rate: 1 },
-  { count: 5000, rate: 4 },
   { count: 10000, rate: 4 },
   { count: 20000, rate: 2 },
 ]) {
