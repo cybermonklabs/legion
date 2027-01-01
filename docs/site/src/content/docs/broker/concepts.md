@@ -718,10 +718,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
@@ -3673,12 +3672,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at

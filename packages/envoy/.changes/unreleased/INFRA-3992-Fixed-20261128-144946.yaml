@@ -17,7 +17,9 @@ body: |-
   shares its second with the event before it, such as `auto_merge_disabled` and then `closed`,
   is stored open until that read, and stays open for as long as the reconcile's passes fail
   (a rate limit, GitHub down); before, such a close was stored closed at once. A deployment with
-  no GitHub App key has no reconcile, and it stores no event either, since its intakes are idle.
+  no GitHub App key stores pull request events where its workers have an event bus and a
+  database, but no pass of it reads a pull request from GitHub, so such a copy leaves the pull
+  request open until a newer event of it arrives.
   An event's copy from before a merge now changes nothing of a merged pull request: not its
   state, its final head, or the attribution rule that judged it.
 
