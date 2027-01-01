@@ -85,3 +85,47 @@ func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {
 		t.Fatalf("the letters are %+v and the reports %+v; want no letter and one report with no time", letters, reports)
 	}
 }
+
+func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
+	t.Parallel()
+	for name, after := range map[string]int{"from the first message after the start": 2, "from the change, where the log ends at the start": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_place_unknown"
+			rig, records := newReturnRig(t, session)
+			records.delivery.returned.ctx = nil
+			start := rig.store(t, otherTopic)
+			for range after {
+				rig.store(t, otherTopic)
+			}
+			records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) {
+				s.Source, s.Reason = native.StartSourceNone, native.FloorUnknownUnreadable
+			})
+			records.delivery.askSide(testwait.Context(t), session, nil)
+			change, err := records.delivery.paths.ReadReturn(testwait.Context(t), session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := change.At
+			if after > 0 {
+				stored, err := readStoredFrom(testwait.Context(t), rig.harness.client, ">", start+1)
+				if err != nil || len(stored) != after {
+					t.Fatalf("the log keeps %d messages after %d, %v; want %d", len(stored), start, err, after)
+				}
+				want = stored[0].Time
+			}
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil {
+				t.Fatal(err)
+			}
+			reports := rig.storedReady(t, "infra")
+			if len(reports) != 1 || reports[0].MissingSince == nil || *reports[0].MissingSince != want.UnixMilli() {
+				t.Errorf("the project's wake lane holds the reports %+v, want one with mail missing since %s", reports, want)
+			}
+			line := "Messages from " + shownTime(want) + " on can come again, and older ones can be missing."
+			if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) {
+				t.Errorf("the letters are %+v, want one that says %q", letters, line)
+			}
+		})
+	}
+}

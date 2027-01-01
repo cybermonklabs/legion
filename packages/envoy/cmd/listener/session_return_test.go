@@ -121,31 +121,6 @@ func TestASessionThatComesBackGoesOnWhereItsRecordSays(t *testing.T) {
 	}
 }
 
-func TestAProjectHearsSinceWhenMailCanBeMissingWhereNoPlaceIsKnown(t *testing.T) {
-	t.Parallel()
-	const session = "ses_place_unknown"
-	rig, records := newReturnRig(t, session)
-	records.delivery.returned.ctx = nil
-	start := rig.store(t, otherTopic)
-	rig.store(t, otherTopic)
-	kept, err := readStoredFrom(testwait.Context(t), rig.harness.client, ">", start+1)
-	if err != nil || len(kept) == 0 {
-		t.Fatalf("the log keeps %d messages after %d, %v; want one", len(kept), start, err)
-	}
-	records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) {
-		s.Source, s.Reason = native.StartSourceNone, native.FloorUnknownUnreadable
-	})
-	records.delivery.askSide(testwait.Context(t), session, nil)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil {
-		t.Fatal(err)
-	}
-	reports := rig.storedReady(t, "infra")
-	if len(reports) != 1 || reports[0].MissingSince == nil || *reports[0].MissingSince != kept[0].Time.UnixMilli() {
-		t.Fatalf("the project's wake lane holds the reports %+v, want one with mail missing since %s, the time of the first message after the start", reports, kept[0].Time)
-	}
-}
-
 func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	t.Parallel()
 	const session, key = "ses_project_unread", "session.ses_project_unread"
@@ -216,12 +191,12 @@ func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {
 			UnreadSince: at, WentTo: &native.TransferWentTo{SessionID: names[0], Since: at},
 			Left: &native.TransferLeft{Known: true, Messages: 7, OldestAt: at, Sessions: names, MoreSessions: 1, Senders: names, MoreSenders: true, Subagents: names, MoreSubagents: 1},
 		},
-	}}, at)
+	}}, at, at)
 	letter.EventID, letter.DedupeKey = "0123456789abcdef0123456789abcdef", bus.PublishDedupePrefix+"0123456789abcdef0123456789abcdef"
 	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil {
 		t.Fatalf("the letter tells %t and is refused: %v", tells, err)
 	}
-	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, at); tells {
+	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, time.Time{}, at); tells {
 		t.Fatal("a return that leaves nothing to tell has a letter")
 	}
 }
