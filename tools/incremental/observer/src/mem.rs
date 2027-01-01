@@ -252,28 +252,31 @@ pub const MADE_WITHIN: Duration = Duration::from_secs(5);
 /// A call that the recorder let go on, since somebody first asked whether the kernel is through with it.
 pub struct Way {
     call: Call,
-    /// When somebody first asked or last saw the thread in the call, and how long the thread had run by then.
-    had: Mutex<(Instant, Option<Duration>)>,
+    /// How long the thread had run when somebody first asked or last saw it in the call.
+    had: Mutex<Option<Ran>>,
 }
 
 impl Way {
     pub fn of(call: &Call) -> Self {
-        Self { call: *call, had: Mutex::new((Instant::now(), has_run(call.tid))) }
+        Self { call: *call, had: Mutex::new(has_run(call.tid)) }
     }
 
     /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
     /// through once it has run for a while: no call that makes a file takes a processor for so long. But an `open` that waits until another
     /// process lets go of the file looks for that at each tick of the clock. So the while begins anew when it is seen in the call.
     pub fn is_over(&self) -> bool {
-        const RUNS_FOR: Duration = Duration::from_millis(2);
         let mut had = self.had.lock().unwrap_or_else(|held| held.into_inner());
         let is_in = is_in_call(&self.call);
         if is_in == Some(true) {
-            *had = (Instant::now(), has_run(self.call.tid));
+            *had = has_run(self.call.tid);
         }
-        let has_run_on = || match (had.1, has_run(self.call.tid)) {
-            (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
-            _ => had.0.elapsed() >= RUNS_FOR,                             // the kernel does not count it
+        // Where the kernel counts it nowhere, only a thread that is seen elsewhere is through.
+        let has_run_on = || match (*had, has_run(self.call.tid)) {
+            // Or it is another thread by now. What came from two places says nothing.
+            (Some(had), Some(now)) if had.is_long == now.is_long => {
+                now.time >= had.time + now.is_long || now.time < had.time
+            }
+            _ => false,
         };
         !is_in.unwrap_or_else(|| !has_run_on())
     }
@@ -300,14 +303,35 @@ fn is_in_call(call: &Call) -> Option<bool> {
 }
 
 /// How long a thread has had a processor until now.
-fn has_run(tid: i32) -> Option<Duration> {
-    #[cfg(test)]
-    if !tests::is_counted(tid) {
-        return None;
-    }
-    let text = text_of(format!("/proc/{tid}/schedstat")).ok()?;
-    text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)
+#[derive(Clone, Copy)]
+struct Ran {
+    time: Duration,
+    /// So much more of it is longer than any call that makes a file takes.
+    is_long: Duration,
 }
+
+/// A kernel without `schedstat` says it in ticks alone. One tick more can be the end of one that had nearly gone by, so there it takes two.
+fn has_run(tid: i32) -> Option<Ran> {
+    if is_counted(tid)
+        && let Ok(text) = text_of(format!("/proc/{tid}/schedstat"))
+    {
+        let time = text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)?;
+        return Some(Ran { time, is_long: Duration::from_millis(2) });
+    }
+    let text = text_of(format!("/proc/{tid}/stat")).ok()?;
+    // In the program, and in the kernel for it.
+    let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(11);
+    let ticks = words.next()?.parse::<u64>().ok()? + words.next()?.parse::<u64>().ok()?;
+    let tick = Duration::from_secs(1) / u32::try_from(unsafe { sysconf(_SC_CLK_TCK) }).ok().filter(|all| *all > 0)?;
+    Some(Ran { time: tick * u32::try_from(ticks).ok()?, is_long: 2 * tick })
+}
+
+#[cfg(not(test))]
+fn is_counted(_: i32) -> bool {
+    true
+}
+#[cfg(test)]
+use tests::is_counted;
 
 /// The state of a thread that can be in the middle of a call. `None` where it has ended or is ending, and where it is stopped: then it waits
 /// for the tracer behind its call, or with one that nobody has read yet.
@@ -1374,7 +1398,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The thread of which the kernel says here not how long it had a processor.
+    /// The thread of which the kernel says here only in ticks how long it had a processor.
     static NOT_COUNTED: AtomicI32 = AtomicI32::new(0);
 
     pub fn is_counted(tid: i32) -> bool {
@@ -1443,13 +1467,13 @@ pub(crate) mod tests {
                 }
                 let way = Way::of(&call);
                 std::thread::sleep(Duration::from_millis(5));
-                let seen = Instant::now();
                 wrong += usize::from(way.is_over());
                 let other = File::options().read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
                 let is_over = way.is_over();
-                // Only a thread that waits for the processor all the while says something, and only right after the call was seen.
+                // Only a thread that waits for the processor all the while says something, however long that is.
                 let waits = is_in_call(&call).is_none() && !is_made.load(SeqCst);
-                if waits && seen.elapsed() < Duration::from_millis(2) {
+                if waits {
                     met += 1;
                     wrong += usize::from(is_over);
                 }
