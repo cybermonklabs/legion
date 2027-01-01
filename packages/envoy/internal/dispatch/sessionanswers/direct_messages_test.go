@@ -90,7 +90,7 @@ func TestADirectMessageIsListedOnlyToWhoMayReadIt(t *testing.T) {
 		}
 		require("as of a cursor", viewer.name, listed(items), viewer.want)
 		cursors[viewer.name] = cursor
-		change, err := Changes(t.Context(), f.database.Pool, viewer.of, answersReader, Position{}, newest, start, false)
+		change, err := Changes(t.Context(), f.database.Pool, viewer.of, answersReader, false, Position{}, newest, start, false)
 		if err != nil {
 			t.Fatalf("after the start of the log, %s: %v", viewer.name, err)
 		}
@@ -107,7 +107,7 @@ func TestADirectMessageIsListedOnlyToWhoMayReadIt(t *testing.T) {
 	f.send()
 	newest = f.newest(t)
 	for _, viewer := range viewers {
-		change, err := Changes(t.Context(), f.database.Pool, viewer.of, answersReader, cursors[viewer.name], newest, at.Add(time.Minute), false)
+		change, err := Changes(t.Context(), f.database.Pool, viewer.of, answersReader, false, cursors[viewer.name], newest, at.Add(time.Minute), false)
 		if err != nil {
 			t.Fatalf("once the messages are too old for the list, %s: %v", viewer.name, err)
 		}
