@@ -227,14 +227,8 @@ export function planCount(rows: readonly PlanRow[]): string {
 
 const NO_ITEMS: Part = { kind: "none", text: NO_VALUE_WORD };
 
-const MESSAGE_PATH = /\/(?:messages|broadcasts)$/u;
-
 function isMessage(row: PlanRow): boolean {
-  if (row.class === "send") return true;
-  const { method, path } = valuesOf(row.arguments);
-  return (
-    row.class === "call" && method === "POST" && typeof path === "string" && MESSAGE_PATH.test(path)
-  );
+  return row.leaves === "sent";
 }
 
 function isMove(row: PlanRow): boolean {
@@ -719,16 +713,9 @@ export function cannotUndo(row: PlanRow): boolean {
 
 export type LastingAt = "waiting" | "done" | "kept";
 
-function delivers(row: PlanRow): boolean {
-  return (
-    row.class === "send" ||
-    (row.values ?? []).some((value) => value.in === "body" && value.name === "delivery")
-  );
-}
-
 export function lastingWords(row: PlanRow, at: LastingAt): string {
   if (row.leaves === "stays") return "Stays after Undo";
-  if (delivers(row)) {
+  if (isMessage(row)) {
     if (at === "waiting") return "Cannot be undone once sent";
     const state = row.delivery_state ?? "sent";
     return state === "failed"
