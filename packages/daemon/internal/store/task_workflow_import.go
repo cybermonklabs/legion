@@ -1676,11 +1676,6 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 	held.Generation, held.Role, held.State = uint64(generation), claim.Role(role), supervise.ClaimState(state)
 	c := CapturedClaimOf(held)
 	c.Located = locator != nil
-	if c.Queued && !c.Located && !c.RelaunchOwed {
-		if c.RelaunchOwed, err = owedReleaseRestart(ctx, tx, p.Issue, p.Claim); err != nil {
-			return 0, nil, err
-		}
-	}
 	return c.Custody(p, p.ReleaseEnd), &capturedClaimRow{generation: held.Generation, locator: locator}, nil
 }
 
