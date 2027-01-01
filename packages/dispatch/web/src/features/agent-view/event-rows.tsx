@@ -4,7 +4,7 @@ import {
   type AgentStreamEventKind,
 } from "@legion/contracts/agent-stream";
 import { DisclosureButton } from "@legion/design/ui";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -20,7 +20,7 @@ import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { AgentImagesPart } from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, AGENT_IMAGES_PART, type AgentEventData } from "./conversation";
-import { FOLD_LINE, SESSION_LINE } from "./fold-line";
+import { FOLD_LINE, SESSION_LINE, useFoundOpens } from "./fold-line";
 
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
@@ -59,16 +59,7 @@ function OpenedBody({
   id: string;
   open: (expanded: boolean) => void;
 }) {
-  const folded = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const element = folded.current;
-    if (element === null) return;
-    if (expanded) element.removeAttribute("hidden");
-    else element.setAttribute("hidden", "until-found");
-    const found = () => open(true);
-    element.addEventListener("beforematch", found);
-    return () => element.removeEventListener("beforematch", found);
-  }, [expanded, open]);
+  const folded = useFoundOpens(expanded, open);
   return (
     <div id={id} ref={folded}>
       <div

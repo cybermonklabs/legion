@@ -39,7 +39,9 @@ export interface RunMember {
   readonly id: string;
   readonly message: number;
   readonly part: number;
+  readonly title?: string | undefined;
   readonly tool: KindedTool;
+  readonly toolName: string;
 }
 
 export interface ToolRunView {
@@ -57,8 +59,10 @@ export interface MessageRuns {
 
 export interface LaidPart {
   readonly text?: string;
+  readonly title?: string;
   readonly tool?: ToolFields;
   readonly toolCallId?: string;
+  readonly toolName?: string;
   readonly type: string;
 }
 
@@ -121,7 +125,14 @@ export function layoutRuns(
         current = { kind: tool.kind, members: [] };
         runs.push(current);
       }
-      current.members.push({ id: part.toolCallId, message: index, part: at, tool });
+      current.members.push({
+        id: part.toolCallId,
+        message: index,
+        part: at,
+        title: part.title,
+        tool,
+        toolName: part.toolName ?? "",
+      });
     });
   });
   const keys = new Map<number, Map<string, RunKey>>();
@@ -155,7 +166,13 @@ export function layoutRuns(
       [...messageRuns].map(([head, run]) => [
         head,
         run.kind,
-        run.members.map((member) => [member.id, member.message, member.part, member.tool.status]),
+        run.members.map((member) => [
+          member.id,
+          member.message,
+          member.part,
+          member.title,
+          member.tool.status,
+        ]),
       ]),
     ]);
     laid.set(message.id, { folded, keys: messageKeys, runs: messageRuns, signature });

@@ -35,7 +35,7 @@ import { type ReactNode, type Ref, useId } from "react";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault } from "../../../theme/shell-classes";
-import { FOLD_LINE } from "../fold-line";
+import { FOLD_LINE, useFoundOpens } from "../fold-line";
 import { KindMark } from "./tool-fallback";
 
 export interface GroupedToolCount {
@@ -47,6 +47,7 @@ export interface GroupedToolCount {
 export function ToolGroup({
   children,
   counts,
+  foldedWords,
   kind,
   label,
   onOpenChange,
@@ -55,6 +56,7 @@ export function ToolGroup({
 }: {
   children: ReactNode;
   counts: readonly GroupedToolCount[];
+  foldedWords: string;
   kind: AgentStreamToolKind;
   label: string;
   onOpenChange: (open: boolean) => void;
@@ -62,6 +64,7 @@ export function ToolGroup({
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const contentId = useId();
+  const folded = useFoundOpens(open, onOpenChange);
   return (
     <div
       className="my-1"
@@ -90,10 +93,12 @@ export function ToolGroup({
           ))}
         </DisclosureButton>
       </div>
-      <div id={contentId}>
+      <div className={open ? undefined : "whitespace-pre-line"} id={contentId} ref={folded}>
         {open ? (
           <div className={`flex flex-col border-l pl-2 ${borderDefault}`}>{children}</div>
-        ) : null}
+        ) : (
+          foldedWords
+        )}
       </div>
     </div>
   );

@@ -219,6 +219,67 @@ test("a command a person opened from the keyboard keeps the focus when the next 
   }
 });
 
+test("a folded run holds its calls' names where the browser's find reaches them, and a match opens the run, which stays open as it grows and folds at a press", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  const now = Date.now();
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: frames(now), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const view = frontLiveView(page);
+    const run = view.locator('[data-message-id="a1"]').getByTestId("agent-tool-run");
+    const line = run.getByTestId("agent-tool-run-header");
+    await expect(line).toHaveText("Ran 3 commands1 failed");
+    const box = run.locator(`[id="${await line.getAttribute("aria-controls")}"]`);
+    await expect(box).toHaveAttribute("hidden", "until-found");
+    await expect(box).toHaveCSS("content-visibility", "hidden");
+    await expect(box).toBeHidden();
+    for (const name of ["Run lint", "Run build", "Run test"]) {
+      await expect(box).toContainText(name);
+    }
+
+    await box.dispatchEvent("beforematch");
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(box).not.toHaveAttribute("hidden");
+    const inside = run.getByTestId("agent-tool-call");
+    await expect(inside).toHaveCount(3);
+    await expect(inside.nth(1).getByTestId("agent-tool-header")).toContainText("Run build");
+    await expect(inside.nth(1)).toBeVisible();
+
+    await publishAgentStreamFrame(session.session_id, { ...ended(Date.now(), "pack", 8) });
+    await expect(line).toHaveText("Ran 4 commands1 failed");
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(inside).toHaveCount(4);
+
+    await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await expect(box).toHaveAttribute("hidden", "until-found");
+    await expect(box).toContainText("Run pack");
+    await expect(inside).toHaveCount(0);
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 function framesWithEachFold(at: number): AgentStreamFrame[] {
   const event = (
     seq: number,

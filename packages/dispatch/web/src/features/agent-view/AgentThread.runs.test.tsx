@@ -379,6 +379,47 @@ test("a row opened inside a run is still open after the run is closed and opened
   expect(within(rowNamed(run, "Run lint")).queryByTestId("agent-tool-body")).toBeNull();
 });
 
+test("a folded run keeps each call's words in the page for the browser's find, and a match opens the run as a press does", async () => {
+  const calls = [command("lint"), edit("parser"), edit("reader"), edit("writer")];
+  const view = draw(calls, [ended("lint"), ended("parser"), ended("reader"), ended("writer")]);
+  const run = screen.getByTestId("agent-tool-run");
+  const line = within(run).getByTestId("agent-tool-run-header");
+  const folded = run.querySelector(`[id="${line.getAttribute("aria-controls")}"]`);
+  expect(folded).toHaveAttribute("hidden", "until-found");
+  for (const path of ["src/parser.ts", "src/reader.ts", "src/writer.ts"]) {
+    expect(folded?.textContent).toContain(path);
+  }
+
+  act(() => {
+    folded?.dispatchEvent(new Event("beforematch"));
+  });
+  expect(line.getAttribute("aria-expanded")).toBe("true");
+  expect(folded).not.toHaveAttribute("hidden");
+  expect(rowTitles(run)).toEqual(["src/parser.ts", "src/reader.ts", "src/writer.ts"]);
+
+  const grown = [...calls, edit("printer")];
+  redraw(view, grown, [
+    ended("lint"),
+    ended("parser"),
+    ended("reader"),
+    ended("writer"),
+    ended("printer"),
+  ]);
+  const opened = screen.getByTestId("agent-tool-run");
+  expect(runLine(opened)).toEqual(["Made 4 edits", "done"]);
+  expect(rowTitles(opened)).toEqual([
+    "src/parser.ts",
+    "src/reader.ts",
+    "src/writer.ts",
+    "src/printer.ts",
+  ]);
+  await user().click(within(opened).getByTestId("agent-tool-run-header"));
+  expect(within(opened).getByTestId("agent-tool-run-header").getAttribute("aria-expanded")).toBe(
+    "false"
+  );
+  expect(opened.querySelector('[hidden="until-found"]')?.textContent).toContain("src/printer.ts");
+});
+
 test("finished calls of one kind fold across replies when nothing stands between them, and stay open as more replies come", async () => {
   const turns = [
     reply({ text: "I run each check.", type: "text" }, command("lint")),

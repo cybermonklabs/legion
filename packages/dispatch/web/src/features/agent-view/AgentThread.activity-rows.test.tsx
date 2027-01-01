@@ -121,6 +121,10 @@ function draw(
   );
 }
 
+function heldWords(run: HTMLElement): string | null | undefined {
+  return run.querySelector('[hidden="until-found"]')?.textContent;
+}
+
 function planCall(toolCallId: string): CallPart {
   return {
     argsText: JSON.stringify({ op: "update" }),
@@ -279,6 +283,7 @@ describe("a to-do update's line", () => {
     expect(within(run).getByTestId("agent-tool-run-header").textContent).toContain(
       "Updated the to-do list 2 times"
     );
+    expect(heldWords(run)).toBe('"Read the notes" in progress\n"Count the files" in progress');
     await userEvent.setup().click(within(run).getByTestId("agent-tool-run-header"));
     expect(
       within(run)
@@ -638,6 +643,7 @@ describe("a subagent start's line", () => {
     expect(within(run).getByTestId("agent-tool-run-header").textContent).toContain(
       "Started subagents 2 times"
     );
+    expect(heldWords(run)).toBe("Read the notes\nCount the files");
     await userEvent.setup().click(within(run).getByTestId("agent-tool-run-header"));
     expect(
       within(run)
