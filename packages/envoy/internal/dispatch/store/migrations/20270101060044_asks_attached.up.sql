@@ -10,19 +10,10 @@
 --                         added none;
 --   attached_question_sha256  the SHA-256, in hex, of the UTF-8 question that the record was written for.
 -- All five are null for an ask that no build of this change wrote or edited, as every stored ask is: its first edit
--- infers the record from its question. They have no default, since an earlier build writes an ask without them.
---
--- An earlier build that edits an ask during a rolling release, or after a rollback, writes its question and leaves these
--- columns as they were. The trigger asks_attached_question then sets all five to null, so the ask reads as one with no
--- record: the record holds for the question it was written for, and the earlier build's question is another. It stays
--- null when a later write of that build puts the first question back, as a hash compared at the read could not tell.
--- A write of this change sets the hash of the question it writes, so the trigger keeps what it writes; a write of
--- either build that keeps the question keeps the record. A read still takes a hash that names another question as no
--- record (asks.scanKnown), as for a row written with the trigger off.
---
--- Locks: alter table takes ACCESS EXCLUSIVE on asks, and create trigger takes SHARE ROW EXCLUSIVE on it, in this
--- transaction. The trigger function reads no table and runs with the writer's rights; PUBLIC cannot execute it, so no
--- role binds it to a table of its own (20261229060000_trigger_functions_closed).
+-- infers the record from its question. They have no default, since an earlier build writes an ask without them. An
+-- earlier build that edits an ask during a rolling release, or after a rollback, writes its question and leaves these
+-- columns as they were; the record then no longer holds for the stored question, and a read takes an ask whose
+-- attached_question_sha256 is null or names another question as one with no record.
 set local lock_timeout = '3s';
 alter table "public"."asks"
   add column "attached_ref" text,
@@ -38,20 +29,3 @@ begin
   end if;
 end
 $$;
-
-create function public.asks_attached_question() returns trigger
-language plpgsql set search_path = pg_catalog, pg_temp as $$
-begin
-  if new.attached_question_sha256 is distinct from encode(sha256(convert_to(new.question, 'UTF8')), 'hex') then
-    new.attached_ref := null;
-    new.attached_ref_at := null;
-    new.attached_pictures := null;
-    new.attached_pictures_at := null;
-    new.attached_question_sha256 := null;
-  end if;
-  return new;
-end
-$$;
-revoke all on function public.asks_attached_question() from public;
-create trigger asks_attached_question before insert or update of question, attached_question_sha256 on public.asks
-  for each row when (new.attached_question_sha256 is not null) execute function public.asks_attached_question();
