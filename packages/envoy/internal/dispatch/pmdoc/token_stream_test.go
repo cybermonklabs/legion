@@ -71,7 +71,7 @@ func TestSameTokenAnswersAsTheEncodedTokensDo(t *testing.T) {
 		one, oneErr := EncodeTokenJSON(left, nil)
 		other, otherErr := EncodeTokenJSON(right, nil)
 		if oneErr != nil || otherErr != nil {
-			return false
+			t.Fatalf("%s: encode the tokens: %v, %v", name, oneErr, otherErr)
 		}
 		want := bytes.Equal(one, other)
 		for _, pair := range [][2]*Node{{left, right}, {right, left}} {

@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -128,6 +129,80 @@ func TestAnEditAndItsVersionMakeTheDocumentsTokenOnce(t *testing.T) {
 
 			if made != row.made {
 				t.Errorf("the edit and its version made %d tokens, want %d", made, row.made)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it counts the tokens that the whole process makes (pmdoc.CountTokensForTest).
+func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "Intro.\n\nBody text.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	tree := liveTree(t, service, artifactID)
+	document, err := nodeToken(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := nodeToken(tree.Children[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofDocument := model.EditPrecondition{Document: document}
+	ofBlock := model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: tree.Children[1].ID(), Token: block}}}
+	replace := []model.EditOp{{Op: "replace", Find: "Body", With: "Changed"}}
+	nothing := []model.EditOp{{Op: "replace", Find: "Body", With: "Body"}}
+	preview := func(guard model.EditPrecondition) func(context.Context) (string, error) {
+		return func(ctx context.Context) (string, error) {
+			_, _, token, err := service.PreviewEdit(ctx, artifactID, replace, guard)
+			return token, err
+		}
+	}
+	apply := func(ops []model.EditOp, guard model.EditPrecondition) func(context.Context) (string, error) {
+		return func(ctx context.Context) (string, error) {
+			outcome, err := service.ApplyOps(ctx, artifactID, ops, editingSession, &guard)
+			if outcome.Changed {
+				return "", errors.New("the edit changed its document")
+			}
+			var refused *ErrPreconditionFailed
+			if errors.As(err, &refused) {
+				return refused.CurrentDocument, nil
+			}
+			return outcome.Token, err
+		}
+	}
+	for _, row := range []struct {
+		name string
+		call func(context.Context) (string, error)
+		made int
+	}{
+		{"a preview under a guard that names the document", preview(ofDocument), 1},
+		{"a preview under a guard that names a block", preview(ofBlock), 2},
+		{"no operations under a guard that names the document", apply(nil, ofDocument), 1},
+		{"no operations under a guard that names a block", apply(nil, ofBlock), 2},
+		{"an edit that changes nothing, under a guard that names the document", apply(nothing, ofDocument), 2},
+		{"an edit that changes nothing, under a guard that names a block", apply(nothing, ofBlock), 2},
+		{"an edit of a reviewed document, under a guard that names the document", func(ctx context.Context) (string, error) {
+			return apply(nothing, ofDocument)(WithReviewedDocument(ctx, document))
+		}, 2},
+		{"an edit refused by its guard on the document", apply(replace, model.EditPrecondition{Document: "sha256:another"}), 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			made, token := 0, ""
+			testcleanup.Add(t, pmdoc.CountTokensForTest(func(int) { made++ }))
+
+			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) (err error) {
+				token, err = row.call(ctx)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if token != document {
+				t.Errorf("the call answers the token %q, want its document's, %q", token, document)
+			}
+			if made != row.made {
+				t.Errorf("the call made %d tokens, want %d", made, row.made)
 			}
 		})
 	}

@@ -3,7 +3,6 @@ package docs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -37,48 +36,6 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 			}
 			if before != after {
 				t.Fatalf("the stamp changed the document token: %s before, %s after", before, after)
-			}
-		})
-	}
-}
-
-func TestABatchThatChangesNothingUnderAnyGuardAnswersTheDocumentsToken(t *testing.T) {
-	t.Parallel()
-	tree, err := parseInput("Intro.\n\nBody.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pmdoc.EnsureBlockIDs(tree)
-	token, err := nodeToken(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	blockID := tree.Children[1].ID()
-	blockToken, err := nodeToken(tree.Children[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name         string
-		precondition model.EditPrecondition
-	}{
-		{"document", model.EditPrecondition{Document: token}},
-		{"blocks", model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: blockID, Token: blockToken}}}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := checkEditPrecondition(tree, test.precondition); err != nil {
-				t.Fatalf("checkEditPrecondition: %v", err)
-			}
-			batch, _, err := applyGuardedBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Body.", With: "Body."}}, test.precondition, nil, notInTransaction)
-			if err != nil {
-				t.Fatal(err)
-			}
-			outcome, _, err := batch.outcome(1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if outcome.Changed || outcome.Token != token {
-				t.Fatalf("outcome = {changed %t, token %s}, want {false, %s}", outcome.Changed, outcome.Token, token)
 			}
 		})
 	}

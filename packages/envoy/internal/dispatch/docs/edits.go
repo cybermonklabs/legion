@@ -674,12 +674,12 @@ func blockTokens(tree pmdoc.ValidDocument, ids ...string) (map[string]string, er
 		}
 		return true
 	})
-	tokens := make(map[string]string, len(named))
+	tokens, write := make(map[string]string, len(named)), tree.BlockTokenWriter()
 	for id, block := range named {
 		if block == nil {
 			continue
 		}
-		token, err := writtenToken(func(out io.Writer) error { return tree.WriteBlockToken(block, out) })
+		token, err := writtenToken(func(out io.Writer) error { return write(block, out) })
 		if err != nil {
 			return nil, err
 		}
@@ -765,22 +765,38 @@ func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 }
 
 func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) error {
+	_, err := checkedDocument(tree, precondition)
+	return err
+}
+
+func checkedToken(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
+	valid, err := checkedDocument(tree, precondition)
+	if err != nil {
+		return "", err
+	}
+	if precondition.Document != "" {
+		return precondition.Document, nil
+	}
+	return validToken(valid)
+}
+
+func checkedDocument(tree *pmdoc.Node, precondition model.EditPrecondition) (pmdoc.ValidDocument, error) {
 	if err := validateEditPrecondition(precondition); err != nil {
-		return err
+		return pmdoc.ValidDocument{}, err
 	}
 	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
 	if err != nil {
-		return err
+		return pmdoc.ValidDocument{}, err
 	}
 	if precondition.Document != "" {
 		currentDocument, err := validToken(valid)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		if precondition.Document == currentDocument {
-			return nil
+			return valid, nil
 		}
-		return &ErrPreconditionFailed{
+		return pmdoc.ValidDocument{}, &ErrPreconditionFailed{
 			CurrentDocument: currentDocument,
 			Mismatches: []model.EditPreconditionMismatch{{
 				Scope: "document", Expected: precondition.Document, Current: &currentDocument,
@@ -794,7 +810,7 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	}
 	current, err := blockTokens(valid, ids...)
 	if err != nil {
-		return err
+		return pmdoc.ValidDocument{}, err
 	}
 	mismatches := make([]model.EditPreconditionMismatch, 0)
 	for _, expected := range precondition.Blocks {
@@ -813,13 +829,13 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 		}
 	}
 	if len(mismatches) == 0 {
-		return nil
+		return valid, nil
 	}
 	currentDocument, err := validToken(valid)
 	if err != nil {
-		return err
+		return pmdoc.ValidDocument{}, err
 	}
-	return &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
+	return pmdoc.ValidDocument{}, &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
 }
 
 type guardCoverage struct {
