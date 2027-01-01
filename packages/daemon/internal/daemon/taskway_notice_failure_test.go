@@ -2,15 +2,21 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestTheSameMessageGoesOutAgain holds the three cases in which the daemon publishes the message of a launch again. Its key
@@ -125,6 +131,89 @@ func TestTaskNoticePublicationRetriesAcrossRestart(t *testing.T) {
 				t.Fatalf("after one accepted notice: %d tries, want two", len(tries))
 			}
 		})
+	}
+}
+
+func TestAnAssignmentPublishedAgainReachesItsSessionOnce(t *testing.T) {
+	t.Parallel()
+	bus := newSignInRig(t, "S1")
+	bus.startListener(t)
+	inbox := make(chan idleRigEnvelope, 8)
+	sub, err := bus.admin.Subscribe(idleRigDeliverSubjectPrefix+startTaskSession, func(message *nats.Msg) {
+		if message.Header.Get(idleRigProbeHeader) != "1" {
+			var envelope idleRigEnvelope
+			if err := json.Unmarshal(message.Data, &envelope); err != nil {
+				t.Errorf("read the Envoy delivery: %v", err)
+			} else {
+				inbox <- envelope
+			}
+		}
+		_ = message.Respond([]byte(idleRigRelayDone))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := bus.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	status, body := bus.listener.call("/v1/interests/subscribe", map[string]any{
+		"session_id": startTaskSession, "topics": []string{}, "self_subscribed": true,
+		"delivery": map[string]any{"consumer": true, "epoch": "assignment-test"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("register the worker session: %d %s", status, body)
+	}
+
+	publisher := notify.New(bus.listener.url, bus.listener.bearer)
+	var attempts []notify.Message
+	send := func(ctx context.Context, message notify.Message) error {
+		attempts = append(attempts, message)
+		if err := publisher.Send(ctx, message); err != nil {
+			t.Fatalf("publish the task notice: %v", err)
+		}
+		if len(attempts) == 1 {
+			return errors.New("lost the acknowledgment of the published notice")
+		}
+		return nil
+	}
+	first := newNoticeRigOf(t)
+	first.notices.send = send
+	first.pass()
+	first.at = first.at.Add(30 * time.Second)
+	first.pass()
+	restarted := newNoticeRigOf(t)
+	restarted.at, restarted.notices.send = first.at.Add(time.Minute), send
+	restarted.pass()
+	restarted.at = restarted.at.Add(time.Minute)
+	restarted.takes(t, intake.ProjectResumed{Pause: 1})
+	restarted.pass()
+	if len(attempts) != 4 || attempts[0].IdempotencyKey == "" {
+		t.Fatalf("the daemon published %+v, want a keyed first send, retry, boot and resume", attempts)
+	}
+	for _, attempt := range attempts[1:] {
+		if attempt != attempts[0] {
+			t.Fatalf("the daemon changed %+v to %+v when publishing again", attempts[0], attempt)
+		}
+	}
+
+	// A following message bounds the count even if a retry is still in flight.
+	const barrier = "after the assignment publications"
+	if err := publisher.Send(t.Context(), notify.Message{Target: startTaskSession, SourceSession: attempts[0].SourceSession,
+		Text: barrier, IdempotencyKey: "assignment-test-barrier", LiveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	var deliveries []idleRigEnvelope
+	for {
+		got := testwait.Receive(t, "the Envoy session delivery", inbox)
+		if got.PayloadSummary == barrier {
+			break
+		}
+		deliveries = append(deliveries, got)
+	}
+	summary, _, _ := strings.Cut(attempts[0].Text, "\n")
+	if len(deliveries) != 1 || deliveries[0].EventID == "" || deliveries[0].PayloadSummary != summary || deliveries[0].Payload != attempts[0].Payload {
+		t.Fatalf("the session got %+v after four publications, want exactly one task notice", deliveries)
 	}
 }
 
