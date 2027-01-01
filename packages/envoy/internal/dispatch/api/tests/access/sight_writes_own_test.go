@@ -159,6 +159,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	if len(past.tokens) > 0 && past.tokens[0] != "" {
 		ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[0], map[string]any{"scopes": []string{model.ScopePerson}})
 		ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[0], nil)
+		ask("an own earlier token that lists HIDDEN revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+past.tokens[0], nil)
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)
 	const push = "/api/v2/me/push-subscriptions"

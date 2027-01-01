@@ -21,6 +21,7 @@ type SubagentDirectRender = RenderInboundResult & {
 
 interface SubagentFollow {
   readonly since: number;
+  askedAt: number;
   isAsked: boolean;
 }
 
@@ -40,7 +41,8 @@ export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
     named: readonly string[],
-    saves?: FollowSaves
+    saves?: FollowSaves,
+    askedAt?: number
   ): Promise<{
     readonly answer: SubscribeResult;
     readonly added: string[];

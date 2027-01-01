@@ -6,7 +6,8 @@ body: |-
   - `POST /api/v1/credential-requests/machine-lookup`: `POST /api/v2/machine-login-lookups`.
   - `POST /api/v1/credential-requests/{id}/deny` and `/dismiss`: `PUT /api/v2/credential-requests/{id}/state` with the state `denied` or `dismissed`.
   - `GET /api/v1/credentials/capabilities`: `GET /api/v2/settings/credential-broker`.
-  - `GET` and `POST /api/v1/me/agent-tokens`, and `PATCH` and `DELETE /api/v1/me/agent-tokens/{id}`: the same paths under `/api/v2`.
+  - `GET` and `POST /api/v1/me/agent-tokens`, and `PATCH /api/v1/me/agent-tokens/{id}`: the same paths under `/api/v2`.
+  - `DELETE /api/v1/me/agent-tokens/{id}`: `DELETE /api/v2/tokens/{id}`.
   - `GET /api/v1/settings/delivery` and `GET /api/v1/settings/new-issue`: the same paths under `/api/v2`.
   - `GET /api/v1/settings/project-default-assignees`: `GET /api/v2/projects?include=default_assignee`.
   - `GET /api/v1/people` and `GET /api/v1/users`: `GET /api/v2/users`.

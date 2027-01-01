@@ -112,6 +112,7 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v1/markdown/round-trip":                                       "the text that the call sent, in another form",
 	"POST /api/v2/me/agent-tokens":                                           "the caller's own sign-ins, tokens and devices",
 	"DELETE /api/v2/me/agent-tokens/{id}":                                    "the caller's own sign-ins, tokens and devices",
+	"DELETE /api/v2/tokens/{id}":                                             "the caller's own sign-ins, tokens and devices",
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     "the caller's own sign-ins, tokens and devices",
 	"PUT /api/v1/me/agents/{session_id}/state":                               "the caller's own mark, which holds no text and no id but the one that the call names",
 	"PUT /api/v1/me/documents/{id}/read":                                     "the caller's own mark, which holds no text and no id but the one that the call names",
@@ -340,6 +341,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v1/markdown/round-trip":                                       12,
 	"POST /api/v2/me/agent-tokens":                                           12,
 	"DELETE /api/v2/me/agent-tokens/{id}":                                    12,
+	"DELETE /api/v2/tokens/{id}":                                             12,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     12,
 	"PUT /api/v1/me/agents/{session_id}/state":                               2,
 	"POST /api/v2/me/capability-checks":                                      12,
@@ -418,7 +420,6 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                                                                                  "an administrator that DISPATCH_ADMINS names alone; every other caller is refused, with one answer for every id",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/{id}/approve":                                                                     "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"PUT /api/v2/credential-requests/{id}/state":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
