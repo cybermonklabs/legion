@@ -141,7 +141,8 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 
 // The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
 // composed text, in either review mode and with either backend's part, uses a form of the word
-// approve, or the words request changes or changes requested in any spelling
+// approve, or the words request changes or changes requested in any spelling, with any space, dash,
+// minus sign or invisible format character between the two words
 // (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). Before it searches, the test replaces listed
 // sentences with the marker [exempt]: every copy of each sentence about the approvals that Dispatch
 // records for a spec or a plan, which R5 exempts, and one copy of each sentence of the rule for a
@@ -171,7 +172,11 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 		"Do not post a new `APPROVE`.",
 		"This includes a repository that requires a fresh approval after a push.",
 	}
-	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?[\s\pZ_*-]*(?:for[\s\pZ_*-]+)?changes\b|\bchanges[\s\pZ_*-]*request(?:s|ed|ing)?\b`)
+	// gap is what may stand between the two words: any Unicode space (\s, \pZ), dash (\p{Pd}, which
+	// holds the ASCII hyphen) or invisible format character (\p{Cf}, such as the soft hyphen), the minus
+	// sign U+2212, and the _ and * of `REQUEST_CHANGES` and Markdown.
+	gap := `[\s\pZ\p{Pd}\p{Cf}\x{2212}_*]`
+	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?` + gap + `*(?:for` + gap + `+)?changes\b|\bchanges` + gap + `*request(?:s|ed|ing)?\b`)
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
 			t.Parallel()
