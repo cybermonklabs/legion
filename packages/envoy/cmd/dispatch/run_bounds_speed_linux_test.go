@@ -4,9 +4,11 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -388,25 +391,90 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 type sampled struct {
 	activity       activityCounts
 	postgres, test probeRuns
+	cpu            []string
 }
 
 func (s sampled) lines() []string {
-	return append(s.activity.lines(), "a statement of fixed work in Postgres: "+s.postgres.String(), "fixed work on a thread of this test: "+s.test.String())
+	return append(append(s.activity.lines(), "a statement of fixed work in Postgres: "+s.postgres.String(), "fixed work on a thread of this test: "+s.test.String()), s.cpu...)
 }
 
-// sampledWindow is timeWindow with pg_stat_activity sampled beside it (sampleActivity), each
-// client backend whose statement is one of fixed counted as the fixed read's, and two pieces of
-// fixed work run beside it (probePostgres, probeGo), so that a statement that costs more CPU
-// under load can be told from a CPU that gives less.
+func (s *runServer) profileCPU(seconds int) ([]string, error) {
+	address := fmt.Sprintf("http://%s/debug/pprof/profile?seconds=%d", s.profiler, seconds)
+	answer, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = answer.Body.Close() }()
+	if answer.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(answer.Body)
+		return nil, fmt.Errorf("GET %s: %d %.300s", address, answer.StatusCode, body)
+	}
+	read, err := profile.Parse(answer.Body)
+	if err != nil {
+		return nil, err
+	}
+	index := len(read.SampleType) - 1
+	flat, cum, site := map[string]int64{}, map[string]int64{}, map[string]int64{}
+	var total int64
+	for _, sample := range read.Sample {
+		value := sample.Value[index]
+		total += value
+		seen := map[string]bool{}
+		nearest := ""
+		for i, location := range sample.Location {
+			for j, line := range location.Line {
+				if line.Function == nil {
+					continue
+				}
+				name := line.Function.Name
+				if i == 0 && j == 0 {
+					flat[name] += value
+				}
+				if !seen[name] {
+					seen[name] = true
+					cum[name] += value
+				}
+				if nearest == "" && strings.HasPrefix(name, "github.com/sjawhar/envoy/") {
+					nearest = name
+				}
+			}
+		}
+		if nearest == "" {
+			nearest = "(outside this repository)"
+		}
+		site[nearest] += value
+	}
+	top := func(label string, values map[string]int64, most int, keep func(string) bool) []string {
+		names := slices.SortedFunc(maps.Keys(values), func(a, b string) int { return cmp.Compare(values[b], values[a]) })
+		var told []string
+		for _, name := range names {
+			if len(told) == most {
+				break
+			}
+			if keep(name) {
+				told = append(told, fmt.Sprintf("cpu %s: %v %s", label, time.Duration(values[name]).Round(time.Millisecond), name))
+			}
+		}
+		return told
+	}
+	lines := []string{fmt.Sprintf("cpu profile: %v over %ds, %d samples", time.Duration(total).Round(time.Millisecond), seconds, len(read.Sample))}
+	lines = append(lines, top("flat", flat, 40, func(string) bool { return true })...)
+	lines = append(lines, top("nearest", site, 50, func(string) bool { return true })...)
+	lines = append(lines, top("cum", cum, 120, func(name string) bool { return strings.HasPrefix(name, "github.com/sjawhar/envoy/") })...)
+	lines = append(lines, top("cumall", cum, 60, func(name string) bool { return !strings.HasPrefix(name, "github.com/sjawhar/envoy/") })...)
+	return lines, nil
+}
+
 func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bool) (speedWindow, sampled) {
 	t.Helper()
 	stop := make(chan struct{})
 	var sampling sync.WaitGroup
 	var seen sampled
-	var sampleErr, probeErr error
+	var sampleErr, probeErr, cpuErr error
 	sampling.Go(func() { seen.activity, sampleErr = s.sampleActivity(testwait.Context(t), fixed, stop) })
 	sampling.Go(func() { seen.postgres, probeErr = s.probePostgres(testwait.Context(t), stop) })
 	sampling.Go(func() { seen.test = probeGo(stop) })
+	sampling.Go(func() { seen.cpu, cpuErr = s.profileCPU(3) })
 	window := s.timeWindow(t, path)
 	close(stop)
 	sampling.Wait()
@@ -415,6 +483,9 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 	}
 	if probeErr != nil {
 		t.Fatalf("run the fixed statement beside the window: %v", probeErr)
+	}
+	if cpuErr != nil {
+		t.Fatalf("profile: %v", cpuErr)
 	}
 	return window, seen
 }
