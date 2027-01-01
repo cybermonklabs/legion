@@ -74,8 +74,6 @@ meaning-vector-partition|tried|transaction||advisory|1297499459|1346458196|1|Exc
 github-snippet-cache|exclusive|transaction||advisory|2255896671|0|2|ExclusiveLock
 # captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)
 merge-bot-staging-start|exclusive|transaction|repo=example/acme|advisory|3127927005|2131595238|1|ExclusiveLock
-# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)
-ci-merged-head|exclusive|transaction|repo=example/acme;sha=0123456789abcdef0123456789abcdef01234567|advisory|4294967295|2807429726|1|ExclusiveLock
 # captured at 23442222 (internal/dispatch/hnswfreeze/freeze.go:140)
 hnsw-freeze-work|tried|session||advisory|1179802181|0|2|ExclusiveLock
 # captured at 23442222 (internal/dispatch/hnswfreeze/freezetest/scenarios.go:666)
@@ -219,3 +217,5 @@ command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001
 search-coverage-issue|exclusive|transaction|issue=ACME-1|advisory|2868926685|540868615|2|ExclusiveLock
 # captured at dfad8d55 (internal/dispatch/store/turn.go:614-617,909-913; internal/dispatch/api/access/project_proven_sessions.go:16-17)
 proven-sessions|tried|transaction|project=ACME|advisory|2159664430|3154950384|2|ExclusiveLock
+# captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)
+github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|4113170334|441462411|2|ExclusiveLock

@@ -311,6 +311,9 @@ const (
 	ciLossesTry = `
 	select receipt from unnest($1::text[]) as r(receipt)
 	where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0))`
+	gitHubSendAllowancesSQL = `
+		select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
+		from (select distinct hashtext(k) as h from unnest($1::text[]) as k order by h) as locks`
 	mergeWindowPostBudgetSQL     = `select pg_advisory_xact_lock($1,hashtext($2))`
 	gitHubGraphQLSlotKey         = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
 	gitHubGraphQLSlotSQL         = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
@@ -340,7 +343,6 @@ const (
 	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
-	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
@@ -903,13 +905,6 @@ var (
 		KeyCapturedAt: "5284aea0",
 		Statements:    []Statement{{Exclusive, Transaction, mergeBotStagingStartSQL}},
 	}
-	CIMergedHead = Row{
-		Name: "ci-merged-head", Key: single(hashInput("ci-merged-head:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The CI runs ci_merged_head_runs keeps of one repository's merged head: a write reads the head's kept runs and folds the listener's record into them, so two writers of one head, the merge and a settlement or either and a backfill, fold one after the other.",
-		ChanceMeeting: chance32,
-		KeyCapturedAt: "a3763285",
-		Statements:    []Statement{{Exclusive, Transaction, ciMergedHeadSQL}},
-	}
 	SessionMoves = Row{
 		Name: "session-moves", Key: single(extendedHash("session-moves:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The moves of one session id: a reservation's clear of the session's expired reservation and its insert, a consumption's read and mark of its reservation, and an assignment's read of the session's current move and its insert.",
@@ -930,6 +925,13 @@ var (
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "27881922",
 		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
+	}
+	GitHubSendAllowances = Row{
+		Name: "github-send-allowances", Key: pair(hashName("github_send_allowances"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The minute counts of one share of the requests Dispatch sends GitHub (github_send_allowances): a take, count or give-back of the share's uses reads and writes its counts under it, and a transaction that writes more than once takes every share's lock first, in one statement (githubsend.Lock).",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "072ce90e",
+		Statements:    []Statement{{Exclusive, Transaction, gitHubSendAllowancesSQL}},
 	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -999,7 +1001,7 @@ var Rows = []*Row{
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
 	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,

@@ -251,7 +251,7 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 		if statements[i].Connection != statements[first].Connection || statements[i].Failed {
 			return
 		}
-		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous {
+		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous && expected[next-1].args == nil {
 			continue
 		}
 		if !statements[i].Traced || sql != expected[next].sql || !caller.binds(sent[i], expected[next].args) {
@@ -271,9 +271,27 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 }
 
 func (caller capabilityCaller) binds(statement storetest.SentStatement, recorded []any) bool {
-	of := map[any]string{recordedSession: caller.session, recordedPerson: caller.person, recordedProject: caller.borrowingProject}
+	of := map[string]string{recordedSession: caller.session, recordedPerson: caller.person, recordedProject: caller.borrowingProject}
 	for index, argument := range recorded {
-		if want, named := of[argument]; named && !bound(statement, index, want) {
+		switch argument := argument.(type) {
+		case string:
+			want, named := of[argument]
+			if !named {
+				want = argument
+			}
+			if !bound(statement, index, want) {
+				return false
+			}
+		case int64:
+			if got, ok := statement.Integer(index); !ok || got != argument {
+				return false
+			}
+		case int32:
+			if got, ok := statement.Integer(index); !ok || got != int64(argument) {
+				return false
+			}
+		case pgx.QueryRewriter:
+		default:
 			return false
 		}
 	}

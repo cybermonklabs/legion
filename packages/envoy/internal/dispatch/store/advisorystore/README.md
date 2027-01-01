@@ -138,10 +138,10 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `text-tree-partition`
 - `merge-window-post-budget`
 - `merge-bot-staging-start`
-- `ci-merged-head`
 - `session-moves`
 - `ci-lane-controls`
 - `ci-loss`
+- `github-send-allowances`
 - `merge-window-base`
 - `merge-window-readiness-policy`
 - `merge-window-readiness-check`

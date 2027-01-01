@@ -560,11 +560,6 @@ func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
 }
 
-// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
-func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
-}
-
 // LockSessionMoves takes the lock of the moves of session, a session id.
 func LockSessionMoves(session string) Take {
 	return take(&SessionMoves, Exclusive, Transaction, session, session)
@@ -593,6 +588,13 @@ func LockCILosses(receipts []string) Take {
 // batch.
 func TryCILosses(receipts []string) Take {
 	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+}
+
+// LockGitHubSendAllowances takes the locks of the GitHub send shares keys in one statement, each
+// key once and in the order of the keys' hashes, the same in every process.
+func LockGitHubSendAllowances(keys []string) Take {
+	return Take{row: &GitHubSendAllowances, statement: GitHubSendAllowances.Statements[0], args: []any{keys},
+		keys: distinctKeys(append([]string{}, keys...))}
 }
 
 // LockMergeWindowBase takes the lock of repo's merge-window base.

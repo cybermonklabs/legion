@@ -13,7 +13,7 @@ diff --git a/packages/dispatch/web/src/components/list/IssueRow.tsx b/packages/d
 diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
 --- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
 +++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts
-@@ -212,13 +212,6 @@
+@@ -200,13 +200,6 @@
      );
    };
    const startNext = (keys: readonly string[], confirmFirst = false) => {
@@ -26,4 +26,4 @@ diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts 
 -    }
      const queued = queuedInOrder(items, keys);
      if (confirmFirst && queued.length) {
-       setConfirming({
+       setConfirming({ count: queued.length, run: () => runQueued(queued) });
