@@ -175,13 +175,21 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await hand.grab();
   await page.keyboard.press("n");
   const decline = page.getByRole("dialog", { name: "Decline to answer" });
-  await expect(decline).toBeVisible();
-  await closeDialog(page, decline, surface === "thread record");
+  await expect(decline.getByRole("textbox")).toBeFocused();
+  await expect(card.getByRole("radio"), "a screen reader reaches the dialog alone").toHaveCount(0);
+  await decline.getByRole("heading").click();
+  await expect(decline, "a press on the dialog's title keeps the focus in it").toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(decline.getByRole("textbox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(decline).toHaveCount(0);
+  await expect(card.getByRole("radio")).not.toHaveCount(0);
   await hand.grab();
   await page.keyboard.press("a");
   const picker = page.getByRole("dialog", { name: "Hand this question to" });
   await expect(picker).toBeVisible();
-  await closeDialog(page, picker, false);
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
 
   await hand.grab();
   await page.keyboard.press("r");
@@ -225,21 +233,6 @@ for (const surface of ALL_SURFACES) {
       await alice.close();
     }
   });
-}
-
-async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Promise<void> {
-  if (caretFirst) {
-    await expect(dialog.getByRole("textbox")).toBeFocused();
-  }
-  await page.keyboard.press("Escape");
-  if (caretFirst) {
-    await expect(dialog).toBeVisible();
-    await expect
-      .poll(() => dialog.evaluate((element) => element.contains(document.activeElement)))
-      .toBe(false);
-    await page.keyboard.press("Escape");
-  }
-  await expect(dialog).toHaveCount(0);
 }
 
 async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded): Promise<void> {

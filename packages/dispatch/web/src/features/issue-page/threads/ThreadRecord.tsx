@@ -277,6 +277,7 @@ export function OpenedRecord({
       onKeyDown={(event) => {
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
+        if (!event.currentTarget.contains(event.target)) return;
         event.preventDefault();
         if (
           open?.kind === "reply" &&

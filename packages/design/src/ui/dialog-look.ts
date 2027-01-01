@@ -6,7 +6,7 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
     "max-h-dvh border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
   top: "max-h-dvh border inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
   "top-card":
-    "max-h-[calc(100dvh_-_var(--spacing)*24)] border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
+    "max-h-[calc(100dvh_-_var(--spacing)*24)] border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl [@media(height<=500px)]:top-4 [@media(height<=500px)]:max-h-[calc(100dvh_-_var(--spacing)*8)]",
   left: "max-h-dvh border-r inset-y-0 left-0 w-full shadow-2xl",
   right: "max-h-dvh border-l inset-y-0 right-0 w-full shadow-2xl",
   bottom: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg",

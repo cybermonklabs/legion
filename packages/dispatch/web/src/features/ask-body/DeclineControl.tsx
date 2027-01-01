@@ -1,37 +1,21 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { apiErrorMessage, type DeclineAskInput, declineAskRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import {
-  armHeldClick,
-  heldOrDisabled,
-  refusedFor,
-  useHeldThroughAnswer,
-} from "../../components/held-press";
+import { armHeldClick, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { overPageBoxLimit, pageFailedText } from "../../theme/classes";
 import {
-  backdrop40,
-  overPageBoxLimit,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-} from "../../theme/classes";
-import {
-  card,
   dangerText,
-  pageInkFill,
-  pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
   textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import type { AskPress } from "../inbox/ask-writes";
@@ -45,7 +29,7 @@ import {
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
-import { useDialog } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
 import {
   endedWithoutVerdict,
   stoppedWriteNote,
@@ -58,28 +42,17 @@ import { declineSubject, type HeldDecline, useDeclineOut, useHeldDecline } from 
 
 const TONES = {
   main: {
-    backdrop: backdrop40,
     count: textMutedOnSurface,
-    dialog: card,
     explained: textMutedOnSurface,
     failed: dangerText,
-    heading: textSecondaryOnSurface,
     label: undefined,
   },
   page: {
-    backdrop: "bg-icon-rail/40",
     count: pageQuietText,
-    dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,
-    heading: pageInkText,
     label: `block text-sm font-medium ${pageMutedText}`,
   },
-} as const;
-
-const PAGE_ACTS = {
-  primary: `rounded-lg px-3 py-1.5 text-sm font-medium ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
-  secondary: `rounded-lg border px-3 py-1.5 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
 const NOTE_TOO_LONG = `The note is too long. It can hold at most ${DISPATCH_EVENT_BODY_MAX.toLocaleString("en-US")} characters.`;
@@ -99,53 +72,6 @@ export function declineFailure(refusal: Error, noteChanged = false): WriteFailur
     apiErrorMessage(refusal, ASK_DECLINE_WORDS.failed)
   );
   return { message, retryable: retryable && !noteChanged };
-}
-
-function DeclineAct({
-  children,
-  look,
-  marks,
-  onPress,
-  palette,
-  pending,
-  refused,
-}: {
-  children: string;
-  look: keyof typeof PAGE_ACTS;
-  marks: TextMarks | undefined;
-  onPress: () => void;
-  palette: AskPalette;
-  pending: boolean;
-  refused?: string;
-}): ReactNode {
-  if (palette === "main") {
-    return (
-      <Button
-        onClick={(event) => {
-          armHeldClick(event);
-          onPress();
-        }}
-        pending={pending}
-        {...refusedFor(refused)}
-        variant={look}
-        {...marks?.pageChrome}
-      >
-        {children}
-      </Button>
-    );
-  }
-  return (
-    // biome-ignore lint/plugin/native-control: these two buttons move to the shared Button in a later change
-    <button
-      className={PAGE_ACTS[look]}
-      {...heldOrDisabled(pending, refused !== undefined)}
-      onClick={onPress}
-      type="button"
-      {...marks?.pageChrome}
-    >
-      {children}
-    </button>
-  );
 }
 
 function DeclineDialog({
@@ -179,11 +105,6 @@ function DeclineDialog({
   const close = () => {
     if (!saving) onClose();
   };
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: textareaRef,
-    onClose: close,
-    open: true,
-  });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   const send = () => {
     if (!held && left >= 0) onSubmit(note.trim());
@@ -194,79 +115,81 @@ function DeclineDialog({
       : declineFailure(refused.refusal, note.trim() !== refused.note);
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${tones.backdrop}`} onClick={close} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label={ASK_DECLINE_WORDS.decline}
-          aria-modal="true"
-          className={`pointer-events-auto relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${tones.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-          {...marks?.authorText}
-        >
-          <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
-            {ASK_DECLINE_WORDS.decline}
-          </h2>
-          <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
-            <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
-              {ASK_DECLINE_WORDS.explained}
-            </p>
-            <MentionField
-              body={note}
-              className={overPageBoxLimit}
-              describedBy={[countId]}
-              fieldRef={(handle) => {
-                textareaRef.current = handle?.textarea() ?? null;
-              }}
-              held={held}
-              issueKey={issueKey}
-              label={ASK_DECLINE_WORDS.note}
-              labelClassName={tones.label}
-              maxLength={DISPATCH_EVENT_BODY_MAX}
-              onChange={(change) => setNote(change.body)}
-              onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
-              project={project}
-              writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
-            />
-            <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
-              {authored(marks, left)}{" "}
-              {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
-              {` ${ASK_DECLINE_WORDS.left}`}
-            </p>
-          </div>
-          {failure === undefined ? null : (
-            <QueryError
-              message={failure.message}
-              onRetry={failure.retryable ? onRetry : undefined}
-              retrying={saving}
-              tone={tones.failed}
-            />
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <DeclineAct
-              look="secondary"
-              marks={marks}
-              onPress={close}
-              palette={palette}
-              pending={saving}
-            >
-              {ASK_DECLINE_WORDS.cancel}
-            </DeclineAct>
-            <DeclineAct
-              look="primary"
-              marks={marks}
-              onPress={send}
-              palette={palette}
-              pending={held}
-              refused={left < 0 ? NOTE_TOO_LONG : undefined}
-            >
-              {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
-            </DeclineAct>
-          </div>
+    <PaletteScope name={palette === "page" ? "page" : null}>
+      <AppDialog
+        {...marks?.authorText}
+        backdrop={40}
+        className="flex flex-col gap-3"
+        initialFocusRef={textareaRef}
+        label={ASK_DECLINE_WORDS.decline}
+        onClose={close}
+        placement="top-card"
+        width="sm"
+      >
+        <h2 className="text-xl font-semibold" {...marks?.pageChrome}>
+          {ASK_DECLINE_WORDS.decline}
+        </h2>
+        <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
+          <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
+            {ASK_DECLINE_WORDS.explained}
+          </p>
+          <MentionField
+            body={note}
+            className={overPageBoxLimit}
+            describedBy={[countId]}
+            fieldRef={(handle) => {
+              textareaRef.current = handle?.textarea() ?? null;
+            }}
+            held={held}
+            issueKey={issueKey}
+            label={ASK_DECLINE_WORDS.note}
+            labelClassName={tones.label}
+            maxLength={DISPATCH_EVENT_BODY_MAX}
+            onChange={(change) => setNote(change.body)}
+            onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
+            project={project}
+            writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
+          />
+          <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
+            {authored(marks, left)}{" "}
+            {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
+            {` ${ASK_DECLINE_WORDS.left}`}
+          </p>
         </div>
-      </div>
-    </>
+        {failure === undefined ? null : (
+          <QueryError
+            message={failure.message}
+            onRetry={failure.retryable ? onRetry : undefined}
+            retrying={saving}
+            tone={tones.failed}
+          />
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            {...marks?.pageChrome}
+            onClick={(event) => {
+              armHeldClick(event);
+              close();
+            }}
+            pending={saving}
+          >
+            {ASK_DECLINE_WORDS.cancel}
+          </Button>
+          <Button
+            {...marks?.pageChrome}
+            {...refusedFor(left < 0 ? NOTE_TOO_LONG : undefined)}
+            onClick={(event) => {
+              armHeldClick(event);
+              send();
+            }}
+            pending={held}
+            variant="primary"
+          >
+            {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
+          </Button>
+        </div>
+      </AppDialog>
+    </PaletteScope>
   );
 }
 
@@ -367,7 +290,6 @@ function DeclineView({
   return (
     <>
       {question.reads}
-      {}
       {open || failure === undefined ? null : (
         <div className="mt-2" {...marks?.authorText}>
           <QueryError
