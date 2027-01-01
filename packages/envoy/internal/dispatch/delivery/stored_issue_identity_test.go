@@ -546,6 +546,33 @@ func TestAnotherPullRequestOfTheSameNameAndNumberKeepsNoIssue(t *testing.T) {
 			if moves := attributionEvents(t, r.ctx, r.pool, creditedIssue); len(moves) != 1 {
 				t.Errorf("%s has the attribution moves %+v, want the one that takes the pull request from it", creditedIssue, moves)
 			}
+			if tc.merged {
+				want := func(merge string) {
+					t.Helper()
+					var repositoryID, pullID int64
+					var head, state, landed string
+					if err := r.pool.QueryRow(r.ctx, `
+						select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0), head_sha, state, merge_commit_sha
+						  from pull_request_heads where repo = $1 and number = $2`,
+						deliveryRepo, creditedPull).Scan(&repositoryID, &pullID, &head, &state, &landed); err != nil {
+						t.Fatal(err)
+					}
+					if repositoryID != 41 || pullID != 999999 || head != other["head_sha"] || state != "merged" || landed != merge {
+						t.Errorf("stored pull = (%d, %d), head %q, state %q, merge %q; want (41, 999999), head %q, merged, merge %q",
+							repositoryID, pullID, head, state, landed, other["head_sha"], merge)
+					}
+				}
+				want("")
+				if !r.due() {
+					t.Error("a complete body does not supply the missing merge commit, so the replacement should still be due")
+				}
+				other["merge_commit_sha"] = "8282828282828282828282828282828282828282"
+				event(0)
+				want(other["merge_commit_sha"])
+				if moves := attributionEvents(t, r.ctx, r.pool, creditedIssue); len(moves) != 1 {
+					t.Errorf("%s has the attribution moves %+v after merge proof, want no second move", creditedIssue, moves)
+				}
+			}
 		})
 	}
 }

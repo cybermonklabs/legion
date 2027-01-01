@@ -569,8 +569,8 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if head.replacesPull && head.keep != nil {
 		head.keep, head.AttributionComplete, head.CheckedAt = nil, false, nil
 	}
-	if head.replacesPull && head.State == "merged" && head.headRepositoryDeleted && head.BaseSHA == "" {
-		// Deletion proves where the replacement's head is not, not its base.
+	if head.replacesPull && head.State == "merged" && (head.MergeCommitSHA == "" || head.headRepositoryDeleted && head.BaseSHA == "") {
+		// Identifying the replacement does not supply its missing merge or base proof.
 		head.CheckedAt = nil
 	}
 	if head.keep != nil {
@@ -768,11 +768,11 @@ func oweChangedHeadReads(ctx context.Context, tx pgx.Tx, head PullRequestHead, o
 }
 
 // A different provider identity can replace the observation at this name, even
-// within the same repository or provider second. It cannot reopen a merged row in
-// that same second. An unidentified legacy merge still needs newer evidence.
+// within the same repository or provider second. It does not need to prove the
+// merge commit, but it cannot reopen a merged row in that same second. An
+// unidentified legacy merge still needs newer evidence.
 func replacesPullHead(ctx context.Context, db store.Queryer, head PullRequestHead) (bool, error) {
-	if !head.FromEvent || head.EventAt == nil || head.PullRepositoryID <= 0 || head.PullRequestID <= 0 ||
-		(head.State == "merged" && head.MergeCommitSHA == "" && !head.eventOnly) {
+	if !head.FromEvent || head.EventAt == nil || head.PullRepositoryID <= 0 || head.PullRequestID <= 0 {
 		return false, nil
 	}
 	var replaces bool
@@ -788,12 +788,12 @@ func replacesPullHead(ctx context.Context, db store.Queryer, head PullRequestHea
 					and coalesce(pull_repository_id, 0) <> $3
 					and coalesce(pull_request_id, 0) <> $4
 					and $5::timestamptz > greatest(event_at, merged_at)
-					and ($6::boolean or ($7::text = 'merged' and $8 <> merge_commit_sha
+					and ($6::boolean or ($7::text = 'merged' and ($10::boolean or $8 <> '') and $8 <> merge_commit_sha
 						and (merged_at is not null or merge_commit_sha <> '')
 						and $9::timestamptz > coalesce(merged_at, event_at))))
 			)
 	)`, head.Repo, head.Number, head.PullRepositoryID, head.PullRequestID, head.EventAt, head.opened,
-		head.State, head.MergeCommitSHA, head.MergedAt).Scan(&replaces)
+		head.State, head.MergeCommitSHA, head.MergedAt, head.eventOnly).Scan(&replaces)
 	if err != nil {
 		return false, fmt.Errorf("read whether the signed observation replaces pull request %s#%d: %w", head.Repo, head.Number, err)
 	}
@@ -1091,6 +1091,11 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, late
 		marked := "(" + laterMark + " and (" + isRead + " or stored.checked_at is null and " + writeState + " = 'open'))"
 		reassigned := "(" + noNewer + " and stored.attribution_complete and (" + issue + ") is distinct from stored.issue_key)"
 		unread := unordered + " or " + moved + " or " + baseConflict + " or " + reassigned + " or " + readConflict + " or " + marked
+		if compare.newLifetime != "" {
+			// A later envelope can complete attribution without identifying the merge.
+			unread += " or (not " + compare.newLifetime + " and " + fromEvent + " and " + writeMerged +
+				" and not (" + hasMerge + ") and stored.merge_commit_sha = '' and stored.checked_at is null)"
+		}
 		checked = "case when " + unread + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
 		facts = "case when " + unread + " or " + noNewer + " then stored.facts_at else excluded.checked_at end"
 		rule = "case when excluded.checked_at is null then stored.attribution_rule when " + noNewer +
@@ -1248,7 +1253,7 @@ const unparkLinkedRead = `
 	)
 	select pg_notify('` + MergeWindowRefreshChannel + `', '') from made_due`
 
-const upsertHeadNewIdentity = `($20::bigint > 0 and $21::bigint > 0 and ($28::boolean or $6 <> 'merged' or $15 <> ''))`
+const upsertHeadNewIdentity = `($20::bigint > 0 and $21::bigint > 0 and (` + upsertHeadNewLifetime + ` or $28::boolean or $6 <> 'merged' or $15 <> ''))`
 
 const upsertHeadSameIdentity = `(stored.pull_repository_id > 0 and stored.pull_request_id > 0
 	and (($21::bigint = stored.pull_request_id and ($20::bigint <= 0 or $20::bigint = stored.pull_repository_id))

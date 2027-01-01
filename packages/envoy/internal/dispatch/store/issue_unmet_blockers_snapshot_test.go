@@ -122,6 +122,20 @@ func TestForwardedDeliveryRequiresOrderedBases(t *testing.T) {
 					'merge', repeat('d', 40), 'base', 'main', 'state', 'merged', 'protected', true), false);
 	`)
 
+	requireDelivery := func(t *testing.T, qualified, owed int64) {
+		t.Helper()
+		var integrations, gotQualified, gotOwed int64
+		if err := database.Pool.QueryRow(t.Context(), `
+			select integrations, qualified, owed from issue_blocker_deliveries(array['FWD-1'])`,
+		).Scan(&integrations, &gotQualified, &gotOwed); err != nil {
+			t.Fatal(err)
+		}
+		if integrations != 1 || gotQualified != qualified || gotOwed != owed {
+			t.Errorf("blocker delivery = (%d integrations, %d qualified, %d owed); want (1, %d, %d)",
+				integrations, gotQualified, gotOwed, qualified, owed)
+		}
+	}
+
 	terminalMerge := strings.Repeat("d", 40)
 	for _, tc := range []struct {
 		name            string
@@ -167,16 +181,7 @@ func TestForwardedDeliveryRequiresOrderedBases(t *testing.T) {
 				t.Errorf("attributed merge = %q; want %q", attributed, tc.deliveredMerge)
 			}
 
-			var integrations, qualified, owed int64
-			if err := database.Pool.QueryRow(ctx, `
-				select integrations, qualified, owed from issue_blocker_deliveries(array['FWD-1'])`,
-			).Scan(&integrations, &qualified, &owed); err != nil {
-				t.Fatal(err)
-			}
-			if integrations != 1 || qualified != tc.qualified || owed != tc.owed {
-				t.Errorf("blocker delivery = (%d integrations, %d qualified, %d owed); want (1, %d, %d)",
-					integrations, qualified, owed, tc.qualified, tc.owed)
-			}
+			requireDelivery(t, tc.qualified, tc.owed)
 
 			var ancestry string
 			if err := database.Pool.QueryRow(ctx, `
@@ -192,6 +197,37 @@ func TestForwardedDeliveryRequiresOrderedBases(t *testing.T) {
 			if ancestry != terminalMerge {
 				t.Errorf("branch ancestry reached merge %q; want %q", ancestry, terminalMerge)
 			}
+		})
+	}
+	execFixture(t, ctx, database, "leave the source base unordered", `
+		update pull_request_heads set base_sha_unordered = (number = 1) where repo = 'acme/widgets';
+	`)
+	for _, run := range psqlRuns {
+		t.Run(run.name, func(t *testing.T) {
+			const version int64 = 20270101183147
+			requireApplied := func(want bool) {
+				t.Helper()
+				var applied bool
+				if err := database.Pool.QueryRow(t.Context(), `select exists (
+					select from schema_migrations where version = $1)`, version).Scan(&applied); err != nil {
+					t.Fatal(err)
+				}
+				if applied != want {
+					t.Errorf("migration %d recorded = %t, want %t", version, applied, want)
+				}
+			}
+			requireApplied(true)
+			requireDelivery(t, 0, 1)
+			if err := runDownScript(t, database, "20270101183147_issue_blocker_deliveries_ordered_bases", run); err != nil {
+				t.Fatal(err)
+			}
+			requireApplied(false)
+			requireDelivery(t, 1, 0)
+			if err := database.migrate(t.Context(), migrationFiles); err != nil {
+				t.Fatal(err)
+			}
+			requireApplied(true)
+			requireDelivery(t, 0, 1)
 		})
 	}
 }
