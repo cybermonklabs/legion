@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { SendStoppedError } from "../writes/keyed-write";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
 
 export interface OfferRow {
@@ -48,15 +48,15 @@ export function press<T>(
 
 export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
-  | { readonly kind: "stopped" };
+  | { readonly kind: "stopped"; readonly stopped: Error };
 
 export function refusalText(error: unknown, whenSilent: string): string {
   return error instanceof Error && error.message !== "" ? error.message : whenSilent;
 }
 
 export function unconfirmedWrite(error: unknown, whenSilent: string): UnconfirmedWrite {
-  if (error instanceof SendStoppedError) {
-    return { kind: "stopped" };
+  if (error instanceof Error && endedWithoutVerdict(error)) {
+    return { kind: "stopped", stopped: error };
   }
   return { kind: "refused", refusal: refusalText(error, whenSilent) };
 }
