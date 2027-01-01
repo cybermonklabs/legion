@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -145,21 +146,22 @@ func sequentialNames(path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	testing := testingNames(file)
 	var sequential []string
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || !slices.Contains(names, fn.Name.Name) {
 			continue
 		}
-		if !startsParallel(fn) {
+		if !startsParallel(fn, testing) {
 			sequential = append(sequential, fn.Name.Name)
 		}
 	}
 	return sequential, nil
 }
 
-func startsParallel(fn *ast.FuncDecl) bool {
-	param := testingT(fn.Type)
+func startsParallel(fn *ast.FuncDecl, testing map[string]bool) bool {
+	param := testingT(fn.Type, testing)
 	if param == nil || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
@@ -179,7 +181,22 @@ func startsParallel(fn *ast.FuncDecl) bool {
 	return ok && receiver.Name == param.Name
 }
 
-func testingT(fn *ast.FuncType) *ast.Ident {
+func testingNames(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, spec := range file.Imports {
+		if path, err := strconv.Unquote(spec.Path.Value); err != nil || path != "testing" {
+			continue
+		}
+		name := "testing"
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		names[name] = true
+	}
+	return names
+}
+
+func testingT(fn *ast.FuncType, testing map[string]bool) *ast.Ident {
 	if fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) != 1 {
 		return nil
 	}
@@ -187,11 +204,16 @@ func testingT(fn *ast.FuncType) *ast.Ident {
 	if !ok {
 		return nil
 	}
-	selector, ok := star.X.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "T" {
-		return nil
-	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "testing" {
+	switch typ := star.X.(type) {
+	case *ast.SelectorExpr:
+		if pkg, ok := typ.X.(*ast.Ident); !ok || !testing[pkg.Name] || typ.Sel.Name != "T" {
+			return nil
+		}
+	case *ast.Ident:
+		if !testing["."] || typ.Name != "T" {
+			return nil
+		}
+	default:
 		return nil
 	}
 	if name := fn.Params.List[0].Names[0]; name.Name != "_" {

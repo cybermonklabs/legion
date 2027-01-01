@@ -115,6 +115,14 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 		"func ExampleOutput() {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "hooks_test.go"), "twobuild && testhooks",
 		"func TestHooked(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "alias_test.go"), "twobuild",
+		`import tt "testing"`,
+		"func TestAliased(t *tt.T) { t.Parallel() }",
+		"func TestAliasedNever(t *tt.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "dot_test.go"), "twobuild",
+		`import . "testing"`,
+		"func TestDotted(t *T) { t.Parallel() }",
+		"func TestDottedNever(t *T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "plain_test.go"), "",
 		"func TestPlain(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "other_test.go"), "basebuild",
@@ -124,7 +132,7 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 	if err != nil {
 		t.Fatalf("SequentialTests failed: %v", err)
 	}
-	want := "TestAfterAnotherStatement TestAnotherValue TestDeferred TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamed"
+	want := "TestAfterAnotherStatement TestAliasedNever TestAnotherValue TestDeferred TestDottedNever TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamed"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("SequentialTests = %q, want %q", strings.Join(got, " "), want)
 	}
