@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, list, NOW, start } from "../../test/native/session-judge/cases";
+import {
+  Bench,
+  copy,
+  ID,
+  list,
+  NOW,
+  page,
+  read,
+  start,
+} from "../../test/native/session-judge/cases";
 import type { SessionItem } from "../../test/native/session-judge/types";
+import { type OrderEvent, play } from "../../test/native/session-orders/events";
+import { tells } from "../../test/native/session-orders/host-side";
+import { startAt } from "../../test/native/session-orders/starts";
+import { World } from "../../test/native/session-orders/world";
 
 const untold =
   "silence: the host hears of a standstill, and nothing has stood still for two minutes";
@@ -33,6 +46,29 @@ test("a message that the host has put off twice stands still since its first cal
   b.now = NOW + 120_000;
   b.judge.silent(true, b.seen);
   expect(b.judge.faults).toEqual([]);
+});
+
+test("a wait that a page names is a standstill of the reads from that page on where more is known, and not where nothing is", () => {
+  const unheard =
+    "silence: the reads stand still for two minutes, and the host does not hear of it";
+  for (const isMoreKnown of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    if (isMoreKnown) b.judge.live("mailbox-1", 2n, ID(2));
+    const call = b.send(read);
+    b.now = NOW + 10_000;
+    b.copies = [copy(1)];
+    b.answer(call, page([copy(1)], "mailbox-1", 170_000));
+    b.now = NOW + 129_999;
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).not.toContain(unheard);
+    b.now = NOW + 130_000;
+    const told = b.judge.copy();
+    told.silent(true, b.seen);
+    expect(told.faults.filter((fault) => fault === untold)).toEqual(isMoreKnown ? [] : [untold]);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(unheard)).toBe(isMoreKnown);
+  }
 });
 
 test("a message that the host has taken is no standstill", () => {
@@ -86,6 +122,29 @@ test("mail that waits two minutes for the host's whole list is a standstill, and
   due.judge.silent(true, due.seen, true, true);
   due.judge.rests(due.seen);
   expect(due.judge.faults).toEqual([]);
+});
+
+test("mail that waits for a save counts as with the host for the five seconds after that save has failed, and no longer", () => {
+  const owed: readonly OrderEvent[] = [
+    "time passes",
+    "list is answered",
+    "the rights shrink",
+    "the old stay ends, and the session moves on its path",
+    "time passes",
+    "a connection stands",
+  ];
+  const before = new World(startAt("a whole list beside an unsaved removal"));
+  for (const event of owed) expect([event, play(before, event)]).toEqual([event, true]);
+  const since = before.now - 120_000;
+  for (const [left, faults] of [
+    [1, []],
+    [0, [untold]],
+  ] as const) {
+    const world = new World(before);
+    world.late = { ...world.late, save: undefined, againAt: world.now + left };
+    tells(world, { kind: "mail-silent", since }, false);
+    expect(world.judge.faults).toEqual([...faults]);
+  }
 });
 
 test("the host has to hear that the mail waits two minutes for its whole list", () => {

@@ -55,7 +55,7 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        'next.kind === "page" && (isFurther || next.copies.some(isUnasked))',
+        'next.kind === "page" && isProgress',
         'next.kind === "page"',
       ],
     ],

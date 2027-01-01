@@ -95,9 +95,10 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-export function readAtOnce(before: Pace, now: number): Pace | undefined {
+/** @internal The pause of a read that found no list belongs to its mailbox, so with `isLeft` only the number of such reads counts on. */
+export function readAtOnce(before: Pace, now: number, isLeft = false): Pace | undefined {
   const { refused } = before;
-  if ((refused ?? 0) >= 2) return undefined;
+  if ((refused ?? 0) >= 2 && !isLeft) return undefined;
   const pace = unmoved(before, opened(before, now), now);
   if (refused === undefined || pace.wait === undefined) return pace;
   return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
@@ -133,6 +134,12 @@ export function idle(before: Pace, now: number): Pace {
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+}
+
+/** @internal The call is wanted and waits for something else than its own pause. */
+export function heldUp(before: Pace, now: number): Pace {
+  const wait = { since: now, missingSince: now, tries: 0, until: now };
+  return before.wait === undefined ? { ...before, wait } : before;
 }
 
 export function wanted(before: Pace, now: number): Pace {

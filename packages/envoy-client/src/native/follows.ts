@@ -20,6 +20,7 @@ import {
   type NamedChanges,
   type PendingChange,
   readyChanges,
+  upToFollow,
   wordsOnceSaved,
 } from "./session-changes";
 import {
@@ -302,7 +303,12 @@ const changesOfWhole = (
   kept: readonly string[]
 ): readonly PendingChange[] =>
   given === undefined
-    ? followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic))
+    ? [
+        ...followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic)),
+        ...readyChanges(state, Infinity)
+          .filter(({ topic }) => kept.includes(topic))
+          .flatMap(upToFollow),
+      ]
     : given.filter(({ topic, id }) => isPartOf(state.changes.get(topic), id));
 
 function nextList(state: Follows, now: number): ListCall | undefined {
@@ -345,18 +351,13 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     ...(start && state.pathChangeSaved !== undefined
       ? { path_change_saved: state.pathChangeSaved }
       : {}),
-    add: [...kept, ...followed],
+    add: [...new Set([...kept, ...followed])],
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
     notices,
     changes,
   };
 }
-
-export const noticeAlone = (state: Follows, { changes, notices }: ListCall): number | undefined =>
-  isSignInOwed(state) || state.otherList !== undefined || changes.length > 0
-    ? undefined
-    : Math.max(...notices.values());
 
 export function countTries(
   tries: Follows["wordsOut"],
@@ -366,6 +367,22 @@ export function countTries(
   const next = new Map(tries);
   for (const { id } of changes) next.set(id, (next.get(id) ?? 0) + by);
   return new Map([...next].filter(([, count]) => count > 0));
+}
+
+export const withoutTry = (state: Follows, call: ListCall): Follows => ({
+  ...state,
+  wordsOut: countTries(state.wordsOut, call, -1),
+});
+
+/** @internal The next part of a list that was too long, without the one that only names removals in `saved`. */
+export function startPart(
+  before: Follows,
+  { changes, notices }: ListCall,
+  now: number
+): ReturnType<typeof startList> {
+  if (changes.length > 0 || notices.size === 0 || before.split.length === 0) return undefined;
+  const next = startList({ ...before, saved: new Map() }, now);
+  return next && { ...next, state: { ...next.state, saved: before.saved } };
 }
 
 export function startList(
@@ -464,10 +481,16 @@ export function tell(
     told.has(topic) ||
     state.told.get(topic)?.notice !== notice ||
     (savedNews < notice && !add.includes(topic));
+  const namedAgain = [...told].filter(
+    ([topic, one]) => one !== state.told.get(topic) && one.notice <= state.savedNews
+  );
   return {
     ...state,
     told: next,
-    saved: new Map([...state.saved].filter(([topic, notice]) => isOwed(topic, notice))),
+    saved: new Map([
+      ...[...state.saved].filter(([topic, notice]) => isOwed(topic, notice)),
+      ...namedAgain.map(([topic, { notice }]) => [topic, notice] as const),
+    ]),
   };
 }
 

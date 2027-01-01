@@ -235,3 +235,74 @@ test("a receipt called malformed goes again at once after the regular heartbeat,
     expect(b.judge.faults).toEqual(isMalformed && !isLower ? [] : [early]);
   }
 });
+
+const saysNothing = (b: Bench, call: number): void => {
+  const request = b.requests.get(call);
+  if (request === undefined) throw new Error("no call to answer");
+  const request_id = call.toString(16).padStart(32, "0");
+  b.judge.answered(
+    call,
+    { request_id, refusal: { code: "other_mailbox", mailbox_id: "mailbox-1" } },
+    request,
+    [],
+    b.seen
+  );
+};
+
+test("the answer to an older receipt leaves the pause of a newer one whose answer was of no use", () => {
+  const again = "calls: one_at_a_time (receipt)";
+  for (const isNewerOut of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1), copy(2)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const older = b.send(receipt(1));
+    b.now += 6_250;
+    b.host = { ...b.host, handled: new Set([ID(1), ID(2)]) };
+    b.judge.said(ID(2), "done", false, b.now);
+    if (isNewerOut) saysNothing(b, b.send(receipt(2)));
+    b.answer(older, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, place(1)]]),
+    });
+    b.judge.rests(b.seen);
+    const unsent = "receipts: a place that was never sent does not go at once";
+    expect(b.judge.faults.includes(unsent)).toBe(!isNewerOut);
+    b.send(receipt(2));
+    expect(b.judge.faults.includes(again)).toBe(isNewerOut);
+  }
+});
+
+test("a wait that the service names to an older receipt holds the next one, also where a newer one has heard of another mailbox", () => {
+  const early = "calls: before_wait (receipt)";
+  for (const isNamed of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const older = b.send(receipt(1));
+    b.now += 6_250;
+    b.refuse(b.send(receipt(1)), "unavailable");
+    b.now += 6_250;
+    const newer = b.send(receipt(1));
+    const request = b.requests.get(newer);
+    if (request === undefined) throw new Error("no receipt");
+    b.judge.answered(
+      newer,
+      {
+        request_id: newer.toString(16).padStart(32, "0"),
+        refusal: { code: "other_mailbox", mailbox_id: "mailbox-2" },
+      },
+      request,
+      [],
+      b.seen
+    );
+    if (isNamed) b.refuse(older, "unavailable", 60_000);
+    b.store = "mailbox-2";
+    b.read([copy(1)]);
+    b.now += 40_000;
+    b.send(receipt(1, null, "mailbox-2"));
+    expect(b.judge.faults.includes(early)).toBe(isNamed);
+  }
+});

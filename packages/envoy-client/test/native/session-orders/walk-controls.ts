@@ -34,9 +34,9 @@ export const WALK_CONTROLS: readonly Control[] = [
     name: "273 a removal that outlives a stored is called saved again at once",
     edits: [
       [
-        "session-answers.ts",
-        'result.status === "stored" && notices.get(topic) === notice',
-        "notices.get(topic) === notice && notice < 0",
+        "list-row.ts",
+        "if (answered === undefined || isOwn(row, call)) return undefined;",
+        'if (answered === undefined || isOwn(row, call) || (answered.status === "stored" && call.notices.size > 0)) return undefined;',
       ],
     ],
     expects: /^calls: a list that only calls removals saved goes again before its pause/,

@@ -21,11 +21,15 @@ export const hostCall = (name: string): string => `host ${name}`;
 export const CONNECTION = "connection";
 
 const isReadOwed = (facts: Facts): boolean =>
-  isPageOpen(facts) ||
-  facts.pageThrough === undefined ||
-  facts.highestHeard > facts.reached ||
-  facts.slept.isLost ||
-  facts.slept.after !== undefined;
+  isPageOpen(facts) || facts.pageThrough === undefined || hasMoreToRead(facts);
+
+/** @internal More is known than a page has shown, or the last page has said that more is to come. A wait that a page names says neither. */
+const hasMoreToRead = ({ fullOn, highestHeard, page, reached, slept }: Facts): boolean =>
+  fullOn !== undefined ||
+  page?.page.more === true ||
+  highestHeard > reached ||
+  slept.isLost ||
+  slept.after !== undefined;
 
 /** @internal A call goes out. Where an earlier one of its kind still waits, the standstill has begun with that one. */
 export const begins = (stands: Stands, key: string, now: number): Stands =>
@@ -53,7 +57,8 @@ function brings(
     const name = gapName(gap);
     return !before.gaps.has(name) && !before.broughtGaps.has(name);
   });
-  if (known.includes(undefined) || !isReadOwed(after)) return "yes";
+  const isAtEnd = after.pageThrough !== undefined && !hasMoreToRead(after);
+  if (known.includes(undefined) || isAtEnd) return "yes";
   const isFurther = after.reached > before.reached;
   const isBack =
     after.store !== before.store && after.reached <= (after.heardBefore.get(after.store) ?? -1n);
@@ -67,7 +72,8 @@ function brings(
 }
 
 /** @internal Any answer but "try again" moves the calls of its own kind, and those alone, but for one to a list that a
- * sign-in has replaced. Reads move only with their mail. */
+ * sign-in has replaced. Reads move only with their mail. Where a page names a wait and more is to be read, the next standstill
+ * begins with that page. */
 export function movedBy(
   before: Facts,
   after: Facts,
@@ -97,9 +103,14 @@ export function movedBy(
   const isNoList =
     "result" in answer && "status" in answer.result && answer.result.status === "no_list";
   const listSince = isNoList ? (after.mayListSince ?? after.stands.get("list")) : undefined;
+  const isHeld =
+    "result" in answer &&
+    "retry_after_ms" in answer.result &&
+    answer.result.retry_after_ms !== undefined &&
+    hasMoreToRead(after);
   return {
     ...after,
-    stands: moves(after.stands, key, isOut, now),
+    stands: moves(after.stands, key, isOut || isHeld, now),
     mayStandSince:
       key === "mail" ? (mail === "perhaps" ? mailSince(after) : undefined) : after.mayStandSince,
     mayListSince: key === "list" ? listSince : after.mayListSince,
