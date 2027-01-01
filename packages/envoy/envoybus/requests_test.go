@@ -65,7 +65,7 @@ type rolesResult struct {
 }
 
 func askRoles(ctx context.Context, roles *envoybus.RoleService, body string, results chan<- rolesResult) {
-	answer, err := roles.Request(ctx, []byte(body))
+	answer, err := roles.Request(ctx, []byte(body), nil)
 	results <- rolesResult{body, answer, err}
 }
 
@@ -132,7 +132,7 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 		roles, err := connect(seed, rolesReplyPrefix, subject)
 		require.NoError(t, err)
 		defer roles.Close()
-		return roles.Request(testwait.Context(t), []byte(body))
+		return roles.Request(testwait.Context(t), []byte(body), nil)
 	}
 
 	body := []byte{'p', 0xff, 0x00, 'g'}
@@ -189,12 +189,12 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 	roles, err := connect(seed, rolesReplyPrefix, rolesRead)
 	require.NoError(t, err)
 	defer roles.Close()
-	answer, err := roles.Request(testwait.Context(t), make([]byte, rolesMaxPayload+1))
+	answer, err := roles.Request(testwait.Context(t), make([]byte, rolesMaxPayload+1), nil)
 	requireOnlyKind(t, err, envoybus.ErrTooLarge, "a request past the max payload")
 	require.ErrorContains(t, err, strconv.Itoa(rolesMaxPayload+1))
 	require.ErrorContains(t, err, fmt.Sprintf("max payload of %d bytes", rolesMaxPayload))
 	require.Empty(t, answer)
-	answer, err = roles.Request(testwait.Context(t), []byte("bare"))
+	answer, err = roles.Request(testwait.Context(t), []byte("bare"), nil)
 	require.NoError(t, err)
 	require.Equal(t, map[string][]string{}, answer.Headers)
 	require.Equal(t, "bare", string(testwait.Receive(t, "the role service to hear the request after the too large one", heard).Data))
@@ -217,7 +217,7 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 	defer cancel()
 	unanswered := make(chan error, 1)
 	go func() {
-		_, err := roles.Request(silence, []byte("silence"))
+		_, err := roles.Request(silence, []byte("silence"), nil)
 		unanswered <- err
 	}()
 	request := testwait.Receive(t, "the silent role service to hear the request", heard)
@@ -332,7 +332,7 @@ func TestALostConnectionEndsEachRequestOnce(t *testing.T) {
 	for i := range lost {
 		lost[i] = testwait.Receive(t, "every request without an answer to return at the loss", results)
 	}
-	answer, err := roles.Request(ctx, []byte("after the reconnect"))
+	answer, err := roles.Request(ctx, []byte("after the reconnect"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "after the reconnect", string(answer.Body))
 	mu.Lock()
@@ -370,7 +370,7 @@ func TestARefusedReplySubscriptionIsNamedAndEndsWithTheGrant(t *testing.T) {
 	link.Restore()
 	require.NoError(t, roles.AwaitReplies(ctx))
 	requireReplyState(t, roles, envoybus.RepliesRefused, "under a grant without the reply prefix")
-	answer, err := roles.Request(ctx, []byte("refused"))
+	answer, err := roles.Request(ctx, []byte("refused"), nil)
 	requireOnlyKind(t, err, envoybus.ErrRefused, "a request without the right to its reply")
 	require.ErrorContains(t, err, strconv.Quote(rolesReplyPrefix+".probe"))
 	require.Empty(t, answer)
@@ -387,7 +387,7 @@ func TestARefusedReplySubscriptionIsNamedAndEndsWithTheGrant(t *testing.T) {
 		return state == envoybus.RepliesConfirmed
 	})
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "after the new grant")
-	answer, err = roles.Request(ctx, []byte("granted"))
+	answer, err = roles.Request(ctx, []byte("granted"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "granted", string(answer.Body))
 	require.Equal(t, "granted", testwait.Receive(t, "the role service to hear its first request", heard))
@@ -400,7 +400,7 @@ func TestARefusedReplySubscriptionIsNamedAndEndsWithTheGrant(t *testing.T) {
 	require.ErrorIs(t, testwait.Receive(t, "the request to end with its connection", results).err, envoybus.ErrLostWithConnection)
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "while the connection is lost")
 	link.Restore()
-	answer, err = roles.Request(ctx, []byte("reconnected"))
+	answer, err = roles.Request(ctx, []byte("reconnected"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "reconnected", string(answer.Body))
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "after the reconnect")
@@ -423,7 +423,7 @@ func TestAnAnswerThatArrivesWithTheLossOfItsConnectionIsReturned(t *testing.T) {
 				}
 				return fmt.Sprintf(row.frame, seen.published[0].reply, seen.published[0].sid), true
 			}), "")
-			answer, err := roles.Request(testwait.Context(t), []byte("request"))
+			answer, err := roles.Request(testwait.Context(t), []byte("request"), nil)
 			require.ErrorIs(t, err, row.want)
 			if row.want == nil {
 				require.Equal(t, "answer", string(answer.Body))
@@ -479,10 +479,10 @@ func TestARoleClientKnowsThatItsRepliesWereConfirmedOnce(t *testing.T) {
 			}), "")
 			ctx := testwait.Context(t)
 			if row.confirmed {
-				_, err := roles.Request(ctx, []byte("on the confirmed connection"))
+				_, err := roles.Request(ctx, []byte("on the confirmed connection"), nil)
 				require.ErrorIs(t, err, envoybus.ErrLostWithConnection)
 			}
-			_, err := roles.Request(ctx, []byte("on the refused connection"))
+			_, err := roles.Request(ctx, []byte("on the refused connection"), nil)
 			require.ErrorIs(t, err, envoybus.ErrRefused)
 			require.Equal(t, row.confirmed, roles.WasConfirmed(), "whether the replies were confirmed at any time")
 			requireReplyState(t, roles, envoybus.RepliesRefused, "on the last connection")
@@ -504,7 +504,7 @@ func TestARoleClientTellsWhatItsConnectionTakesOnceItHasOne(t *testing.T) {
 	link.Cut()
 	bounded, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
 	defer cancel()
-	_, err := roles.Request(bounded, []byte("cut"))
+	_, err := roles.Request(bounded, []byte("cut"), nil)
 	require.Error(t, err, "the control: the connection is lost")
 	require.EqualValues(t, takes, roles.MaxPayload(), "while the connection is lost")
 }
@@ -536,13 +536,13 @@ func TestARoleClientDialsAgainAfterItsConnectionIsClosedForGood(t *testing.T) {
 	require.NoError(t, roles.AwaitReplies(ctx))
 	require.NoError(t, server.Reload(t, fmt.Sprintf("max_payload: %d\n", lowered)))
 
-	_, err = roles.Request(ctx, make([]byte, lowered+1))
+	_, err = roles.Request(ctx, make([]byte, lowered+1), nil)
 	require.ErrorIs(t, err, envoybus.ErrLostWithConnection, "the control: the server closes the connection on a body past its new max payload")
-	answer, err := roles.Request(ctx, []byte("after the close"))
+	answer, err := roles.Request(ctx, []byte("after the close"), nil)
 	require.NoError(t, err, "a request after nats.go closed the connection for good")
 	require.Equal(t, "after the close", string(answer.Body))
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "on the connection dialled again")
-	_, err = roles.Request(ctx, make([]byte, lowered+1))
+	_, err = roles.Request(ctx, make([]byte, lowered+1), nil)
 	require.ErrorIs(t, err, envoybus.ErrTooLarge)
 }
 
@@ -582,17 +582,17 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 		testwait.Eventually(t, "a request that is refused alone to read the refusal as its own", func() bool {
 			bounded, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer cancel()
-			_, err := roles.Request(bounded, []byte("refused alone"))
+			_, err := roles.Request(bounded, []byte("refused alone"), nil)
 			return errors.Is(err, envoybus.ErrRefused)
 		})
 	}
 	requireTaken := func(when string) {
 		t.Helper()
-		answer, err := roles.Request(ctx, []byte("taken"))
+		answer, err := roles.Request(ctx, []byte("taken"), nil)
 		require.NoError(t, err, "a request that the service took %s", when)
 		require.Equal(t, "taken", string(answer.Body))
 	}
-	_, err := roles.Request(ctx, []byte("refused alone"))
+	_, err := roles.Request(ctx, []byte("refused alone"), nil)
 	requireOnlyKind(t, err, envoybus.ErrRefused, "a request refused alone")
 
 	for _, body := range []string{"refused beside another", "refused after its return"} {
@@ -723,7 +723,7 @@ func TestCloseEndsEachWaitingRoleRequest(t *testing.T) {
 	ctx := testwait.Context(t)
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err := unconnected.Request(ended, []byte("ended"))
+	_, err := unconnected.Request(ended, []byte("ended"), nil)
 	requireOnlyKind(t, err, envoybus.ErrReconnecting, "a request that ended before its connection")
 	require.ErrorIs(t, unconnected.AwaitReplies(ended), context.Canceled)
 
@@ -751,7 +751,7 @@ func TestCloseEndsEachWaitingRoleRequest(t *testing.T) {
 	requireReplyState(t, refused, envoybus.RepliesRefused, "before the close")
 	refused.Close()
 	for _, closed := range []*envoybus.RoleService{connected, unconnected, refused} {
-		_, err = closed.Request(ctx, []byte("after the close"))
+		_, err = closed.Request(ctx, []byte("after the close"), nil)
 		requireOnlyKind(t, err, envoybus.ErrClosed, "a request made after the close")
 	}
 	require.Empty(t, heard, "a closed connection reached the role service")

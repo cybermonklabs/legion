@@ -243,13 +243,9 @@ describe("a person's unsubscribe", () => {
       const removal = host.relay(1, NOTICE);
       host.relay(2, sessionMail("beside"));
       const beside = () => host.shown("words beside").length;
-      let looks = 0;
       await until(
-        "the message behind it, for a second",
-        rowProbe(() => {
-          looks += 1;
-          return beside() > 0 || looks > 100;
-        })
+        "the message behind it",
+        rowProbe(() => beside() > 0)
       );
       expect(beside()).toBe(1);
       expect(host.settled(removal)).toEqual([]);

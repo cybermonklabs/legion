@@ -462,6 +462,7 @@ go_tagged_test(
     of = "legion_test",
     deadline = 55,
     services = [],
+    shards = 3,
     tag = "codex_child_sandbox",
     tags = [
         "requires-userns",

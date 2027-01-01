@@ -24,7 +24,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
 const omp = process.env.LEGION_TEST_OMP;
-export const onActions = process.env.GITHUB_ACTIONS === "true";
+const onActions = process.env.GITHUB_ACTIONS === "true";
 export const skipped = omp === undefined && !onActions;
 export const binary = (): string => {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");

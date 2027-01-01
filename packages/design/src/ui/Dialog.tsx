@@ -159,7 +159,7 @@ export function DialogPopup({
   const popupRef = useModalElement(modal && open, ref);
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
-      {modal && <BaseDialog.Backdrop className={dialogBackdropLook(backdrop)} />}
+      {modal && <BaseDialog.Backdrop className={dialogBackdropLook(backdrop)} forceRender />}
       <BaseDialog.Popup
         {...props}
         {...PANEL_MARKER}

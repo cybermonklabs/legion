@@ -458,7 +458,7 @@ Check, in order:
    `admission_cap` (which counts only holders that are not P0), `p0Holders` counts the holders
    that are P0 outside `cap`, and `p0Bound` gives the P0 bound in force.
    A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
-   A parent whose own first phase waits for its open children is in `blocked`, with each child it
+   Under a plan that names no role, a parent whose own first phase waits for its open children is in `blocked`, with each child it
    waits for.
    So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
    names it `awaiting_children`, and it goes on by itself once no child under it is open
@@ -863,7 +863,7 @@ again only for a start someone decided, in a new session. This release holds no 
 migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
 daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
 every start retries it on that session: a role's next phase start, a child architect's next phase
-start, the starts a re-admission gives the tree's members, a production check's look, the
+start, the starts a re-admission gives the tree's members, the
 operator's `legion claims retry`, and the keeper of the daemon's own controller. Its `worker-died`
 notices promise the same start as any
 failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
@@ -1107,8 +1107,13 @@ notices that come to it, and the controller is woken. Unless the root's `phase` 
 controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
 A child's own architect
-that failed holds nothing and wakes no controller: the architect above it is told with a
-`worker-died` and takes the child's notices, and the child's next phase start starts it again.
+that failed holds nothing and wakes no controller. The architect above it takes the child's
+notices, and the child's next phase start starts it again. The failed architect answered for
+the workers of the child's team, and of each issue beneath it that has no running architect of its
+own. Each of them that runs and has an open task is told the role that answers now, also when its
+team took the task from another issue, and the architect above is not told. Without such a worker, and at the child's acceptance, the architect above is
+told with a `worker-died`. The same workers are told when an operator or the controller stops a
+child's own architect.
 What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** retry it (`legion claims retry --claim <token>`, with
@@ -1327,7 +1332,8 @@ Read the `cause` on its line,
 `supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
 and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
 controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
-`todo`), clears the count and launches the claim at once.
+`todo`), clears the count and launches the claim at once. For a failed or exhausted task claim, the
+first launch of a new attempt of its task does the same, and a repeat of the attempt that failed does not.
 
 A claim whose process the daemon found dead before the restart is on that list as well.
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
@@ -1363,8 +1369,7 @@ The `dueAt` the list names is the pacing's estimate of that moment at the read, 
 a later read can name an earlier or a later one.
 A claim that reads `running` out of a turn, or `starting` with its agent registered, it starts
 again in a fresh session at once.
-A project pause's stop of such a claim records the relaunch as owed for the pause's end, even when
-it reaches the claim before the boot raises the relaunch.
+Project Pause holds the relaunch until Resume releases eligible work.
 
 After a boot onto a new plugin contract, the wakes alone understate the wave: the stale-plugin
 lane holds at most one minute of the pacing at a time, so what it has reserved is a minute's
@@ -1399,8 +1404,7 @@ starts registers on this daemon's contract and reports ready, so the issue's pha
 whole of the refusal.
 
 Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the notice of a stalled round that the issue's architect gets
-is of a pod update round, never of a refresh.
+refresh that is not finishing, and no notice to the project's controller names one.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -1914,9 +1918,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its process ask the runtime to stop or release the process
   before their write, so after their refusal that process is gone. The daemon's next look at the
   claim finds it gone and recovers the claim as a daemon start over the same row would. A refused
-  repair also carries `droppedReports=` and `droppedStops=`, the reports
-  and the project pause's stops that the owed write held, and the line is the only record that they
-  were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
+  repair also carries `droppedReports=` and `droppedStops=`, the reports and any retained Pause
+  stop records that the owed write held. The decision's event is dropped, with the `supervise: an event failed` error beside
   this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
   architect described in [An agent keeps failing](#an-agent-keeps-failing). The line is a defect of the daemon or
   of its schema to file, not an outage.
@@ -2349,10 +2352,10 @@ there is no repository to move to until the issue, an ancestor or the project na
 Under `runtime: kubernetes`, once the daemon has moved the record it replaces the issue's pod,
 because that pod holds the clone, the gh directories and the token of the repository the issue has
 left.
-Every role in the pod is asked to push its work and to answer the update round, as for any other
-pod replacement.
+The update round asks no role anything; it replaces the pod once nothing holds it, as for any
+other pod replacement.
 The issue's branch and its pull request are on the repository the issue left, and the
-replacement makes no rescue: work a role has not pushed by the round's bound goes with the pod,
+replacement makes no rescue: work a role has not pushed when the pod goes is lost with the pod,
 except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`, or the volume of an issue
 admitted under `codex_issues`), where it stays in the old repository's workspace on the volume,
 beside the workspace the next pod makes of the new repository.

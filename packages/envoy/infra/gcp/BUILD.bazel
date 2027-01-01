@@ -7,6 +7,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude clusteredhub_config_automation_test.go
 # gazelle:exclude clusteredhub_file_automation_test.go
 # gazelle:exclude clusteredhub_file_kind_test.go
+# gazelle:exclude dispatch_migrate_job_automation_test.go
 
 go_library(
     name = "gcp",
@@ -230,6 +231,7 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
         "user_kind_test.go",
+        "websocket_tls_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -459,6 +461,7 @@ exports_files(
 _GCPAUTOMATION_SRCS = [
     "clusteredhub_config_automation_test.go",
     "clusteredhub_file_automation_test.go",
+    "dispatch_migrate_job_automation_test.go",
     "export_test.go",
     "shell_test.go",
 ]
@@ -476,10 +479,12 @@ _GCPAUTOMATION_DEPS = [
     "//packages/envoy/natsversion",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/meta/v1:meta",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optrefresh",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
     "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
@@ -492,6 +497,7 @@ _GCPAUTOMATION_DEPS = [
 _GCPAUTOMATION_PARTS = {
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
     "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+    "gcp_gcpautomation_migrate_job_test": "TestTheMigrateJobIsReplacedOnAnyChange",
 }
 
 # keep
@@ -512,6 +518,7 @@ go_tagged_test(
         "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
+    shared_inner = True,
     tag = "gcpautomation",
     tags = [
         "cpu:4",
@@ -530,6 +537,7 @@ go_tagged_test(
             "-test.run",
             anchored([test]),
         ],
+        shared = True,
         tools = ["pulumi"],
     )
     for name, test in _GCPAUTOMATION_PARTS.items()
@@ -539,7 +547,10 @@ go_tagged_test(
 go_tagged_test(
     name = "gcp_hubkind_test",
     size = "small",
-    srcs = _GCPAUTOMATION_SRCS + ["clusteredhub_file_kind_test.go"],
+    srcs = _GCPAUTOMATION_SRCS + [
+        "clusteredhub_file_kind_test.go",
+        "websocket_tls_test.go",
+    ],
     of = "gcp_test",
     data = [],
     env = {},
