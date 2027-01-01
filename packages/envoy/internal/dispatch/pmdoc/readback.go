@@ -585,12 +585,14 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 	sort.Strings(keys)
 	var differ []attributeDifference
 	for _, key := range keys {
-		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
+		if !ignore.has(key) && !derivedByAPage(want.Type, key) && !sameRawAttrValue(wanted[key], read[key]) {
 			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
 		}
 	}
 	return differ
 }
+
+func derivedByAPage(nodeType, key string) bool { return nodeType == "heading" && key == "id" }
 
 func attributesAlike(want, got *Node) bool {
 	a, b := want.Attrs, got.Attrs

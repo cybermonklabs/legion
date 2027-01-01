@@ -239,6 +239,35 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestAnEditExcusesNoHeadingForAnIDThatAPageSet(t *testing.T) {
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, "## Plan\n\n"+numberedLines(10)+"Middle.\n\n## End\n\n"+numberedLines(10))
+	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+	peer.editTree(setHeadingID("a-heading"))
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Middle.", With: "Middle, changed."}}, editingSession, nil); err != nil {
+		t.Fatal(err)
+	}
+	tree := liveTree(t, service, artifactID)
+	if core, _ := tree.Children[0].Attrs.Core.(pmdoc.HeadingAttrs); core.ID != pmdoc.Some("a-heading") {
+		t.Fatalf("the first heading holds %+v, want the id that the page set", core)
+	}
+	var read []int
+	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
+
+	outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Middle, changed.", With: "The middle."}}, editingSession, nil)
+
+	if err != nil || !outcome.Changed || len(read) != 0 {
+		t.Errorf("the second edit answered %+v, %v and read whole texts of %v bytes back, want none", outcome, err, read)
+	}
+	if got := logs.Lines(excusedBlockMessage); got != "" {
+		t.Errorf("the edits logged blocks that read back otherwise:\n%s", got)
+	}
+}
+
 func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	t.Parallel()
 	const units = 32_000

@@ -338,6 +338,29 @@ func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
 	}
 }
 
+func TestAHeadingsIDIsLeftOutOfTheReadBack(t *testing.T) {
+	t.Parallel()
+	const markdown = "## Plan\n\nText.\n"
+	doc, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := doc.Children[0].Attrs.Core.(HeadingAttrs)
+	core.ID = Some("plan")
+	doc.Children[0].Attrs.Core = core
+	if verdict, err := RefuseMisreadStored(nil, "", doc, markdown, nil); err != nil || verdict.Refusal != nil || !verdict.Reading.Known() {
+		t.Errorf("a heading with an id was judged %+v, %v, want its document to read back", verdict, err)
+	}
+	for _, test := range []struct{ markdown, differs string }{
+		{"# Plan\n\nText.\n", "a heading reads back with level 1, not 2"},
+		{"## Plans\n\nText.\n", `a heading reads back holding "Plans", not "Plan"`},
+	} {
+		if verdict, err := RefuseMisreadStored(nil, "", doc, test.markdown, nil); err != nil || verdict.Refusal == nil || !strings.Contains(verdict.Refusal.Error(), test.differs) {
+			t.Errorf("a heading with an id was judged %+v, %v against %q, want the refusal %q", verdict, err, test.markdown, test.differs)
+		}
+	}
+}
+
 func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.T) {
 	t.Parallel()
 	cellIn := func(row *Node) *Node { return row.Children[0] }
