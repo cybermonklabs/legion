@@ -1,8 +1,8 @@
 // Package refpages writes the reference pages of a command tree for the documentation site. Each
 // page is the Markdown that cobra/doc writes for one command, with cobra/doc's two hooks: a file
 // prepender that adds the page's frontmatter, and a link handler that turns the name of another
-// page into its site path. The pages carry no "Auto generated" line, whose date would change them
-// each day.
+// page into its absolute site path, the form the site's link check accepts. The pages carry no
+// "Auto generated" line, whose date would change them each day.
 package refpages
 
 import (
@@ -14,8 +14,9 @@ import (
 	"github.com/spf13/cobra/doc"
 )
 
-// Write writes into dir one page for each command of root that cobra/doc documents.
-func Write(root *cobra.Command, dir string) error {
+// Write writes into dir one page for each command of root that cobra/doc documents. base is the
+// site path of the directory that holds the pages, with a / at each end.
+func Write(root *cobra.Command, dir, base string) error {
 	commands := map[string]*cobra.Command{}
 	var visit func(*cobra.Command)
 	visit = func(cmd *cobra.Command) {
@@ -31,7 +32,7 @@ func Write(root *cobra.Command, dir string) error {
 			return Frontmatter(cmd)
 		}
 		return ""
-	}, Link)
+	}, Linker(base))
 }
 
 // FileName is the name cobra/doc gives the page of cmd: its command path with _ between the words.
@@ -45,8 +46,10 @@ func Frontmatter(cmd *cobra.Command) string {
 	return fmt.Sprintf("---\ntitle: %q\ndescription: %q\n---\n\n", cmd.CommandPath(), cmd.Short)
 }
 
-// Link is the site path of the page that cobra/doc names name, from a sibling page: each page is
-// a directory of its own on the site.
-func Link(name string) string {
-	return "../" + strings.TrimSuffix(name, ".md") + "/"
+// Linker gives the link handler of pages whose directory has the site path base: each page is a
+// directory of its own on the site.
+func Linker(base string) func(string) string {
+	return func(name string) string {
+		return base + strings.TrimSuffix(name, ".md") + "/"
+	}
 }
