@@ -1683,6 +1683,37 @@ test("Blocked by and Blocks draw each issue as one link named by its key, status
   }
 });
 
+test.each([
+  ["no route and no claim", { claim: null, route: null }, STATE_LINES.route_goes_to_spec],
+  ["a claim", { claim: sessionClaim, route: null }, STATE_LINES.route_claim_copy],
+  [
+    "a claim and a route",
+    { claim: sessionClaim, route: "role:reviewer" },
+    STATE_LINES.route_claim_copy,
+  ],
+  ["a route and no claim", { claim: null, route: "role:reviewer" }, null],
+] as const)("with %s, Messages go to says where a person's comment goes", async (_, read, line) => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, ...read });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await waitFor(() => expect(detailsRow(PROPERTY_LABELS.route)).toBeDefined());
+    await waitFor(() =>
+      expect(detailsRow(PROPERTY_LABELS.claim)).toHaveTextContent(
+        read.claim === null ? CONTROL_LABELS.none : /\S/
+      )
+    );
+    const said = [STATE_LINES.route_goes_to_spec, STATE_LINES.route_claim_copy].filter((words) =>
+      detailsRow(PROPERTY_LABELS.route).textContent?.includes(words)
+    );
+    expect(said, "Messages go to says the wrong line").toEqual(line === null ? [] : [line]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 test("a read that fails again in the same words is said again, while Retry keeps the focus", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();

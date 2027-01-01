@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useRef } from "react";
 
 import { apiErrorMessage } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
 import { UnreachableRouteMarker } from "../../issue/RouteReach";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
@@ -11,7 +12,8 @@ import { detailsEditor } from "../details-rows";
 import { IssueClaimControl } from "../IssueClaimControl";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { IssueRouteControl } from "../IssueRouteControl";
-import { ANSWER_LINES } from "../page-words";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES, STATE_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
@@ -83,6 +85,25 @@ export function PeopleGroup({
           {writes.drafts.route === (issue.route ?? "") ? (
             <UnreachableRouteMarker issue={issue} showRoute />
           ) : null}
+          {issue.claim === null ? (
+            (issue.route ?? "") === "" ? (
+              <p
+                className={`w-full text-xs ${pageMutedText}`}
+                data-route-goes="none"
+                {...pageChrome}
+              >
+                {STATE_LINES.route_goes_to_spec}
+              </p>
+            ) : null
+          ) : (
+            <p
+              className={`w-full text-xs ${pageMutedText}`}
+              data-route-goes="claim"
+              {...pageChrome}
+            >
+              {STATE_LINES.route_claim_copy}
+            </p>
+          )}
           {editingRoute ? (
             <div className="contents" {...detailsEditor}>
               <IssueFieldForms

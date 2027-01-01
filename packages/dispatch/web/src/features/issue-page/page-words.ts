@@ -325,6 +325,9 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  route_claim_copy: "The agent that holds the claim gets its own copy.",
+  route_goes_to_spec:
+    "With no route and no claim, a comment goes to the agents that wrote the spec.",
   other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_github_reader: NO_GITHUB_READER_REASON,
