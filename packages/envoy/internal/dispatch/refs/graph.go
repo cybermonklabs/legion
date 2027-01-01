@@ -206,8 +206,7 @@ func edgeFrom(alias string) string {
 // blockRefListed is whether the block_refs row alias is listed: the types test of a typed
 // block's pointer, made the way the arm of graph_edges that answers the row makes it, so a read
 // of the rows themselves and a read of the view cannot answer one link differently. target is
-// the node id of the block the link reaches: the row's own to_id, or, for a read that follows a
-// target no row holds through its moved_to tuples (refs.BlockLinks), the block it reaches there.
+// the node id of the block the link reaches, the row's own to_id.
 //
 // A row that names its node is the tuple arm's (migration 20261109215947): a mention is listed
 // whatever its target's type, and a pointer only while block_ref_listed holds of the targets the

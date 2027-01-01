@@ -104,8 +104,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v1/issues/{key}/references":                 answerLive,
 	"GET /api/v2/issues/{key}/references":                 answerLive,
 	"GET /api/v2/issues/{key}/reference-summary":          answerLive,
-	"GET /api/v1/block-links":                             answerLive,
-	"GET /api/v2/block-links":                             answerLive,
 	"GET /api/v1/reference-targets":                       answerLive,
 	"GET /api/v2/reference-targets":                       answerLive,
 	"GET /api/v2/nodes":                                   answerLive,

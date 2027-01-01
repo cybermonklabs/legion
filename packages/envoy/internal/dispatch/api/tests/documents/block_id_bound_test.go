@@ -382,9 +382,9 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 		t.Fatalf("?to= a block of the long-named document = node %s %.60q…, want block x", block.Node.Kind, block.Node.ID)
 	}
 	spec := "dispatch://" + issue.Key + "/spec"
-	for _, query := range []url.Values{{"from": {document}, "to": {spec}}, {"from": {spec}, "to": {document}}} {
-		if read := apitest.BlockLinksRequest(t, handler, query); read.Code != http.StatusOK {
-			t.Fatalf("block-links %.80v… naming the long-named document: status=%d body=%.400s, want 200", query, read.Code, read.Body.String())
+	for _, ends := range [][2]string{{document, spec}, {spec, document}} {
+		if links := apitest.ReadBlockLinks(t, handler, ends[0], ends[1]); len(links) != 0 {
+			t.Fatalf("the block links from %.80s… to %.80s… = %#v, want none", ends[0], ends[1], links)
 		}
 	}
 

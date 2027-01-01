@@ -20,8 +20,6 @@ read-artifact-events	200	GET /api/v1/artifacts/{id}/events
 read-artifact-events-trees	200	GET /api/v1/artifacts/{id}/events
 read-ask	200	GET /api/v1/asks/{id}
 read-ask-trees	200	GET /api/v1/asks/{id}
-read-block-links	200	GET /api/v1/block-links
-read-block-links-trees	200	GET /api/v1/block-links
 read-broadcast	200	GET /api/v1/broadcasts/{id}
 read-broadcast-trees	200	GET /api/v1/broadcasts/{id}
 read-comment	200	GET /api/v1/comments/{id}
