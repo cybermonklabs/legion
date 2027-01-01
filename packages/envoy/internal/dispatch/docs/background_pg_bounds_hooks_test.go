@@ -36,13 +36,19 @@ func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
 	waiter := settlementFixtureWithin(t, 4*time.Second)
 	storetest.WaitForLockWaiters(waiter, holder, 1)
-	var canceled bool
-	if err := holder.QueryRow(testwait.Context(settlementFixtureWithin(t, 2*time.Second)), `
-		select coalesce(bool_or(pg_cancel_backend(pid)), false)
-		from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-	`).Scan(&canceled); err != nil || !canceled {
-		t.Fatalf("cancel the wake's settlement wait: canceled %t, error %v", canceled, err)
-	}
+	// The wait queues in slices of lock_timeout, so it can be between two slices when the
+	// cancel reads pg_locks.
+	cancelling := testwait.Context(settlementFixtureWithin(t, 4*time.Second))
+	testwait.Until(t, "the cancel of the wake's settlement wait", func() (bool, bool) {
+		var canceled bool
+		if err := holder.QueryRow(cancelling, `
+			select coalesce(bool_or(pg_cancel_backend(pid)), false)
+			from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+		`).Scan(&canceled); err != nil {
+			t.Fatalf("cancel the wake's settlement wait: %v", err)
+		}
+		return canceled, canceled
+	})
 	if _, closed := testwait.Within(handled, testwait.Bounded(t, 8*time.Second, testwait.Margin())); !closed {
 		t.Fatal("the issue wake did not return within its settlement and room-close budget")
 	}

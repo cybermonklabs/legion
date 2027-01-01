@@ -518,9 +518,12 @@ func backgroundAwareness(f *backgroundCensusFixture) (func(), []string) {
 	}
 	const client = 9003
 	encoded := awarenessStates(client, 1, 1, `{"user":{"name":"remote-census-reader"}}`)
-	payload := f.payload(awarenessMessage{
+	payload, err := postgresAwareness(f.service.roomSeal, f.payload(awarenessMessage{
 		Sender: "other-process", Room: f.room, Data: base64.StdEncoding.EncodeToString(encoded), Order: 1,
-	})
+	}), f.service.clock.Now())
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	return func() {
 		f.invoke(payload)
 		aw, ok := f.service.srv.GetAwareness(f.room)
@@ -723,6 +726,8 @@ var (
 	backgroundLiftOut = "rollback to savepoint dispatch_lifted_prepare; release savepoint dispatch_lifted_prepare"
 )
 
+const backgroundBatchClock = "select clock_timestamp()"
+
 func backgroundSQL(sql string) string {
 	return strings.ToLower(strings.Join(strings.Fields(sql), " "))
 }
@@ -801,6 +806,7 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 		left int
 	}
 	parts := make(map[*pgx.Conn]owed)
+	clocked := make(map[*pgx.Conn]bool)
 	for i, statement := range statements {
 		sql := backgroundSQL(statement.SQL)
 		if sql == storetest.PoolPing ||
@@ -820,6 +826,13 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			}
 			t.Errorf("a simple query on pool %q (backend %d) recorded fewer statements than its text holds: %q", pool, conn.PgConn().PID(), rest.sql)
 			delete(parts, conn)
+		}
+		opens := sql == "begin" || strings.HasPrefix(sql, "begin ")
+		if clocked[conn] {
+			delete(clocked, conn)
+			if !opens {
+				t.Errorf("SQL outside a bounded transaction on pool %q (backend %d): %q, and no BEGIN after it", pool, conn.PgConn().PID(), backgroundBatchClock)
+			}
 		}
 		switch {
 		case sql == backgroundLiftIn:
@@ -852,7 +865,7 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			}
 		}
 		switch {
-		case sql == "begin" || strings.HasPrefix(sql, "begin "):
+		case opens:
 			if statement.Failed || open[conn] != outside {
 				t.Errorf("unexpected BEGIN: %q (SQLSTATE %s)", sql, statement.Code)
 			}
@@ -862,6 +875,11 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 				t.Errorf("%q without a recorded BEGIN", sql)
 			}
 			delete(open, conn)
+		// advisorystore.Batch sends this read of the server's clock first in each part that holds
+		// a take, so a room transaction that begins in that part has the read ahead of its BEGIN,
+		// in the same pipeline. The read takes no lock.
+		case open[conn] == outside && sql == backgroundBatchClock && !statement.Failed:
+			clocked[conn] = true
 		case open[conn] == outside:
 			t.Errorf("SQL outside a bounded transaction on pool %q (backend %d): %q", pool, conn.PgConn().PID(), sql)
 		}
@@ -871,5 +889,8 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 	}
 	if len(lifted) != 0 {
 		t.Errorf("%d lifted prepares have no recorded end", len(lifted))
+	}
+	if len(clocked) != 0 {
+		t.Errorf("%d reads of the server's clock outside a transaction have no BEGIN after them", len(clocked))
 	}
 }
