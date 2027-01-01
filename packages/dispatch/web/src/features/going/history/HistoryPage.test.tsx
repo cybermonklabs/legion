@@ -206,12 +206,12 @@ test("History lists only the person's own conversations, each with its state, pa
     expect(screen.getByRole("heading", { name: "Command bar" })).toBeTruthy();
     expect(screen.getByTestId("command-bar-history").textContent).toContain(HISTORY_LEAD);
     expect([stateOf("run-1"), stateOf("run-2"), stateOf("run-3")]).toEqual([
-      "Running",
-      "Waits for you",
+      "Working",
+      "Needs you",
       "Done",
     ]);
     expect([stateOf("run-4"), stateOf("run-5"), stateOf("run-6")]).toEqual([
-      "Stopped at its budget",
+      "Stopped",
       "Stopped",
       "Failed",
     ]);
@@ -225,6 +225,88 @@ test("History lists only the person's own conversations, each with its state, pa
         .getByRole("link", { name: /Summarise this week/u })
         .getAttribute("href")
     ).toBe("/command-bar/run-1");
+  } finally {
+    page.restore();
+  }
+});
+
+function groupsShown(): { readonly name: string; readonly titles: string[] }[] {
+  return screen
+    .getAllByRole("region", { name: /^(Today|Yesterday|This week|Earlier)$/u })
+    .map((group) => ({
+      name: group.getAttribute("aria-label") ?? "",
+      titles: within(group)
+        .getAllByRole("link")
+        .map((link) => link.querySelector("[data-conversation-title]")?.textContent ?? ""),
+    }));
+}
+
+const WEEK = [
+  conversation({ at: "2026-12-29T09:00:00Z", id: "run-1", title: "Summarise the reviews" }),
+  conversation({ at: "2026-12-28T15:00:00Z", id: "run-2", title: "Who owns the parser" }),
+  conversation({ at: "2026-12-25T10:00:00Z", id: "run-3", title: "Relabel the intake reviews" }),
+  conversation({ at: "2026-12-10T10:00:00Z", id: "run-4", title: "An older question" }),
+];
+
+test("History groups the conversations into Today, Yesterday, This week and Earlier", async () => {
+  jest.setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  const page = open({ listed: WEEK });
+  try {
+    await flush();
+    expect(groupsShown()).toEqual([
+      { name: "Today", titles: ["Summarise the reviews"] },
+      { name: "Yesterday", titles: ["Who owns the parser"] },
+      { name: "This week", titles: ["Relabel the intake reviews"] },
+      { name: "Earlier", titles: ["An older question"] },
+    ]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("typing in History's filter keeps the conversations whose title holds the words", async () => {
+  jest.setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  const user = userOnFakeClock();
+  const page = open({ listed: WEEK });
+  try {
+    await flush();
+    await user.type(screen.getByRole("searchbox", { name: "Filter conversations" }), "REVIEWS");
+    await flush();
+    expect(groupsShown()).toEqual([
+      { name: "Today", titles: ["Summarise the reviews"] },
+      { name: "This week", titles: ["Relabel the intake reviews"] },
+    ]);
+    await user.clear(screen.getByRole("searchbox", { name: "Filter conversations" }));
+    await user.type(screen.getByRole("searchbox", { name: "Filter conversations" }), "astrolabe");
+    await flush();
+    expect(screen.getByTestId("command-bar-history").textContent).toContain(
+      "No conversation matches “astrolabe”."
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("Down and Up walk History's rows from the filter, and Enter opens the one with the focus", async () => {
+  jest.setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  const user = userOnFakeClock();
+  const page = open({ listed: WEEK });
+  const link = (id: string) => within(row(id)).getByRole("link");
+  try {
+    await flush();
+    const filter = screen.getByRole("searchbox", { name: "Filter conversations" });
+    await user.click(filter);
+    await user.keyboard("{ArrowDown}");
+    expect(link("run-1")).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(link("run-3")).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(link("run-2")).toHaveFocus();
+    await user.keyboard("{ArrowUp}{ArrowUp}");
+    expect(filter).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await flush();
+    expect(screen.queryByRole("searchbox", { name: "Filter conversations" })).toBeNull();
   } finally {
     page.restore();
   }
