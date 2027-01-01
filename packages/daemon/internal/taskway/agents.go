@@ -47,8 +47,6 @@ func NewAgents() *Agents { return &Agents{seen: map[claim.Token]AgentState{}} }
 
 // State gives the last state of a claim's agent, or false until its launcher has said one to this daemon.
 func (a *Agents) State(token claim.Token) (AgentState, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	state, told := a.seen[token]
 	return state, told
 }
