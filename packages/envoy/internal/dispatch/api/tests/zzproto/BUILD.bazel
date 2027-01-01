@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "zzproto_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["proto_test.go"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

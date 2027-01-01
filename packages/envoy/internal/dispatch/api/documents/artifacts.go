@@ -260,6 +260,7 @@ type JsonAgentArtifactUpload struct {
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
 	Precondition *model.EditPrecondition `json:"precondition"`
+	DeleteCount  *int64                  `json:"delete_count" minimum:"0"`
 }
 
 func (body JsonAgentArtifactUpload) upload() documentkit.JsonArtifactUpload {

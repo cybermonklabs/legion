@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "documents",
     srcs = [
+        "proto_documents_get.go",
+        "proto_documents_post.go",
         "agent_artifacts.go",
         "anchor_artifact_spelling_fill.go",
         "approval_request_replay.go",
