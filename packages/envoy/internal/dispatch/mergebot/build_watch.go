@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 type buildWatched struct {
@@ -140,16 +141,14 @@ func (t *BuildTester) restoreRuns(ctx context.Context) bool {
 			return false
 		}
 		t.log().Warn("merge bot: the build-service watch cannot read the runs that have no result", "error", err)
-		wait = buildWatchWait(wait)
+		wait = buildWatchBackoff.Next(wait)
 		if t.clock().Sleep(ctx, wait) != nil {
 			return false
 		}
 	}
 }
 
-func buildWatchWait(last time.Duration) time.Duration {
-	return min(max(2*last, time.Second), time.Minute)
-}
+var buildWatchBackoff = retry.Backoff{Base: time.Second, Cap: time.Minute}
 
 func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager bool, source BuildWatchSource, q BuildWatchQuery, wake func()) {
 	var wait time.Duration
@@ -166,7 +165,7 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 			}
 			if err != nil {
 				t.log().Warn("merge bot: the build-service watch cannot read its objects", "cluster", cluster, "resource", q.Resource, "error", err)
-				wait = buildWatchWait(wait)
+				wait = buildWatchBackoff.Next(wait)
 				continue
 			}
 			listed = batch.Version
@@ -211,7 +210,7 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 		if delivered {
 			wait = 0
 		} else {
-			wait = buildWatchWait(wait)
+			wait = buildWatchBackoff.Next(wait)
 		}
 	}
 }
