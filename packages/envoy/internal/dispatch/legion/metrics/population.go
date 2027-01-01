@@ -145,10 +145,6 @@ type Issue struct {
 	// computation for an open issue, so a turn that held it would tie the population to one
 	// moment, and ProjectFactsClosed computes the facts at two.
 	AskTurns []Span
-
-	// MergedAt is the merge time of the pull request Dispatch holds for the issue, where it holds
-	// one.
-	MergedAt *time.Time
 }
 
 // Filed is one issue a Legion session created, as metric 4 classes it: the issue, the moment, and
@@ -376,8 +372,8 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 	}
 	var since []keptMark
 	var through int64
-	// The nine reads below write disjoint fields — eight take the keys above and write fields of
-	// those issues, the ninth the population's phase work — so they run together rather than
+	// The eight reads below write disjoint fields — seven take the keys above and write fields of
+	// those issues, the eighth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
 	// poolguard.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
@@ -392,7 +388,6 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 			since, through, err = population.readSampled(ctx, tx, project, kept != nil, plan)
 			return err
 		},
-		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readMergeTimes(ctx, pool, keys) }),
 		cold(plan.phase, func(ctx context.Context, keys []string) (err error) {
 			population.phaseWork, err = of.phaseWork(ctx, keys)
 			return err
@@ -1302,39 +1297,6 @@ func (p *Population) fillReportedTrees() {
 	for _, key := range p.Keys {
 		p.Issues[key].Tree = p.reported[key]
 	}
-}
-
-// readMergeTimes reads the merge time of each issue's pull request from the delivery population:
-// the earliest of those that merged, where it holds one.
-func (p *Population) readMergeTimes(ctx context.Context, pool *store.Pool, keys []string) error {
-	rows, err := pool.Query(ctx, `
-		select issue_key, merged_at
-		from delivery_pull_requests
-		where issue_key = any($1) and unfetchable_at is null
-		order by issue_key, number
-	`, keys)
-	if err != nil {
-		return fmt.Errorf("read the pull requests of the finished issues: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		var mergedAt *time.Time
-		if err := rows.Scan(&key, &mergedAt); err != nil {
-			return fmt.Errorf("scan a pull request: %w", err)
-		}
-		issue := p.Issues[key]
-		if issue == nil || mergedAt == nil {
-			continue
-		}
-		if issue.MergedAt == nil || mergedAt.Before(*issue.MergedAt) {
-			issue.MergedAt = mergedAt
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the pull requests of the finished issues: %w", err)
-	}
-	return nil
 }
 
 // linkTrees fills each issue's children: the issues whose tree root is it.

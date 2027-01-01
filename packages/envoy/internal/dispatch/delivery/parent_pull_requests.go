@@ -357,10 +357,8 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
 	}
-	var survivor string
-	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2`,
-		row.urlRepo, row.number).Scan(&survivor)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	survivor, err := storedHeadSpelling(ctx, tx, row.urlRepo, row.number)
+	if err != nil {
 		return false, failed(err)
 	}
 	var moves []model.Event

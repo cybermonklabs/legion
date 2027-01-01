@@ -9255,7 +9255,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	go	["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300	-
@@ -12868,7 +12867,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithDeployInput"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithDeployInput"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithDeployProgram"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithDeployProgram"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithParseIssuePriority"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithParseIssuePriority"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithValidDelivery"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithValidDelivery"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithValidMessageUrgency"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]]
@@ -20786,8 +20784,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHardBreaksWeighAsTheirTextAndABlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHeavyBodiesCountedHelper"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300	-
@@ -21059,7 +21055,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowInsertPadsRowsToContainingTableWidth"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTablesShareOneSpanBudgetInDocumentOrder"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTaskBoxQuotesAgree"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTaskFormInventory"]	300	-

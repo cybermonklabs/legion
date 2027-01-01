@@ -304,6 +304,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	record("warn of deploy runs that count as no deploy", r.warnOfRunsThatCountAsNoDeploy(ctx, settings, now))
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
+	recordRead("move attributions to earlier deploys", r.reconcileDeployAttributionRepair(ctx))
 	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
 		record("record issue.deployed events", err)
 	} else if written > 0 {

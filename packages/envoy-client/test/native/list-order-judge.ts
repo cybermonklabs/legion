@@ -49,9 +49,11 @@ export class ListJudge {
   }
 
   carries(call: ListCall, last: Sent | undefined): Pick<Sent, "given" | "wishes" | "newer"> {
-    const { isGiven = false, topics: saved = [] } = this.#debts.lost ?? {};
-    const given = call.whole && isGiven ? { given: this.#given } : {};
-    return { ...given, ...this.topics.wishes.carries(call, last, { ...given, saved }) };
+    const given = call.whole && this.#debts.lost?.isGiven === true ? this.#given : undefined;
+    return {
+      ...(given === undefined ? {} : { given }),
+      ...this.topics.wishes.carries(call, last, given),
+    };
   }
 
   get canRead(): boolean {
