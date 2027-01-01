@@ -44,6 +44,7 @@ var checks = []check{
 	{domainCheck, ofTable},
 	{rangeCheck, ofTable},
 	{castCheck, ofTable},
+	{indexCheck, ofTable},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -239,6 +240,16 @@ var castCheck = typesMet + `select coalesce(
 		join pg_namespace n on n.oid = f.pronamespace
 		where n.nspname <> 'pg_catalog'
 		order by 1 limit 1),
+	'')`
+
+// indexCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot read: an
+// index of the table holds an expression or a predicate that can (userCode), which PostgreSQL
+// runs on each row an UPDATE writes, and which the planner can run to choose the index.
+var indexCheck = `select coalesce(
+	(select format('the index %s of %s holds an expression, and the runner cannot tell what it writes', ic.relname, $1::text)
+		from pg_index i join pg_class ic on ic.oid = i.indexrelid
+		where i.indrelid = to_regclass($1::text) and (` + userCode("i.indexprs") + ` or ` + userCode("i.indpred") + `)
+		order by ic.relname limit 1),
 	'')`
 
 // onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
