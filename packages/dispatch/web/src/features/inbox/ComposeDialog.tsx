@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
+import { signedInLogin } from "../../api/query-client";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -70,7 +71,6 @@ import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog"
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
-import { signedInLogin } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,

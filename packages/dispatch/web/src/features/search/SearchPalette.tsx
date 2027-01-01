@@ -24,6 +24,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { signedInLogin } from "../../api/query-client";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -61,7 +62,6 @@ import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import type { KeymapAction } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
-import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
