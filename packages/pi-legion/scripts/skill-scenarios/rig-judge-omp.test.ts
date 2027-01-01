@@ -305,9 +305,11 @@ esac`,
       calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
     };
   }
+  // The judge under Bubblewrap runs within SKILL_SCENARIOS_TIMEOUT. One second was too little for
+  // it on a loaded CI runner (exit=124); these rows bound the Docker probe, not the judge.
   const SHORT = {
     SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
-    SKILL_SCENARIOS_TIMEOUT: "1",
+    SKILL_SCENARIOS_TIMEOUT: "20",
     SKILL_SCENARIOS_JUDGE_BWRAP: "",
   };
 
