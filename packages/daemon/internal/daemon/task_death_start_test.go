@@ -16,9 +16,9 @@ import (
 // worker that holds its task launch's delivery, or no task, stays the roster's: its death queues it with its task kept
 // for the roster (EndKeptTask), charges no launch failure, asks the roster for nothing, and its machine starts nothing.
 // The roster's next pass then starts the worker that holds its launch's delivery as the next launch of its task, and
-// starts nothing for the worker whose task is reported. The worker that holds its own task is bound to its tree's
-// lifecycle, so the death's route alone decides its start, not the tree's admission
-// (TestATaskOnlyWorkerThatHoldsAnOperatorsTaskStartsAgainOnce).
+// starts nothing for the worker whose task is reported. The worker that holds its own task is one that a workflow
+// start admitted to its tree before the roster's first pass (newSeededTaskReadyWorkerRig). The test of a task-only
+// worker, which the roster admitted itself, is TestATaskOnlyWorkerThatHoldsAnOperatorsTaskStartsAgainOnce.
 func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const (
@@ -30,7 +30,7 @@ func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T
 		name string
 		hold string
 	}{
-		{name: "a worker bound to its tree holds " + ownTask, hold: ownTask},
+		{name: "a worker that a workflow start admitted holds " + ownTask, hold: ownTask},
 		{name: "a worker holds " + launchTask, hold: launchTask},
 		{name: "a worker holds " + noTask, hold: noTask},
 	} {

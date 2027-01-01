@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  A task worker that the task roster admitted itself, and that holds an operator's task, is now started again once after its process dies. A tree whose cleanup is reserved refuses the start, as it refuses any other worker's.
-  Before, after a death the worker stayed queued with its task, and no process started.
+  A task worker that the task roster admitted itself, and that holds an operator's task, is now started again once after its process dies, and once when the supervisor relaunches it onto the daemon's current plugin because its process speaks a stale plugin contract. A tree whose cleanup is reserved refuses the start, as it refuses any other worker's.
+  Before, after a death the worker stayed queued with its task, and no process started; after a stale-plugin relaunch no new process started either.
 time: 2026-12-31T05:51:17Z
 custom:
   Issue: INFRA-10393
