@@ -152,7 +152,7 @@ func (h orderHolders) Holder(_ context.Context, session string) (roleresolution.
 	return entry, nil
 }
 
-func (orderHolders) LastSeen(string) int64 { return 0 }
+func (orderHolders) LastSeen(context.Context, string) int64 { return 0 }
 
 func (w *orderWorld) faultOf() string {
 	w.mu.Lock()

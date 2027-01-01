@@ -2,7 +2,7 @@ import { useEffect } from "react";
 
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { scrollingAncestor } from "../issue-page/scroll-box";
-import { rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { rewatch, watchedIn } from "../shell/viewport-watch";
 
 export function useKeepTreePlace(tab: HTMLElement | null): void {
   useEffect(() => {

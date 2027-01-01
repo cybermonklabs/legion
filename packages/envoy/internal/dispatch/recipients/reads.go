@@ -65,6 +65,21 @@ func ThreadFollows(root string) string {
 		order by link.to_id, link.seq desc offset 0`
 }
 
+// threadUp is the CTE up: each comment of comments (a uuid[] expression), as key, with itself and
+// the comments above it in its thread, to MaxDepth.
+func threadUp(comments string) string {
+	return `up as (
+		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
+		from comments c
+		where c.id = any(` + comments + `)
+		union
+		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
+		from up u
+		join comments c on c.id = u.reply_to
+		where u.depth < ` + maxDepthSQL + `
+	)`
+}
+
 // Recipients reads the sessions a person's reply under each comment of comments (a uuid[]
 // expression) reaches by the comment's thread, to MaxDepth. Each row is the comment's id,
 // a session's id and how the session follows the thread (HowExplicit, HowWriter, HowDocument). The
@@ -90,16 +105,7 @@ func ThreadFollows(root string) string {
 func Recipients(comments string) string {
 	return `
 	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
-		from comments c
-		where c.id = any(` + comments + `)
-		union
-		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < ` + maxDepthSQL + `
-	),
+	` + threadUp(comments) + `,
 	roots as (
 		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
 		from up
@@ -173,16 +179,7 @@ func Recipients(comments string) string {
 func Leaves(comments string) string {
 	return `
 	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, 0 as depth
-		from comments c
-		where c.id = any(` + comments + `)
-		union
-		select u.key, c.id, c.reply_to, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < ` + maxDepthSQL + `
-	),
+	` + threadUp(comments) + `,
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
 		from up u
