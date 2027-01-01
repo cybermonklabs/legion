@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -265,7 +266,7 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		})
 	}
-	prepared, sends := preparedFirstCommitWrites(), callerWriteSends()
+	prepared, sends := preparedFirstCommitWrites(), callerfixture.CallerWriteSends()
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
@@ -305,13 +306,13 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 	}
 }
 
-func firstCommitSend(send callerSend, as testserver.TourCaller) firstCommitWrite {
+func firstCommitSend(send callerfixture.CallerSend, as testserver.TourCaller) firstCommitWrite {
 	return firstCommitWrite{as: as, request: func(t *testing.T, key string) *http.Request {
 		t.Helper()
 		authorization, dpop := "", ""
 		switch {
 		case as.Broker != nil:
-			signed := as.Broker.Caller.Signed(t, send.method, apitest.TestServerURL+send.target, as.Token)
+			signed := as.Broker.Caller.Signed(t, send.Method, apitest.TestServerURL+send.Target, as.Token)
 			authorization, dpop = signed.Header.Get("Authorization"), signed.Header.Get("DPoP")
 		case as.Token != "":
 			authorization = "Bearer " + as.Token
@@ -327,7 +328,7 @@ func firstCommitSend(send callerSend, as testserver.TourCaller) firstCommitWrite
 
 type prepareFirstCommit func(*testing.T, *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite)
 
-func knownFirstCommitWrite(t *testing.T, tour *testserver.RouteTour, name string, prepared map[string]prepareFirstCommit, sends map[string]callerWrite) (*testserver.RouteTour, firstCommitWrite, bool) {
+func knownFirstCommitWrite(t *testing.T, tour *testserver.RouteTour, name string, prepared map[string]prepareFirstCommit, sends map[string]callerfixture.CallerWrite) (*testserver.RouteTour, firstCommitWrite, bool) {
 	t.Helper()
 	if prepare, held := prepared[name]; held {
 		tour, write := prepare(t, tour)
@@ -341,7 +342,7 @@ func knownFirstCommitWrite(t *testing.T, tour *testserver.RouteTour, name string
 
 func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 	type prepare = prepareFirstCommit
-	sends, alice, agent := callerWriteSends(), testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
+	sends, alice, agent := callerfixture.CallerWriteSends(), testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
 	byTheAgent := func(name string) prepare {
 		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			return tour, firstCommitSend(sends[name](t, tour), agent)
@@ -353,8 +354,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 			comments := "/api/v1/issues/" + made.Key + "/comments"
 			root := apitest.OwnDismissComment(t, tour.Handler, comments, map[string]any{"body": "Ready to merge?"}, "alice")
 			apitest.OwnDismissComment(t, tour.Handler, comments, map[string]any{"body": "Checks passed.", "reply_to": root.ID}, "bob")
-			return tour, firstCommitSend(callerSend{method: http.MethodPost, target: target,
-				body: body(tour.ProjectOf(t, made), time.Now().UTC().Format(time.RFC3339Nano))}, alice)
+			return tour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: target,
+				Body: body(tour.ProjectOf(t, made), time.Now().UTC().Format(time.RFC3339Nano))}, alice)
 		}
 	}
 	onDeliverySettings := func(target string) prepare {
@@ -362,8 +363,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 			options := testserver.ArchitectureAppOptions(t, apitest.DeliverySettingsGitHub())
 			options.TestHooks = true
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-			return &testserver.RouteTour{Handler: handler, Database: database, Served: served}, firstCommitSend(callerSend{
-				method: http.MethodPut, target: target, body: map[string]any{
+			return &testserver.RouteTour{Handler: handler, Database: database, Served: served}, firstCommitSend(callerfixture.CallerSend{
+				Method: http.MethodPut, Target: target, Body: map[string]any{
 					"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
 					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
 				},
@@ -375,8 +376,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 		"POST /api/v1/messages/{id}/reply":                       byTheAgent("POST /api/v1/messages/{id}/reply"),
 		"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": byTheAgent("POST /api/v1/messages/{id}/deliveries/{attempt}/accept"),
 		"POST /api/v1/issues/{key}/handoffs/{phase}": func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
-			return tour, firstCommitSend(callerSend{method: http.MethodPost, target: "/api/v1/issues/" + tour.Issue(t).Key + "/handoffs/plan",
-				body: map[string]any{"body": `{"plan":"the tour"}`, "actor": map[string]any{"kind": "session", "id": apitest.TourSession}}}, agent)
+			return tour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v1/issues/" + tour.Issue(t).Key + "/handoffs/plan",
+				Body: map[string]any{"body": `{"plan":"the tour"}`, "actor": map[string]any{"kind": "session", "id": apitest.TourSession}}}, agent)
 		},
 		"POST /api/v1/me/inbox/read": onAnAnsweredComment("/api/v1/me/inbox/read", func(project, now string) map[string]any {
 			return map[string]any{"project": []string{project}, "read_through": now}
@@ -392,7 +393,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 		}),
 		"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			project, repo := tour.ArchitectureSource(t)
-			sync := firstCommitSend(callerSend{method: http.MethodPost, target: "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"}, alice)
+			sync := firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"}, alice)
 			sync.status = http.StatusConflict
 			return tour, sync
 		},
@@ -413,7 +414,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 	return writes
 }
 
-const firstV1CommitParts = 3
+const firstV1CommitParts = 6
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused1(t *testing.T) {
 	requireFirstV1CommitsRefused(t, 0)
@@ -427,11 +428,23 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused3(t *testing.T) {
 	requireFirstV1CommitsRefused(t, 2)
 }
 
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused4(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 3)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused5(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 4)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused6(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 5)
+}
+
 func requireFirstV1CommitsRefused(t *testing.T, part int) {
 	t.Helper()
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	prepared, sends, steps := preparedFirstCommitWrites(), callerWriteSends(), callerTourWrites(testserver.TourSteps())
+	prepared, sends, steps := preparedFirstCommitWrites(), callerfixture.CallerWriteSends(), callerfixture.CallerTourWrites(testserver.TourSteps())
 	mounted := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern

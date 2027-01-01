@@ -9,13 +9,13 @@ import (
 
 const testReportRecordedEventType = "test_report.recorded"
 
-const testReportRecordedKeysHead = `-- 20270101141838_test_report_recorded_event_keys.up.sql: the event that a stored CI test report changed an issue's evidence takes the keys of its issue.
+const testReportRecordedKeysHead = `-- 20270101185153_test_report_recorded_event_keys.up.sql: the event that a stored CI test report changed an issue's evidence takes the keys of its issue.
 -- test_report.recorded stands on an issue of the report's own project, and names that report and its run alone, so it joins the event
 -- types that events_row_security_stamp judges. An event of a type outside that list is for readers of every project. This replaces the
 -- function's body and locks no table.
 `
 
-const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20270101140020 made it: a test_report.recorded written after this is for readers of every
+const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20270101161000 made it: a test_report.recorded written after this is for readers of every
 -- project alone. Run it only once no process serves a build that writes test_report.recorded.
 `
 
@@ -40,7 +40,7 @@ func beforeTestReports(classes RowSecurityList) RowSecurityList {
 	return classes
 }
 
-// beforeTestReportRecorded is the registry as 20270101140020, main's direct-post stamps, left the stamp of events.
+// beforeTestReportRecorded is the registry as 20270101161000, main's keys of reply events, left the stamp of events.
 func beforeTestReportRecorded() RowSecurityList {
 	return beforeTestReports(RowSecurityClasses)
 }

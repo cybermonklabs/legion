@@ -168,6 +168,14 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 		r.pass(true)
 		requireFreeCheck(t, r, "the pass", 2, higher)
 		requireHeldCheck(t, r, "the pass", 1, lower, 2, "s.txt")
+
+		t.Run("moved_to_top_is_no_longer_held_by_a_ready_pull_request", func(t *testing.T) {
+			move := moveToTop(t, r, "ACME-1")
+			r.pass(false)
+			requireFreeCheck(t, r, "the first decision after ACME-1 moved to position 0", 1, lower)
+			requireHeldCheck(t, r, "the first decision after ACME-1 moved to position 0", 2, higher, 1, "s.txt")
+			requireJournalled(t, r, "rank", fmt.Sprint(move), 1)
+		})
 	})
 
 	t.Run("group_member_holds_at_any_rank", func(t *testing.T) {

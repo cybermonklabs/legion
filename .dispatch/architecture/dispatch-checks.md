@@ -64,4 +64,5 @@ paths:
   - packages/envoy/internal/dispatch/api/tests/issues/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/legion/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_checks_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_checks.go
 ---
