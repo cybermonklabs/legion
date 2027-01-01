@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -97,10 +99,15 @@ func (s *Server) getIssueRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if conversations {
-		viewer, _ := core.ViewerFrom(read.viewing)
-		open, err := s.openStepConversations(read.viewing, w, viewer, read.conversations)
+		after, open, err := s.openStepConversations(read.viewing, w, read.conversations)
+		if err == nil && after != read.viewing {
+			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
+				return
+			}
+			read, err = s.readIssueRuns(after, key, false)
+		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 			return
 		}
 		open = append([]string{}, open...)
@@ -136,6 +143,9 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
 			return err
 		}
+		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
+			return err
+		}
 		viewer, _ := core.ViewerFrom(ctx)
 		if !conversations || viewer.Restricted {
 			return nil
@@ -144,7 +154,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if err != nil {
 			return err
 		}
-		read.conversations, err = recordedStepConversations(ctx, tx, viewer, read.answer.Runs, handoffs)
+		read.conversations, err = s.recordedStepConversations(ctx, tx, stepSessions(read.answer.Runs, handoffs))
 		return err
 	})
 	return read, err
