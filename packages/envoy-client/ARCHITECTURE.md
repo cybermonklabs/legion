@@ -1553,7 +1553,7 @@ The pair of a finished message stays known while the program runs, without its t
 Two things start a read for such mail (`owed`):
 
 - The flag `given_again` of a heartbeat, where nothing of it is known or something has left the memory.
-  Else the flag says only what the host already has.
+  Else the flag says what the host already has, or that a copy can still come, and for both the answer to the receipt starts the next read.
 
 - The answer to a receipt that named some of it.
   The read goes out after that answer, because one that was out before can bring the same copies once more: those are passed over by the number that the receipt has confirmed.
