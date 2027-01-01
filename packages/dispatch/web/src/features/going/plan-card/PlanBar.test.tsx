@@ -5,10 +5,12 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { recordRecent } from "../../search/recents";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
+  ASKER,
   astrolabe,
   type Bar,
   box,
@@ -1484,6 +1486,56 @@ test("a question from the bar is said beside the drawn mark, and the box asks fo
     });
     expect(said.closest("[data-plan-answer]")?.querySelector("svg")).not.toBeNull();
   } finally {
+    bar.restore();
+  }
+});
+
+test("the bar's box grows to show three lines of words, also where the browser cannot size it to its text", async () => {
+  const bar = openBar();
+  const css = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  Object.defineProperty(globalThis, "CSS", {
+    configurable: true,
+    value: { supports: () => false },
+    writable: true,
+  });
+  try {
+    const field = box();
+    expect(field.className).toContain("field-sizing-content");
+    expect(field.className).toMatch(/max-h-\[calc\(([3-9]|\d{2,})lh/u);
+    Object.defineProperty(field, "scrollHeight", { configurable: true, get: () => 96 });
+    await bar.user.click(field);
+    await bar.user.keyboard("one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}three");
+    expect(field.value).toBe("one\ntwo\nthree");
+    expect(field.style.height).toBe("98px");
+  } finally {
+    if (css === undefined) Reflect.deleteProperty(globalThis, "CSS");
+    else Object.defineProperty(globalThis, "CSS", css);
+    bar.restore();
+  }
+});
+
+test("a conversation in the bar shows no help, no Recent, no list of actions and no deployment settings", async () => {
+  recordRecent(ASKER, { label: "DEMO-3 Lens grinding", path: "/issues/DEMO-3" });
+  const bar = openBar();
+  try {
+    await flush();
+    expect(screen.getByRole("group", { name: "Recent" })).toBeTruthy();
+    expect(screen.getByRole("listbox", { name: "Search results" })).toBeTruthy();
+    expect(screen.getByTestId("search-keyboard-hints").className).toContain("pointer-fine:flex");
+    await startRun(bar);
+    expect(screen.queryByRole("listbox", { name: "Search results" })).toBeNull();
+    for (const name of ["Recent", "Actions", "More actions", "Projects"]) {
+      expect(screen.queryByRole("group", { name })).toBeNull();
+    }
+    const hints = screen.queryByTestId("search-keyboard-hints");
+    expect(hints === null || hints.className.split(" ").includes("pointer-fine:flex")).toBe(
+      hints === null
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByRole("link", { name: /settings|deployment/iu })).toBeNull();
+    expect(dialog.textContent ?? "").not.toMatch(/deployment|keyboard shortcuts/iu);
+  } finally {
+    window.localStorage.clear();
     bar.restore();
   }
 });
