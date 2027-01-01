@@ -414,6 +414,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 				notice.Kind != record.ProductionVerificationEndedNotice && notice.Kind != "pull-request-missing" {
 				t.Fatalf("unexpected notice in %s's mailbox after %s: %v %s", session, label, err, copy.Body)
 			}
+			t.Logf("%s mailbox copy after %s: %s", session, label, copy.Body)
 			reasons = append(reasons, notice.Reason)
 		}
 		if !barrierSeen {
@@ -615,6 +616,35 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			t.Fatalf("withdraw %s#%d's attribution: %v, %v", repo, pull, tag, err)
 		}
 	}
+	restoreAttribution := func(pull int) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_complete = true
+			where number = $2 and repo = $3 and issue_key is null`, issue, pull, repo)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("restore %s#%d's attribution: %v, %v", repo, pull, tag, err)
+		}
+	}
+	outstanding := func(pull int, merged string) []dispatch.CloseOutstandingCheck {
+		t.Helper()
+		state, err := client.ReadVerificationCloseState(ctx, issue, "")
+		if err == nil && state.Verification != nil {
+			for _, delivery := range state.Verification.Deliveries {
+				if delivery.PullRequest == pull && delivery.MergeCommit == merged {
+					if len(delivery.Checks) != 1 || delivery.Checks[0].Check != second || delivery.Checks[0].ResultID == "" {
+						t.Fatalf("outstanding checks on %s#%d: %+v, want only %s with its recorded result", repo, pull, delivery.Checks, second)
+					}
+					return delivery.Checks
+				}
+			}
+		}
+		t.Fatalf("read outstanding checks on %s#%d: %+v, %v", repo, pull, state.Verification, err)
+		return nil
+	}
 	withdrawFinalized := func(label string, pull int, merge string, otherDeliveries bool) {
 		t.Helper()
 		hint := finalized(pull, merge)
@@ -718,6 +748,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		}
 	}
 	_, withdrawnNotice := queueNotice(42, merge)
+	withdrawnChecks := outstanding(42, merge)
 	withdrawAttribution(42)
 	if state, err := client.ReadVerificationCloseState(ctx, issue, ""); err != nil || state.State != "open" || state.Verification != nil {
 		t.Fatalf("Dispatch should show no deliveries after withdrawing the queued delivery: %+v, %v", state, err)
@@ -727,6 +758,20 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		t.Errorf("the withdrawn delivery's queued list was published: %q", notices)
 	}
 	checkNoticeFinished(withdrawnNotice)
+	restoreAttribution(42)
+	reattributed := recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1053)))
+	if restored := outstanding(42, merge); !slices.Equal(restored, withdrawnChecks) {
+		t.Fatalf("reattributed delivery has checks %+v, want the original checks and results %+v", restored, withdrawnChecks)
+	}
+	applyResult(reattributed)
+	if received := receive("reattributed-after-withdrawn-unsent"); !slices.Equal(received, []string{reason(42, merge, second)}) {
+		t.Errorf("reattributed delivery with the same missing result reached the architect with %q, want exactly %q", received, reason(42, merge, second))
+	}
+	apply(intake.DaemonBooted{Boot: 6}, "boot-after-reattributed-delivery")
+	applyResult(reattributed)
+	applyFinalized(finalized(42, merge))
+	await("reattributed-after-restart-and-replay")
+	withdrawAttribution(42)
 	_, passedNotice := queueNotice(43, laterMerge)
 	recordResult(second, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1050)))
 	state, err := client.ReadVerificationCloseState(ctx, issue, "")
@@ -783,7 +828,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	if err := pool.QueryRow(ctx, `select attempts from outbox where id = $1`, notice.ID).Scan(&attempts); err != nil || attempts != 1 {
 		t.Errorf("the marked notice row %d after the real no-holder refusal has attempts %d, %v, want the same row waiting", notice.ID, attempts, err)
 	}
-	apply(intake.DaemonBooted{Boot: 6}, "boot-after-no-architect")
+	apply(intake.DaemonBooted{Boot: 7}, "boot-after-no-architect")
 	applyFinalized(owed)
 	applyFinalized(finalized(43, laterMerge))
 	runVerificationRead()
@@ -813,7 +858,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	outboxClockAdvance += 2 * time.Minute
 	await("successor-architect-received-owed-notice", reason(43, laterMerge, second))
 	checkNoticeFinished(notice)
-	apply(intake.DaemonBooted{Boot: 7}, "boot-after-successor-architect")
+	apply(intake.DaemonBooted{Boot: 8}, "boot-after-successor-architect")
 	applyFinalized(owed)
 	await("replayed-after-successor-architect")
 
@@ -824,6 +869,16 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	checkNoticeFinished(owedNotice)
 	applyFinalized(recovering)
 	await("still-owed-replay-after-recovery")
+	receivedChecks := outstanding(43, laterMerge)
+	withdrawAttribution(43)
+	await("withdrawn-after-architect-received-the-list")
+	restoreAttribution(43)
+	another := recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1054)))
+	if restored := outstanding(43, laterMerge); !slices.Equal(restored, receivedChecks) {
+		t.Fatalf("previously received list changed after reattribution: %+v, want %+v", restored, receivedChecks)
+	}
+	applyResult(another)
+	await("reattributed-after-architect-already-received-the-list")
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}

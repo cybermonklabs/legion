@@ -56,7 +56,7 @@ Before it makes a database, a server or a session, the run composes both arms' p
 The archive includes `packages/envoy` for old daemon modules that replace Envoy with `../envoy`, and the selected commit's root `go.mod` and `go.sum` when present.
 The composer still runs from `packages/daemon`, under that archive's own module metadata.
 Both prompts are composed by the daemon's own composer, `workerPane` in [`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`](../../../packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts), with `systemPrompt: true`, the project token in lower case, and the real `gh` the shell itself resolved as `ghPath`;
-the whole `--append-system-prompt` argument it answers with is turned into the prompt file by the shell (`eval "args=( $(cat arg.txt) )"`), never by a regular expression.
+the driver copies its `systemPromptPath` file to `prompt.txt`.
 
 Its inputs:
 

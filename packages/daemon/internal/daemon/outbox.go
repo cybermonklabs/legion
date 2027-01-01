@@ -318,13 +318,19 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
+	undecidedBefore := row.FirstPublish != nil && row.Kind.KeptForRole()
+	if row.FirstPublish != nil && row.Kind == record.OutboxKindNotice {
+		payload, _ := record.DecodeOutboxPayload(row)
+		notice, _ := payload.(record.Notice)
+		undecidedBefore = notice.Kind == record.ProductionVerificationEndedNotice
+	}
 	counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	return store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, undecidedBefore)
 	})
 }
 

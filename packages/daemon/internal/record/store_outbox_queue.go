@@ -105,6 +105,26 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
+const verificationNoticeQueueMarkPrefix = "verification-notice-outbox/"
+
+// EnqueueMarkedVerificationNotice links a verification mark to its queued notice until the row finishes.
+func EnqueueMarkedVerificationNotice(ctx context.Context, tx pgx.Tx, records Store, row OutboxRow, source, mark string) (int64, error) {
+	fresh, err := records.MarkProcessed(ctx, tx, source, mark)
+	if err != nil || !fresh {
+		return 0, err
+	}
+	id, err := records.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		values ($1 || $2::bigint::text, jsonb_build_array($3::text, $4::text)::text)`,
+		verificationNoticeQueueMarkPrefix, id, source, mark); err != nil {
+		return 0, fmt.Errorf("link the verification mark to outbox row %d: %w", id, err)
+	}
+	return id, nil
+}
+
 // EnqueueUnder queues what stays of a status row under that row's id: its reason, or the look of a dropped close
 // request. It drops that row even while another run holds it: that run can end without posting the reason, and a post
 // or a close it did make is found under the same id.
