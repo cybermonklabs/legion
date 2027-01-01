@@ -318,6 +318,8 @@ var (
 var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound, "No /api/v2 route serves the method and path; GET /api/v2 lists every route.")
 
+	APIRouteEnded = v2Only("API_ROUTE_ENDED", http.StatusGone, "/api/v2 had a route for the method and path and has it no longer; the answer names the route that took its place, if one did.")
+
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest, "A log's after or before does not have the form of the log's position, or after is beyond the last position written; the error names the parameter and the position.")
 	//carry:part legion_codes.go
 

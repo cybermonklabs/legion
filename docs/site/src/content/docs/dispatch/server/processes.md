@@ -275,6 +275,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   An `/api/v1` route is the exception: it may go in the release that moves its last caller.
   A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  A page so old that it still calls an `/api/v2` route that went gets `410 API_ROUTE_ENDED`, and does the same.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
   Once only the new build serves, the next ask shows the notice of a newer build.

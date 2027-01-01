@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "routes",
     srcs = [
+        "api_v2_ended.go",
         "assets.go",
         "client_address.go",
         "csp_reports.go",
@@ -20,6 +21,7 @@ go_library(
         "service_desc.go",
         "testhooks.go",
     ],
+    embedsrcs = glob(["v2/ended/*"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -71,6 +73,7 @@ go_test(
         "access_log_test.go",
         "agent_bearer_page_test.go",
         "api_v1_end_test.go",
+        "api_v2_ended_test.go",
         "asset_access_line_hooks_test.go",
         "assets_encoding_test.go",
         "assets_test.go",
