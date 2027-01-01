@@ -104,18 +104,25 @@ describe("the list", () => {
     }
   );
 
-  test.each(["*", ">", "*.*", "*.>"])(
-    "notifications.agent.%s names nobody and is taken",
-    async (names) => {
-      const { program } = bench();
-      const add = [`notifications.agent.${names}`];
-      await program.list({ new_session: true });
-      expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
-        list: { topics: add },
-        refused: [],
-      });
-    }
-  );
+  test("a session's own lanes are left out without a word, and those of another one are refused", async () => {
+    const { program } = bench();
+    const [own = [], others = []] = [SESSION, "another-session"].map((session) => [
+      `notifications.dispatch.agent.ACME.${session}`,
+      `notifications.dispatch.agent.*.${session}`,
+      `notifications.envoy.notice._.${session}`,
+      `notifications.envoy.notice.*.${session}`,
+      `notifications.envoy.brokerwake.${session}`,
+      `notifications.github._._.merge_state.${session}.acme.widgets.7`,
+      `notifications.github._._.merge_state.${session}.>`,
+    ]);
+    await program.list({ new_session: true });
+    const closed = [...others, `notifications.github._._.merge_state.${SESSION}.acme.>`];
+    const add = [...own, ...closed, A];
+    expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
+      list: { topics: [A] },
+      refused: closed.map((topic) => ({ topic, reason: "private_lane" })),
+    });
+  });
 
   test("a topic of a whole list that had to wait brings a gap since that list once it is taken", async () => {
     const { service, program, pass } = bench();
