@@ -526,7 +526,7 @@ trap '
       // Bazel finds the machine's own.
       ...(process.env.LOOPBACK_LIBPQ ? { LOOPBACK_LIBPQ: process.env.LOOPBACK_LIBPQ } : {}),
       LEGION_E2E_COMPOSED_BUILD: "build",
-      LEGION_E2E_DISPATCH_BETWEEN: path.join(build, "envoy-dispatch"),
+      LEGION_E2E_COVERED_MIGRATIONS_DISPATCH: path.join(build, "envoy-dispatch"),
       COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
     },
     cwd: dir,

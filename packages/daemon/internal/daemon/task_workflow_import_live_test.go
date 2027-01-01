@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -70,7 +71,7 @@ func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 	}
 	fixtureenv.Live(t)
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
-		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", dispatchBetweenEnv)
+		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", coveredMigrationsDispatchEnv)
 	input := loadTwoTreeInputs(t)
 	if input.Server.Ref != release {
 		t.Fatalf("this import needs the %s writer, and the driver run supplies %s", release, input.Server.Ref)
@@ -102,22 +103,22 @@ func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
 	}
 }
 
-const dispatchBetweenEnv = "LEGION_E2E_DISPATCH_BETWEEN"
+const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
 
-// runReleaseBetween runs on d's database the Dispatch release that an older database needs before the candidate, until it
-// has copied the delivery state of the older events: the candidate refuses a database without that copy. It leaves d
-// stopped, with its own executable.
-func runReleaseBetween(t *testing.T, d *scratchDispatch) {
+// runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
+// until that release has copied the delivery state of the older events. The candidate refuses a database that lacks
+// either. It leaves d stopped, with its own executable.
+func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	t.Helper()
-	own := d.binary
-	d.binary = os.Getenv(dispatchBetweenEnv)
+	candidate := d.binary
+	d.binary = os.Getenv(coveredMigrationsDispatchEnv)
 	d.start()
 	conn, err := pgx.Connect(t.Context(), d.database)
 	if err != nil {
-		t.Fatalf("connect to the database of the release between: %v", err)
+		t.Fatalf("connect to the database of the last release that holds the covered migrations: %v", err)
 	}
 	defer conn.Close(context.Background())
-	testwait.Until(t, "the release between to copy the delivery state of the older events", func() (struct{}, bool) {
+	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state", func() (struct{}, bool) {
 		var seeded bool
 		if err := conn.QueryRow(t.Context(), `select seeded from event_delivery_rollout`).Scan(&seeded); err != nil {
 			t.Fatalf("read whether the delivery state is copied: %v", err)
@@ -125,9 +126,9 @@ func runReleaseBetween(t *testing.T, d *scratchDispatch) {
 		return struct{}{}, seeded
 	})
 	if !d.stop() {
-		t.Fatal("the release between did not stop")
+		t.Fatal("the last release that holds the covered migrations did not stop")
 	}
-	d.binary = own
+	d.binary = candidate
 }
 
 func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTurn) {
@@ -320,7 +321,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
-	runReleaseBetween(t, r.dispatch.scratchDispatch)
+	runCoveredRelease(t, r.dispatch.scratchDispatch)
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,
