@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 )
 
 // Setting is the scheduler setting that holds the profiles.
@@ -128,7 +129,5 @@ func Owner(repo string) string {
 // github.com/owner/name in lower case, with a GitHub login, one GitHub repository name and no .git
 // suffix.
 func ValidSource(repo string) bool {
-	path, ok := strings.CutPrefix(repo, "github.com/")
-	owner, name, _ := strings.Cut(path, "/")
-	return ok && repo == strings.ToLower(repo) && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name) && !strings.HasSuffix(name, ".git")
+	return buildersettings.ValidSource(repo)
 }

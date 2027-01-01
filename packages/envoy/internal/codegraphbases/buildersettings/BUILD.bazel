@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/codegraphbases/buildersettings",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/settingurl",
         "@io_k8s_apimachinery//pkg/util/validation",
         "@io_k8s_sigs_json//:json",

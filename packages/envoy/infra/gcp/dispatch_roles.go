@@ -316,8 +316,8 @@ func refuseDispatchSchedulerSettings(s dispatchSettings, env map[string]string, 
 
 // dispatchSchedulerBuilderRefusal holds a scheduler entry's builder settings to the values the
 // scheduler accepts at startup (configureCodegraph in cmd/dispatch), with the same rules: the
-// regional bucket pairs, the disk profiles, the probe workers on the spot class, and the builder
-// broker's URL.
+// regional bucket pairs, the disk profiles, the probe workers on the spot class, the builder
+// broker's URL, and the source bundle bucket and fallback repositories when either is set.
 func dispatchSchedulerBuilderRefusal(env map[string]string) error {
 	get := func(name string) string { return strings.TrimSpace(env[name]) }
 	production, err := buildersettings.BucketPair(buildersettings.BucketsSetting, get(buildersettings.BucketsSetting))
@@ -337,7 +337,20 @@ func dispatchSchedulerBuilderRefusal(env map[string]string) error {
 	if _, err := buildersettings.ProbeWorkers(get(buildersettings.ProbeWorkersSetting), get("DISPATCH_CODEGRAPH_SPOT_CLASS")); err != nil {
 		return fmt.Errorf("%s: %w", buildersettings.ProbeWorkersSetting, err)
 	}
-	return buildersettings.BrokerURLRefusal(get(buildersettings.BrokerURLSetting))
+	if err := buildersettings.BrokerURLRefusal(get(buildersettings.BrokerURLSetting)); err != nil {
+		return err
+	}
+	testOnly, err := readprofiles.Mode(readprofiles.TestOnlySetting, env[readprofiles.TestOnlySetting])
+	if err != nil {
+		return err
+	}
+	bucketErr, fallbackErr := buildersettings.SourceBundleRefusals(get(buildersettings.SourceBundleBucketSetting),
+		buildersettings.List(env[buildersettings.SourceBundleFallbackSetting]), buildersettings.List(env[buildersettings.PrivateSourcesSetting]),
+		testOnly, production, test)
+	if bucketErr != nil {
+		return bucketErr
+	}
+	return fallbackErr
 }
 
 const dispatchConnectionsPerPod = 142

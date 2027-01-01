@@ -5,7 +5,10 @@ go_library(
     srcs = ["readprofiles.go"],
     importpath = "github.com/sjawhar/envoy/internal/codegraphbases/readprofiles",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/cipher/githubname"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/codegraphbases/buildersettings",
+    ],
 )
 
 go_test(

@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
-	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -37,23 +37,12 @@ const (
 )
 
 var (
-	codegraphSourceBucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
-	codegraphSourceCommit     = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	codegraphBundleCRC        = crc32.MakeTable(crc32.Castagnoli)
+	codegraphSourceCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	codegraphBundleCRC    = crc32.MakeTable(crc32.Castagnoli)
 )
 
 func (c codegraphConfig) validateSourceBundleBucket() error {
-	if c.testOnly || !codegraphSourceBucketName.MatchString(c.sourceBundleBucket) {
-		return errors.New("DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET requires a bare bucket name on the real scheduler")
-	}
-	for _, pair := range []codegraphbases.BucketPair{c.production, c.test} {
-		for _, bucket := range pair {
-			if bucket == c.sourceBundleBucket {
-				return errors.New("DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET must be separate from the regional base buckets")
-			}
-		}
-	}
-	return nil
+	return buildersettings.SourceBundleBucketRefusal(c.sourceBundleBucket, c.testOnly, c.production, c.test)
 }
 
 func (b *codegraphBackend) BundleBucket(request codegraphsched.JobRequest) string {

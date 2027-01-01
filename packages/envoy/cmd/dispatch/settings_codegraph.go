@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -140,15 +139,10 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	}
 	config.sourceBundleBucket = get("SOURCE_BUNDLE_BUCKET")
 	config.sourceBundleFallback = splitCodegraphSetting(get("SOURCE_BUNDLE_FALLBACK"))
-	if config.sourceBundleBucket != "" || len(config.sourceBundleFallback) > 0 {
-		problems.invalid(codegraphSetting+"SOURCE_BUNDLE_BUCKET", config.validateSourceBundleBucket())
-	}
-	for _, repo := range config.sourceBundleFallback {
-		if !readprofiles.ValidSource(repo) || !slices.Contains(config.privateSources, repo) {
-			problems.invalid(codegraphSetting+"SOURCE_BUNDLE_FALLBACK", fmt.Errorf("%sSOURCE_BUNDLE_FALLBACK must name only normalized repositories in %sPRIVATE_SOURCES", codegraphSetting, codegraphSetting))
-			break
-		}
-	}
+	bucketErr, fallbackErr := buildersettings.SourceBundleRefusals(config.sourceBundleBucket, config.sourceBundleFallback,
+		config.privateSources, config.testOnly, config.production, config.test)
+	problems.invalid(buildersettings.SourceBundleBucketSetting, bucketErr)
+	problems.invalid(buildersettings.SourceBundleFallbackSetting, fallbackErr)
 	return config
 }
 
@@ -301,13 +295,7 @@ func codegraphDiskProfiles(raw string, problems *settingProblems) codegraphsched
 }
 
 func splitCodegraphSetting(value string) []string {
-	var values []string
-	for item := range strings.SplitSeq(value, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			values = append(values, item)
-		}
-	}
-	return values
+	return buildersettings.List(value)
 }
 
 var codegraphProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)

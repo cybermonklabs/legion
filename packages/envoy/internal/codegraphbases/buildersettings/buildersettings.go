@@ -1,7 +1,7 @@
 // Package buildersettings holds the rules for the values of the CodeGraph scheduler's builder
-// settings: the regional bucket pairs, the measured disk profiles, the probe workers and the
-// builder broker's URL. Dispatch's startup and the deployment component hold the settings to these
-// rules, so both refuse the same values.
+// settings: the regional bucket pairs, the measured disk profiles, the probe workers, the builder
+// broker's URL and the source bundle settings. Dispatch's startup and the deployment component hold
+// the settings to these rules, so both refuse the same values.
 package buildersettings
 
 import (
@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 	strictjson "sigs.k8s.io/json"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/settingurl"
 )
 
@@ -24,10 +26,69 @@ const (
 	DiskProfilesSetting = "DISPATCH_CODEGRAPH_DISK_PROFILES"
 	ProbeWorkersSetting = "DISPATCH_CODEGRAPH_PROBE_WORKERS"
 	BrokerURLSetting    = "DISPATCH_CODEGRAPH_BROKER_URL"
+
+	SourceBundleBucketSetting   = "DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET"
+	SourceBundleFallbackSetting = "DISPATCH_CODEGRAPH_SOURCE_BUNDLE_FALLBACK"
+	PrivateSourcesSetting       = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES"
 )
 
 // EngineHashPattern is the form of an engine hash: 64 lowercase hexadecimal digits.
 var EngineHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+var sourceBundleBucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+
+// List reads a comma-separated setting: each entry trimmed, and empty entries dropped.
+func List(value string) []string {
+	var values []string
+	for item := range strings.SplitSeq(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			values = append(values, item)
+		}
+	}
+	return values
+}
+
+// ValidSource reports whether repo is a source repository in the form the scheduler reads:
+// github.com/owner/name in lower case, with a GitHub login, one GitHub repository name and no .git
+// suffix.
+func ValidSource(repo string) bool {
+	path, ok := strings.CutPrefix(repo, "github.com/")
+	owner, name, _ := strings.Cut(path, "/")
+	return ok && repo == strings.ToLower(repo) && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name) && !strings.HasSuffix(name, ".git")
+}
+
+// SourceBundleBucketRefusal is the rule that bucket, the source bundle bucket, breaks, or nil: a
+// bare bucket name, separate from the production and test buckets, on a scheduler that is not
+// test-only.
+func SourceBundleBucketRefusal(bucket string, testOnly bool, production, test map[string]string) error {
+	if testOnly || !sourceBundleBucketName.MatchString(bucket) {
+		return errors.New(SourceBundleBucketSetting + " requires a bare bucket name on the real scheduler")
+	}
+	for _, pair := range []map[string]string{production, test} {
+		for _, name := range pair {
+			if name == bucket {
+				return errors.New(SourceBundleBucketSetting + " must be separate from the regional base buckets")
+			}
+		}
+	}
+	return nil
+}
+
+// SourceBundleRefusals are the rules that the source bundle bucket and the fallback repositories
+// break, each nil when kept. With neither set, both are kept. Each fallback repository is a
+// normalized repository among privateSources.
+func SourceBundleRefusals(bucket string, fallback, privateSources []string, testOnly bool, production, test map[string]string) (bucketErr, fallbackErr error) {
+	if bucket != "" || len(fallback) > 0 {
+		bucketErr = SourceBundleBucketRefusal(bucket, testOnly, production, test)
+	}
+	for _, repo := range fallback {
+		if !ValidSource(repo) || !slices.Contains(privateSources, repo) {
+			fallbackErr = fmt.Errorf("%s must name only normalized repositories in %s", SourceBundleFallbackSetting, PrivateSourcesSetting)
+			break
+		}
+	}
+	return bucketErr, fallbackErr
+}
 
 // ParseBucketPair decodes a comma-separated region=bucket pair.
 func ParseBucketPair(text string) (map[string]string, error) {

@@ -161,7 +161,8 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 	t.Parallel()
 	const sources, discoveryOnly, testOnly, brokerURL = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY", "DISPATCH_CODEGRAPH_TEST_ONLY", "DISPATCH_AGENT_SECRETS_URL"
-	readSettings := []string{schedulerReadProfilesEnv, schedulerReadServiceEnv, sources, "DISPATCH_APP_PEM_B64", discoveryOnly, testOnly, brokerURL, "DISPATCH_CODEGRAPH_MANAGER_CONTEXT"}
+	const bundleBucket, bundleFallback = "DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET", "DISPATCH_CODEGRAPH_SOURCE_BUNDLE_FALLBACK"
+	readSettings := []string{schedulerReadProfilesEnv, schedulerReadServiceEnv, sources, "DISPATCH_APP_PEM_B64", discoveryOnly, testOnly, brokerURL, "DISPATCH_CODEGRAPH_MANAGER_CONTEXT", bundleBucket, bundleFallback}
 	readSettings = append(readSettings, slices.Collect(maps.Keys(schedulerBuilderEnv()))...)
 	discovery := func(env map[string]string, value string) {
 		clear(env)
@@ -335,6 +336,47 @@ func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			requireSchedulerReadParity(t, base, rendered, readSettings, "", "", func(a *gcp.DispatchArgs) { a.Roles[2].Env[row.setting] = row.value })
+		})
+	}
+	for _, row := range []struct {
+		name, refusedBy, bucket, fallback string
+		edit                              func(env map[string]string)
+	}{
+		{"a source bundle bucket alone", "", "example-sources", "", nil},
+		{"a source bundle bucket with spaces", "", " example-sources ", "", nil},
+		{"a source bundle fallback", "", "example-sources", "github.com/example/private", nil},
+		{"a source bundle fallback with spaces and empty entries", "", "example-sources", " github.com/partner/widgets , ,github.com/example/private,", nil},
+		{"a source bundle bucket with a path", bundleBucket, "example-sources/bundles", "", nil},
+		{"a source bundle bucket as a gs URL", bundleBucket, "gs://example-sources", "", nil},
+		{"a source bundle bucket in upper case", bundleBucket, "Example-Sources", "", nil},
+		{"a source bundle bucket that ends in a hyphen", bundleBucket, "example-sources-", "", nil},
+		{"a source bundle bucket that is a production bucket", bundleBucket, "example-west", "", nil},
+		{"a source bundle bucket that is a test bucket", bundleBucket, "example-test-central", "", nil},
+		{"a source bundle bucket in test-only mode", bundleBucket, "example-sources", "", func(env map[string]string) { env[testOnly] = "1" }},
+		{"a source bundle fallback with no bucket", bundleBucket, "", "github.com/example/private", nil},
+		{"a source bundle fallback outside the private sources", bundleFallback, "example-sources", "github.com/example/other", nil},
+		{"a source bundle fallback in upper case", bundleFallback, "example-sources", "github.com/Example/private", nil},
+		{"a source bundle fallback that ends in .git", bundleFallback, "example-sources", "github.com/example/private.git", nil},
+		{"a source bundle fallback with no private sources", bundleFallback, "example-sources", "github.com/example/private", func(env map[string]string) { delete(env, sources) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			input := ""
+			if row.refusedBy != "" {
+				input = "roles"
+			}
+			requireSchedulerReadParity(t, base, rendered, readSettings, row.refusedBy, input, func(a *gcp.DispatchArgs) {
+				env := a.Roles[2].Env
+				if row.bucket != "" {
+					env[bundleBucket] = row.bucket
+				}
+				if row.fallback != "" {
+					env[bundleFallback] = row.fallback
+				}
+				if row.edit != nil {
+					row.edit(env)
+				}
+			})
 		})
 	}
 	for _, row := range []struct{ name, url string }{
