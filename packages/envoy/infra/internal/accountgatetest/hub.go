@@ -447,6 +447,16 @@ func (h *Hub) FileConfigMap(text string) string {
 	return name
 }
 
+// ChartValues is the hash of what a deploy of text gives the hub's chart, empty where text declares no accounts.
+func (h *Hub) ChartValues(text string) string {
+	h.t.Helper()
+	if h.FileConfigMap(text) == hubfile.SharedConfigMapName(StatefulSet) {
+		return ""
+	}
+	hash := sha256.Sum256([]byte("the chart's values of " + text))
+	return hex.EncodeToString(hash[:])
+}
+
 // Write gives the StatefulSet the pod template that mounts text. No pod has it yet.
 func (h *Hub) Write(text string) {
 	h.t.Helper()
@@ -464,6 +474,9 @@ func (h *Hub) Write(text string) {
 		set = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: StatefulSet, Namespace: Namespace}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(len(Members)))}}
 	}
 	set.Generation++
+	if own {
+		set.Annotations = map[string]string{accountgate.ChartValuesAnnotation: h.ChartValues(text)}
+	}
 	set.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{natsConfAnnotation: natsConf}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: hubfile.OwnVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
 		{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: file}, Items: []corev1.KeyToPath{{Key: "auth.conf", Path: "auth.conf"}}}},
 		{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + natsConfAnnotation + "']"}}}}},

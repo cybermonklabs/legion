@@ -373,7 +373,11 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 }
 
 func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	return s.storedWithUpdates(ctx, artifactID, nil)
+	doc, err := s.storedDocument(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return treeOf(doc)
 }
 
 func (s *Service) loadStored(ctx context.Context, artifactID string) (loaded LoadedDocument, err error) {
@@ -385,7 +389,7 @@ func (s *Service) loadStored(ctx context.Context, artifactID string) (loaded Loa
 	return loaded, err
 }
 
-func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
+func (s *Service) storedDocument(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	loaded, err := s.loadStored(ctx, artifactID)
 	if err != nil {
 		if store.ClientLeft(ctx, err) {
@@ -401,10 +405,5 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 	if doc == nil {
 		doc = newDocumentCopy()
 	}
-	if len(unstored) > 0 {
-		if err := crdt.ApplyUpdateV1(doc, unstored, nil); err != nil {
-			return nil, fmt.Errorf("%w: merge a room's not-yet-stored updates into the stored document: %w", ErrServiceUnavailable, err)
-		}
-	}
-	return treeOf(doc)
+	return doc, nil
 }

@@ -1,7 +1,6 @@
+import type { TextRewrite } from "@legion/contracts";
 import { Button, Chip, ChipSize, ChipText, type ChipTone } from "@legion/design/ui";
 import { type ComponentPropsWithRef, type ReactNode, type Ref, useRef, useState } from "react";
-
-import type { TextRewrite } from "../../api/types";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PanelPopover } from "../../components/PanelPopover";

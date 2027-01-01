@@ -1,7 +1,6 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
