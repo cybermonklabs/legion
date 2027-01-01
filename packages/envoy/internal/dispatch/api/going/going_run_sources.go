@@ -946,11 +946,30 @@ func sourcesShownIn(body []byte) goingrun.Sources {
 func projectsNamedIn(texts ...[]byte) []string {
 	named := make(map[string]struct{})
 	for _, text := range texts {
-		for _, key := range projectKeyInText.FindAll(text, -1) {
-			named[string(key)] = struct{}{}
+		for start := 0; start < len(text); {
+			if !projectKeyByte(text[start]) {
+				start++
+				continue
+			}
+			end := start + 1
+			for end < len(text) && projectKeyByte(text[end]) {
+				end++
+			}
+			if end-start > 1 {
+				for _, key := range projectKeyInText.FindAll(text[start:end], -1) {
+					if _, seen := named[string(key)]; !seen {
+						named[string(key)] = struct{}{}
+					}
+				}
+			}
+			start = end
 		}
 	}
 	return slices.Collect(maps.Keys(named))
+}
+
+func projectKeyByte(b byte) bool {
+	return 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
 }
 
 func (g goingSources) projects() []string {
