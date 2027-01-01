@@ -573,6 +573,7 @@ go_library(
         "recall_observe_intervals.go",
         "recall_observe_protocol.go",
         "recall_observe_run.go",
+        "recall_second.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
@@ -800,6 +801,7 @@ go_library(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/loadtest/recallsecond",
         "//packages/envoy/loadtest/signin",
         "//packages/envoy/natsconn",
         "//packages/envoy/relaywire",
@@ -4367,6 +4369,15 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# gazelle:exclude recall_second_test.go
+# keep
+go_test(
+    name = "loadtest_recall_second_test",
+    size = "small",
+    srcs = ["recall_second_test.go"],
+    embed = [":loadtest_lib"],
 )
 
 # gazelle:exclude campaign_recall_disposition_test.go
