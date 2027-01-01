@@ -35,7 +35,6 @@ API_DATA = [
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
-    "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
@@ -761,13 +760,13 @@ _PARTS = {
         tags = _ALONE,
     ),
 } | {
-    "sight_walk_%d_test" % part: _part(
-        ["sight_walk_%d" % part],
+    group + "_test": _part(
+        [group],
         check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["sight_walk_%d" % part for part in range(1, 13)]
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves

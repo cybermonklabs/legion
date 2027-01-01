@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	apidisplaymodel "github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -159,7 +160,13 @@ const (
 )
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.Depths(), core.SearchQueryParts{Words: true})
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true})
+}
+
+func keywordListDepthsForTest(depths core.SearchKeywordListDepthsForTest) core.SearchKeywordListDepths {
+	read := depths.Depths()
+	read.Looked = searchConditionListed
+	return read
 }
 
 var SearchKeywordListScoreForTest = searchKeywordListScore
@@ -515,6 +522,10 @@ var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
+const SearchAsOfDocumentWordsForTest = searchAsOfDocumentWords
+
+const SearchAsOfPriceOfWordsForTest = searchAsOfPriceOfWords
+
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
 var SearchStepClockEndForTest = searchStepClock.end
@@ -543,16 +554,24 @@ const SearchStepStatementForTest = searchStepStatement
 
 const SearchTimeoutFallbackBudgetForTest = SearchTimeoutFallbackBudget
 
-const SearchStepAsksAtCutForTest = searchStepAsksAtCut
-
 const SearchStepDisplayForTest = searchStepDisplay
+
+func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results []displaymodel.SearchResult, asks []string, trees bool) error {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut || len(asks) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	read := queueAsksAtTheCut(batch, asks, cut)
+	if err := pool.SendBatchInOneTrip(ctx, batch).Close(); err != nil {
+		return err
+	}
+	read.LeaveOut(ctx, results, asks, trees)
+	return nil
+}
 
 var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (SearchPageForTest, error) {
 	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
-}
-
-var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, trees bool) error {
-	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, trees)
 }
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement

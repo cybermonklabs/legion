@@ -9,11 +9,13 @@ import type { SessionNews } from "../native/host";
 const PACKAGE = path.resolve(import.meta.dir, "../..");
 const text = (name: string) => readFileSync(path.join(PACKAGE, name), "utf-8");
 
-test("the README's program is the file that the type check compiles", () => {
-  const section = text("README.md").split("\n## Session mail\n")[1]?.split("\n## ")[0];
-  expect(section?.match(/```ts\n([\s\S]*?)```/)?.[1]).toBe(
-    text("test/native/readme-session-mail.ts")
-  );
+test("the README's programs are the files that the type check compiles", () => {
+  const section = text("README.md").split("\n## Session mail\n")[1]?.split("\n## ")[0] ?? "";
+  expect([...section.matchAll(/```ts\n([\s\S]*?)```/g)].map(([, code]) => code)).toEqual([
+    text("test/native/readme-session-mail.ts"),
+    text("test/native/readme-clear.ts"),
+    text("test/native/readme-session-move.ts"),
+  ]);
 });
 
 test("the README's program shows a message once, also after a start before its receipt", async () => {

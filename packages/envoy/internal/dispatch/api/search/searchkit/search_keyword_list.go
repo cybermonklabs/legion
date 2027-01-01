@@ -33,6 +33,13 @@ var searchKeywordListProductionDepths = core.SearchKeywordListDepths{
 	KindScan: contracts.SearchKindDepth,
 }
 
+func (p SearchParameters) keywordListDepths() core.SearchKeywordListDepths {
+	if p.listDepths != nil {
+		return *p.listDepths
+	}
+	return searchKeywordListProductionDepths
+}
+
 func searchKeywordListKindIndex(kind string, path searchBM25Path, missing store.SearchIndexSet) (index string, own bool) {
 	own = path != searchBM25Wide && !missing.Has(searchBM25KindIndex(kind))
 	if own {
@@ -509,7 +516,7 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 		return searchBM25Read{path: read.path}, err
 	}
 	read.matched = matched
-	depths := searchKeywordListProductionDepths
+	depths := parameters.keywordListDepths()
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
 	for {
 		rows, err := tx.Query(ctx, statement, arguments...)
