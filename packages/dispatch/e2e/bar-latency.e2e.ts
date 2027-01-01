@@ -155,7 +155,8 @@ async function planInTheBar(page: Page, words: string): Promise<RunPress> {
   const doLine = bar.locator("#search-option-do");
   await expect(doLine, "the Do line for a change").toBeVisible();
   await expect(async () => {
-    if ((await doLine.getAttribute("aria-selected")) !== "true") await page.keyboard.press("ArrowDown");
+    if ((await doLine.getAttribute("aria-selected")) !== "true")
+      await page.keyboard.press("ArrowDown");
     await expect(doLine).toHaveAttribute("aria-selected", "true", { timeout: 300 });
   }, "the Do line chosen for Enter").toPass({ timeout: 15_000 });
   await armRun(page, planInBar);

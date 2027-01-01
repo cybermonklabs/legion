@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ASKED, flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
 import { resetKeptRun } from "./run-store";
@@ -156,6 +157,35 @@ test("a read that agrees with the finished answer opens no second stream", async
     expect(runStreams(bar)).toHaveLength(1);
     expect(answers()).toEqual([VAULT]);
     expect(runView().textContent).toContain("Vault issues");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer's table in the bar says when its run ended, and Show all opens the whole table over the bar", async () => {
+  const bar = openBar();
+  const ended = "2026-12-31T16:42:00Z";
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: VAULT });
+    await give(bar, "run-1", "block", {
+      ...VAULT_TABLE,
+      rows: Array.from({ length: 12 }, (_, at) => ({ issues: at, project: `Vault ${at}` })),
+    });
+    await give(bar, "run-1", "reply", { items: [], text: VAULT });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      finished_at: ended,
+      reply: VAULT,
+      state: "done",
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await flush();
+    const caption = within(runView()).getByTestId("going-block-caption");
+    expect(caption.textContent).toBe(`Vault issues · as of ${clockWords(Date.parse(ended))}`);
+    await bar.user.click(within(runView()).getByTestId("going-block-show-all"));
+    const whole = screen.getByRole("dialog", { name: caption.textContent ?? "" });
+    expect(within(whole).getAllByRole("row")).toHaveLength(13);
   } finally {
     bar.restore();
   }
