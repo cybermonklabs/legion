@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Release support for archive validation, the pinned AWS provider, the Dispatch
-# comparison branch and changelog validation.
+# Release support for archive validation, the pinned AWS provider and changelog
+# validation.
 # GitHub Releases, npm and image publication are driven by release.yaml.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|infra-targets|gather-assets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <add-asset|aws-provider-decision|check-built|extract-built|handed|legion-targets|infra-targets|gather-assets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -53,14 +53,6 @@ quote_all() {
   printf '%s' "${quoted% }"
 }
 
-github_known_hosts() {
-  cat <<'KNOWN_HOSTS'
-github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-KNOWN_HOSTS
-}
-
 fail_error() {
   echo "::error::release-push.sh $command: $1" >&2
   exit 1
@@ -70,26 +62,6 @@ exit_removes=()
 on_exit_remove() {
   exit_removes+=("$1")
   trap 'rm -rf "${exit_removes[@]}"' EXIT
-}
-
-ssh_dir=''
-
-deploy_key_env() {
-  local key known_hosts
-  [ -z "$ssh_dir" ] || return 0
-  [ -n "${DEPLOY_KEY:-}" ] || fail_error "DEPLOY_KEY holds the deploy key to reach GitHub with; it is unset or empty."
-  [ -n "${GITHUB_REPOSITORY:-}" ] || fail_error "GITHUB_REPOSITORY names the repository on GitHub; it is unset or empty."
-  ssh_dir=$(mktemp -d)
-  on_exit_remove "$ssh_dir"
-  (
-    umask 077
-    printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
-    github_known_hosts > "$ssh_dir/known_hosts"
-  )
-  printf -v key '%q' "$ssh_dir/key"
-  printf -v known_hosts '%q' "$ssh_dir/known_hosts"
-  export GIT_SSH_COMMAND="ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
-  remote="git@github.com:$GITHUB_REPOSITORY.git"
 }
 
 # Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
@@ -413,89 +385,6 @@ run_commit_sha() {
   printf '%s\n' "$sha"
 }
 
-readonly pin_branch=release-pin
-readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
-readonly pin_tag_prefix=legion-envoy-v
-
-# pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
-# $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
-# checkout, index or work tree of the clone is written), and set pin_commit to it. Its author is
-# github-actions[bot], both its dates are the release commit's, it is never signed, and its
-# message names the release, so one release has one pin commit wherever it is written: push-pin
-# pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit and pinned (the commit the release's file pins).
-pin_commit_for() {
-  local tag=$1 listed mode text blob scratch tree date pin_message
-  release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
-    fail_error "this clone has no tag $(quote_all "$tag")"
-  [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
-    fail_error "the tag $(quote_all "$tag") names $release_commit, not the run's commit $2"
-  listed=$(git ls-tree "$release_commit" -- "$pins_file") || fail_error "reading $pins_file at $release_commit failed"
-  [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
-    fail_error "$release_commit holds no regular file $pins_file"
-  mode=${listed%% *}
-  text=$(git cat-file blob "$release_commit:$pins_file") || fail_error "reading $pins_file at $release_commit failed"
-  pinned=$(printf '%s\n' "$text" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p')
-  is_commit_sha "$pinned" ||
-    fail_error "$pins_file at $release_commit gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
-  pin_message="ci(dispatch): the two-build tests' previous release is $tag"
-  blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
-    git hash-object -w --stdin) || fail_error "writing the moved $pins_file failed"
-  scratch=$(mktemp -d) || fail_error "making a directory for the pin commit's index failed"
-  on_exit_remove "$scratch"
-  GIT_INDEX_FILE=$scratch/index git read-tree "$release_commit" || fail_error "reading the tree of $release_commit failed"
-  GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
-  tree=$(GIT_INDEX_FILE=$scratch/index git write-tree --missing-ok) || fail_error "writing the tree failed"
-  # Gone before any push, so nothing of this command is on disk while it pushes.
-  rm -rf -- "$scratch" || fail_error "removing the pin commit's index failed"
-  date=$(git -c log.showSignature=false log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
-  # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
-  # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
-  pin_commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-    GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-    GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
-    git -c i18n.commitEncoding=UTF-8 commit-tree --no-gpg-sign "$tree" -p "$release_commit" -m "$pin_message") ||
-    fail_error "writing the commit failed"
-}
-
-# genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
-# that names <held> on origin, as push-pin pushed it; a head anyone else wrote is not. The tags are
-# origin's because the publish job's checkout holds none. push-pin replaces a head this is false
-# for, so a tag or source it cannot read, or a tag this clone holds at another object, refuses the
-# push instead. ls-remote matches a pattern at the end of a ref, so a row counts only where its ref
-# starts with the tag prefix.
-genuine_pin() {
-  local head=$1 held=$2 prefix="refs/tags/$pin_tag_prefix" listed row object ref expected
-  local -A objects=() commits=()
-  listed=$(git ls-remote --tags origin "$prefix*" 2> /dev/null) ||
-    fail_error "reading the release tags from origin failed, so $pin_branch stays at $head"
-  while IFS= read -r row; do
-    [[ $row =~ ^([0-9a-f]{40})$'\t'(refs/tags/.+)$ ]] ||
-      fail_error "origin's list of release tags is malformed, so $pin_branch stays at $head"
-    object=${BASH_REMATCH[1]} ref=${BASH_REMATCH[2]}
-    [[ $ref == "$prefix"* ]] || continue
-    if [[ $ref == *'^{}' ]]; then
-      ref=${ref%'^{}'}
-      [ -n "${objects[$ref]:-}" ] ||
-        fail_error "origin's list of release tags is malformed, so $pin_branch stays at $head"
-    else
-      objects[$ref]=$object
-    fi
-    commits[$ref]=$object
-  done <<< "$listed"
-  for ref in "${!objects[@]}"; do
-    [ "${commits[$ref]}" = "$held" ] || continue
-    git fetch -q --no-tags --no-write-fetch-head origin "${objects[$ref]}:$ref" > /dev/null 2>&1 ||
-      fail_error "fetching a release tag that names $held from origin failed, so $pin_branch stays at $head"
-    # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
-    # the list it holds, and the subshell's exit must remove none of the caller's directories.
-    expected=$( (exit_removes=(); pin_commit_for "${ref#refs/tags/}" "$held" && printf '%s\n' "$pin_commit") 2> /dev/null) ||
-      fail_error "making the pin commit of a release tag that names $held failed, so $pin_branch stays at $head"
-    [ "$expected" = "$head" ] && return 0
-  done
-  return 1
-}
-
 # A package directory for fold-orphans and fold-check.
 # It goes into paths and pathspecs, so package_dir_re keeps it free of
 # pathspec magic (a leading ':') and of glob characters and it needs no
@@ -753,83 +642,6 @@ case "$command" in
       fail_error "tag $tag names $tagged_commit, not $GITHUB_SHA, the commit this run builds, and its published release lacks $(quote_all "${missing[@]}"): only a run at $tagged_commit finishes it, so nothing was built"
     echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
     echo action=finish
-    ;;
-  push-pin)
-    [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
-    tag=$2
-    [[ $tag == "$pin_tag_prefix"* ]] ||
-      fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
-    tag_ref="refs/tags/$tag"
-    git check-ref-format "$tag_ref" > /dev/null 2>&1 ||
-      fail_error "invalid release tag; refusing it"
-    run_commit_sha
-    if ! git show-ref --verify --quiet "$tag_ref"; then
-      tag_refs=$(git ls-remote --refs origin "$tag_ref" 2> /dev/null) ||
-        fail_error "reading the requested release tag from origin failed"
-      tag_object=''
-      while IFS=$'\t' read -r object ref; do
-        [ "$ref" != "$tag_ref" ] || tag_object=$object
-      done <<< "$tag_refs"
-      [[ $tag_object =~ ^[0-9a-f]{40}$ ]] ||
-        fail_error "origin has no requested release tag"
-      git fetch -q --no-tags --no-write-fetch-head origin "$tag_object:$tag_ref" > /dev/null 2>&1 ||
-        fail_error "fetching the requested release tag from origin failed"
-    fi
-    pin_commit_for "$tag" "$GITHUB_SHA"
-    commit=$pin_commit
-    # A re-run of an older release's job must not move the pin back. main is protected, so a main
-    # that already pins a commit this release's commit is an ancestor of (as after the pin pull
-    # request merged and the branch was deleted) means no move. The branch is not protected, so it
-    # is believed only when its head is the pin commit of the release it names (genuine_pin);
-    # any other head is replaced, but one that cannot be checked is left and the push refused.
-    # Both heads are read from origin, never from the address the push goes to: the job's clone lacks
-    # the folders of other commits, and git fetches a missing one from origin alone.
-    main_head=$(git ls-remote origin refs/heads/main | cut -f1) || fail_error "reading main's head failed"
-    if [ -n "$main_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head origin "$main_head" ||
-        fail_error "fetching main's head $main_head failed"
-      main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
-        fail_error "reading $pins_file at main's head $main_head failed"
-      if is_commit_sha "$main_pin" && git merge-base --is-ancestor "$GITHUB_SHA" "$main_pin" 2> /dev/null; then
-        echo "::notice::main already pins $main_pin, which holds this release's $GITHUB_SHA, so $pin_branch is left as it is"
-        exit 0
-      fi
-    fi
-    branch_head=$(git ls-remote origin "refs/heads/$pin_branch" | cut -f1) ||
-      fail_error "reading the head of $pin_branch failed"
-    if [ -n "$branch_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head origin "$branch_head" ||
-        fail_error "fetching $pin_branch's head $branch_head failed"
-      held_file=$(git ls-tree "$branch_head" -- "$pins_file") ||
-        fail_error "reading $pins_file at $pin_branch's head $branch_head failed"
-      held=''
-      if [[ $held_file =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]]; then
-        held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
-          fail_error "reading $pins_file at $pin_branch's head $branch_head failed"
-      fi
-      if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
-        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null && genuine_pin "$branch_head" "$held"; then
-        echo "::notice::$pin_branch already pins $held, a later release than this release's $GITHUB_SHA, so it stays at $branch_head"
-        exit 0
-      fi
-    fi
-    deploy_key_env
-    # One branch for every release, moved to each, so no release leaves a branch nobody merges:
-    # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
-    # moves the pins").
-    if ! git push --force "$remote" "$commit:refs/heads/$pin_branch"; then
-      head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
-      fail_error "pushing $pin_branch was refused; its head is $(quote_all "${head:-none}"), not this job's commit $commit"
-    fi
-    head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
-    [ "$head" = "$commit" ] ||
-      fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
-    echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
-    ;;
-  pin-commit)
-    [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-commit <tag>"
-    pin_commit_for "$2"
-    printf '%s\n' "$pin_commit"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

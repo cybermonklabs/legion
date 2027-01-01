@@ -171,10 +171,12 @@ var sightRefusedSteps = map[string]string{
 	"POST /api/v1/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v1/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v1/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v2/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v2/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 }
 
@@ -221,7 +223,6 @@ var sightWriteParts = map[string]int{
 	"DELETE /api/v2/asks/{id}/followers/{session_id}":                        2,
 	"PUT /api/v1/asks/{id}/followers/{session_id}":                           2,
 	"PUT /api/v2/asks/{id}/followers/{session_id}":                           2,
-	"POST /api/v1/asks/{id}/instructed-rewrites":                             2,
 	"POST /api/v2/asks/{id}/instructed-rewrites":                             2,
 	"POST /api/v1/asks/{id}/resolve":                                         2,
 	"PUT /api/v2/asks/{id}/rewrite":                                          2,
@@ -330,7 +331,6 @@ var sightWriteParts = map[string]int{
 	"PATCH /api/v1/me/agent-tokens/{id}":                                     12,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     12,
 	"PUT /api/v1/me/agents/{session_id}/state":                               2,
-	"POST /api/v2/me/capability-checks":                                      12,
 	"PUT /api/v1/me/documents/{id}/read":                                     2,
 	"DELETE /api/v2/me/github-account":                                       12,
 	"POST /api/v1/me/inbox/dismiss":                                          2,
@@ -404,6 +404,7 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
+	"PATCH /api/v2/agents/{session_id}":                                                                                 "the session itself alone, and its answer is the session's own count and reason, no project's row; every person and every other session is refused",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
@@ -421,7 +422,6 @@ var sightUnsentWrites = map[string]string{
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":                                                          "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":                                                             "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":                                                   "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
-	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text":                                                  "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}":                                                 "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":                                                      "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                                                                       "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",

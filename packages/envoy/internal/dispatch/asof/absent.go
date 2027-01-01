@@ -256,6 +256,14 @@ func BlockFields(prefix string) []AbsentField {
 	}
 }
 
+// SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
+func SessionAnswersFields() []AbsentField {
+	return []AbsentField{
+		{Pointer: "/items/*/ask/question", Reason: ReasonAskWording},
+		{Pointer: "/items/*/ask/question_tree", Reason: ReasonAskWording},
+	}
+}
+
 // SearchFields are the fields of a search answer. An ask hit's href links the ask's typed block
 // only while the block is a node of the reference graph, which is the graph now: it is left out
 // where the block's document changed after the cut. An ask hit's snippet, and its tree in an
