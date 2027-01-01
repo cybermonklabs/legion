@@ -234,15 +234,21 @@ The place says once why it stands and since when, and the next write that moves 
 
 ## The next connections, a stand and the end
 
-`Move` opens both readings anew and has the claim renewed before the next write of a place, a mark or a sign, since a write of the old connections can still land.
-What an older reading still brings is dropped.
+`Move` has the claim renewed before the next write of a place, a mark or a sign, since a write of the old connections can still land.
+A copy that waits over `Move` was judged on connections that the slice no longer has, so its message is judged again when its turn comes.
+The list and the chain stay those of the message's place in the log, and the private list is the one that the new connections have read.
+The message then goes out whole or cut, is left out, or waits for that list, as a new message does.
+No `project_removed` word comes of it, since only a list takes a project away.
+A gap and a `project_removed` word go out as they are, and waiting mail of the old log is asked of its pass again.
 `Stand` stores the given stop once at the stored positions, and then the slice sends nothing until the next `Move`.
 It reads on meanwhile, up to its look-ahead.
+`Stand`, `Move` and a sign of loss take back what waits in the copy writer's queue.
+A copy that the writer is already writing stays there until it has its result.
 `Settle` ends both readings and returns when no write is open, or when its context ends.
 `StorePlace` then looks once more and stores the place, and the log place covers only what is stored.
 A look that takes more than half of the given time is not waited for: the older place stays, and the next owner reads more.
 The mailbox place keeps the hold for a former owner's late copies.
-A `StorePlace` without an answer lets the slice read on.
+A `StorePlace` without an answer lets the slice read on, and what an older reading still brings is dropped.
 
 ## Identities
 

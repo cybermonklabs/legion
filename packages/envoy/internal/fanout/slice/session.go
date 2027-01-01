@@ -71,6 +71,9 @@ type openCopy struct {
 	work       *logWork
 	flight     *copyWork
 	owed       *owing
+	rights     route.Rights
+	replaced   []string
+	stale      bool
 }
 
 type due struct {
@@ -169,6 +172,18 @@ func (c *core) send(s *session) {
 		if o.unjudged || s.starting() != nil && !o.own && !o.stood || !c.ready(s) {
 			return
 		}
+		if o.stale && slices.Contains([]finding{absent, hidden}, c.finds(s, o)) {
+			if err := c.judgeAgain(s, o); err != nil {
+				slog.ErrorContext(c.ctx, "fanout: a copy cannot be judged again and waits", "slice", c.cfg.Slice, "session", s.name, "log_seq", o.m.Seq, "error", err)
+				s.settling = true
+				c.later(func() {
+					s.settling = false
+					c.send(s)
+				})
+				return
+			}
+			continue
+		}
 		switch c.settleCopy(s, o) {
 		case contradicted, unproved:
 			return
@@ -255,7 +270,10 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		return
 	case copywrite.NotSent:
 		c.front.cannotLand(o.flight)
-		if s.behind == nil {
+		switch {
+		case r.Err == nil:
+			c.send(s)
+		case s.behind == nil:
 			c.stop(fmt.Errorf("slice: the copy writer took no copy: %w", r.Err))
 		}
 		return

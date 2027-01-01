@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -35,6 +36,7 @@ type core struct {
 	owner            state.Owner
 	logID, mailboxID string
 	route            *route.State
+	asked            judgements
 	sessions         map[string]*session
 	front            *frontier
 
@@ -117,6 +119,18 @@ func newCore(r *Runner) *core {
 	return c
 }
 
+// judgements keeps what route asks about the message that it judges, since route itself goes on to later lists and
+// chains, and a copy that waits can have to be judged once more by those of its own message.
+type judgements struct {
+	route.Visibility
+	of map[string]route.Judgement
+}
+
+func (j judgements) Judge(asked route.Judgement) (route.Answer, []byte, error) {
+	j.of[asked.Session] = asked
+	return j.Visibility.Judge(asked)
+}
+
 func (c *core) run(parent context.Context, start Start) error {
 	c.ctx, c.stop = context.WithCancelCause(parent)
 	defer c.workers.Wait()
@@ -181,7 +195,8 @@ func (c *core) load(start Start) {
 	c.reads, c.compared, c.stoodAt = newReads(from.Seq, start.compared), start.copiesRead, start.stoodAt
 	c.reads.add(readMessage{Known: from})
 	c.reads.add(readMessage{Known: c.placedAt().Known})
-	c.route = route.New(c.d.Lists, c.d.Visible, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
+	c.asked = judgements{Visibility: c.d.Visible, of: make(map[string]route.Judgement)}
+	c.route = route.New(c.d.Lists, c.asked, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
 	c.route.Owns(c.owns)
 	for name, row := range start.Rows {
 		s := c.session(name)
@@ -427,6 +442,7 @@ func (c *core) message(m route.Message) error {
 			return err
 		}
 	}
+	clear(c.asked.of)
 	verdict, err := c.route.Apply(m)
 	if err != nil {
 		return err
@@ -470,6 +486,9 @@ func (c *core) message(m route.Message) error {
 		}
 	}
 	for name, copies := range bySession(m, verdict.Copies) {
+		for _, o := range copies {
+			o.rights, o.replaced = c.asked.of[name].Rights, c.asked.of[name].Replaced
+		}
 		c.takeLive(c.session(name), work, copies)
 	}
 	var impossible error
@@ -492,6 +511,73 @@ func (c *core) message(m route.Message) error {
 	}
 	c.front.complete(work)
 	return nil
+}
+
+// takeBack leaves nothing in the writer but what it is writing, so no copy goes out of its queue while the slice
+// stands still, or on the next connections as it was judged on these.
+func (c *core) takeBack() {
+	for _, s := range c.sessions {
+		if s.sent != nil {
+			c.d.Writer.TakeBack(s.name)
+		}
+	}
+}
+
+func (c *core) outdate() {
+	for _, s := range c.sessions {
+		for _, o := range s.open {
+			o.stale = ofMessage(o.copy.Kind)
+		}
+	}
+}
+
+// judgeAgain puts in place of the session's first open copy, which was judged on ended connections, what its
+// message gives now. Mail of the old log is asked of its pass again.
+func (c *core) judgeAgain(s *session, o *openCopy) error {
+	if o.owed != nil {
+		c.fallBehind(s, native.FanoutBehindCopiesInLine)
+		return nil
+	}
+	verdict, err := c.verdictAgain(s, o)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(verdict.Copies) > 0:
+		o.copy, o.stale = verdict.Copies[0], false
+		return nil
+	case len(verdict.Behind) > 0:
+		o.unjudged = true
+		c.fallBehind(s, native.FanoutBehindRightsNotReadable)
+		return nil
+	}
+	if len(verdict.Dropped) > 0 && verdict.Dropped[0].Reason == route.DropUnreadable {
+		if told := c.noCopy(s, o.m); len(told) > 0 {
+			told[0].work = o.work
+			s.open[0] = told[0]
+			return nil
+		}
+	}
+	s.open = s.open[1:]
+	c.complete(s, due{work: o.work})
+	return nil
+}
+
+// verdictAgain is route's answer for the message of o and its session alone, by the list and the chain that first
+// brought the message there. An exact topic stands for the ones of that list, which are not kept.
+func (c *core) verdictAgain(s *session, o *openCopy) (route.Verdict, error) {
+	own := route.ListEntry{
+		Session: s.name, Kind: route.EntryList, Topics: []string{contracts.PublicForm(o.m.Subject)},
+		Rights: o.rights, Change: o.copy.Change, FirstSeq: o.copy.ListSeq, Seq: o.m.Seq,
+	}
+	entries := []route.ListEntry{own}
+	for i, name := range slices.Backward(o.replaced) {
+		entries = append(entries, route.ListEntry{Session: name, Kind: route.EntryHandover, Successor: entries[len(entries)-1].Session, FirstSeq: uint64(i) + 1, Seq: o.m.Seq})
+	}
+	again := route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
+	again.Owns(func(session string) bool { return session == s.name })
+	again.Load(entries)
+	return again.Apply(o.m)
 }
 
 func (c *core) takeLive(s *session, work *logWork, copies []*openCopy) {
