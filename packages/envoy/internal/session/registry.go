@@ -1788,7 +1788,7 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 	return cs.entry, nil
 }
 
-func (r *SessionRegistry) LastSeen(sessionID string) int64 {
+func (r *SessionRegistry) LastSeen(_ context.Context, sessionID string) int64 {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()

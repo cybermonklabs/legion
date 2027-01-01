@@ -151,10 +151,10 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 	return true, err
 }
 
-func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
+func sessionLastHeartbeat(ctx context.Context, sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, id, entry)
+		return lastSeenOf(ctx, sessions, id, entry)
 	}
 }
 
