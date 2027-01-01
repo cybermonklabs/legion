@@ -959,7 +959,62 @@ test("replies at the foot at 1440 px: the folded line names who wrote the newest
   await expect(line(card).locator("[data-foot-line-count]")).toContainText("2");
 });
 
-// SLOW(>=2s): a long approval, a question and a thread seeded, then lines pressed, items switched, the page reloaded and a reply sent.
+// SLOW(>=2s): a long approval, a question and a thread seeded, then lines pressed, items switched and the page reloaded.
+test("replies at the foot at 1440 px: the reader's own fold or unfold holds for that item when they come back to it, until the page reloads", async ({
+  page,
+}) => {
+  const approval = await seedApproval();
+  const question = await seedQuestion(2, false);
+  const thread = await seedThread(2, false);
+  const opened = async (seeded: Seeded): Promise<Locator> => {
+    await selectRow(page, seeded.row);
+    const card = inboxPane(page)
+      .locator(seeded === thread ? seeded.card : `article[data-ask-card="${seeded.row}"]`)
+      .first();
+    await expect(card, "the open item").toBeVisible();
+    await expect(line(card), "the line").toBeVisible();
+    return card;
+  };
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(INBOX);
+  const pressed = new Map<string, "line" | "open">();
+  for (const seeded of [question, approval]) {
+    const card = await opened(seeded);
+    const rule = await formByTheRule(card);
+    await expect(conversation(card), "the form the rule gives").toHaveAttribute(
+      "data-foot-conversation",
+      rule
+    );
+    const chosen = rule === "open" ? "line" : "open";
+    await line(card).click();
+    await expect(conversation(card), "the reader's press").toHaveAttribute(
+      "data-foot-conversation",
+      chosen
+    );
+    pressed.set(seeded.row, chosen);
+  }
+  const other = await opened(thread);
+  await expect(conversation(other), "another item follows the rule").toHaveAttribute(
+    "data-foot-conversation",
+    await formByTheRule(other)
+  );
+  for (const seeded of [question, approval]) {
+    const card = await opened(seeded);
+    await expect(conversation(card), "the item comes back as the reader left it").toHaveAttribute(
+      "data-foot-conversation",
+      pressed.get(seeded.row) ?? ""
+    );
+  }
+  await page.reload();
+  for (const seeded of [question, approval]) {
+    const card = await opened(seeded);
+    await expect(conversation(card), "after a reload the rule decides again").toHaveAttribute(
+      "data-foot-conversation",
+      await formByTheRule(card)
+    );
+  }
+});
+
 // SLOW(>=2s): a thread with two replies seeded, then its replies folded and a reply sent.
 test("replies at the foot at 1440 px: a reply sent while the replies are folded opens them at that reply", async ({
   page,

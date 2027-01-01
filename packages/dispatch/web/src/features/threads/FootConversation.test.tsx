@@ -314,6 +314,55 @@ test("the reader's own fold or unfold stands against the item and the pane's siz
   view.unmount();
 });
 
+test("the reader's own fold or unfold holds for that item when the reader comes back to it, until the page loads again", async () => {
+  const user = userEvent.setup();
+  const page = client();
+  const pane = (threadId: string, queries: QueryClient = page) => (
+    <Pane queries={queries}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId={threadId}
+        unread={false}
+      >
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+  const folded = render(pane("thread-1"));
+  expect(form(folded)).toBe("open");
+  await user.click(screen.getByRole("button", { expanded: true }));
+  expect(form(folded)).toBe("line");
+  folded.unmount();
+
+  const other = render(pane("thread-2"));
+  expect(form(other), "another item follows the rule").toBe("open");
+  await user.click(screen.getByRole("button", { expanded: true }));
+  other.unmount();
+
+  sizes.item = 441;
+  const opened = render(pane("thread-3"));
+  expect(form(opened)).toBe("line");
+  await user.click(screen.getByRole("button", { expanded: false }));
+  expect(form(opened)).toBe("open");
+  opened.unmount();
+
+  sizes.item = 300;
+  const backFolded = render(pane("thread-1"));
+  expect(form(backFolded), "the item the reader folded comes back folded").toBe("line");
+  backFolded.unmount();
+  sizes.item = 441;
+  const backOpened = render(pane("thread-3"));
+  expect(form(backOpened), "the item the reader opened comes back open").toBe("open");
+  backOpened.unmount();
+
+  sizes.item = 300;
+  const reloaded = render(pane("thread-1", client()));
+  expect(form(reloaded), "a new load of the page follows the rule").toBe("open");
+  reloaded.unmount();
+});
+
 const REPLY_HEIGHT = 100;
 const AREA_HEIGHT = 250;
 const grown = new Map<number, number>();

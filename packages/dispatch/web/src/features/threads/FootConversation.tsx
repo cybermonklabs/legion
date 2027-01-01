@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -48,9 +48,15 @@ export function FootLineRoom(): ReactNode {
   return <div aria-hidden="true" className={LINE_HEIGHT} data-foot-line-room="" />;
 }
 
-interface Choice {
-  readonly open: boolean;
-  readonly threadId: string;
+const readersChoices = new WeakMap<QueryClient, Map<string, boolean>>();
+
+function choicesOf(client: QueryClient): Map<string, boolean> {
+  let choices = readersChoices.get(client);
+  if (choices === undefined) {
+    choices = new Map();
+    readersChoices.set(client, choices);
+  }
+  return choices;
 }
 
 interface FootState {
@@ -79,11 +85,8 @@ function useFootOpen(
   { sent, threadId }: { sent: boolean; threadId: string }
 ): [FootState, (open: boolean) => void] {
   const { area } = parts;
-  const choice = useRef<Choice | undefined>(undefined);
-  const chosen = useCallback(
-    () => (choice.current?.threadId === threadId ? choice.current.open : undefined),
-    [threadId]
-  );
+  const choices = choicesOf(useQueryClient());
+  const chosen = useCallback(() => choices.get(threadId), [choices, threadId]);
   const [state, setState] = useState<FootState>({ cap: 0, decided: false, open: false });
   useLayoutEffect(() => {
     if (root === null) return;
@@ -155,10 +158,10 @@ function useFootOpen(
   const choose = useCallback(
     (open: boolean) => {
       if (!open) handFocusToTheLine(parts);
-      choice.current = { open, threadId };
+      choices.set(threadId, open);
       setState((was) => ({ ...was, decided: true, open }));
     },
-    [parts, threadId]
+    [choices, parts, threadId]
   );
   useLayoutEffect(() => {
     if (sent) choose(true);
