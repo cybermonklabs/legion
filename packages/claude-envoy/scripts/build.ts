@@ -20,6 +20,7 @@ import {
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
   roleSkills,
+  SKILL_SOURCES,
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
 import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
