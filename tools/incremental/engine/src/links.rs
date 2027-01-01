@@ -303,3 +303,24 @@ impl Known {
 fn bare(content: &str) -> &str {
     world::kind_of(content).1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The link leads to a directory of the same project, so that alone is no reason to refuse it.
+    #[test]
+    fn nothing_is_made_through_a_link_on_the_way() {
+        let at = std::env::temp_dir().join(format!("engine-links-{}", std::process::id()));
+        fs::create_dir_all(at.join("one/two")).unwrap();
+        std::os::unix::fs::symlink("one", at.join("link")).unwrap();
+        let top = File::open(&at).unwrap();
+        let is_opened = |below: &str| open_without_links(&top, Path::new(below)).is_ok();
+        let is_made = |below: &str| make_without_links(&top, Path::new(below)).is_ok();
+        let said = [is_opened("one/two"), is_made("one/new/more"), is_opened("link/two"), is_made("link/other")];
+        let (is_there, is_through) = (at.join("one/new/more").is_dir(), at.join("one/other").exists());
+        fs::remove_dir_all(&at).unwrap();
+        assert_eq!(said, [true, true, false, false]);
+        assert!(is_there && !is_through);
+    }
+}

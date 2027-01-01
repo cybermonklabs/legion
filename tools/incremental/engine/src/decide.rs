@@ -48,3 +48,23 @@ pub fn decide<N, R, F: FnOnce() -> Option<N>>(entries: impl IntoIterator<Item = 
     }
     Decision::Run(why)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_nobody_knows_never_holds() {
+        let found = Answer::Found("one".into());
+        for (then, now, is_so) in [
+            (&found, &found, true),
+            (&Answer::Absent, &Answer::Absent, true),
+            (&found, &Answer::Absent, false),
+            (&found, &Answer::Unknown, false),
+            (&Answer::Unknown, &found, false),
+            (&Answer::Unknown, &Answer::Unknown, false),
+        ] {
+            assert_eq!(holds(then, now), is_so, "{then:?}, and now {now:?}");
+        }
+    }
+}
