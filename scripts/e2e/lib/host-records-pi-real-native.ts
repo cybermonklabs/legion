@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { jetstreamManager } from "@nats-io/jetstream";
+import type { Rig } from "./host-records-host";
 import type { PiHost } from "./host-records-pi-host";
 import { asJsonl, piEntries, piRows } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
@@ -32,7 +33,7 @@ interface Services {
   readonly bin: string;
 }
 
-export function servicesOf(scenarios: PiScenarios): Services {
+export function servicesOf(scenarios: { readonly rig: Rig }): Services {
   const file = scenarios.rig.realServices;
   if (!file || process.env.HOST_RECORDS_NATIVE_SERVERS !== "real")
     throw new Refusal("This case needs HOST_RECORDS_REAL_SERVICES=yes and HOST_RECORDS_NATIVE_SERVERS=real");
@@ -72,7 +73,7 @@ export class Stores {
     private readonly manager: Awaited<ReturnType<typeof jetstreamManager>>,
     private readonly session: string
   ) {}
-  static async of(scenarios: PiScenarios, host: Pick<PiHost, "id">): Promise<Stores> {
+  static async of(scenarios: Pick<PiScenarios, "relay">, host: Pick<PiHost, "id">): Promise<Stores> {
     return new Stores(await jetstreamManager(scenarios.relay.connection), host.id);
   }
   /** The newest list of topics that the log holds from the session. */
@@ -460,7 +461,7 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
 }
 
 /** Registers another session of the same pod at the broker, as the session watch does when a program opens a new conversation. */
-async function registersForThePodOf(services: string, host: PiHost, session: string, dueAt = 0): Promise<number> {
+export async function registersForThePodOf(services: string, host: Pick<PiHost, "dir" | "id">, session: string, dueAt = 0): Promise<number> {
   const signedIn = await ran(
     [process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, join(host.dir, "machine-token-after-the-clear"), host.id, String(dueAt)],
     Math.max(0, dueAt - Date.now()) + 120_000
@@ -470,7 +471,7 @@ async function registersForThePodOf(services: string, host: PiHost, session: str
 }
 
 /** Registers a session of no host at the broker, and sends each body to the listener with the session's own token. */
-export async function registersAStranger(scenarios: PiScenarios, host: PiHost, session: string, bodies: readonly Json[]): Promise<readonly { readonly status: number; readonly text: string }[]> {
+export async function registersAStranger(scenarios: { readonly rig: Rig }, host: Pick<PiHost, "dir">, session: string, bodies: readonly Json[]): Promise<readonly { readonly status: number; readonly text: string }[]> {
   const services = scenarios.rig.realServices!;
   const token = join(host.dir, `machine-token-of-${session}`);
   const signedIn = await ran([process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, token]);

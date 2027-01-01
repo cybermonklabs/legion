@@ -254,8 +254,10 @@ export class CodexHost {
     this.writeEnvoyConfig(this.rig.dispatch, url);
   }
   private namedServers: NativeServers | undefined;
+  /** The session that the broker of Envoy's real services knows this Codex's machine by, since a thread has no name before its first prompt. */
+  readonly machine = randomUUID();
   private native(): NativeServers {
-    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker);
+    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker, this.rig.realServices, this.machine);
     return this.namedServers;
   }
   private writeEnvoyConfig(dispatch: string, listener = this.rig.listener): void {
@@ -962,7 +964,7 @@ export class CodexHost {
     return engine;
   }
   /** What the plugin's servers of this Codex have on disk about roles and sessions, and their lines in Codex's own text logs. */
-  private pluginState(): Json {
+  pluginState(): Json {
     const below = (directory: string): string[] =>
       existsSync(directory)
         ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>

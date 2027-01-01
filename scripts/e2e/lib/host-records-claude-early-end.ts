@@ -714,7 +714,7 @@ async function endedBeforeAnyAnswer(
   }
 }
 
-const serversOf = (host: Host): ProcessInfo[] =>
+export const serversOf = (host: Host): ProcessInfo[] =>
   owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`)).filter(({ argv }) =>
     argv.some((part) => part.endsWith("/envoy-channel.js"))
   );
@@ -3900,7 +3900,7 @@ async function serverComes(host: Host): Promise<NewServer | null> {
 }
 
 /** The session that Claude Code's own word names as the one after a `/clear`. */
-async function sessionNamedAtTheClear(dir: string): Promise<string> {
+export async function sessionNamedAtTheClear(dir: string): Promise<string> {
   for (const end = Date.now() + HEARS_MS; Date.now() < end; await Bun.sleep(50)) {
     const named = jsonl(readFileSync(join(dir, SWITCHES), "utf8")).find(
       ({ hook_event_name, source }) => hook_event_name === "SessionStart" && source === "clear"
@@ -3911,7 +3911,9 @@ async function sessionNamedAtTheClear(dir: string): Promise<string> {
 }
 
 /** Claude Code's own word on each start and each end of a session goes into a file of `dir`. */
-function reportsItsSessions(host: Host, dir: string, slowSeconds = 0): void {
+export const sessionEndsOf = (dir: string): readonly Json[] =>
+  (existsSync(join(dir, SWITCHES)) ? jsonl(readFileSync(join(dir, SWITCHES), "utf8")) : []).filter(({ hook_event_name }) => hook_event_name === "SessionEnd").map(({ reason, session_id }) => ({ reason, session_id }));
+export function reportsItsSessions(host: Host, dir: string, slowSeconds = 0): void {
   const report = `input=$(cat); printf '%s\\n' "$input" >> '${join(dir, SWITCHES)}'`;
   const hooks = [{ hooks: [{ type: "command", command: "sh", args: ["-c", report], timeout: 20 }] }];
   const slow = `sleep ${slowSeconds}; date +%s%3N >> '${join(dir, SLOW_HOOK_ENDS)}'`;

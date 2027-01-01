@@ -160,6 +160,7 @@ import {
   silentRecords,
 } from "./host-records-unanswered-records";
 import { claudePacedOnNative } from "./host-records-real-native-pace";
+import { claudeEndsWithUnreadMail, claudeGapsOnNative, claudeOriginOnNative } from "./host-records-claude-native-checks";
 import { unreadLosses } from "./host-records-unread-losses";
 import {
   unsubscribeRefusedAtTheKill,
@@ -1188,6 +1189,11 @@ export class Scenarios {
     }
     if (schedule.name === "native-paced") {
       await this.inOwnSessions(() => claudePacedOnNative(this, dir));
+      return;
+    }
+    const onNative = { "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative }[schedule.name as string];
+    if (onNative !== undefined) {
+      await this.inOwnSessions(() => onNative(this, dir));
       return;
     }
     if (schedule.name === "return-on-the-database") {
