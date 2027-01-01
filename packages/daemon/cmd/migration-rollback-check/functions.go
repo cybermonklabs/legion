@@ -213,18 +213,26 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 	return created
 }
 
-// added returns the columns of the catalog that base lacks, of tables that created does not hold,
-// under their tables' names now.
-func (c *columnCatalog) added(base map[tableColumn]bool, created map[int]bool) map[tableColumn]column {
+// added returns the columns of the catalog that base lacks, under their tables' names now. A table
+// that created holds counts only under a name that a table had in before, by the columns that table
+// lacked: a function that reads the name then reads the new table.
+func (c *columnCatalog) added(base map[tableColumn]bool, before map[relation]int, created map[int]bool) map[tableColumn]column {
 	names := map[int]relation{}
 	for r, id := range c.tables {
 		names[id] = r
 	}
 	added := map[tableColumn]column{}
 	for key := range c.columns {
-		if r, ok := names[key.table]; ok && !base[key] && !created[key.table] {
-			added[key] = column{relation: r, name: key.name}
+		r, ok := names[key.table]
+		if !ok || base[key] {
+			continue
 		}
+		if created[key.table] {
+			if was, named := before[r]; !named || base[tableColumn{was, key.name}] {
+				continue
+			}
+		}
+		added[key] = column{relation: r, name: key.name}
 	}
 	return added
 }
@@ -236,9 +244,10 @@ func (c *columnCatalog) added(base map[tableColumn]bool, created map[int]bool) m
 // between two of them. The schema's functions are those that the previous release's migrations create
 // and do not drop, as the candidate's migrations through that one then change them. A column name is
 // one that a table has after that migration, under the table's name then, and not after the previous
-// release's migrations, of a table that the candidate's migrations do not create; a CREATE TABLE IF NOT
-// EXISTS does not count as creating the table. A refusal comes once, in the first migration after which
-// the schema holds both the column and the function's body.
+// release's migrations. A table that the candidate's migrations create counts only under the name of a
+// table of the previous release, which a DROP, RENAME or SET SCHEMA of that table frees, by the columns
+// that table lacked; a CREATE TABLE IF NOT EXISTS does not count as creating the table. A refusal comes
+// once, in the first migration after which the schema holds both the column and the function's body.
 func functionNameChanges(previous string, paths, sqls []string) ([][]columnChange, error) {
 	parsed := make([]*pgquery.ParseResult, len(sqls))
 	adds := false
@@ -250,7 +259,8 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 		parsed[i] = tree
 		for _, statement := range tree.GetStmts() {
-			adds = adds || len(addedNames(statement.GetStmt())) > 0
+			// A CREATE TABLE can give a name that a function reads to a table with other columns.
+			adds = adds || len(addedNames(statement.GetStmt())) > 0 || statement.GetStmt().GetCreateStmt() != nil
 		}
 	}
 	changes := make([][]columnChange, len(sqls))
@@ -271,7 +281,7 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		functions.read(tree, files[name])
 		tables.read(tree)
 	}
-	base := maps.Clone(tables.columns)
+	base, before := maps.Clone(tables.columns), maps.Clone(tables.tables)
 	type pair struct {
 		function *schemaFunction
 		column   column
@@ -286,7 +296,7 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 				created[id] = true
 			}
 		}
-		added := tables.added(base, created)
+		added := tables.added(base, before, created)
 		var columns []addedName
 		for _, key := range slices.SortedFunc(maps.Keys(added), func(a, b tableColumn) int { return strings.Compare(added[a].String(), added[b].String()) }) {
 			if _, ok := first[key]; !ok {
