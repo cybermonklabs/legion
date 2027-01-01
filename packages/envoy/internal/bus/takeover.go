@@ -199,10 +199,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	if role != "" {
 		filter = TakeoverSubjectPrefix + role + ".>"
 	}
-	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
-	})
-	eventline.APIError("Client.TakeoverRecords", "STREAM.INFO", err)
+	info, err := c.subjectsHeld(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
 	}
@@ -333,8 +330,8 @@ func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last la
 	if err != nil {
 		return SessionFloor{}, err
 	}
-	floor, known, err := reader.resumeFloorBy(ctx, sessionID, state.id, last)
-	return SessionFloor{Floor: floor, Known: known}, err
+	record, known, err := reader.resumeRecordBy(ctx, sessionID, state.id, last)
+	return SessionFloor{Floor: record.Floor, Known: known}, err
 }
 
 // ReadSessionConsumersThrough makes c ask for a session's consumer over the connection of consumers, which refuses the

@@ -31,7 +31,7 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)
-	w.h.CI.Failed(nextHead, "pr-title", "private-names")
+	w.h.CI.Failed(nextHead, "pr-title")
 	w.h.Settle(1, nextHead)
 	w.h.Reconcile()
 	w.h.Pass()
@@ -42,7 +42,9 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	}
 }
 
-func TestMergeBotDoesNotReuseAnAffirmativeReadAfterTheBaseMoves(t *testing.T) {
+// The last conflict result before a push to the default branch chooses the group at the new base,
+// until a newer read replaces it.
+func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
@@ -66,15 +68,16 @@ func TestMergeBotDoesNotReuseAnAffirmativeReadAfterTheBaseMoves(t *testing.T) {
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	groups := w.groups(t)
-	if len(groups) != 2 || groups[1].BaseSHA != nextBase || len(groups[1].Members) != 0 {
-		t.Fatalf("the old base's affirmative read was used after the base moved: %+v", groups)
+	if len(groups) != 2 || groups[1].BaseSHA != nextBase || !slices.Equal(botMembers(groups[1]), []int{1}) {
+		t.Fatalf("after the base moved the last read chose no group with #1: %+v", groups)
 	}
 
+	w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
 	w.h.ReadGitHubSweep()
 	w.h.Pass()
 	w.bot.Step(t.Context())
-	if got := w.groups(t); len(got) != 3 || got[2].BaseSHA != nextBase || !slices.Equal(botMembers(got[2]), []int{1}) {
-		t.Fatalf("a fresh observation on the current base did not restore admission: %+v", got)
+	if got := w.groups(t); len(got) != 3 || got[2].BaseSHA != nextBase || len(got[2].Members) != 0 {
+		t.Fatalf("a conflict read on the current base did not replace the last read: %+v", got)
 	}
 }
 
@@ -90,7 +93,7 @@ func TestAnOrdinaryReadIsNotTheFirstGitHubReadinessRead(t *testing.T) {
 	w.h.Exec(`update merge_window_repositories set complete_read_at=null, github_readiness_complete_at=null where repo=$1`,
 		mergewindowtest.Repo)
 	reconcile := w.h.CaughtUp(delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil))
-	if _, err := reconcile.Sweep(t.Context(), false); err != nil {
+	if _, err := reconcile.Sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var ordinaryRead *time.Time

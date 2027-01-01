@@ -34,7 +34,7 @@ type runtimeControl struct {
 
 const runtimeBot = "packages/envoy/internal/dispatch/mergebot/"
 const runtimeWorker = "packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go"
-const runtimeResultsCI = "packages/envoy/internal/dispatch/api/core/results_ci.go"
+const runtimeResultsCI = "packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go"
 const runtimeCISelection = "packages/envoy/internal/dispatch/cievents/selection.go"
 
 var runtimeHoldsIgnoredInSelection = []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}
@@ -96,8 +96,8 @@ var runtimeControls = map[string]runtimeControl{
 		"case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true",
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true"}}},
 	"results-any-app-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
-		"at.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
-		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
+		"at.answers, at.read.ByID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
+		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.read.ByID = CiSelect(recorded, s.Deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
 	"results-no-map-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"CiSelect(recorded, s.Deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
 	"results-gap-read-failed": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
@@ -127,7 +127,7 @@ var runtimeControls = map[string]runtimeControl{
 			continue
 		}
 		results.CurrentAgentPass = slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && core.StandingCommit(result) == model.CommitAtBasis
+			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && checkkit.StandingCommit(result) == model.CommitAtBasis
 		})
 	}`},
 		{runtimeBot + "staging.go", "cause := Cause{Complete: true}\n\tif state == RunRed {", `if state == RunRed && len(s.Members) == 1 {
@@ -150,10 +150,10 @@ var runtimeControls = map[string]runtimeControl{
 	if state == RunRed {`},
 	}},
 	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
-		{"packages/envoy/internal/dispatch/api/core/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
+		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
-		{"packages/envoy/internal/dispatch/api/core/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
+		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
 		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
 		if err != nil {
 			return nil, err
@@ -181,12 +181,12 @@ var runtimeControls = map[string]runtimeControl{
 					if err != nil {
 						return nil, err
 					}
-					ci, result := ciAnswerOf(*check, job.Name, head, &CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
-						conclusion: job.Conclusion, completedAt: job.CompletedAt, app: ciApp{id: 15368, slug: "github-actions"}}, false, words)
+					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{Id: job.CheckRunID, Name: job.Name, Status: job.Status,
+						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false, words)
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)
-						return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
+						return map[string]map[CiHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
 					}
 				}
 			}
@@ -215,8 +215,8 @@ func runtimeGroupResultsFault(subtest, scenario string, later bool) runtimeContr
 	}
 	return runtimeControl{subtest, scenario, "server", []runtimeMutation{
 		{runtimeBot + "mergebotstore/store.go", "func (s *Store) RecordGroup(", "var runtimeRowHeld bool\n\nfunc (s *Store) RecordGroup("},
-		{runtimeBot + "mergebotstore/store.go", "\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`",
-			"\tvar free int\n\tif err := tx.QueryRow(ctx, `select count(*) from (select from merge_bot_judgements where repo = $1 for update skip locked) as free`, g.Repo).Scan(&free); err != nil {\n\t\treturn false, err\n\t}\n\tif free == 0 {\n\t\truntimeRowHeld = true\n\t}\n\tif " + failing + " {\n\t\tfor _, m := range g.Members {\n\t\t\tg.LeftOut = append(g.LeftOut, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutIssueResultsNotPassed})\n\t\t}\n\t\tg.Members = nil\n\t}\n\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`"},
+		{runtimeBot + "mergebotstore/store.go", "\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`",
+			"\tvar free int\n\tif err := tx.QueryRow(ctx, `select count(*) from (select from merge_bot_marks where repo = $1 and kind = 'judgement' for update skip locked) as free`, g.Repo).Scan(&free); err != nil {\n\t\treturn false, err\n\t}\n\tif free == 0 {\n\t\truntimeRowHeld = true\n\t}\n\tif " + failing + " {\n\t\tfor _, m := range g.Members {\n\t\t\tg.LeftOut = append(g.LeftOut, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutIssueResultsNotPassed})\n\t\t}\n\t\tg.Members = nil\n\t}\n\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`"},
 	}}
 }
 
@@ -248,7 +248,7 @@ func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	code += `response, _ := http.DefaultClient.Do(request); if response != nil { response.Body.Close() }` + "\n"
 	return runtimeControl{"inactive", "", "server", []runtimeMutation{
 		{"packages/envoy/cmd/dispatch/merge_bot.go", `"log/slog"`, "\"log/slog\"\n\"net/http\"\n\"strings\""},
-		{"packages/envoy/cmd/dispatch/merge_bot.go", "gate := apiMoveDelivery.NewGateReader(deps, worker)", code + "gate := apiMoveDelivery.NewGateReader(deps, worker)"},
+		{"packages/envoy/cmd/dispatch/merge_bot.go", "gate := apidelivery.NewGateReader(deps, worker)", code + "gate := apidelivery.NewGateReader(deps, worker)"},
 	}}
 }
 
@@ -368,6 +368,7 @@ func runtimeLand(t *testing.T) {
 
 func runtimeLandTestedHeads(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land", BuildService: true})
+	h.releaseWholeGroup()
 	staging := h.acceptBuildPassForLanding()
 	landed := h.awaitLanded(staging)
 	h.assert("tested-heads-merged", "c-writer", []string{"skip-merge"}, len(landed) == len(h.pulls) && len(staging.Members) == len(h.pulls), landed)
@@ -418,12 +419,7 @@ func runtimeLandTestedHeads(t *testing.T) {
 
 func runtimeLandOpenGatesOnly(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", BuildService: true, Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
-	var group mergebot.Group
-	testwait.Until(t, "both heads to be judged", func() (withOutput[string], bool) {
-		g, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
-		group = g
-		return readWith(fmt.Sprintf("%+v %v", g, err), h.process.Output), err == nil && found && len(g.Members)+len(g.LeftOut) == 2
-	})
+	group := h.releaseStaging("both heads to be judged", func(g mergebot.Group) bool { return runtimeGroupDecided(g, 2) })
 	held := len(group.LeftOut) == 1 && group.LeftOut[0].Number == 2 && group.LeftOut[0].Reason == mergebot.LeftOutDesignGateNotOpen
 	h.assert("closed-gate-left-out", "c-staging-runtime", []string{"gate-admits-closed"}, held && len(group.Members) == 1 && group.Members[0].Number == 1, group)
 	staging := h.acceptBuildPassForLanding()
@@ -439,6 +435,14 @@ func runtimeLandOpenGatesOnly(t *testing.T) {
 	}
 	h.assert("open-gate-lands-alone", "c-staging-runtime", nil, len(landed) == 1 && landed[0].Number == 1 && landed[0].Head == h.pulls[0].Head && !closed.Merged && len(asked) == 0,
 		map[string]any{"landed": landed, "merge_requests_for_2": asked})
+}
+
+func runtimeGroupDecided(g mergebot.Group, heads int) bool {
+	decided := len(g.Members)+len(g.LeftOut) == heads
+	for _, left := range g.LeftOut {
+		decided = decided && runtimeDecided(left)
+	}
+	return decided
 }
 
 type runtimeLanded struct {
@@ -526,7 +530,7 @@ func runtimeGroup(t *testing.T) {
 			testwait.Until(t, "both stacked heads to be judged", func() (withOutput[string], bool) {
 				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
 				got = group
-				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members)+len(group.LeftOut) == 2
+				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && runtimeGroupDecided(group, 2)
 			})
 			ok := len(got.Members) == 2 && got.Members[0].Number == 1 && got.Members[1].Number == 2 && got.Members[1].Lower == 1
 			h.assert("stacked-head-is-a-member", "c-staging-runtime", []string{"stack-unlinked"}, ok, got)
@@ -830,15 +834,11 @@ func runtimeInactive(t *testing.T) {
 					done := inactiveStepDone(h.process.Output.String(), recorded)
 					return readWith(done, h.process.Output), done
 				})
-				interval := mergebot.FastIntervals().Staging
-				waitForSteps := 2 * interval
-				recordedAt, counted := time.Now(), inactiveStepsAfter(h.process.Output.String(), recorded)
-				testwait.Until(t, "two staging intervals of later bot steps", func() (withOutput[int], bool) {
+				intervals := mergebot.FastIntervals()
+				want := 1 + int(2*intervals.Staging/intervals.Step) + 1
+				testwait.Until(t, fmt.Sprintf("%d bot steps: the one that recorded the group, two staging intervals of later ones and one more", want), func() (withOutput[int], bool) {
 					steps := inactiveStepsAfter(h.process.Output.String(), recorded)
-					if time.Since(recordedAt) < waitForSteps {
-						counted = steps
-					}
-					return readWith(steps, h.process.Output), time.Since(recordedAt) >= waitForSteps && steps > counted
+					return readWith(steps, h.process.Output), steps >= want
 				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-merge" {

@@ -139,3 +139,8 @@ type Writer interface {
 	Restore(ctx context.Context, id string) error
 	Close() error
 }
+
+// VersionedWriter identifies the exact version returned by the store's write.
+type VersionedWriter interface {
+	SetVersion(ctx context.Context, id, value string) (version string, err error)
+}

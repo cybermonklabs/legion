@@ -25,9 +25,9 @@ import (
 // (internal/cipher/sessionpath). The zero value asks for none: no token names a path, and an
 // introspection that asks for one is answered that it is unknown.
 type PathSettings struct {
-	// Tell is asked for each token that the exchange gives a session and that an actor's binding
-	// renews, once the token is stored: it stores what the session's program can run and who stands
-	// behind the session. Its error never fails the token request.
+	// Tell is asked for each token that the exchange gives a session, once the token is stored: it
+	// stores what the session's program can run and who stands behind the session. Its error never
+	// fails the token request.
 	Tell func(context.Context, sessionpath.TokenRequest) (sessionpath.Told, error)
 	// Stored answers the path of a login's session as it is stored now, and why the hub gives the
 	// session's program no mail with the login's token now.
@@ -48,7 +48,7 @@ type PathSettings struct {
 
 const pathReadLimit = time.Second
 
-func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder, actor bool) error {
+func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder) error {
 	if p.paths.Tell == nil {
 		return nil
 	}
@@ -58,10 +58,10 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	form := request.GetRequestForm()
-	answered := actor || form.Has(oauthwire.FormPaths)
+	answered := form.Has(oauthwire.FormPaths)
 	asked := sessionpath.TokenRequest{
 		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
-		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
+		Programs: programPaths(form), Replaces: replacedSessions(form),
 		AwayFromHub: claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(p.paths.Hub)),
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)

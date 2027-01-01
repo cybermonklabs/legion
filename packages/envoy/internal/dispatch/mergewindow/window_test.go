@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,9 +26,10 @@ import (
 func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
+	head := headOf(n)
 	p := mergewindow.PullRequest{
-		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
-		ChecksHead: headOf(n), PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
+		Number: n, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
+		ChecksHead: head, PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
 	mergewindowtest.SetGitHubInputs(&p, "base")
 	for _, c := range change {
@@ -126,13 +130,19 @@ type edge struct{ change, protected string }
 // otherwise. A question Needed does not ask gets no answer, so a verdict that needs one it
 // did not ask is Not judged.
 func answer(s mergewindow.Snapshot, edges ...edge) mergewindow.Answers {
+	return answerOf(s.BaseSHA, mergewindow.Needed(s), edges...)
+}
+
+// answerOf is answer of the questions needed, at base: a table that asks and evaluates one window
+// (mergewindow.PassWindow) answers what that window needs.
+func answerOf(base string, needed []conflicts.Question, edges ...edge) mergewindow.Answers {
 	a := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(s) {
+	for _, q := range needed {
 		verdict, files := conflicts.VerdictClean, []string{}
 		if slices.Contains(edges, edge{q.Head, q.Protected}) {
 			verdict, files = conflicts.VerdictConflict, []string{"s.txt"}
 		}
-		a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
+		a[mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
 	return a
 }
@@ -141,6 +151,20 @@ func answer(s mergewindow.Snapshot, edges ...edge) mergewindow.Answers {
 // to protected.
 func asks(s mergewindow.Snapshot, head, protected string) bool {
 	return slices.ContainsFunc(mergewindow.Needed(s), func(q conflicts.Question) bool { return q.Head == head && q.Protected == protected })
+}
+
+func inParallel(n int, worker func() func(k int)) {
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		workers.Go(func() {
+			do := worker()
+			for k := int(next.Add(1) - 1); k < n; k = int(next.Add(1) - 1) {
+				do(k)
+			}
+		})
+	}
+	workers.Wait()
 }
 
 func TestStagedConflictQuestionsPrecedeTheOrdinaryBacklog(t *testing.T) {

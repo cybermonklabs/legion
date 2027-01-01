@@ -3,6 +3,7 @@ package legion
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -11,13 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -37,7 +40,7 @@ func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *texttrees
 		return texttrees.AskWordingTreeField(&a.QuestionTree, a.Options, text)
 	})
 	a.Answer = texttrees.NewAskAnswer(ask.Answer, reader)
-	a.Resolution = core.NewAskResolutionWithTree(ask.Resolution, reader)
+	a.Resolution = documentkit.NewAskResolutionWithTree(ask.Resolution, reader)
 }
 
 type workflowIssueAskRead struct {
@@ -46,8 +49,8 @@ type workflowIssueAskRead struct {
 }
 
 type workflowIssueWaitRead struct {
-	apiMoveCore.WorkflowIssueWait `dispatch:"private"`
-	Answer                        *displaymodel.AskAnswerWithTree `json:"answer"`
+	legionkit.WorkflowIssueWait `dispatch:"private"`
+	Answer                      *displaymodel.AskAnswerWithTree `json:"answer"`
 }
 
 type workflowPeopleRead struct {
@@ -59,7 +62,7 @@ type workflowPeopleRead struct {
 
 type workflowApprovalRead struct {
 	workflowstore.WorkflowApproval
-	Review *core.ArtifactReviewRead `json:"review"`
+	Review *documentkit.ArtifactReviewRead `json:"review"`
 }
 
 type workflowWaitRead struct {
@@ -79,7 +82,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 		line := &read.Approvals[index]
 		line.WorkflowApproval = approval
 		if review := approval.Review; review != nil {
-			line.Review = &core.ArtifactReviewRead{ArtifactReview: *review}
+			line.Review = &documentkit.ArtifactReviewRead{ArtifactReview: *review}
 			line.Review.Shape(reader)
 		}
 	}
@@ -90,17 +93,17 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 		read.Waits[index] = workflowWaitRead{
 			WorkflowWait: wait,
 			Answer:       texttrees.NewAskAnswer(wait.Answer, reader),
-			Resolution:   core.NewAskResolutionWithTree(wait.Resolution, reader),
+			Resolution:   documentkit.NewAskResolutionWithTree(wait.Resolution, reader),
 		}
 	}
 	return read
 }
 
 type workflowWaitAcknowledgement struct {
-	AnswerEvent   int64                 `json:"answer_event_id,omitempty" minimum:"1"`
-	DeadlineEvent int64                 `json:"deadline_event_id,omitempty" minimum:"1"`
-	Disposition   string                `json:"disposition,omitempty" enum:"received,superseded"`
-	TaskWait      *report.TaskWaitProof `json:"task_wait,omitempty"`
+	AnswerEvent   int64               `json:"answer_event_id,omitempty" minimum:"1"`
+	DeadlineEvent int64               `json:"deadline_event_id,omitempty" minimum:"1"`
+	Disposition   string              `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait      *report.TaskWaitEnd `json:"task_wait,omitempty"`
 }
 
 var errWorkflowWaitAuthority = core.Errorf(apicode.RoleHolderForbidden, "writing this wait requires the issue's current architect with a proven session and a daemon-proven assignment")
@@ -145,7 +148,7 @@ func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	role, err := core.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
+	role, err := legionkit.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -166,7 +169,7 @@ func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 	if event != nil {
 		s.Publish(ctx, *event)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +179,7 @@ func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, r, apicode.InvalidAsk, "declare a task wait or an ask wait")
 			return
 		}
-		s.writeTaskWorkflowWait(w, r, request.TaskWait.TaskWaitProof, request.TaskWait)
+		s.writeTaskWorkflowWait(w, r, report.TaskWaitEnd{TaskWaitProof: request.TaskWait.TaskWaitProof}, request.TaskWait)
 		return
 	}
 	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
@@ -277,7 +280,7 @@ func requireUnstoppedWaitSession(ctx context.Context, tx pgx.Tx, issue, session 
 		launches = []sessionLaunch{{run: uuid.Nil.String(), team: issue}}
 	}
 	for _, launch := range launches {
-		if err := core.RequireUnstoppedTaskLaunch(ctx, tx, core.RunReportTarget{Issue: issue, Run: launch.run}, launch.launch, launch.team); err != nil {
+		if err := legionkit.RequireUnstoppedTaskLaunch(ctx, tx, core.RunReportTarget{Issue: issue, Run: launch.run}, launch.launch, launch.team); err != nil {
 			return err
 		}
 	}
@@ -289,6 +292,10 @@ func (s *Server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.R
 	if input.TaskWait != nil {
 		if input.AnswerEvent != 0 || input.DeadlineEvent != 0 || input.Disposition != "" {
 			core.WriteError(w, r, apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
+			return
+		}
+		if !input.TaskWait.EndReason.Known() {
+			core.WriteError(w, r, apicode.InvalidAsk, fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", input.TaskWait.EndReason))
 			return
 		}
 		s.writeTaskWorkflowWait(w, r, *input.TaskWait, nil)

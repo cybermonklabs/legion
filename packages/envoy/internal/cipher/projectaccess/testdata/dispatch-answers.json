@@ -1,0 +1,176 @@
+[
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/PRIV/membership",
+    "status": 200,
+    "body": {
+      "member_kind": "none",
+      "owner": "alice",
+      "person": "",
+      "project": "PRIV",
+      "slack_channels": [],
+      "visibility": "private",
+      "visible": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/access/person?person=alice",
+    "status": 200,
+    "body": {
+      "as_of": "2000-01-01T00:00:00Z",
+      "held": false,
+      "member_kind": "full"
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/BRK/membership?person=alice",
+    "status": 200,
+    "body": {
+      "member_kind": "full",
+      "owner": "alice",
+      "person": "alice",
+      "project": "BRK",
+      "slack_channels": [],
+      "visibility": "public",
+      "visible": true
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/PRIV/membership?person=alice",
+    "status": 200,
+    "body": {
+      "member_kind": "full",
+      "owner": "alice",
+      "person": "alice",
+      "project": "PRIV",
+      "slack_channels": [],
+      "visibility": "private",
+      "visible": true
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/access/person?person=another-member%40example.com",
+    "status": 200,
+    "body": {
+      "as_of": "2000-01-01T00:00:00Z",
+      "held": false,
+      "member_kind": "full"
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/BRK/membership?person=another-member%40example.com",
+    "status": 200,
+    "body": {
+      "member_kind": "full",
+      "owner": "alice",
+      "person": "another-member@example.com",
+      "project": "BRK",
+      "slack_channels": [],
+      "visibility": "public",
+      "visible": true
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/PRIV/membership?person=another-member%40example.com",
+    "status": 200,
+    "body": {
+      "member_kind": "full",
+      "owner": "alice",
+      "person": "another-member@example.com",
+      "project": "PRIV",
+      "slack_channels": [],
+      "visibility": "private",
+      "visible": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/access/person?person=restricted-reader%40example.com",
+    "status": 200,
+    "body": {
+      "as_of": "2000-01-01T00:00:00Z",
+      "held": false,
+      "member_kind": "restricted"
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/BRK/membership?person=restricted-reader%40example.com",
+    "status": 200,
+    "body": {
+      "member_kind": "restricted",
+      "owner": "alice",
+      "person": "restricted-reader@example.com",
+      "project": "BRK",
+      "slack_channels": [],
+      "visibility": "public",
+      "visible": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/PRIV/membership?person=restricted-reader%40example.com",
+    "status": 200,
+    "body": {
+      "member_kind": "restricted",
+      "owner": "alice",
+      "person": "restricted-reader@example.com",
+      "project": "PRIV",
+      "slack_channels": [],
+      "visibility": "private",
+      "visible": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/access/person?person=nobody-here%40example.com",
+    "status": 200,
+    "body": {
+      "as_of": "2000-01-01T00:00:00Z",
+      "held": false,
+      "member_kind": "none"
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/BRK/membership?person=nobody-here%40example.com",
+    "status": 200,
+    "body": {
+      "member_kind": "none",
+      "owner": "alice",
+      "person": "nobody-here@example.com",
+      "project": "BRK",
+      "slack_channels": [],
+      "visibility": "public",
+      "visible": true
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/PRIV/membership?person=nobody-here%40example.com",
+    "status": 200,
+    "body": {
+      "member_kind": "none",
+      "owner": "alice",
+      "person": "nobody-here@example.com",
+      "project": "PRIV",
+      "slack_channels": [],
+      "visibility": "private",
+      "visible": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v2/projects/NOSUCH/membership?person=alice",
+    "status": 404,
+    "body": {
+      "code": "PROJECT_NOT_FOUND"
+    }
+  }
+]

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
@@ -168,12 +169,11 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
 	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)
-	require.Equal(t, []reconcile.Change{
+	want := []reconcile.Change{
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
 		{Stream: "KV_envoy_private_projects"},
-		{Stream: "KV_envoy_privacy_answer"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},
@@ -182,14 +182,20 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "OBJ_envoy_intake_bodies"},
 		{Stream: "KV_envoy_merge_state"},
 		{Stream: "KV_envoy_webhook_redelivery"},
+		{Stream: "KV_envoy_webhook_handled"},
 		{Stream: "KV_envoy_presence"},
 		{Stream: "KV_envoy_session_records"},
-		{Stream: "KV_envoy_waiting_items"},
 		{Stream: "ENVOY_CI_COPIES"},
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
 		{Stream: "ENVOY_CI_RECEIPTS"},
 		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
-	}, changes)
+		{Stream: "KV_" + native.FanoutBucket},
+	}
+	for slice := range native.FanoutSlices {
+		want = append(want, reconcile.Change{Stream: "KV_" + native.FanoutBucket, Consumer: topology.FanoutRowsReaderName(slice)})
+	}
+	want = append(want, reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket})
+	require.Equal(t, want, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)

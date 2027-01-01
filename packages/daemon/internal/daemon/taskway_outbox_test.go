@@ -86,20 +86,11 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 					t.Fatal(err)
 				}
 				held := machine.Claim()
-				if payload.News {
-					if held.LastStartRow != before.LastStartRow || held.Generation != before.Generation {
-						t.Fatalf("news-only row changed its start: before=%+v after=%+v", before, held)
-					}
-					if words != nil || !strings.Contains(logs.String(), "outbox news-only start finds nothing owed") {
-						t.Fatalf("a news-only row of a tree that owes no news queued %+v: %s", words, logs.String())
-					}
-				} else {
-					if held.LastStartRow != row.ID {
-						t.Fatalf("start row=%d, want %d", held.LastStartRow, row.ID)
-					}
-					if queued, _, held := rowUnder(t, st.Pool(), row.ID); !held || queued.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(queued.Payload), payload.Task) {
-						t.Fatalf("the start left %s %s under its row, want its words as one message", queued.Kind, queued.Payload)
-					}
+				if held.LastStartRow != row.ID || held.Generation != before.Generation {
+					t.Fatalf("start row=%d of process %d, want %d and the same process %d", held.LastStartRow, held.Generation, row.ID, before.Generation)
+				}
+				if queued, _, held := rowUnder(t, st.Pool(), row.ID); !held || queued.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(queued.Payload), payload.Task) {
+					t.Fatalf("the start left %s %s under its row, want its words as one message", queued.Kind, queued.Payload)
 				}
 			}
 			if held := machine.Claim(); held.Pending != nil {

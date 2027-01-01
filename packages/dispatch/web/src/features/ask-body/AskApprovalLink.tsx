@@ -4,10 +4,10 @@ import { Link } from "react-router-dom";
 
 import { artifactQueryOptions } from "../../api/queries";
 import type { Ask, AskApprovalDocument } from "../../api/types";
+import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { pageMutedText } from "../../theme/shell-classes";
 import { approvalDocuments } from "../doc/approval-documents";
 import { documentItemPath } from "../refs/routes";
-import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -53,7 +53,8 @@ function DocumentLink({
       session_id: null,
       slug: place.slug,
     },
-    { id: ask.id, kind: "ask" }
+    { id: ask.id, kind: "ask" },
+    document.version
   );
   return (
     <Link className="underline" to={route} {...marks?.pageChrome}>

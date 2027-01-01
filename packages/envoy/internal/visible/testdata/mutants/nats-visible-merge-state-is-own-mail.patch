@@ -3,12 +3,12 @@
 # must fail: TestJudge/limited-merge-state
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -242,7 +242,7 @@
+@@ -262,7 +262,7 @@
  	if name != nil {
  		worst = max(worst, reader.seesPrivate(name.Project, private))
  	}
--	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
-+	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) && !strings.HasPrefix(copied.frame.Subject(), native.GithubMergeStatePrefix) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
+-	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.IsAddressedBy(copied.frame.Subject())) {
++	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) && !strings.HasPrefix(copied.frame.Subject(), native.GithubMergeStatePrefix) || ofNone && copied.ProjectsKnown && !reader.IsAddressedBy(copied.frame.Subject())) {
  		worst = max(worst, reader.seesBeyondRights())
  	}
  	if !copied.ProjectsKnown {

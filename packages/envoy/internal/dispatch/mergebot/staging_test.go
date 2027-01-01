@@ -25,9 +25,13 @@ import (
 )
 
 const stagingRepo = "acme/widgets"
+const stagingTestLeg = "test-arm64 (1)"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: stagingTestLeg, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+	}
 }
 
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
@@ -39,10 +43,11 @@ func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
-	jobs[0].Conclusion = "failure"
-	jobs[2].Conclusion = "failure"
-	jobs[0].Steps, jobs[0].FailedSteps = 1, 1
-	jobs[2].Steps, jobs[2].FailedSteps, jobs[2].FailedInGroupsStep = 1, 1, true
+	for i := range jobs {
+		job := &jobs[i]
+		job.Conclusion, job.Steps, job.FailedSteps = "failure", 1, 1
+		job.FailedInGroupsStep = job.Name == stagingTestLeg
+	}
 	return jobs
 }
 
@@ -149,6 +154,11 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 		runs = append(runs, run)
 	}
 	return runs, nil
+}
+
+func (g *stagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, event)
+	return slices.DeleteFunc(runs, func(listed mergebot.StagingRun) bool { return listed.ID != run }), err
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	g.mu.Lock()
@@ -413,7 +423,7 @@ func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 		})
 	}
 	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: "private-names", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
+		Name: "check-metadata", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
 	})
 }
 

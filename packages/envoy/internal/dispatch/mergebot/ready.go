@@ -18,8 +18,6 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
-const PrivateNamesCheck = "private-names"
-
 // CheckProducer is the check identity the merge bot publishes.
 func CheckProducer() mergewindow.AdmissionProducer {
 	return mergewindow.AdmissionProducer{App: mergewindow.MergeBotApp, Check: checknames.MergeBotCheck}
@@ -71,12 +69,12 @@ type Readiness struct {
 // it is not a draft (LeftOutDraft); its Dispatch claim names a known issue; the window frees it at
 // this pass (LeftOutHeld, LeftOutWaitsForCap, LeftOutWaitsForLayer, LeftOutNotJudged otherwise);
 // its rank and queue place were read; GitHub's review decision, conflict result and effective
-// required checks, except the bot's own check, hold at the head and base, with a required
-// `Dispatch verification` only from dispatchApp, Dispatch's own App (the window snapshot's
-// Producer.DispatchApp) (mergewindow.GitHubAdmission; LeftOutNotApproved, LeftOutNotMergeable,
-// LeftOutCIOKNotPassed, LeftOutCheckNotPassed, or the fact not read); its own ci holds (R16); a
-// Legion pull request's issue is design-ready: work started with any required first approval for
-// an issue whose work runs as tasks, an open design gate for any other issue
+// required checks, except the bot's own check and `merge-window` from dispatchApp, hold at the head
+// and base, with a required `Dispatch verification` only from dispatchApp, Dispatch's own App (the
+// window snapshot's Producer.DispatchApp) (mergewindow.GitHubAdmission; LeftOutNotApproved,
+// LeftOutNotMergeable, LeftOutCIOKNotPassed, LeftOutCheckNotPassed, or the fact not read); its own
+// ci holds (R16); a Legion pull request's issue is design-ready: work started with any required
+// first approval for an issue whose work runs as tasks, an open design gate for any other issue
 // (LeftOutDesignGateNotOpen); and its issue's acceptance and before_merge results pass at the head.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, defaultBranch, base string, dispatchApp int64) Readiness {
 	if r := readyBeforeIssue(pr, &admission, defaultBranch, base, dispatchApp); !r.Ready {

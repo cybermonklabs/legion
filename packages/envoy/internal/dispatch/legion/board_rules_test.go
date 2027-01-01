@@ -387,8 +387,7 @@ var columnRows = []columnRow{
 // TestColumnAnswersTheQueueForEachStateOfTheWaitingLine: the column rule over the three things a
 // reader can know of the daemon's waiting line (columnRows). A read that recorded no admission
 // block knows no line at all (QueuedUnread), and the Queue is then the issues that are still
-// `admitted` and hold no slot, which is the fallback both the board and the stored facts read
-// here.
+// `admitted` and hold no slot.
 func TestColumnAnswersTheQueueForEachStateOfTheWaitingLine(t *testing.T) {
 	t.Parallel()
 	for _, want := range columnRows {

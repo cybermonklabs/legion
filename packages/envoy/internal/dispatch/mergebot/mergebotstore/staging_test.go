@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func stagingFixture(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
@@ -547,6 +549,30 @@ func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
 	}
 	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&after); err != nil || !after.Equal(before) {
 		t.Fatalf("tested time moved from %v to %v: %v", before, after, err)
+	}
+}
+
+// The members of a staging that passed count GitHub's facts only at the head they land on, so the
+// verdict wakes the readiness repair, which reads again those that are behind it.
+func TestAPassingVerdictWakesTheReadinessRepair(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	conn, err := p.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.ReleaseAsNew(t.Context(), conn)
+	if _, err := conn.Exec(t.Context(), "listen "+delivery.MergeWindowRefreshChannel); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("passing verdict = %t %v", ok, err)
+	}
+	if _, err := p.Exec(t.Context(), `select pg_notify($1, 'marker')`, delivery.MergeWindowRefreshChannel); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := conn.Conn().WaitForNotification(testwait.Context(t)); err != nil || got.Payload != "" {
+		t.Fatalf("the verdict notified %+v, %v; want a wake of the readiness repair that names no repository", got, err)
 	}
 }
 

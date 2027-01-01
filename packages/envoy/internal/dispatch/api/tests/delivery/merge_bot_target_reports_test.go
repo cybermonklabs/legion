@@ -240,11 +240,12 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 }
 
 // TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging: a build staging tests a pull
-// request that ranks by VAULT-1. Its push's build run stores a test log, loses its Job over that log
-// and ends with no result for a missing test output. Once VAULT is private, bob reads on the staging
-// page the run's outcome, its Job and the states, but not the result's reason, the Job's lost reason
-// or the stored object's name, which name the batch's test. Alice reads the bytes of before, and so
-// does bob while VAULT is public.
+// request that ranks by VAULT-1. Its push's build run stores a test log, a pod of its worker ends with
+// a container message that names a failed test, the run loses its Job over that log and ends with no
+// result for a missing test output. Once VAULT is private, bob reads on the staging page the run's
+// outcome, its Job, the pod, the container's exit code and the states, but not the result's reason,
+// the Job's lost reason, the stored object's name or the container's message, which name the batch's
+// test. Alice reads the bytes of before, and so does bob while VAULT is public.
 func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -253,9 +254,15 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
 	const testLog = "testlogs/pkg/example_test/test.xml"
 	const job = "mbb-x-1-a-plan"
+	const failure = "--- FAIL: " + targetReportFixtureLabel
 	records := mergebotstore.New(db.Pool)
 	for _, event := range []mergebot.BuildEvent{
 		{Kind: mergebot.BuildJobIntent, Job: job, Token: "t1", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: job, Name: job + "-q7x2k", UID: "uid-m"},
+		{Kind: mergebot.BuildJobAdmitted, Job: job, Worker: "dispatch"},
+		{Kind: mergebot.BuildJobWorker, Job: job, Worker: "dispatch", Name: job + "-q7x2k", UID: "uid-w"},
+		{Kind: mergebot.BuildPodEnd, Job: job, Worker: "dispatch", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Failed",
+			Ended: []mergebot.BuildContainerEnd{{Name: "test", ExitCode: 3, Message: failure}}}},
 		{Kind: mergebot.BuildEvidence, Job: job, Digest: strings.Repeat("a", 64), Objects: []mergebot.BuildObjectRef{{Name: testLog, Generation: 5, SHA256: "s"}}},
 		{Kind: mergebot.BuildJobLost, Job: job, Reason: "stored object " + testLog + " is truncated"},
 		{Kind: mergebot.BuildResult, Result: "none", Reason: "missing test output for " + targetReportFixtureLabel},
@@ -272,7 +279,7 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 	target := "/api/v2/merge-bot/staging?repo=acme/widgets&day=" + started.UTC().Format(time.DateOnly)
 	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
 	before := outsiderAnswer(t, handler, alice(target))
-	for _, word := range []string{testLog, targetReportFixtureLabel, `"outcome":"none"`, `"end":"lost"`, job, s.ID.String()} {
+	for _, word := range []string{testLog, targetReportFixtureLabel, failure, `"exit_code":3`, `"outcome":"none"`, `"end":"lost"`, job, s.ID.String()} {
 		if !strings.Contains(before, word) {
 			t.Fatalf("the staging page lacks %q before VAULT is private: %s", word, before)
 		}
@@ -289,12 +296,12 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 		t.Fatalf("alice reads, once VAULT is private,\n%s\nwant\n%s", got, before)
 	}
 	outside := outsiderAnswer(t, handler, bob(target))
-	for _, word := range []string{testLog, targetReportFixtureLabel, "example_test", "VAULT"} {
+	for _, word := range []string{testLog, targetReportFixtureLabel, "example_test", "--- FAIL", "VAULT"} {
 		if strings.Contains(outside, word) {
 			t.Errorf("the staging page shows bob %q of a pull request of VAULT's: %s", word, outside)
 		}
 	}
-	for _, word := range []string{`"outcome":"none"`, `"end":"lost"`, job, `"generation":5`, s.ID.String(), s.SHA} {
+	for _, word := range []string{`"outcome":"none"`, `"end":"lost"`, job, `"generation":5`, `"uid":"uid-p"`, `"exit_code":3`, s.ID.String(), s.SHA} {
 		if !strings.Contains(outside, word) {
 			t.Errorf("the staging page no longer shows bob %q: %s", word, outside)
 		}

@@ -17,6 +17,7 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 nats_image=${HUB_FILE_RESTART_NATS_IMAGE:-docker.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523}
+nats_layout=${HUB_FILE_RESTART_NATS_LAYOUT:-}
 reloader_image=docker.io/natsio/nats-server-config-reloader@sha256:d758a82a9c20337e46c2f7356a413faa52cf4d6b02497c3ad81f72f1ba106464
 exporter_image=docker.io/natsio/prometheus-nats-exporter@sha256:c623b608e148e31e1c1c878673a197f1828e58ce90de4f01d22f1baa84c8fee9
 
@@ -34,18 +35,39 @@ fetch_pinned() {
   bash -euo pipefail -c '. "$0" && ci_tools_fetch "$1" "$2"' "$root/.github/scripts/ci-tools.sh" "$1" "$2"
 }
 
+load_nats_layout() {
+  local digest node nodes
+  digest=$(jq -er '.manifests[0].digest' "$nats_layout/index.json") || fail "$nats_layout/index.json names no manifest"
+  nats_image=example.invalid/nats-hub@$digest
+  tar -C "$nats_layout" --dereference -cf "$work/nats.tar" .
+  nodes=$("$kind_bin" get nodes --name "$kind_cluster") || fail "kind could not list the nodes of $kind_cluster"
+  [ -n "$nodes" ] || fail "kind lists no node of $kind_cluster"
+  for node in $nodes; do
+    docker exec -i "$node" ctr -n k8s.io images import --base-name "${nats_image%@*}" --digests - <"$work/nats.tar" >/dev/null ||
+      fail "$node could not import the image of $nats_layout"
+    kind_sandbox_await_image "$node" "$nats_image" || fail "$node does not resolve $nats_image after 30 tries"
+  done
+}
+
 cleanup() {
   local status=$?
+  trap '' INT TERM
   if [ -n "$kind_cluster" ] && [ "$(run_status "$status")" -ne 0 ]; then
-    {
-      kind_k -n envoy get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
-      kind_k -n envoy describe pods
-      kind_k -n envoy logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
-    } >"$evidence/hub-at-failure.txt" 2>&1 || true
+    for namespace in envoy envoy-flat; do
+      kind_k_within 120 -n "$namespace" get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
+      kind_k_within 120 -n "$namespace" describe pods
+      kind_k_within 120 -n "$namespace" logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
+    done >"$evidence/hub-at-failure.txt" 2>&1 || true
   fi
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
+  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "hub file restart kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "hub file restart kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -53,8 +75,11 @@ cleanup() {
 trap cleanup EXIT
 
 begin prerequisites
+if [ -n "${HUB_FILE_RESTART_NATS_IMAGE:-}" ] && [ -n "$nats_layout" ]; then
+  fail "HUB_FILE_RESTART_NATS_IMAGE and HUB_FILE_RESTART_NATS_LAYOUT each name the image of nats-server; set one of them"
+fi
 [ "$(uname -m)" = x86_64 ] || fail "the pinned kind and Pulumi are amd64 (x86_64) builds; this host is $(uname -m)"
-for tool in docker kubectl go curl tar sha256sum; do
+for tool in docker kubectl go curl tar sha256sum ${nats_layout:+jq}; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 kind_sandbox_install_kind "$work"
@@ -104,6 +129,8 @@ spec:
         openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
 EOF
 kind_k wait --for=condition=Established crd/podmonitorings.monitoring.googleapis.com --timeout=60s
+if [ -n "$nats_layout" ]; then load_nats_layout; fi
+note "nats-server's image $nats_image"
 note "API server $(kind_k version -o yaml | sed -n '/serverVersion/,$s/^ *gitVersion: //p')"
 pass
 

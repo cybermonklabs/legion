@@ -167,20 +167,19 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
 			        now(), 1, now(), case when $3::int is null then now() end)
 		`, heldComment, b.id, b.position)
-		exec("cite the issue from comment block "+b.id, `
-			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
-		`, heldComment, b.id, issue)
 	}
+	exec("cite the issue from the comment's current block", `
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'issue', $2, 'mentions')
+	`, heldComment, issue)
 	mention("comment", heldComment, "issue", issue)
 
 	privateComment := scan("create the private comment", `
 		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'only alice sees this') returning id::text
 	`, host, author)
-	exec("store the private comment's node", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'author', 'live', now(), $2::jsonb, 0)
-	`, privateComment, author)
+	exec("reserve the private comment for its author", `
+		update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1
+	`, privateComment)
 	mention("comment", privateComment, "issue", issue)
 
 	message := scan("create the message", `

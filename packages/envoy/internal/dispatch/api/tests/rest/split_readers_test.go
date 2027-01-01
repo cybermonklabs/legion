@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,9 +28,9 @@ const splitReadersRegisterEnv = "DISPATCH_TEST_SPLIT_READERS_REGISTER"
 func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	splitting := func(admitted func(nodeKind, visibility string) bool) []string {
-		return api.IndexesSplittingReadersForTest(store.MeaningGraphKinds, core.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
+		return requestkit.IndexesSplittingReadersForTest(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
 	}
-	if got := splitting(api.RowVisibilityAdmittedForTest); len(got) != 0 {
+	if got := splitting(requestkit.RowVisibilityAdmittedForTest); len(got) != 0 {
 		t.Errorf("with what the store admits today the refusal names %q, want nothing", got)
 	}
 	for _, row := range []struct {

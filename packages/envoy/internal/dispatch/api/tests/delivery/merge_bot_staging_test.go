@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -169,6 +170,37 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 	}
 }
 
+// A check ID comes from a project's issue, so a viewer who does not see every project reads no test
+// of a check_not_proven departure, also where the staging holds only pull requests the viewer sees.
+func TestMergeBotStagingRouteHidesAnUnprovenCheckFromAViewerWhoMissesAProject(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "OLD")
+	apitest.SeedExec(t, db, "a project alice does not see", `update projects set owner='bob', visibility='private' where key='OLD'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{
+		{Number: 8, Head: "head-eight", Rank: mergewindow.DeliveryRank{Known: true}},
+		{Number: 9, Head: "head-nine", Rank: mergewindow.DeliveryRank{Known: true}},
+	})
+	apitest.SeedExec(t, db, "departures of pull requests with no issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test'),
+		('acme/widgets',$1,9,'head-nine','','check_not_proven',41,'c-exact')`, id)
+	for _, tc := range []struct{ login, check string }{
+		{"bob", "c-exact"},
+		{"alice", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
+			left := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)
+			own, check := left[0].(map[string]any), left[1].(map[string]any)
+			if own["test"] != "//public:test" || check["test"] != tc.check {
+				t.Fatalf("departures = %+v; want #8's test for every reader and #9's check %q", left, tc.check)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -199,69 +231,6 @@ func TestMergeBotStagingRouteShowsAnIntendedPushNotYetSent(t *testing.T) {
 	}
 }
 
-func TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay(t *testing.T) {
-	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	first, later := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	for _, row := range []struct {
-		id   uuid.UUID
-		repo string
-		at   time.Time
-	}{
-		{later, "acme/widgets", day.Add(time.Hour)}, {first, "acme/widgets", day},
-		{uuid.Must(uuid.NewV7()), "acme/widgets", day.Add(-time.Microsecond)},
-		{uuid.Must(uuid.NewV7()), "acme/widgets", day.Add(24 * time.Hour)},
-		{uuid.Must(uuid.NewV7()), "acme/other", day.Add(time.Hour)},
-	} {
-		apitest.SeedExec(t, db, "tree check", `insert into merge_bot_tree_checks
-   (repo,id,kind,head_sha,head_ref,base_sha,members,verdict,state,check_run,ci_run,ci_sends,intended_at,sending_at)
-   values ($1,$2::uuid,'merge_group',$2::uuid::text,'refs/heads/queue','base','[{"number":7,"head":"head-seven","position":1}]','runs_ci','ci_running',501,601,2,$3,$3)`, row.repo, row.id, row.at)
-	}
-	report := botDayJSON(t, handler, "tree-checks", "alice", "repo=ACME/Widgets&day=2026-12-07")
-	rows := report["tree_checks"].([]any)
-	if len(rows) != 2 {
-		t.Fatalf("day rows = %+v; want exactly 2", rows)
-	}
-	for i, id := range []uuid.UUID{first, later} {
-		row := rows[i].(map[string]any)
-		if row["head_sha"] != id.String() || row["state"] != "ci_running" || row["check_run"] != float64(501) || row["ci_run"] != float64(601) || row["ci_sends"] != float64(2) {
-			t.Fatalf("row %d = %+v", i, row)
-		}
-		body, _ := json.Marshal(row)
-		if strings.Contains(string(body), "IssueKey") || !strings.Contains(string(body), `"number":7`) {
-			t.Fatalf("bad member encoding: %s", body)
-		}
-	}
-	empty := botDayJSON(t, handler, "tree-checks", "alice", "repo=acme/widgets&day=2026-12-09")
-	if rows, ok := empty["tree_checks"].([]any); !ok || len(rows) != 0 {
-		t.Fatalf("empty tree checks = %+v", empty)
-	}
-}
-
-func TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent(t *testing.T) {
-	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
-	intent := uuid.Must(uuid.NewV7())
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	apitest.SeedExec(t, db, "tree check", `insert into merge_bot_tree_checks
-  (repo,id,kind,head_sha,head_ref,base_sha,state,intended_at)
-  values ('acme/widgets',$1,'merge_group','1111111111111111111111111111111111111111','refs/heads/queue','base','ci_sending',$2)`, intent, day)
-	report := botDayJSON(t, handler, "tree-checks", "alice", "repo=acme/widgets&day=2026-12-07")
-	rows := report["tree_checks"].([]any)
-	if len(rows) != 1 {
-		t.Fatalf("day rows = %+v; want one", rows)
-	}
-	row := rows[0].(map[string]any)
-	body, err := json.Marshal(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := row["id"]; ok || strings.Contains(string(body), intent.String()) {
-		t.Fatalf("tree-check response exposes its dispatch intent: %s", body)
-	}
-}
-
 func TestMergeBotShadowAStageDayIsNoPrintOnlyDay(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
@@ -274,24 +243,21 @@ func TestMergeBotShadowAStageDayIsNoPrintOnlyDay(t *testing.T) {
 	}
 }
 
-func TestMergeBotStagingAndTreeChecksRefuseInvalidReads(t *testing.T) {
+func TestMergeBotStagingRefusesInvalidReads(t *testing.T) {
 	t.Parallel()
+	const route = "/api/v2/merge-bot/staging?"
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true})
-	for _, route := range []string{"staging", "tree-checks"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
-	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, route+"repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
 	handler, _ = testserver.NewTestHandlerWithStore(t)
-	for _, route := range []string{"staging", "tree-checks"} {
-		for _, bad := range []struct {
-			query, login, code string
-			status             int
-		}{
-			{"repo=acme/widgets&day=no-date", "", "NO_IDENTITY", 401},
-			{"repo=acme/widgets&day=no-date", "alice", "INVALID_QUERY", 400},
-			{"repo=acme&day=2026-12-07", "alice", "INVALID_REPOSITORY", 400},
-		} {
-			apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+bad.query, nil, bad.login), bad.status, bad.code)
-		}
+	for _, bad := range []struct {
+		query, login, code string
+		status             int
+	}{
+		{"repo=acme/widgets&day=no-date", "", "NO_IDENTITY", 401},
+		{"repo=acme/widgets&day=no-date", "alice", "INVALID_QUERY", 400},
+		{"repo=acme&day=2026-12-07", "alice", "INVALID_REPOSITORY", 400},
+	} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, route+bad.query, nil, bad.login), bad.status, bad.code)
 	}
 }
 
@@ -400,7 +366,7 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	if !slices.Equal(ended[0].Left, []delivery.MergeBotStagingLeftV2ForTest{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
 		t.Errorf("by=ended lost the overnight staging's departure: %+v", ended[0].Left)
 	}
-	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
 }
 
 func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
@@ -417,15 +383,15 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	id := stagingDayRow(t, rig.Database, "cybermonklabs/legion", at, nil)
 	const endpoint = "/api/v2/merge-bot/staging?day=2026-12-07&repo="
-	const issue = "/api/v1/issues/READER-1"
+	const issue = "/api/v2/issues/READER-1"
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
 		t.Fatalf("publisher cannot read its receipt: %d %s", res.Code, res.Body.String())
 	}
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, issue, general, nil)); res.Code != http.StatusOK {
 		t.Fatalf("control: ordinary reader cannot read the issue: %d %s", res.Code, res.Body.String())
 	}
-	if res := rig.Serve(caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)); res.Code != http.StatusOK {
-		t.Fatalf("publisher cannot read caller introspection %s: %d %s", api.OpenAPIV2Path, res.Code, res.Body.String())
+	if res := rig.Serve(caller.Presenting(t, http.MethodGet, requestkit.OpenAPIV2Path, token, nil)); res.Code != http.StatusOK {
+		t.Fatalf("publisher cannot read caller introspection %s: %d %s", requestkit.OpenAPIV2Path, res.Code, res.Body.String())
 	}
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, issue},

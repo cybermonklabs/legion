@@ -22,9 +22,9 @@ const CLEAR_REFUSAL = `this request's credential does not hold the p0 scope, whi
 const NEW_CHILD_REFUSAL = `this request's credential does not hold the p0 scope, which a new issue with no priority under a P0 issue needs: ${P0_PARENT} reads P0, so the new issue would take priority 0 from it. Give it a priority from 1 to 3, file it as the architect of ${P0_PARENT}, or ask a person with p0: a person files it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
 
 function refusalWords(method: string, body: Record<string, unknown>): string {
-  if (body.priority === 0) return P0_REFUSAL;
+  if (body["priority"] === 0) return P0_REFUSAL;
   if (method === "POST") return NEW_CHILD_REFUSAL;
-  return body.priority === null ? CLEAR_REFUSAL : MOVE_REFUSAL;
+  return body["priority"] === null ? CLEAR_REFUSAL : MOVE_REFUSAL;
 }
 
 const MOVES = /\bmov(?:e|es|ing)\b/i;
@@ -80,8 +80,8 @@ const server = Bun.serve({
       return Response.json({ ...ISSUE, key: P0_PARENT, title: "Rotate every key", priority: 0 });
     }
     const write =
-      (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") ||
-      (pathname === "/api/v1/issues" && request.method === "POST");
+      (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") ||
+      (pathname === "/api/v2/issues" && request.method === "POST");
     if (write) {
       return Response.json(
         {
@@ -149,11 +149,11 @@ describe("a priority of 0 needs the p0 scope", () => {
     for (const [argv, sent] of [
       [
         ["issue-update", "--issue", "DSP-1", "--priority", "0"],
-        { method: "PATCH", path: "/api/v1/issues/DSP-1" },
+        { method: "PATCH", path: "/api/v2/issues/DSP-1" },
       ],
       [
         ["issue", "--project", "DSP", "--title", "Rotate the signing key", "--priority", "0"],
-        { method: "POST", path: "/api/v1/issues" },
+        { method: "POST", path: "/api/v2/issues" },
       ],
     ] as const) {
       requests.length = 0;
@@ -188,17 +188,17 @@ describe("a move, a clear or a new child that makes work P0 needs the p0 scope",
     for (const [argv, sent, words] of [
       [
         ["issue-update", "--issue", "DSP-1", "--parent", P0_PARENT],
-        { method: "PATCH", path: "/api/v1/issues/DSP-1", body: { parent: P0_PARENT } },
+        { method: "PATCH", path: "/api/v2/issues/DSP-1", body: { parent: P0_PARENT } },
         MOVE_REFUSAL,
       ],
       [
         ["issue-update", "--issue", "DSP-1", "--clear-priority"],
-        { method: "PATCH", path: "/api/v1/issues/DSP-1", body: { priority: null } },
+        { method: "PATCH", path: "/api/v2/issues/DSP-1", body: { priority: null } },
         CLEAR_REFUSAL,
       ],
       [
         ["issue", "--project", "DSP", "--title", "Rotate the signing key", "--parent", P0_PARENT],
-        { method: "POST", path: "/api/v1/issues", body: { parent: P0_PARENT } },
+        { method: "POST", path: "/api/v2/issues", body: { parent: P0_PARENT } },
         NEW_CHILD_REFUSAL,
       ],
     ] as const) {

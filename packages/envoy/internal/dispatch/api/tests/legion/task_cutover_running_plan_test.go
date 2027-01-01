@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -70,13 +70,17 @@ func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t
 		len(apitest.TaskAttemptIn(t, now, running).Launches) != 1 {
 		t.Fatalf("the imported plan did not keep its running attempt %s beside the next task %s: %+v, %+v", running, next, build, docs)
 	}
-	holder := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan holder",
+	holder := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan holder",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	if holder == nil || holder.Attempt == "" {
 		t.Fatalf("the plan task has no holder: %+v", holder)
 	}
-	apitest.WantStatus(t, "the plan holder selects the same tasks", rig.Call(t, http.MethodPut, "/plans/"+fresh, rig.Daemon,
-		apitest.WithFields(selection, map[string]any{"plan_attempt": holder.Attempt, "architect_session": "session-architect"})), http.StatusOK)
+	relay := apitest.WithFields(selection, map[string]any{"plan_attempt": holder.Attempt, "architect_session": "session-architect"})
+	apitest.WantStatus(t, "the plan holder replays the existing imported plan",
+		rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, relay), http.StatusOK)
+	apitest.WantStatus(t, "the plan holder selects the tasks with an attestation",
+		rig.Call(t, http.MethodPut, "/plans/"+fresh, rig.Daemon,
+			apitest.WithFields(relay, map[string]any{"tasks": append(tasks, apitest.GraphTester("check", "build", "docs"))})), http.StatusOK)
 }
 
 func TestTaskCutoverUnattestedImportsGainNoCheckerAndAnAddedReviewerHoldsDelivery(t *testing.T) {

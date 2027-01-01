@@ -15,10 +15,11 @@ import (
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).
 const (
-	// MergeableUnknown is no answer for this head and base: GitHub answered UNKNOWN or held no
-	// answer while it computes the merge, its last CONFLICTING or MERGEABLE answer was given at
-	// another head or base, or no read has answered yet. It is the zero value, so a pull request
-	// whose answer was not read is neither mergeable nor conflicting.
+	// MergeableUnknown is no answer that counts for this head and base: GitHub answered UNKNOWN or
+	// held no answer while it computes the merge, its last CONFLICTING or MERGEABLE answer was
+	// given at another head or base and does not count (PullRequest.ReadinessBeforePush), or no
+	// read has answered yet. It is the zero value, so a pull request whose answer was not read is
+	// neither mergeable nor conflicting.
 	MergeableUnknown = ""
 	// MergeableYes is GitHub's MERGEABLE at this head and base: its merge adds no conflict.
 	MergeableYes = "MERGEABLE"
@@ -51,10 +52,9 @@ const GitHubCaller = "merge_window"
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
 // change whether the evaluator takes the pull request's rank as read. Run's other wake is the
-// commit of any event (events.EventsChannel, on which the insert triggers' notifications and the
-// process's own read of the log wake it; cmd/dispatch passes both): every write that can move an
-// issue's delivery rank, a move of its board rank, a
-// status change to or from done, or a blocked_by link added or removed, appends its event in its
+// commit of any event (events.EventsChannel, on which the process's own read of the log wakes it;
+// cmd/dispatch passes both): every write that can move an issue's delivery rank, a move of its board
+// rank, a status change to or from done, or a blocked_by link added or removed, appends its event in its
 // own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
 // fingerprint (fingerprintOf).
 const MergeWindowChannel = "dispatch_merge_window"
@@ -127,6 +127,11 @@ type StackPlace struct {
 // GitHub's isCrossRepository or a pull_request event's head repository last said it. It is false
 // also where neither has said; the merge bot takes no pull request from a fork (mergebot.Ready).
 //
+// ReadinessBeforePush is whether GitHubReadiness may count although its Base is behind the head of
+// the default branch, the pull request's base: a push there takes no answer of GitHub's away, and the
+// last one counts until a newer read replaces it. It is false for a member of a staging that passed
+// and lands: what is about to land counts only at the head it lands on.
+//
 // ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
 // set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
 // facts are then its own unread fact, which names that time, and no other pull request's.
@@ -152,6 +157,7 @@ type PullRequest struct {
 	UnreadCauses                      map[string]string
 	QueueStay                         bool
 	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
+	ReadinessBeforePush               bool             `json:",omitempty"`
 	Labels                            []string
 	CrossRepository                   bool       `json:",omitempty"`
 	ReadOwedSince                     *time.Time `json:",omitempty"`

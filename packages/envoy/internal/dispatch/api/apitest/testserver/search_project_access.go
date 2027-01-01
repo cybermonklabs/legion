@@ -5,7 +5,6 @@ package testserver
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ProjectAccessFixture struct {
@@ -44,15 +40,36 @@ type ProjectAccessFixture struct {
 	agents   map[string]*BrokerCaller
 }
 
-var projectAccessAgentProjects = map[string][]string{"agent": {"OPEN"}, "agent-wide": {"OPEN", "VAULT"}}
+type projectAccessAgent struct {
+	projects        []string
+	person, session string
+}
 
-func projectAccessAgentToken(login string) string { return "the-broker-token-of-alice-as-" + login }
+// An agent that names no person is alice's, and those that name no session share one, so each of them owns what another
+// of them searched.
+var projectAccessAgents = map[string]projectAccessAgent{
+	"agent":       {projects: []string{"OPEN"}},
+	"agent-wide":  {projects: []string{"OPEN", "VAULT"}},
+	"agent-apart": {projects: []string{"OPEN"}, session: "ses_b2b2b2b2b2b2"},
+	"bob-session": {projects: []string{"OPEN"}, person: "bob", session: "ses_c3c3c3c3c3c3"},
+}
+
+func projectAccessAgentToken(login string) string { return "the-broker-token-of-" + login }
 
 func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
 }
 
+// SeedProjectAccessOn seeds the fixture on a server with the keyword settings of searching.
+func SeedProjectAccessOn(t *testing.T, vault bool, searching apitest.SearchTestOptions) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, nil, searching)
+}
+
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{})
+}
+
+func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
@@ -61,20 +78,19 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	if custom != nil {
 		answering = custom
 	}
-	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
-		BrokerTokens: apitest.StubBrokerTokens(t, broker),
-	})
+	searching.Embedder, searching.SlotWait, searching.RelatedBound = embedder, apitest.PastTheRun, apitest.MeaningVerdictBound(t)
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching})
+	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	fixture := ProjectAccessFixture{Handler: handler, Database: database, Served: served, Embedder: embedder, answerer: answerer,
 		Items: map[string][]string{}, agents: map[string]*BrokerCaller{}}
-	for login, names := range projectAccessAgentProjects {
+	for login, agent := range projectAccessAgents {
 		caller := NewBrokerCaller(t)
-		token := apitest.LiveNamedToken(caller.Jkt)
-		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, names
-		broker.Says(projectAccessAgentToken(login), token)
+		token := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		token.Projects = agent.projects
+		token.Person, token.Session = cmp.Or(agent.person, token.Person), cmp.Or(agent.session, token.Session)
+		rig.Broker.Says(projectAccessAgentToken(login), token)
 		fixture.agents[login] = caller
 	}
 	projects := []string{"OPEN"}
@@ -125,21 +141,16 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	apitest.ProcessAllPending(t, database, embedder)
 	SeedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
 	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token
@@ -157,7 +168,8 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 // whose list names no project; "bob-agent" sends bob's personal token, whose list names no project;
 // "agent" sends a broker token of alice's agent whose list names OPEN alone
 // (ciphertoken.ProjectScopePerson), so it reads no VAULT item; "agent-wide" sends one whose list names
-// OPEN and VAULT; any other login signs in as that person.
+// OPEN and VAULT; "agent-apart" and "bob-session" send one as "agent" does, of alice's and of bob's agent, each in a
+// session of its own; any other login signs in as that person.
 func (f ProjectAccessFixture) Request(t *testing.T, method, target, login string, body any) *http.Request {
 	t.Helper()
 	if login == "token" {
@@ -179,84 +191,18 @@ func (f ProjectAccessFixture) serve(t *testing.T, method, target, login string, 
 	return response
 }
 
-type ProjectAccessCall struct {
-	Method, Target, Login string
-	Body                  any
-}
-
-// ServeAtOnce serves calls side by side, projectAccessServedAtOnce at a time, and answers their
-// responses in their order. It builds each call's request as a place frees, so an agent's proof is
-// signed just before the handler reads it.
-func (f ProjectAccessFixture) ServeAtOnce(t *testing.T, calls []ProjectAccessCall) []*httptest.ResponseRecorder {
-	t.Helper()
-	responses := make([]*httptest.ResponseRecorder, len(calls))
-	free := make(chan struct{}, projectAccessServedAtOnce)
-	for range projectAccessServedAtOnce {
-		free <- struct{}{}
-	}
-	done := make(chan struct{}, len(calls))
-	for at, call := range calls {
-		testwait.Receive(t, "a place to serve one more of the calls side by side", free)
-		request, response := f.Request(t, call.Method, call.Target, call.Login, call.Body), httptest.NewRecorder()
-		responses[at] = response
-		go func() {
-			f.Handler.ServeHTTP(response, request)
-			done <- struct{}{}
-			free <- struct{}{}
-		}()
-	}
-	for range calls {
-		testwait.Receive(t, "the answer to one of the calls served side by side", done)
-	}
-	return responses
-}
-
-const projectAccessServedAtOnce = 8
-
-// SearchAnswerOwnFields are the fields of a search's answer that differ between two searches by their
-// nature: the id of the search's own record and the time the search took.
-var SearchAnswerOwnFields = []string{"search_id", "took_ms"}
-
-// SearchReading is a search's answer as its route wrote it: the status, the headers, the body without
-// SearchAnswerOwnFields, and each hit as its kind, id and project (an issue's project read from its key).
-type SearchReading struct {
-	Status int
-	Header http.Header
-	Body   map[string]any
-	Hits   []SearchReadingHit
-}
-
-type SearchReadingHit struct{ Kind, ID, Project string }
-
-func ReadSearchAnswer(t *testing.T, target string, response *httptest.ResponseRecorder) SearchReading {
-	t.Helper()
-	reading := SearchReading{Status: response.Code, Header: response.Header().Clone()}
-	if err := json.Unmarshal(response.Body.Bytes(), &reading.Body); err != nil {
-		t.Fatalf("decode the answer to %s: %v\n%s", target, err, response.Body.String())
-	}
-	for _, field := range SearchAnswerOwnFields {
-		delete(reading.Body, field)
-	}
-	var page struct {
-		Results []displaymodel.SearchResult `json:"results"`
-		Items   []displaymodel.SearchResult `json:"items"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		t.Fatalf("decode the hits of %s: %v\n%s", target, err, response.Body.String())
-	}
-	for _, result := range append(page.Results, page.Items...) {
-		project, _, _ := strings.Cut(result.Owner.Key, "-")
-		reading.Hits = append(reading.Hits, SearchReadingHit{Kind: result.Kind, ID: result.ID, Project: cmp.Or(result.Owner.Project, project)})
-	}
-	return reading
-}
-
 func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest.ProjectAccessAnswer {
 	t.Helper()
 	response := f.serve(t, http.MethodGet, target, login, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
+	return SearchAnswerOf(t, target, response)
+}
+
+// SearchAnswerOf reads the hits, counts and mark of a search's answer to target, a v1 page or a v2 one.
+func SearchAnswerOf(t *testing.T, target string, response *httptest.ResponseRecorder) apitest.ProjectAccessAnswer {
+	t.Helper()
 	var answer apitest.ProjectAccessAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
@@ -269,12 +215,11 @@ func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest
 	for _, result := range results {
 		answer.Hits = append(answer.Hits, result.Kind+" "+result.ID)
 		answer.Named = append(answer.Named, result.Owner.Project, result.Owner.Key, result.Href)
-		rank := fmt.Sprintf("%s %s %.9f", result.Kind, cmp.Or(result.Owner.Key, result.Owner.Project), result.Rank)
-		answer.Ranks = append(answer.Ranks, rank)
-		answer.Placed = append(answer.Placed, fmt.Sprintf("%s %q", rank, result.Snippet))
+		owner := cmp.Or(result.Owner.Key, result.Owner.Project)
+		answer.Ranks = append(answer.Ranks, fmt.Sprintf("%s %s %.9f", result.Kind, owner, result.Rank))
+		answer.Placed = append(answer.Placed, fmt.Sprintf("%.9f %s %s %q", result.Rank, result.Kind, owner, result.Snippet))
 	}
 	slices.Sort(answer.Ranks)
-	slices.Sort(answer.Placed)
 	return answer
 }
 

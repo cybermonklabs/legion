@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -30,9 +32,17 @@ func openAPIAtBoot(bootConfig) bool { return true }
 
 func documentTestHooks(bootConfig, *docs.Deps) {}
 
+func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
+
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
-func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
+func processIDTestHook(*startupState, *routes.AppContextOptions) {}
+
+func registrationTestHooks(registration *processes.Registration, err error) (*processes.Registration, error) {
+	return registration, err
+}
+
+func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer, func()) {}
 
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 
@@ -42,13 +52,17 @@ func logOutsideTurns() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
 
-func testHookIntakeOptions(bootConfig) []delivery.IntakeOption { return nil }
+func testHookIntakeOptions(bootConfig, testHolds) []delivery.IntakeOption { return nil }
 
 func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
 
 func oidcGiveUp(bootConfig) []oidc.LazyOption { return nil }
 
 func oidcGiveUpClock(bootConfig) clock.Timeouts { return nil }
+
+func brokerTokenGiveUpArm(bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	return nil
+}
 
 type blockIndexTestWake struct{}
 

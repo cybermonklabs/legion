@@ -550,29 +550,19 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 		}()
 		return answered
 	}
-	requireWaiting := func(t testing.TB, answered <-chan error, why string) {
-		t.Helper()
-		testwait.Idle(t, time.Minute, "a wait that looks again, or gives up, on a timer of its own answers within the minute")
-		select {
-		case err := <-answered:
-			t.Fatalf("awaitAppended answered %v %s, want it to wait", err, why)
-		default:
-		}
-	}
-
 	t.Run("appended", func(t *testing.T) {
 		t.Parallel()
 		testwait.Bubble(t, func(t testing.TB) {
 			instance := &roomInstance{}
 			first, second := listed(instance, 1), listed(instance, 2)
 			answered := ask(context.Background(), instance, first, second)
-			requireWaiting(t, answered, "while both classes were listed")
+			requireWaiting(t, answered, "awaitAppended while both classes were listed")
 			first.stored.Store(true)
 			instance.unlistUnstored(first)
-			requireWaiting(t, answered, "while the second class was still listed")
+			requireWaiting(t, answered, "awaitAppended while the second class was still listed")
 			second.stored.Store(true)
 			instance.unlistUnstored(second)
-			if err := testwait.Receive(t, "awaitAppended to answer once both classes were stored", answered); err != nil {
+			if err := endsAtOnce(t, answered, "awaitAppended once both classes were stored"); err != nil {
 				t.Fatalf("awaitAppended answered %v for two stored classes, want appended", err)
 			}
 		})
@@ -584,9 +574,9 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 			instance := &roomInstance{}
 			first, second := listed(instance, 1), listed(instance, 2)
 			answered := ask(context.Background(), instance, first, second)
-			requireWaiting(t, answered, "while both classes were listed")
+			requireWaiting(t, answered, "awaitAppended while both classes were listed")
 			instance.unlistUnstored(first)
-			if err := testwait.Receive(t, "awaitAppended to answer once a class was dropped", answered); !errors.Is(err, errStoreDropped) {
+			if err := endsAtOnce(t, answered, "awaitAppended once a class was dropped"); !errors.Is(err, errStoreDropped) {
 				t.Fatalf("awaitAppended answered %v once a class left the list unstored, want dropped", err)
 			}
 			if appended, err := awaitAppended(context.Background(), instance, []*queuedClass{second}); appended || err != nil {
@@ -618,11 +608,11 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 					synctest.Wait()
 					storeFirst()
 				}
-				requireWaiting(t, answered, "while its second class was listed")
+				requireWaiting(t, answered, "awaitAppended while its second class was listed")
 				class.stored.Store(true)
-				requireWaiting(t, answered, "a minute after its second class was stored, with no notification of the room")
+				requireWaiting(t, answered, "awaitAppended a minute after its second class was stored, with no notification of the room")
 				cancel()
-				if err := testwait.Receive(t, "awaitAppended to end with its context", answered); !errors.Is(err, context.Canceled) {
+				if err := endsAtOnce(t, answered, "awaitAppended once its context ended"); !errors.Is(err, context.Canceled) {
 					t.Errorf("awaitAppended answered %v once its context ended, want %v", err, context.Canceled)
 				}
 			})
@@ -694,7 +684,7 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 	t.Run("a socket that joins an instance whose append the delete refused is closed with the delete's code", func(t *testing.T) {
 		t.Parallel()
 		instance := &roomInstance{}
-		instance.failDeliveryForDelete(errStoreDropped, false)
+		instance.failDeliveryForDelete(errStoreDropped, nil)
 		ctx, cancel := context.WithCancelCause(context.Background())
 		defer cancel(nil)
 		instance.unstoredMu.Lock()
@@ -720,7 +710,7 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		instance.bindSocketLocked(&schemaAdmission{cancel: closeCapable})
 		instance.bindSocketLocked(&schemaAdmission{cancel: closeEarlier, earlierPage: true})
 		instance.unstoredMu.Unlock()
-		instance.failDeliveryForDelete(errStoreDropped, false)
+		instance.failDeliveryForDelete(errStoreDropped, nil)
 		instance.closeSocketsForStore()
 		for _, socket := range []struct {
 			name string

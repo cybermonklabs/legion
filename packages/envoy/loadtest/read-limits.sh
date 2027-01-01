@@ -7,7 +7,7 @@
 #   read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>]
 #     [--dry-run]
 #     run the judged step against Dispatch built at <commit> of this checkout.
-#     --subscribers-commit C  judge the four subscriber routes when <commit> includes C; without it, or
+#     --subscribers-commit C  judge the two subscriber routes when <commit> includes C; without it, or
 #                             with an empty C, they are driven and reported only.
 #     --duration W            the step's window, a whole number of s, m or h (default 30m). A window of
 #                             any other length gets no verdict from read-limits-verdict;
@@ -186,7 +186,6 @@ file_command() {
 }
 
 route_indexes() {
-  file_command "$run/routes-v1.json" "$ROOT/bin/envoy-dispatch" routes
   file_command "$run/routes-v2.json" "$ROOT/bin/envoy-dispatch" routes --version 2
 }
 
@@ -205,7 +204,7 @@ reducer_args() {
 export LOADTEST_DISPATCH_COMMIT=$commit LOADTEST_PG_STAT_STATEMENTS=1 LOADTEST_LISTENER_CENSUS=$listener
 cold="$(words "$stack" cold-restart) && $(words "$stack" pg-statements reset)"
 verdict=("$stack" loadgen read-limits-verdict --summary "$judged/summary.json" --latency "$run/server-latency.md"
-  --mix "$mix" --readers "$readers" --routes-v1 "$run/routes-v1.json" --routes-v2 "$run/routes-v2.json" --subscribers "$mode")
+  --mix "$mix" --readers "$readers" --routes-v2 "$run/routes-v2.json" --subscribers "$mode")
 
 if $dry; then
   print_command export "LOADTEST_ROOT=$ROOT" "LOADTEST_DISPATCH_COMMIT=$commit" LOADTEST_PG_STAT_STATEMENTS=1 "LOADTEST_LISTENER_CENSUS=$listener"

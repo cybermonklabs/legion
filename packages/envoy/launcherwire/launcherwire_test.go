@@ -66,11 +66,10 @@ var readers = map[string]func([]byte) (any, error){
 	"ConversationAnswer": reader(launcherwire.DecodeConversationAnswer),
 	"StopAnswer":         reader(launcherwire.DecodeStopAnswer),
 	"AgentAnswer":        reader(launcherwire.DecodeAgentAnswer),
-	"StartTaskAnswer":    reader(launcherwire.DecodeStartTaskAnswer),
 	"DeclareWaitAnswer":  reader(launcherwire.DecodeDeclareWaitAnswer),
 	"SavedRequest":       reader(launcherwire.DecodeSavedRequest),
 	"SavedAnswer":        reader(unmarshal[launcherwire.SavedAnswer]),
-	"WaitBody":           reader(unmarshal[launcherwire.WaitBody]),
+	"TaskState":          reader(launcherwire.DecodeTaskState),
 }
 
 func readerOf(t *testing.T, name string) func([]byte) (any, error) {

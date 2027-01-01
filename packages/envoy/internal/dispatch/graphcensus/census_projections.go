@@ -40,8 +40,10 @@ var projections = []projection{{
 	table:    "document_blocks",
 	note: "one node per row, blocks past the address bound and the blocks of a lens's finding aside; the digest is" +
 		" the row's document and the block its parent_block_id names, or the document where it names none, against" +
-		" the in_document and part_of tuples the node states now, a block with no part_of telling itself from one" +
-		" the document holds directly and a part_of to an ask's node read as the ask's block in the node's own document",
+		" the in_document and part_of tuples the node states now, a block that states neither its first in_document nor its" +
+		" first live state beside a first part_of with an event read as one in its address's document, a block with no" +
+		" part_of telling itself from one the document holds directly" +
+		" and a part_of to an ask's node read as the ask's block in the node's own document",
 	rows: `
 		select 'block ' || d.node_id, d.node_kind, d.node_address,
 		       md5(d.node_id || '|' || ` + statedLinks(
@@ -65,7 +67,7 @@ var projections = []projection{{
 	table:    "block_refs",
 	note: "a row is one link out of a block and its node is that block's, so several rows share one node:" +
 		" the node side is every block node not gone, a lens's finding aside, that states a link now of a kind" +
-		" refs.IndexBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
+		" refs.PlanBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
 		" type nodes declare, at any state), whether a row names it or not, and the digest is every link the" +
 		" rows of that block name against every such link its node states now; a row an ask's node holds, and" +
 		" a decision's shaped, from_ask and decided_by, are no part of this kind",
@@ -169,8 +171,7 @@ var projections = []projection{{
 	rows: `
 		select 'person ' || p.login, '` + graphstore.KindPerson + `', p.login, ''
 		from unnest($1::text[]) p (login)`,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindPerson + `'`,
+	nodes: nodesOfKind(graphstore.KindPerson),
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
@@ -186,8 +187,7 @@ var projections = []projection{{
 	rows: `
 		select 'session ' || s.id, '` + graphstore.KindSession + `', s.id, ''
 		from unnest($1::text[]) s (id) where octet_length(s.id) <= ` + addressBound,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindSession + `'`,
+	nodes: nodesOfKind(graphstore.KindSession),
 	pastBound: `
 		select count(*) from unnest($1::text[]) s (id) where octet_length(s.id) > ` + addressBound,
 }, {
@@ -200,8 +200,7 @@ var projections = []projection{{
 		select 'role ' || r.name, '` + graphstore.KindRole + `', r.name, ''
 		from unnest($1::text[]) r (name) where octet_length(r.name) <= ` + addressBound,
 	names: roleNames,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindRole + `'`,
+	nodes: nodesOfKind(graphstore.KindRole),
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name) where octet_length(r.name) > ` + addressBound,
 }, {
@@ -216,9 +215,7 @@ var projections = []projection{{
 		from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) <= ` + addressBound,
 	names: roleNames,
-	nodes: `
-		select n.id, '' from graph_nodes n
-		where n.kind = '` + graphstore.KindPage + `' and n.id like '` + graphstore.KindRole + `/%'`,
+	nodes: nodesOfKind(graphstore.KindPage) + ` and n.id like '` + graphstore.KindRole + `/%'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
@@ -384,6 +381,10 @@ var (
 
 var blockRefKinds = `select linked.kind from (` + refs.BlockRefKindsSQL + `) linked (kind)
 			where not ` + kindIn("linked.kind", tieKinds)
+
+func nodesOfKind(kind string) string {
+	return `select n.id, '' from graph_nodes n where n.kind = '` + kind + `'`
+}
 
 func kindIn(column string, kinds []string) string {
 	return column + ` in (` + store.QuoteLiterals(kinds) + `)`

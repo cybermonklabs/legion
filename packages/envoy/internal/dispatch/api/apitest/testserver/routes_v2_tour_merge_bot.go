@@ -6,9 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("merge-bot", mergeBotTourSteps) }
@@ -18,9 +15,7 @@ func mergeBotTourSteps() []TourStep {
 		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {"2026-12-07"}}, As: TourPerson("alice")}
 	}
 	shadow := func(t *testing.T, tour *RouteTour) TourRequest {
-		previous := api.ServerDepsForTest(tour.Served).MergeWindowRepos
-		api.ServerDepsForTest(tour.Served).MergeWindowRepos = []string{"cybermonklabs/legion"}
-		testcleanup.Add(t, func() { api.ServerDepsForTest(tour.Served).MergeWindowRepos = previous })
+		serveTourWindow(t, tour)
 		return day(t, tour)
 	}
 	unserved := func(t *testing.T, tour *RouteTour) TourRequest {
@@ -34,7 +29,6 @@ func mergeBotTourSteps() []TourStep {
 		{Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Status: http.StatusOK, Setup: func(*testing.T, *RouteTour) TourRequest {
 			return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "commit": {"0123456789abcdef0123456789abcdef01234567"}}, As: TourPerson("alice")}
 		}},
-		{Method: http.MethodGet, Pattern: "/merge-bot/tree-checks", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/journal", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/shadow", Name: "configured repository", Status: http.StatusBadGateway, Setup: shadow},
 		{Method: http.MethodGet, Pattern: "/merge-bot/shadow", Name: "unserved repository", Status: http.StatusNotFound, Setup: unserved},

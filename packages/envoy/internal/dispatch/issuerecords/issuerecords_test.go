@@ -397,7 +397,16 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		{
 			name: "a result that a hidden issue recorded", eventType: "result.recorded",
 			stored: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
-			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`,
+			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves"}`,
+		},
+		{
+			name: "a result that replaces an earlier one, as an earlier build stored it", eventType: "result.superseded",
+			stored: `{"result_id":"` + openResult + `","supersedes":"` + shutResult + `","check_block_id":"b-unit","commit_sha":"` + testedCommit + `"}`,
+			hidden: `{"result_id":"` + openResult + `","supersedes":"` + shutResult + `","check_block_id":"b-unit"}`,
+		},
+		{
+			name: "a result that replaces an earlier one", eventType: "result.superseded",
+			stored: `{"result_id":"` + openResult + `","supersedes":"` + shutResult + `","check_block_id":"b-unit"}`,
 		},
 		{
 			name: "a document by agents of a hidden and a visible project", eventType: "artifact.created",
@@ -457,7 +466,7 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			name: "an issue that a person moved through a session of a hidden project", eventType: "issue.updated",
 			stored:      `{"key":"OPEN-2","status":"todo"}`,
 			actor:       `{"kind":"user","id":"alice","act":{"session":"shut-session","token_name":"cli"}}`,
-			hiddenActor: `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"cli"}}`,
+			hiddenActor: `{"kind":"user","id":"alice","act":{"session":"dispatch"}}`,
 		},
 		{
 			name: "an issue that a session of a hidden project claimed", eventType: "issue.claimed",
