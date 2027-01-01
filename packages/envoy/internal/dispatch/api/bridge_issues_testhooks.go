@@ -45,8 +45,6 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWrit
 	return apiissues.ServerDeleteNewIssueSettingsFuncForTest(&apiissues.Server{Server: v.Server})
 }
 
-var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
-
 var ServerFinishIssueListingForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *core.RouteRoster) bool {
 	return (&apiissues.Server{Server: s.Server}).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
 }
@@ -80,6 +78,10 @@ var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q 
 }
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
+
+func ServerPublishPendingRankOrdersForTest(v *server, ctx context.Context) {
+	apiissues.ServerPublishPendingRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)
+}
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)
