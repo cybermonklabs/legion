@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -202,6 +203,10 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 		target != "session:"+reviewer.Token {
 		t.Fatalf("notice = %s to %s, caused by event %d, want reviewer %s and cancellation event %d: %v",
 			messageID, target, cause, reviewer.Token, original, err)
+	}
+	if parties, err := graphstore.History(t.Context(), f.Database.Pool, graphstore.KindMessage, messageID, graphstore.AttributeParties); err != nil ||
+		len(parties) != 1 || parties[0].ToID != target || parties[0].SourceEvent != original {
+		t.Errorf("the notice's node states the parties %+v (%v), want %s once, caused by event %d", parties, err, target, original)
 	}
 	if metadata.Recipients == nil || len(metadata.Recipients.EventIDs) != 2 ||
 		metadata.Recipients.EventIDs[0] != original || metadata.Recipients.EventIDs[1] != noticeEvent {
