@@ -343,14 +343,7 @@ func TestReadsKeepARepairAfterAMoveParkedDuringThem(t *testing.T) {
 				ctx := t.Context()
 				pull := seedWindowRepairFreshnessPull(t, r, 100)
 				pull["mergeable"] = "MERGEABLE"
-				park := sync.OnceFunc(func() {
-					if _, err := r.pool.Exec(ctx, `
-						insert into merge_window_base_moves_owed (repo, base_ref, owed_at, uncertain, uncertain_pushed_at, pushed_owed_at)
-						select 'acme/widgets', $1, parked_at, true, '-infinity', parked_at from (select clock_timestamp() as parked_at) clock`,
-						row.branch); err != nil {
-						t.Errorf("park a move of %s during the read: %v", row.branch, err)
-					}
-				})
+				park := sync.OnceFunc(func() { parkWindowRepairTestMove(t, r, row.branch) })
 				read := r.Repair
 				fake.mu.Lock()
 				fake.direct[100], fake.pulls = pull, []map[string]any{pull}
@@ -373,6 +366,50 @@ func TestReadsKeepARepairAfterAMoveParkedDuringThem(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A read that begins after the intake parks a base move ends its repair, as a read after a recorded
+// move does: the pass reads #100 to #119 in its first direct query and #120 in its second, and the
+// move of main is parked during the first. #100 to #119 stay owed, and the repair of #120 ends.
+//
+// Fails where endWindowRepairs keeps a repair for a move owed on its base whenever the intake
+// parked it.
+func TestAReadAfterAParkedMoveEndsItsRepair(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	var numbers []int
+	var pulls []map[string]any
+	for n := 100; n <= 120; n++ {
+		pull := seedWindowRepairFreshnessPull(t, r, n)
+		pull["mergeable"] = "MERGEABLE"
+		numbers = append(numbers, n)
+		pulls = append(pulls, pull)
+	}
+	fake.mu.Lock()
+	for i, pull := range pulls {
+		fake.direct[numbers[i]] = pull
+	}
+	fake.pulls = pulls
+	fake.beforeDirect = sync.OnceFunc(func() { parkWindowRepairTestMove(t, r, "main") })
+	fake.mu.Unlock()
+
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("reads across and after the parked move: %v", err)
+	}
+	if got := windowRepairNumbers(t, r); !slices.Equal(got, numbers[:20]) {
+		t.Errorf("reads across and after a move of main parked during the first left repairs %v, want %v", got, numbers[:20])
+	}
+}
+
+func parkWindowRepairTestMove(t *testing.T, r *WindowReconcile, branch string) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into merge_window_base_moves_owed (repo, base_ref, owed_at, uncertain, uncertain_pushed_at, pushed_owed_at)
+		select 'acme/widgets', $1, parked_at, true, '-infinity', parked_at from (select clock_timestamp() as parked_at) clock`,
+		branch); err != nil {
+		t.Errorf("park a move of %s during the read: %v", branch, err)
 	}
 }
 
