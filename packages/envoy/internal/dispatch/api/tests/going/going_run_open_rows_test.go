@@ -96,7 +96,6 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 		}
 		reason, excused := openReadsOfNoProject[route.Pattern]
 		named[route.Pattern] = true
-		// The agent asks for a record by an id of its own words, which is no word of the row it is answered.
 		privateAddress := privateRow
 		privateAddress.id = privateAddressID
 		privatePath, publicPath := rowPath(route.Pattern, privateAddress), rowPath(route.Pattern, publicRow)
@@ -141,9 +140,7 @@ type openRowsAsker struct {
 	name, label string
 	set         func(*testing.T, testserver.CommandWitness)
 	sees        bool
-	// takenOff: an earlier run of bob's reads the row while he is on the list of VAULT, and he is
-	// taken off the list before the run the test judges.
-	takenOff bool
+	takenOff    bool
 }
 
 var openRowsAskers = []openRowsAsker{
@@ -152,15 +149,10 @@ var openRowsAskers = []openRowsAsker{
 		testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
 	}},
 	{name: "bob taken off the list of VAULT after a run of his read it", label: "taken off", takenOff: true},
-	// The person's own rights decide what the agent is given. The control: the same reads give the
-	// row of VAULT to bob once he is on its list, so the checks of the other askers can fail. It
-	// stays the last asker.
 	{name: "bob on the list of VAULT", label: "authorized control", sees: true, set: letBobSeeVault},
 }
 
 var openRowsSecrets = []string{
-	// The words of the private row that no person outside VAULT is given: its text and its id. The
-	// code alone is no secret here, since a random id may hold its four digits.
 	"Harbour code " + apitest.HarbourCode, privateRowID,
 }
 
@@ -170,7 +162,6 @@ func letBobSeeVault(t *testing.T, w testserver.CommandWitness) {
 }
 
 const (
-	// The stages of a run that the matrix of open reads names, in its order.
 	stageAgent    = "agent"
 	stageDecision = "decision model"
 	stageChat     = "chat model"
@@ -180,8 +171,6 @@ const (
 )
 
 type repeatingWriter struct {
-	// A chat model that repeats each word of the private row it is given, so that a row that
-	// reaches the chat model reaches the answer, and the answer's check can fail.
 	mu     sync.Mutex
 	inputs []string
 }
@@ -209,8 +198,6 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 	t.Helper()
 	secrets, names := openRowsSecrets, []string{privateRow.project, privateRow.session}
 	stages := map[string]string{}
-	// judge records a stage: whether a word of the row is in words. For bob, who may not see the
-	// row, the stage passes when none is; for the control, it shows the check can fail when one is.
 	judge := func(stage, place string, words string, watched []string) {
 		found := slices.ContainsFunc(watched, func(word string) bool { return strings.Contains(words, word) })
 		verdict := map[bool]string{true: "fail", false: "pass"}[found]
@@ -219,7 +206,6 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 		} else if found {
 			t.Errorf("%s is given a word of a row of private VAULT, which %s read: %s", place, asker.name, words)
 		}
-		// One place that fails fails the stage; for the control, one place the row reached shows it.
 		if stages[stage] == "" || verdict == "fail" || verdict == "reached" {
 			stages[stage] = verdict
 		}
@@ -238,20 +224,13 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
 		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, privateRow.session, publicRow.session, publicRow.project)
-	// Once a project is private, a full member sees a session only where a project pair, an agent
-	// session or an owner makes it known; the listener's list alone does not.
 	apitest.SeedExec(t, w.Db, "pair each session with its project", `insert into session_projects (session_id, project_key)
 		values ($1, 'VAULT'), ($2, $3)`, privateRow.session, publicRow.session, publicRow.project)
-	// A row that names a file or an ask names it by the row's id. Each is a record of the row's issue,
-	// so that bob on the list of VAULT may read what his run read and the run reaches its models.
 	for _, row := range []rowValues{privateRow, publicRow} {
 		apitest.SeedExec(t, w.Db, "a file of the row's issue", `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
 			values ($1::uuid, $2, $3, 'row-file', 'Row file', 'doc', '{"kind":"user","id":"alice"}')`, row.id, row.issue, row.project)
 		apitest.SeedAsk(t, w.Db, row.issue, row.id, "Which row is this?")
 	}
-	// A list read has one path for both answers: the path answers the public rows until the agent
-	// reads the private answer, and that answer from then on. The reads are told apart by their
-	// order, never by their path.
 	answers := map[string]string{publicPath: public}
 	var held sync.Mutex
 	reads := api.ServerAgentReadsForTest(w.Server)
@@ -349,7 +328,6 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 		if answered, err = run.Write(t.Context(), "rules", given, nil); err != nil {
 			t.Fatalf("the chat model on what bob read: %v", err)
 		}
-		// The agent shows bob the answer and saves it, as a run does, so the replay holds it.
 		if err := run.Work.Reply(t.Context(), answered); err != nil {
 			if asker.sees {
 				t.Errorf("control: show bob, on the list of VAULT, the answer: %v", err)
@@ -370,13 +348,9 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 		from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&steps, &results, &sources); err != nil {
 		t.Fatal(err)
 	}
-	// The saved steps hold the paths that the agent asked, which are its own words: they are judged
-	// by the row's words and id, and their results and sources by its names too.
 	judge(stageSteps, "the saved steps and their sources", steps, secrets)
 	judge(stageSteps, "the run's sources", sources, slices.Concat(secrets, names))
 	judge(stageSteps, "the results of the saved steps", results, slices.Concat(secrets, names))
-	// The replay shows the paths the agent asked, which are its own words. A name of the row that
-	// stands in no asked path is judged there with the row's words and id.
 	unasked := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
 		return slices.ContainsFunc(paths, func(path string) bool { return strings.Contains(path, name) })
 	})
@@ -385,8 +359,6 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 
 func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run string, watchedWords []string, judge func(stage, place, words string, watched []string)) {
 	t.Helper()
-	// The run's agent is lost and a new agent picks the run up again. The run's stream from its
-	// start, its saved conversation and what the new agent gives its models are judged by watchedWords.
 	var mu sync.Mutex
 	var asked []string
 	again := &repeatingWriter{}
@@ -446,16 +418,12 @@ func rowPath(pattern string, row rowValues) string {
 }
 
 var rowQueries = map[string]func(rowValues) string{
-	// A read whose query names the records its answer is made from is asked with records of the row.
 	"/api/v2/block-links": func(row rowValues) string {
 		return url.Values{"from": {"dispatch://" + row.issue + "/spec"}, "to": {"dispatch://" + row.issue + "/spec"}}.Encode()
 	},
 }
 
 func openRowsAnswer(answer reflect.Type, row rowValues) any {
-	// A node of the answer is an issue of the row, as a node of a real answer is a record of a kind
-	// Dispatch names: the agent refuses an answer that holds a node of a kind it cannot judge,
-	// whoever asks.
 	return nodesOfIssue(builtAnswer(answer, "", 0, row.text), row)
 }
 
@@ -530,7 +498,6 @@ func privateFrame(private any, top bool) any {
 	return private
 }
 
-// A row that names no project, issue or session is no record of a project: it is not mixed.
 func namesThePrivateRow(row any) bool {
 	encoded, _ := json.Marshal(row)
 	return strings.Contains(string(encoded), privateRow.project) || strings.Contains(string(encoded), privateRow.session)
@@ -629,7 +596,6 @@ func TestTheFilterOfAReadOpenToAllAsksTheDatabaseOnceWhateverTheCountOfItsRows(t
 func TestAnOpenReadOfOnePageGivesNoTotalThatCountsARowItsPersonMayNotSee(t *testing.T) {
 	t.Parallel()
 	const firstPage, secondPage = "/api/v2/agents?limit=1", "/api/v2/agents?limit=1&offset=1"
-	// Two pages of one read: the first holds the session of FERRY, the second the session of VAULT.
 	pages := map[string]string{
 		firstPage:  fmt.Sprintf(`{"items":[{"session_id":%q,"title":%q}],"total":2,"limit":1,"offset":0}`, publicRow.session, publicRow.words),
 		secondPage: fmt.Sprintf(`{"items":[{"session_id":%q,"title":%q}],"total":2,"limit":1,"offset":1}`, privateRow.session, privateRow.words),
@@ -689,8 +655,6 @@ func TestAnOpenReadOfOnePageGivesNoTotalThatCountsARowItsPersonMayNotSee(t *test
 
 func TestAnOpenListCutAtTheBodyLimitGivesNoRowPrivateOnlyThroughItsSession(t *testing.T) {
 	t.Parallel()
-	// The list's fourth row is private only through its session, of VAULT, and names no issue key.
-	// Enough rows of FERRY follow it to pass the limit, so the body the agent is answered is cut.
 	rows := make([]string, 0, 1200)
 	for range 3 {
 		rows = append(rows, fmt.Sprintf(`{"session_id":%q,"title":%q}`, publicRow.session, publicRow.words))
@@ -709,8 +673,6 @@ func TestAnOpenListCutAtTheBodyLimitGivesNoRowPrivateOnlyThroughItsSession(t *te
 	for _, asker := range openRowsAskers {
 		t.Run(asker.name, func(t *testing.T) {
 			t.Parallel()
-			// The question's own reads take a cut answer as unread, so the planner's tool is the read
-			// whose model is given a cut answer: its "agent" stage is what that model is given.
 			stages := map[string]string{}
 			defer func() {
 				line, _ := json.Marshal(map[string]any{"read": path + ", cut at the body limit", "person": asker.label, "stages": stages})
