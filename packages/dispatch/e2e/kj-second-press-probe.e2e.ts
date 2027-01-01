@@ -160,16 +160,16 @@ function recorder() {
   };
 }
 
-type Variant = "plain" | "thread" | "inbox" | "every";
+type Variant = "inbox" | "scoped" | "asked" | "replies" | "pinned";
 
-async function lateAfterPress(page: Page, variant: Variant, next: string): Promise<void> {
-  if (variant === "plain") return;
+async function lateAfterPress(page: Page, variant: Variant, first: string): Promise<void> {
   await page.route(
     (url) =>
       url.pathname.startsWith("/api/") &&
-      (variant === "every" ||
-        (variant === "inbox" && url.pathname === "/api/v2/me/inbox") ||
-        (variant === "thread" && url.pathname.includes(next))),
+      (((variant === "inbox" || variant === "scoped") && url.pathname === "/api/v2/me/inbox") ||
+        (variant === "asked" && url.pathname === `/api/v1/asks/${first}`) ||
+        (variant === "replies" && url.pathname === "/api/v1/me/replies") ||
+        (variant === "pinned" && url.pathname === "/api/v1/issues")),
     async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       await sleep(LATE_MS);
@@ -180,7 +180,7 @@ async function lateAfterPress(page: Page, variant: Variant, next: string): Promi
 
 test.use({ hasTouch: true });
 
-for (const variant of ["plain", "thread", "inbox", "every"] as const) {
+for (const variant of ["inbox", "scoped", "asked", "replies", "pinned"] as const) {
   // SLOW(>=2s): seeds a question and an answered one, answers the first, and records the pane.
   test(`probe ${variant}: the second click on Answer and the Reply button under it`, async ({
     page,
@@ -201,7 +201,9 @@ for (const variant of ["plain", "thread", "inbox", "every"] as const) {
 
     const pane = await openThread(page, next);
     await pane.getByRole("textbox", { name: "Reply" }).fill(words);
-    const reply = pane.getByRole("button", { exact: true, name: "Reply" });
+    const reply = (
+      variant === "scoped" ? pane.locator(`[data-ask-card="${next}"]`) : pane
+    ).getByRole("button", { exact: true, name: "Reply" });
     const replyBox = await boxOf(reply);
     await selectRow(page, first);
     const card = pane.locator(`[data-ask-card="${first}"]`);
@@ -217,7 +219,7 @@ for (const variant of ["plain", "thread", "inbox", "every"] as const) {
       x: (left + right) / 2,
       y: Math.max(answerBox.y, replyBox.y) + answerBox.height / 2,
     };
-    await lateAfterPress(page, variant, next);
+    await lateAfterPress(page, variant, first);
     await page.evaluate(
       (at) => (window as unknown as { __kjStart: (s: unknown) => void }).__kjStart(at),
       spot
