@@ -47,7 +47,7 @@ Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
-A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data where it cannot tell which declaration a member or the key of a composite literal names.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
 A map with `biome_format: true` also needs `biome` on `PATH` ("TypeScript and JSON files after a move", below).

@@ -26,12 +26,16 @@ go_library(
 go_test(
     name = "claudecode_test",
     size = "small",
-    srcs = ["claudecode_test.go"],
+    srcs = [
+        "claudecode_test.go",
+        "disk_test.go",
+    ],
+    embed = [":claudecode"],
     deps = [
-        ":claudecode",
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/claudelaunch",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
