@@ -91,12 +91,18 @@ function ProjectIssues({
 }): ReactNode {
   const navigate = useNavigate();
   const [listed, setListed] = useState<{ count: number | undefined; view: IssuesView }>();
-  const onCount = useCallback((count: number | undefined) => setListed({ count, view }), [view]);
+  const onCount = useCallback(
+    (count: number | undefined) =>
+      setListed((before) =>
+        count === undefined && before?.view !== view ? undefined : { count, view }
+      ),
+    [view]
+  );
   const counts = {
     done: useIssueCount(project, ["done"], view !== "done"),
     open: useIssueCount(project, openIssueStatuses, view !== "open"),
   };
-  if (listed?.view === view && listed.count !== undefined) counts[view] = listed.count;
+  if (listed?.view === view) counts[view] = listed.count;
   return (
     <>
       <Tabs
@@ -279,6 +285,14 @@ function ProjectPageContent(): ReactNode {
   }
   if (notReadable !== undefined) {
     return <NotReadableProject onReadable={() => setRefused(undefined)} query={notReadable} />;
+  }
+  if (project === undefined && projectsRead.kind === "old") {
+    return (
+      <PageError
+        message="Could not load this project."
+        reads={[{ ...projectsRead, replaced: true }]}
+      />
+    );
   }
   if (
     projects.data === undefined ||
