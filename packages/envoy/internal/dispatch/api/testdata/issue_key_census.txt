@@ -912,7 +912,7 @@ issues.IssueDesignGatesInput actor.service none
 issues.IssueDesignGatesInput gates[].artifact_id none
 issues.IssueDesignGatesInput gates[].holds none
 issues.IssueDesignGatesInput gates[].step none
-issues.IssueDesignGatesInput open none decoded as true, false or null
+issues.IssueDesignGatesInput open none decoded as true, false or null, else refused; holds no issue key
 inbox.issueMarkV2Input actor.act.agent none
 inbox.issueMarkV2Input actor.act.run none
 inbox.issueMarkV2Input actor.act.scopes[] none
