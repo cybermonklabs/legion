@@ -7,3 +7,6 @@ var HostedCIReceiptInvalid = v2Only("HOSTED_CI_RECEIPT_INVALID", http.StatusBadR
 
 // HostedCIReceiptBroken is a census receipt that breaks the census contract.
 var HostedCIReceiptBroken = Condition{"hosted ci receipt breaks the census contract"}
+
+// HostedCIReceiptUnreadable is a census receipt whose body could not be read to its end.
+var HostedCIReceiptUnreadable = Condition{"hosted ci receipt could not be read to its end"}

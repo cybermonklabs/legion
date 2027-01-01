@@ -33,6 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.HostedCICensusPastDeadline, Code: apicode.HostedCICensusExpired},
 			{Condition: apicode.HostedCIReceiptBroken, Code: apicode.HostedCIReceiptInvalid},
 			{Condition: apicode.JSONBodyNotJSON, Code: apicode.JSONContentType},
+			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
+			{Condition: apicode.HostedCIReceiptUnreadable, Code: apicode.RequestBodyUnreadable},
 		}, hostedCIAdmissionRefusals...),
 	}
 })
