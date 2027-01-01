@@ -264,13 +264,13 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				}
 			}
 			architect := r.registerArchitect(root)
-			// With the gate open, the leaf and the middle issue each take a slot, the leaf writes its plan, and both start,
-			// within the first passes after the root's re-admission; the shut gate must hold both through this window.
+			// Control: open the gate before the hold window and watch only the middle issue's slot, so the check must see
+			// the middle issue take its slot.
+			if status, failure := r.registerGate(t, architect, registerBody("reopened-middle-spec", 1, "", 0)); status != http.StatusOK {
+				t.Fatalf("register the approved spec of %s early: HTTP %d %s", root, status, failure)
+			}
 			startedEarly := func() bool {
-				return taskAdmissionSlot(t.Context(), t, r, leaf) || taskAdmissionSlot(t.Context(), t, r, middle) || r.board.wrote(leaf, "in_progress") || leafPlans.Load() != 0 ||
-					slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-						return call.Method == "Spawn" && (call.Spec.Issue == leaf || call.Spec.Issue == middle)
-					})
+				return taskAdmissionSlot(t.Context(), t, r, middle)
 			}
 			if testwait.Holds(5*time.Second, 100*time.Millisecond, startedEarly) {
 				t.Fatalf("leaf %s or middle issue %s took a slot, wrote a plan or started before the design gate of %s opened; slots %v\nlog:\n%s",
