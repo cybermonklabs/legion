@@ -428,6 +428,92 @@ func TestAReplayGivesAMergeUpOnlyOnceTheCIOfItsHeadIsKept(t *testing.T) {
 	}
 }
 
+func TestAReaderlessReplayLeavesARefusedMergesReaderWorkDue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, initialState string
+		terminal           bool
+		keptCI             int
+	}{
+		{name: "retryable", initialState: "open", keptCI: 1},
+		{name: "terminal", initialState: "merged", terminal: true, keptCI: 1},
+		{name: "terminal with an open head", initialState: "open", terminal: true, keptCI: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = firstEventNumber
+			seedEventPullRequest(row.initialState)(t, pool, number)
+			envelope := eventCaseNamed(t, "pull request merged").envelope(t, eventGUID(number), number)
+			oweEnvelope(t, ctx, pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
+			if row.terminal {
+				refuseHeadValues(t, pool, number)
+			} else if _, err := pool.Exec(ctx, fmt.Sprintf(`alter table pull_request_heads add constraint refuse_head check (number <> %d) not valid`, number)); err != nil {
+				t.Fatal(err)
+			}
+			retry := func() (attempts int, next time.Time, lastError string) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select attempts, next_attempt_at, last_error from delivery_owed_envelopes
+					where delivery_guid = $1`, eventGUID(number)).Scan(&attempts, &next, &lastError); err != nil {
+					t.Fatalf("the reader's saved merge must remain due: %v", err)
+				}
+				return attempts, next, lastError
+			}
+			attempts, next, lastError := retry()
+			due, leases := time.Now(), deliveryTestLeases(t, pool)
+			NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).leasedPass(ctx, leases, due)
+			if gotAttempts, gotNext, gotError := retry(); gotAttempts != attempts || !gotNext.Equal(next) || gotError != lastError {
+				t.Errorf("the refused head changed the reader's retry: got (%d, %s, %q), want (%d, %s, %q)",
+					gotAttempts, gotNext, gotError, attempts, next, lastError)
+			}
+			if !row.terminal {
+				if _, err := pool.Exec(ctx, `alter table pull_request_heads drop constraint refuse_head`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).
+				ReadMergedHeadCI(recordsOfOneSuccess())
+			reader.leasedPass(ctx, leases, due)
+			if kept, owed := keptCIRuns(t, pool, number), owedCount(t, ctx, pool); kept != row.keptCI || owed != 0 {
+				t.Errorf("the reader stored %d merged-head CI records and left %d envelopes, want %d records and no envelopes in the same reconcile period",
+					kept, owed, row.keptCI)
+			}
+		})
+	}
+}
+
+func TestAReaderlessReplayReachesNewHeadsPastRefusedOlderOnes(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = firstEventNumber
+	oweEventCase(t, pool, "pull request merged", number)
+	if _, err := pool.Exec(ctx, `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since)
+			select 'older-refused-' || n, 'notifications.github.acme.widgets.pr.42', '{"kind":"pr"}',
+				'pr', 'closed', now() - interval '1 minute'
+			from generate_series(1, $1::integer) n`, owedDeliveryBatch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set next_attempt_at = now() + interval '1 hour' where delivery_guid = $1`,
+		eventGUID(number)); err != nil {
+		t.Fatal(err)
+	}
+	pass := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true)
+	stored := func() int {
+		t.Helper()
+		return count(t, ctx, pool, `select count(*) from pull_request_heads where repo = $1 and number = $2 and state = 'merged'`, deliveryRepo, number)
+	}
+	pass.runOnce(ctx)
+	if got := stored(); got != 0 {
+		t.Fatalf("the first bounded pass stored %d newer merged heads, want none", got)
+	}
+	pass.runOnce(ctx)
+	if got, kept := stored(), owedCount(t, ctx, pool); got != 1 || kept != owedDeliveryBatch+1 {
+		t.Errorf("the second readerless pass stored %d newer merged heads and kept %d envelopes, want one stored and %d kept",
+			got, kept, owedDeliveryBatch+1)
+	}
+}
+
 func replayAtOnce(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `update delivery_owed_envelopes set next_attempt_at = now()`); err != nil {
@@ -478,8 +564,13 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 			answerGitHub(t, fake, nil)
 			row.answer(t, fake)
 			var shown atomic.Bool
+			var reads atomic.Int64
 			github := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
-				hidden := r.URL.Path == row.path && !shown.Load()
+				matches := r.URL.Path == row.path
+				if matches {
+					reads.Add(1)
+				}
+				hidden := matches && !shown.Load()
 				if hidden {
 					w.WriteHeader(http.StatusNotFound)
 				}
@@ -492,8 +583,30 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 			if saved, counted := owedCount(t, t.Context(), pool), outcomes.counts(); saved != 1 || !maps.Equal(counted, want) {
 				t.Errorf("after GitHub's 404 %d events are kept and the counts of what was not applied are %v; want one kept and %v", saved, counted, want)
 			}
+			replayAtOnce(t, pool)
+			retryState := func() (attempts int, next time.Time) {
+				t.Helper()
+				if err := pool.QueryRow(t.Context(), `select attempts, next_attempt_at from delivery_owed_envelopes`).Scan(&attempts, &next); err != nil {
+					t.Fatalf("read the kept event's retry state: %v", err)
+				}
+				return attempts, next
+			}
+			attempts, next := retryState()
+			due := time.Now()
+			leases := deliveryTestLeases(t, pool)
+			NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).leasedPass(t.Context(), leases, due)
+			if gotAttempts, gotNext := retryState(); gotAttempts != attempts || !gotNext.Equal(next) {
+				t.Errorf("the pass without a reader changed the timeline retry: got attempts=%d due=%s, want attempts=%d due=%s", gotAttempts, gotNext, attempts, next)
+			}
+			if count(t, t.Context(), pool, row.stored) != 0 {
+				t.Error("the pass without a reader wrote a timeline row")
+			}
 			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
-			reconcile.runOnce(t.Context())
+			beforeReader := reads.Load()
+			reconcile.leasedPass(t.Context(), leases, due)
+			if reads.Load() == beforeReader {
+				t.Error("the pass without a reader prevented the reader from fetching its kept object in the same period")
+			}
 			if saved := owedCount(t, t.Context(), pool); saved != 1 {
 				t.Errorf("after a pass that GitHub answered with 404 too, %d events are kept, want one", saved)
 			}

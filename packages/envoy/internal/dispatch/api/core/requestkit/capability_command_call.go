@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -114,9 +115,22 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 			}
 		}
 		call.sendLinks()
-		if reason, given := call.Arguments["reason"]; given && call.text("folded_into") != "" {
-			call.Arguments["fold_reason"] = reason
-			delete(call.Arguments, "reason")
+		switch {
+		case call.Arguments.Picks("ended", goingtools.GuardTrue{}):
+			if call.text("status") == "done" {
+				delete(call.Arguments, "status")
+			}
+			for _, option := range []string{"include_children", "unlink_children"} {
+				if !call.Arguments.Picks(option, goingtools.GuardTrue{}) {
+					delete(call.Arguments, option)
+				}
+			}
+			call.send("request_id", uuid.NewString())
+		case call.text("folded_into") != "":
+			if reason, given := call.Arguments["reason"]; given {
+				call.Arguments["fold_reason"] = reason
+				delete(call.Arguments, "reason")
+			}
 		}
 	case "dispatch_comment":
 		if targets, named := goingtools.ArgumentList[json.RawMessage](call.Arguments["mentions"]); named {

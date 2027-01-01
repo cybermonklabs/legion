@@ -181,8 +181,6 @@ func TestAMoveKeepsItsPlacePastTheRolesStatementTimeout(t *testing.T) {
 	deliverytest.AwaitNoWaitingChange(t, database)
 }
 
-// stalledClient is a connection whose process stops as soon as it has sent the drain: it reads no
-// answer and sends nothing more until released.
 type stalledClient struct {
 	net.Conn
 	name     []byte
