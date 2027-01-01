@@ -81,7 +81,10 @@ func Take(ctx context.Context, tx pgx.Tx, share Share, minute time.Time) (bool, 
 	if used >= share.Limit {
 		return false, nil
 	}
-	return true, add(ctx, tx, share, minute)
+	if err := add(ctx, tx, share, minute); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Count adds one use of share in minute, however many uses its window holds. It also deletes

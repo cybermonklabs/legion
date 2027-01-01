@@ -265,8 +265,16 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 	if take(later) {
 		t.Fatal("a use was taken while the share's window holds 5 of its 4, want refused")
 	}
-	for range 6 {
+	giveBack := func() {
+		t.Helper()
 		write("give back a use of the share", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, share.Key, later) })
+	}
+	giveBack()
+	if minutes := held(); len(minutes) != 1 || minutes[later.Unix()] != 4 {
+		t.Fatalf("the share holds %v uses by Unix minute after one use given back, want 4 at %d: a give-back takes back one use", minutes, later.Unix())
+	}
+	for range 5 {
+		giveBack()
 	}
 	if minutes := held(); len(minutes) != 0 {
 		t.Fatalf("the share holds %v uses by Unix minute after six uses given back, want none", minutes)
