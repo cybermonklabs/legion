@@ -470,6 +470,16 @@ func TestSays(t *testing.T) {
 	t.Log(string(word), err)
 }
 `,
+		// Two dots behind a link lead out of the directory to which it leads.
+		"behind": `import ("os"; "testing")
+
+func TestSays(t *testing.T) {
+	word, _ := os.ReadFile("out/../word.txt")
+	err := os.Chdir("out")
+	deep, _ := os.ReadFile("../deep.txt")
+	t.Log(string(word), string(deep), err)
+}
+`,
 		"bysyscall": `import ("syscall"; "testing")
 
 var text string
@@ -513,6 +523,18 @@ func TestSays(t *testing.T) {
 		}
 	}
 	link("one")
+	for _, dir := range []string{"far/a", "further/a"} {
+		h.write(dir+"/b.txt", "")
+		h.write(dir+"/../word.txt", "one")
+		h.write(dir+"/../deep.txt", "one")
+	}
+	behind := func(to string) {
+		name := filepath.Join(h.root, "behind", "out")
+		if err := errors.Join(os.RemoveAll(name), os.Symlink(to, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	behind("../far/a")
 	h.run()
 	h.expect("no edit")
 	for _, name := range []string{"before", "after", "initreads", "firstvalue", "bysyscall", "starts"} {
@@ -533,6 +555,13 @@ func TestSays(t *testing.T) {
 	h.expect("a new file in a directory that an init function lists", "m/lists TestSays")
 	link("two")
 	h.expect("a link that leads to another place", "m/link TestSays")
+	for _, name := range []string{"word.txt", "deep.txt"} {
+		h.write("far/"+name, "two")
+		h.expect("an edit of "+name+" beside the directory to which a link leads", "m/behind TestSays")
+	}
+	h.write("further/deep.txt", "three")
+	behind("../further/a")
+	h.expect("that link leads to another directory", "m/behind TestSays")
 	for _, name := range []string{"moved", "movedbysyscall"} {
 		// The go command lists the directory of a package, so the program is looked at again, and its process is not.
 		h.write(name+"/deep.txt", "two")
@@ -549,6 +578,40 @@ func TestSays(t *testing.T) {
 	h.expect("another value of a variable", "m/variable TestSays", "m/variable2 TestSays")
 	h.env = append(h.env, "GOGC=50")
 	h.expect("another value of a variable by which the runtime goes", all...)
+}
+
+func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Join(dir, "a/b/c"), 0o755), os.Symlink("a/b", filepath.Join(dir, "near")), os.Symlink(filepath.Join(dir, "near/c"), filepath.Join(dir, "a/far")),
+		os.Symlink("self", filepath.Join(dir, "self"))); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]string{
+		"a/./b//x":      {"a/b/x"},
+		"a/b/../x":      {"a/x"},
+		"near/x":        {"near/x"},
+		"near/../x":     {"a/x", "near"},
+		"a/../near/c/x": {"near/c/x"},
+		"a/far/../x":    {"a/b/x", "a/far", "near"},
+		"none/../x":     {"x"},
+	} {
+		at, links := straight(dir + "/" + name)
+		got := []string{at}
+		for i, one := range append(got, links...) {
+			if one, err = filepath.Rel(dir, one); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got[:i], one)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	// A link to itself leads nowhere, and this ends all the same.
+	straight(dir + "/self/../x")
 }
 
 // A person reads which changed code a kept test can reach without having run it, and from which commit its result is.

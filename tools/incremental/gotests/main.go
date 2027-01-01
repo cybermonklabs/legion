@@ -16,7 +16,7 @@
 //     program again is that one heard too, unless it gets an empty environment;
 //   - code that looks through all variables with os.Environ;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
-//   - what a server answers.
+//   - what a server answers, the time, chance, the number of processors, and what stands below /proc, /sys and /dev.
 //
 // go test does not hear either what an init function or a TestMain reads before or after the tests. This plug-in does. The result is that of
 // the tests and not that of go vet, which go test runs first.

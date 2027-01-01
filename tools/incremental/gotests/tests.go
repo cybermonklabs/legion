@@ -318,6 +318,9 @@ func (p *plugin) questions(all []flags.Ask, b *binary, temp string) (asked []any
 			asked = append(asked, q)
 		}
 	}
+	own := func(name string) bool {
+		return name == b.file || slices.ContainsFunc([]string{temp, "/proc", "/sys", "/dev"}, func(dir string) bool { return name == dir || strings.HasPrefix(name, dir+"/") })
+	}
 	at := b.dir
 	for _, one := range all {
 		verb, name := one.Verb, one.Name
@@ -332,14 +335,19 @@ func (p *plugin) questions(all []flags.Ask, b *binary, temp string) (asked []any
 			continue
 		}
 		if !filepath.IsAbs(name) {
-			name = filepath.Join(at, name)
+			name = at + "/" + name
 		}
-		name = filepath.Clean(name)
+		name, links := straight(name)
+		for _, link := range links {
+			if !own(link) {
+				ask(question{kind: "link", of: within(p.root, link)})
+			}
+		}
 		if verb == "chdir" {
 			at = name
 			continue
 		}
-		if name == b.file || slices.ContainsFunc([]string{temp, "/proc", "/sys", "/dev"}, func(dir string) bool { return name == dir || strings.HasPrefix(name, dir+"/") }) {
+		if own(name) {
 			continue
 		}
 		of := within(p.root, name)
@@ -354,6 +362,34 @@ func (p *plugin) questions(all []flags.Ask, b *binary, temp string) (asked []any
 		}
 	}
 	return asked
+}
+
+// straight gives a whole name without two dots in it, and the links that it went by for that: two dots behind a link lead out of the directory to
+// which the link leads, and not back.
+func straight(name string) (at string, links []string) {
+	at = "/"
+	parts := strings.Split(name, "/")
+	// The system follows at most 40 links too, and no name has more parts than this.
+	for steps := 0; len(parts) > 0 && steps < 1<<14; steps++ {
+		part := parts[0]
+		parts = parts[1:]
+		if part == ".." {
+			at = filepath.Dir(at)
+			continue
+		}
+		at = filepath.Join(at, part)
+		if part == "" || !slices.Contains(parts, "..") {
+			continue
+		}
+		if to, err := os.Readlink(at); err == nil {
+			links = append(links, at)
+			if at = filepath.Dir(at); filepath.IsAbs(to) {
+				at = "/"
+			}
+			parts = append(strings.Split(to, "/"), parts...)
+		}
+	}
+	return at, links
 }
 
 // removeAll removes a directory also where a test took the right to write away from one in it.
