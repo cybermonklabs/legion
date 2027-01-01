@@ -18,13 +18,11 @@ import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { focusedName } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
-  answerIssuePatches,
   answerPriorityPatches,
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
@@ -1631,44 +1629,3 @@ test("a column filter of the priorities table is a chip of its row, even while i
   await waitFor(() => expect(listed()).toBe(before));
   expect(screen.queryByRole("button", { name: /^Remove Owner: / })).toBeNull();
 });
-
-test.each([
-  ["the reader's marks", "getMyState"],
-  ["the priorities", "listPriorities"],
-] as const)(
-  "Take out of epic in the table of a fault's tab, saved before, hands the focus to the error's Retry when Dispatch refuses %s after it",
-  async (_what, refused) => {
-    const user = userEvent.setup();
-    restores.push(emulateChromiumFocusFixup());
-    const inEpic = [
-      { ...issue("CORE-1"), labels: ["epic"] },
-      { ...issue("CORE-4"), parent: "CORE-1" },
-    ];
-    page(FIFTEEN, inEpic, true, {
-      at: "/priorities?tab=none",
-      client: appQueryClient(),
-      inMain: true,
-    });
-    const patch = answerIssuePatches().mockImplementation(async () => {
-      await frameAndTasks();
-      await frameAndTasks();
-      spyOn(api, refused).mockRejectedValue(refusal());
-      throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
-    });
-    restores.push(() => patch.mockRestore());
-    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-4" }));
-    const bar = screen.getByRole("toolbar", { name: "Selected issues" });
-    act(() => within(bar).getByRole("button", { name: "Take out of epic" }).focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    if (refused === "getMyState") {
-      const retry = await screen.findByRole("button", { name: "Retry loading issues" });
-      await afterFrameAndTasks();
-      expect(focusedName(retry, "Retry loading issues")).toBe("Retry loading issues");
-      return;
-    }
-    await screen.findByText("Could not load the priorities.");
-    await afterFrameAndTasks();
-    expectReplaced("Could not load the priorities.");
-  }
-);

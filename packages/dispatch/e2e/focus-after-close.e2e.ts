@@ -44,7 +44,12 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { tabTo } from "./focus";
-import { refuseChanges, serveNextBuild, updateBanner } from "./foot-floats";
+import {
+  openWithRefusedMoves,
+  seedRefusedMoves,
+  serveNextBuild,
+  updateBanner,
+} from "./foot-floats";
 import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
@@ -75,7 +80,6 @@ import { planChart } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
 import { seedTimedPlan } from "./issue-page-plan-chart";
 import { backToList, loadThreads, openRow, recordEntry, threadRow } from "./issue-page-threads";
-import { pendingWrites } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
@@ -1207,20 +1211,12 @@ test("Hide sidebar held down by its key hides the sidebar once and keeps the foc
 test("Discard pressed with the pointer on the sign-in page leaves the focus on the list, on no other Discard", async ({
   page,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const moves = await Promise.all(
-    ["First move", "Second move"].map((title) =>
-      createIssue({ parent: epic.key, project: "CORE", title })
-    )
+  const moves = await seedRefusedMoves(2);
+  await openWithRefusedMoves(
+    page,
+    moves.map(({ key }) => key),
+    "/projects/CORE/issues"
   );
-  for (const { key } of moves) await refuseChanges(page, key);
-  await page.goto("/projects/CORE/issues");
-  for (const { key } of moves)
-    await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
-  await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
-  for (const { key } of moves) await expect(pendingWrites(page)).toContainText(key);
   await page.context().clearCookies();
   await (await page.context().newPage()).goto("/");
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
