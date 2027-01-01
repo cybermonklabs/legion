@@ -1148,7 +1148,11 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, first).Close(); err != nil {
+	sendFirst := s.Deps.Store.Pool.SendBatchInOneTrip
+	if ctx.Value(issueReadWireStockKey{}) != nil {
+		sendFirst = s.Deps.Store.Pool.SendBatch
+	}
+	if err := sendFirst(ctx, first).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {
@@ -1177,6 +1181,12 @@ const issueReadAtCutStatementTimeout = 140 * time.Second
 
 func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
+		if ctx.Value(issueReadWireTimeoutKey{}) != nil {
+			b.Queue(store.StatementTimeoutSetting(50 * time.Millisecond))
+			b.Queue("select pg_sleep(1) /* historical issue deadline probe */")
+			b.Queue("select 99 /* after historical issue deadline probe */")
+			return
+		}
 		b.Queue(store.StatementTimeoutSetting(issueReadAtCutStatementTimeout))
 	}
 }
@@ -1722,4 +1732,16 @@ type IssuePullRequest struct {
 type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
+}
+
+type issueReadWireStockKey struct{}
+
+func WithIssueReadWireStock(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadWireStockKey{}, struct{}{})
+}
+
+type issueReadWireTimeoutKey struct{}
+
+func WithIssueReadWireTimeout(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadWireTimeoutKey{}, struct{}{})
 }
