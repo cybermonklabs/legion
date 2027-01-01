@@ -965,6 +965,7 @@ export function MentionComposer({
     dormant,
     outlined,
     replyTo,
+    standing,
     endTargetNow,
     cancelReplyNow,
     closeOrAskNow,

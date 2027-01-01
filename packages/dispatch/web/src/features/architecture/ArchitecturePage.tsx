@@ -1,4 +1,4 @@
-import { Button, Chip, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
+import { Button, Chip, TextButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -625,14 +625,13 @@ function ScopeLink({
   onToggle: () => void;
 }): ReactNode {
   return (
-    <button
-      aria-pressed={active}
-      className={`min-h-11 md:min-h-0 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
-      onClick={onToggle}
-      type="button"
+    <span
+      className={`inline-flex min-h-11 md:min-h-0 xl:any-pointer-coarse:min-h-11 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
     >
-      {count} {label}
-    </button>
+      <TextButton aria-pressed={active} onClick={onToggle} tone="inherit" wrap>
+        {count} {label}
+      </TextButton>
+    </span>
   );
 }
 
