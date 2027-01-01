@@ -9,37 +9,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type AgentResponse struct {
-	envoy.Session
-	OpenAsks     int           `json:"open_asks"`
-	LastActivity *string       `json:"last_activity"`
-	HeldMessages *HeldMessages `json:"held_messages,omitempty"`
-}
-
-// HeldMessages is what a session reported it holds because its own message records do not answer
-// (PATCH /api/v2/agents/{session_id}): how many, and why. A count of 0 holds nothing and has no
-// reason.
-type HeldMessages struct {
-	Count  int    `json:"count" required:"true" minimum:"0"`
-	Reason string `json:"reason,omitempty" closedset:"held_reason,v1"`
-}
-
-// SessionHeldText tells the reader of a list of sessions what HeldMessages adds to each row.
-const SessionHeldText = "held_messages: {count, reason}, the number of messages the session holds because its own " +
-	"message records do not answer, and why, as the session last reported them (PATCH " +
-	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
 
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.
@@ -79,15 +57,6 @@ func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, r
 		s.WriteEnvoyError(w, r, roster.Err)
 	}
 }
-
-const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
-	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
-	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
-	"the owner attested by the pod."
-
-const AgentFromRecordText = "from_record is true on a session that the listener knows by its stored record alone, with " +
-	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
-	"capabilities are empty."
 
 type RosterVisibility struct {
 	Seen       map[string]bool            `json:"-" dispatch:"private"`
@@ -176,15 +145,6 @@ func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter,
 	return visibility.Seen, err
 }
 
-const ownedPodSessionsStatement = `select listed.id
-	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
-	where not exists (select from session_projects where session_id = listed.id)
-		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)
-		and not (coalesce(($4::jsonb->>'open')::boolean, false) and exists (
-			select from agent_sessions used
-			where used.id = listed.id and not (($4::jsonb->'sees') ?& (used.target_project_keys || used.project_key))))`
-
 func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility RosterVisibility) error {
 	defer AuthTimeOf(ctx).Span()()
 	var candidates, owners []string
@@ -210,44 +170,6 @@ func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 		return err
 	}); err != nil {
 		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
-	}
-	return nil
-}
-
-type AgentStatesQuery struct {
-	PageQuery `dispatch:"private"`
-	ID        []string `query:"id"`
-	Role      []string `query:"role"`
-}
-
-func CheckAgentStatesQuery(query AgentStatesQuery) error {
-	if len(query.ID)+len(query.Role) == 0 {
-		return Errorf(apicode.InvalidQuery,
-			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
-				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
-	}
-	return CheckNamedAgents("id", query.ID, query.Role, apicode.InvalidQuery, apicode.InvalidQuery)
-}
-
-func CheckNamedAgents(idKey string, ids, roles []string, invalid, pastBound apicode.Code) error {
-	if named := len(ids) + len(roles); named > contracts.KnownSessionsMax {
-		return Errorf(pastBound,
-			"%s and role name at most %d values in all (%d named)", idKey, contracts.KnownSessionsMax, named)
-	}
-	for _, parameter := range []struct {
-		key    string
-		values []string
-	}{{idKey, ids}, {"role", roles}} {
-		for _, value := range parameter.values {
-			switch {
-			case value == "":
-				return Errorf(invalid, "%s holds an empty value", parameter.key)
-			case len(value) > KnownSessionIDMax:
-				return Errorf(pastBound,
-					"%s names a value of %d bytes, and no reference in text names one longer than %d",
-					parameter.key, len(value), KnownSessionIDMax)
-			}
-		}
 	}
 	return nil
 }

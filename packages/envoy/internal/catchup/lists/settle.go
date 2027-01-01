@@ -277,7 +277,15 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 		if entry.Kind == "list" && r.finished != nil && r.finished.Kind == "handover" {
 			record.GivenAgain = nil
 		}
-		return nil
+		if stands(r.RecordAt) {
+			return nil
+		}
+		numbers, err := forms.Numbers(r.Session, *record)
+		if err != nil {
+			return err
+		}
+		numbers.MaybeUpTo = mailrules.MailboxSeq{MailboxID: r.Mailboxes.Name, Seq: r.Mailboxes.Info.State.LastSeq}
+		return forms.PutNumbers(record, numbers)
 	}
 	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
 	if known {

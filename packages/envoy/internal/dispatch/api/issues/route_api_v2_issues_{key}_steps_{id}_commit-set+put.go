@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: routing.Caller{Kind: routing.CallerStepWriter, Record: "a step record"},
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, " +
 			"step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and " +
 			"answer alike: start_commit and end_commit are the commits the run's task's head was at when the run " +
@@ -23,7 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every field it holds is left, so each is written once and lands before or after the run's start and " +
 			"end, and a field left out, null or empty states nothing. A daemon writes as session legion-daemon:<PROJECT> " +
 			"using a broker token that proves that session and holds legion-status, even if the request changes nothing. " +
-			"If PROJECT is not the issue's project, the token must also name PROJECT. Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized " +
+			"If PROJECT is not the issue's project, the token must also name PROJECT. " +
+			"A token that proves another session than the actor names is 403 ACTOR_SESSION_MISMATCH. " +
+			"Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized " +
 			"writer with 403 STEP_WRITER. " + stepAssigneeText + stepEventText +
 			" Answers 200 the record as it stands after the " +
 			"write, " + stepRecordText + "; a body every field of which the record holds as sent answers the record " +

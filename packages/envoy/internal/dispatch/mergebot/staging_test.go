@@ -116,7 +116,7 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
 // which exist and whether each ended; a run it marks completed without a conclusion ends as
 // GitHub ends it from its jobs.
-func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+func (g *stagingReads) EventRuns(_ context.Context, _, _, event, _ string) ([]mergebot.StagingRun, error) {
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -158,7 +158,7 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 }
 
 func (g *stagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
-	runs, err := g.EventRuns(ctx, repo, sha, event)
+	runs, err := g.EventRuns(ctx, repo, sha, event, "")
 	return slices.DeleteFunc(runs, func(listed mergebot.StagingRun) bool { return listed.ID != run }), err
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {

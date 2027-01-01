@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: routing.Caller{Kind: routing.CallerRoleHolderDaemon}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
 			"(a name of the role grammar, "+
@@ -21,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue where no session holds a role. An authorized Legion daemon must use a broker token with "+
 			"legion-status that proves its session. A daemon from another project must use a token that also names "+
 			"its own project. "+
+			"A token that proves another session than the actor names is 403 ACTOR_SESSION_MISMATCH, as is an agent token without the scope person that names a Legion daemon's session or another person's. "+
 			"Among actors that the route's earlier checks admit, an actor other than the authorized daemon is 403 ROLE_HOLDER_FORBIDDEN, including the shared token when it names another project's daemon. The shared token, which proves no session, is 403 ROLE_HOLDER_NOT_PROVEN when it names the issue's own daemon, even on replay and regardless of proven_sessions. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
 			"not name holds no role of the issue, two writes at once that name no expected_revision store the set "+
 			"of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, "+

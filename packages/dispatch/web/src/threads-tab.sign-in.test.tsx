@@ -45,7 +45,7 @@ function answerThreadsReads() {
     spyOn(api, "getMessage").mockRejectedValue(new ApiError(404, { error: "not found" })),
     spyOn(api, "getHandoff").mockRejectedValue(new ApiError(404, { error: "not found" })),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))

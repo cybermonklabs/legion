@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Caller: routing.Caller{Kind: routing.CallerStepWriter, Record: "a step record"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Write one run of one step of the issue's workflow: the Legion daemon writes it at the run's start and at its " +
 			"end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and " +
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in " +
@@ -24,7 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sets a run's commits. " +
 			"A daemon writes as session legion-daemon:<PROJECT> using a broker token that proves that session and holds " +
 			"legion-status, even if the request changes nothing. If PROJECT is not the issue's project, the token must " +
-			"also name PROJECT. Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized writer with 403 STEP_WRITER. Only a credential proving " +
+			"also name PROJECT. " +
+			"A token that proves another session than the actor names is 403 ACTOR_SESSION_MISMATCH. " +
+			"Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized writer with 403 STEP_WRITER. Only a credential proving " +
 			"the same daemon session can add or change repo or pull_request on a run made by a proven daemon session " +
 			"(403 STEP_WRITER otherwise). " + stepAssigneeText +
 			stepEventText + " Answers 200 the " +

@@ -16,7 +16,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan record"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
+		Sight: routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			legionkit.QualifiedNeedText +
@@ -73,6 +73,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			DependencyConflictText +
 			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
+			"A token that proves another session than the actor names is 403 ACTOR_SESSION_MISMATCH, as is an agent token without the scope person that names a Legion daemon's session or another person's. " +
 			"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
 			"session proof, with 403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
 			"change this requirement. " + planEventText + " While its Idempotency-Key is still held, a " +

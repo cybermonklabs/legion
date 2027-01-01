@@ -12,10 +12,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodPut,
-	Pattern:    "/api/v1/issues/{key}/plans/{id}",
-	Caller:     routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan record"},
-	Sight:      routing.SightPath,
+	Method:  http.MethodPut,
+	Pattern: "/api/v1/issues/{key}/plans/{id}",
+	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan record"},
+	Sight:   routing.SightPath, FullMembersOnly: true,
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 	Description: "Write the plan for one generation of the issue. " +
 		"The source is owner, with artifact_id and version, or default, with neither. " +
@@ -49,6 +49,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
 		"of another project with legion-status. An authorized Legion daemon must use a broker token with legion-status that proves its session. " +
 		"A daemon from another project must use a token that also names its own project. " +
+		"A broker session without the scope person that names a writer other than itself is 403 ACTOR_SESSION_MISMATCH, as is an agent token without the scope person that names a Legion daemon's session or another person's. " +
 		"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a plan that lists steps, including one whose credential lacks the required session proof, " +
 		"with 403 STEP_WRITER, even when the plan is unchanged. " +
 		"The project setting proven_sessions does not change this requirement. " +

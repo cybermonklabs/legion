@@ -15,6 +15,7 @@ go_test(
         [
             "testdata/**",
             "test_membership/sight_walk_*/*",
+            "test_membership/limited_walk_*/*",
         ],
         allow_empty = True,
     ) + API_DATA + ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
