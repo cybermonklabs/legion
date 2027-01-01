@@ -645,6 +645,10 @@ Dispatch read them, delete the files, then install every App from
   container.
   An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
   but no launch deletes it, and a person's reset deletes it as it deletes any kept volume.
+  At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead, and a launch under `codex_issues` creates no Sandbox: it waits, without a charge to its claim, and starts once the count leaves room.
+  The update round's message and the message of a pod that went say that such a Sandbox's disk is not kept, and the rename pass of `repository_renames` does not wait for it.
+  The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record (`legion.dev/kept-volume-refused`), as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
+  Removing the key returns to `keep_volume: true` for every issue: each Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
   capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
