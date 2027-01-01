@@ -317,7 +317,7 @@ func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testi
 	for name, route := range map[string]closeRoute{"PATCH": patchRoute, "the state route": stateRoute} {
 		var want overtakenClose
 		t.Run(name+", no install", func(t *testing.T) {
-			want, _ = closeWithAnInstallAt(t, route, 0)
+			want, _ = closeWithInstallsFrom(t, route, 0, 0)
 			once := map[string]int{}
 			for _, document := range want.Owed {
 				once[document] = 1
@@ -334,14 +334,16 @@ func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testi
 		})
 		overtaken := 0
 		for at := 1; !t.Failed(); at++ {
-			installed := false
-			t.Run(fmt.Sprintf("%s, an install at commit %d", name, at), func(t *testing.T) {
-				var got overtakenClose
-				if got, installed = closeWithAnInstallAt(t, route, at); !reflect.DeepEqual(got, want) {
-					t.Errorf("the close left\n  %+v\nwant what a close with no install leaves\n  %+v", got, want)
-				}
-			})
-			if !installed {
+			installed := 0
+			for _, installs := range []int{1, 2} {
+				t.Run(fmt.Sprintf("%s, %d installs in a row from commit %d", name, installs, at), func(t *testing.T) {
+					var got overtakenClose
+					if got, installed = closeWithInstallsFrom(t, route, at, installs); !reflect.DeepEqual(got, want) {
+						t.Errorf("the close left\n  %+v\nwant what a close with no install leaves\n  %+v", got, want)
+					}
+				})
+			}
+			if installed == 0 {
 				break
 			}
 			overtaken++
@@ -352,7 +354,7 @@ func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testi
 	}
 }
 
-func closeWithAnInstallAt(t *testing.T, route closeRoute, at int) (left overtakenClose, installed bool) {
+func closeWithInstallsFrom(t *testing.T, route closeRoute, at, installs int) (left overtakenClose, installed int) {
 	t.Helper()
 	apitest.UseServedBlockSchema(t)
 	settles := clocktest.New(time.Now())
@@ -375,21 +377,24 @@ func closeWithAnInstallAt(t *testing.T, route closeRoute, at int) (left overtake
 	rig.typed(t, newQuestionElsewhere, question(elsewhereQuestion, "Asked elsewhere?"))
 	before := apitest.LatestIssueSeq(t, database, rig.issue)
 
-	tightened, commits := pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs), 0
+	schemas, commits := []pmdoc.BlockSchema{
+		pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs),
+		apitest.SchemaWithAttribute(t, "check", "when", apitest.HideFromMarkdown),
+	}[:installs], 0
 	docs.OnTransactionSchemaCheckForTest(func() {
-		if commits++; commits != at {
+		if commits++; commits < at || installed == len(schemas) {
 			return
 		}
-		installed = true
-		if err := pmdoc.Install(tightened); err != nil {
-			t.Errorf("install the tightened schema at commit %d: %v", at, err)
+		if err := pmdoc.Install(schemas[installed]); err != nil {
+			t.Errorf("install a schema at commit %d: %v", commits, err)
 		}
+		installed++
 	})
 	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
 	apitest.RequireTaken(t, "close the issue", route.send(t, handler, rig.issue, "done"), http.StatusOK)
 	docs.OnTransactionSchemaCheckForTest(nil)
-	if installed && commits <= at {
-		t.Errorf("the close reached %d commits, want a repeat of the one that the install overtook", commits)
+	if installed != 0 && (installed != installs || commits < at+installs) {
+		t.Errorf("%d of %d installs overtook the close, and it reached %d commits, want each install to overtake a run and one more run after the last", installed, installs, commits)
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(rig.cases)) {
