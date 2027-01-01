@@ -920,6 +920,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin a repeatable read transaction: %v", err)
 	}
+	defer func() { _ = repeatable.Rollback(context.Background()) }()
 	_, err = repeatable.Exec(ctx, earlierBuildAdmit, uuid.NewString())
 	if message := requireSQLState(t, "a registration with no fence protocol at REPEATABLE READ, with no fence", err, legion.SQLStateActivationIsolation); !strings.Contains(message, "repeatable read") {
 		t.Errorf("the refusal %q does not name the level, repeatable read", message)
@@ -986,9 +987,9 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the registration: %v", err)
 	}
+	defer func() { _ = registration.Rollback(context.Background()) }()
 	first := uuid.NewString()
 	if _, err := registration.Exec(ctx, earlierBuildAdmit, first); err != nil {
-		_ = registration.Rollback(ctx)
 		t.Fatalf("the registration with no fence protocol and no fence: %v, want it admitted", err)
 	}
 	raise := sentThrough(raiseServer, rig.raiseBy(t, fenceTestProject, 1))
@@ -996,7 +997,6 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		pid := raiseBackend.pid(t, rig.Database)
 		select {
 		case answer := <-raise:
-			_ = registration.Rollback(ctx)
 			t.Fatalf("the raise to 1 answered %s before it queued behind the registration's activation lock (backend %d)",
 				describeAnswer(answer), pid)
 		default:
