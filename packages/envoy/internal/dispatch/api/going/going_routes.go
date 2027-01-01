@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -108,7 +109,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		// its reader sees that project, which a private project's own daemon always does.
 		viewer, err := s.ViewerAt(r.Context(), caller)
 		unseen := !access.SeesEveryRow(viewer) && !viewer.Reads(project)
-		if err == nil && covers.Tied() {
+		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 			// A restricted member's token is held to what its person reads on a private project, as
@@ -160,7 +161,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	answer := request
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request GoingRequest, caller model.Actor, page string) {
@@ -462,7 +463,7 @@ func GoingRunIsTheCallers(author, caller model.Actor) bool {
 
 func (s *Server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	configured := s.Deps.Answerer != nil
-	core.WriteJSON(w, http.StatusOK, goingCapability{
+	routing.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
 		CanChange:       s.PlansChanges(),

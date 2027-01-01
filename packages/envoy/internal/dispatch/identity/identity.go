@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var ErrNoIdentity = errors.New("no identity")
@@ -205,7 +206,7 @@ func Refusal(err error) (apicode.Code, string) {
 	return apicode.IdentityError, "identity resolution failed"
 }
 
-func WriteError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+func WriteError(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error) {
 	WriteErrorWithFields(w, r, form, err, nil)
 }
 
@@ -216,7 +217,7 @@ type ErrorFields struct {
 }
 
 // WriteErrorWithFields includes route-specific fields in the identity error response.
-func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error, fields *ErrorFields) {
+func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
 	apirefusal.WriteBody(w, r, form, code, 0, func(name string) any {
 		return struct {
