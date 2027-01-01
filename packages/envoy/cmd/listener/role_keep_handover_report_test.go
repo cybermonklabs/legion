@@ -475,6 +475,7 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			connection            bool
 			quiet, claimWriteHeld bool
 			unconfirmed           bool
+			maybeStored           bool
 			forwardClaimed        bool
 			lostRead              bool
 		}{
@@ -487,7 +488,7 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			{name: "cancelled_after_a_lost_lane_read", claimWriteHeld: true, quiet: true, lostRead: true},
 			{name: "publish_unconfirmed", err: disconnectedPublish("envoy.agent.ses_kept-report-active-walk"), quiet: true},
 			{name: "refused_where_another_send_could_have_drawn_it", err: fmt.Errorf("%w: %w", bus.ErrForwardNotStored, fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
-				bus.ErrPublishUncertain, "envoy.agent.ses_kept-report-active-walk", bus.ErrPublishUnconfirmed, "envoy.agent.ses_kept-report-active-walk"))},
+				bus.ErrPublishUncertain, "envoy.agent.ses_kept-report-active-walk", bus.ErrPublishUnconfirmed, "envoy.agent.ses_kept-report-active-walk")), maybeStored: true},
 			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("envoy.agent.ses_kept-report-active-walk")), connection: true},
 			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
 			{name: "grant_refused_with_cancellation", err: errors.Join(bus.ErrPublishDenied, context.Canceled)},
@@ -542,7 +543,7 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 					if row.quiet {
 						rig.requireNoErrorLine(t, "the active walk the shutdown ended on its own failure")
 					} else {
-						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
+						rig.requireErrorLine(t, reportedError{unconfirmed: row.maybeStored, carries: row.err.Error()})
 					}
 					if lines := linesIn(rig.harness.logs.String(), keptRoleShutdownLine, map[string]any{"role": rig.role}); len(lines) != 0 {
 						t.Fatalf("the walk logged %d shutdown connection warnings, want none:\n%s", len(lines), rig.harness.logs.String())
