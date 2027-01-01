@@ -92,6 +92,7 @@ import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
+import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -192,7 +193,6 @@ async function openInApp(page: Page, key: string): Promise<void> {
   ).toBeVisible();
 }
 
-// If this test fails because it is brittle, delete it.
 test("the header shows issue properties and opens its controls @phone", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -378,6 +378,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await closeDetails(page);
       await detailsControl(page).click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
+      if (width === 1024) await expectTintedShadow(details(page), "--color-margin-shadow");
       await closeDetails(page);
       await actionsControl(page).click();
       const menu = actionsMenu(page);
@@ -389,6 +390,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         drop,
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
+      if (width === 1024) await expectTintedShadow(menu, "--color-menu-shadow");
       await expect(menu, `the actions menu is out of view at ${width} px`).toBeInViewport({
         ratio: 1,
       });
@@ -1779,6 +1781,7 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
           "the title stayed on screen with the band"
         ).toBeLessThanOrEqual(scrolled.block.bottom);
         expect(scrolled.shadow, "the stuck band draws no shadow").not.toBe("none");
+        await expectTintedShadow(identityBand(page), "--color-header-shadow");
         expect(
           scrolled.properties.bottom,
           "the properties line stayed on screen with the band"

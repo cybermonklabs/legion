@@ -2,7 +2,8 @@ import { afterEach, expect, jest, test } from "bun:test";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import type { PathServers } from "../envoy-settings";
 import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import {
   createTransportPath,
@@ -49,6 +50,7 @@ function rig(
   options: {
     readonly pending?: boolean;
     readonly capabilities?: NativePathCapabilities;
+    readonly servers?: PathServers;
     readonly noBroker?: boolean;
   } = {}
 ) {
@@ -133,6 +135,7 @@ function rig(
   const controller = createTransportPath({
     context,
     capabilities: options.capabilities ?? NATIVE_CAPABLE,
+    servers: options.servers ?? PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: options.pending
       ? { kind: "pending" }
@@ -741,7 +744,12 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
     ...Array.from({ length: 18 }, (_, i) => ({ session: `old-${i}` })),
   ];
   const replaces = (firstConnectionStands: boolean) =>
-    tokenPathRequest({ capabilities: NATIVE_CAPABLE, firstConnectionStands, replaced }).replaces;
+    tokenPathRequest({
+      capabilities: NATIVE_CAPABLE,
+      servers: PATH_SERVERS,
+      firstConnectionStands,
+      replaced,
+    }).replaces;
   expect(replaces(false)).toEqual([
     "newest",
     "old-0",
@@ -778,6 +786,7 @@ test.each([
     expect(
       tokenPathRequest({
         capabilities: available,
+        servers: PATH_SERVERS,
         firstConnectionStands: false,
         replaced: [],
       }).paths
@@ -794,11 +803,63 @@ test.each([
   }
 );
 
+test("a host without a server for the native path names only the relay, and a native answer starts no path and is told once", async () => {
+  const servers = { ...PATH_SERVERS, native: undefined };
+  const { paths } = tokenPathRequest({
+    capabilities: NATIVE_CAPABLE,
+    servers,
+    firstConnectionStands: false,
+    replaced: [],
+  });
+  expect(paths).toEqual(["legacy"]);
+  jest.useFakeTimers();
+  const host = rig({ servers });
+  host.answers.push(...Array.from({ length: 6 }, () => token("native")));
+  await host.controller.start();
+  expect(host.controller.status().kind).toBe("unavailable");
+  await pass(150_000);
+  expect(host.connections).toEqual([]);
+  expect(host.told).toEqual(["unavailable"]);
+  await host.close();
+});
+
+test("a host without a server for the native path asks again by itself, and opens the relay once an answer names it", async () => {
+  jest.useFakeTimers();
+  const host = rig({ servers: { ...PATH_SERVERS, native: undefined } });
+  host.answers.push(token("native"), token("native"), token("legacy"));
+  await host.controller.start();
+  expect([host.mints, host.connections]).toEqual([1, []]);
+  await pass(600_000);
+  expect(host.mints).toBe(3);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
+    ["relay", PATH_SERVERS.relay],
+  ]);
+  expect(host.told).toEqual(["unavailable"]);
+  await host.close();
+});
+
+test("each path opens with the servers of its own list", async () => {
+  const host = rig();
+  host.answers.push(token("native"));
+  await host.controller.start();
+  const moved = host.trade(0, token("legacy"));
+  await expect(moved.work).rejects.toThrow();
+  await turn();
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
+    ["native", PATH_SERVERS.native],
+    ["relay", PATH_SERVERS.relay],
+  ]);
+  await host.close();
+});
+
 test("a host that takes queued messages back can use the native path", async () => {
   const available: NativePathCapabilities = { ...NATIVE_CAPABLE, takesBackQueued: true };
   expect(
     tokenPathRequest({
       capabilities: available,
+      servers: PATH_SERVERS,
       firstConnectionStands: false,
       replaced: [],
     }).paths
