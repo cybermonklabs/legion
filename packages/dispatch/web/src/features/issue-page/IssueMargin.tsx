@@ -28,9 +28,8 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
-import { EVENT_FRESH } from "../refs/reference-queries";
-import { standsFailed } from "../refs/reference-target";
-import { useReferencedByMargin } from "../refs/referenced-by-pages";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -56,7 +55,14 @@ import {
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
+import {
+  IssueList,
+  LIST_MORE_WORDS,
+  PropertySection,
+  Row,
+  STATUS_ROW_GLYPH,
+  useListPages,
+} from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -67,7 +73,6 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
-import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
@@ -159,7 +164,10 @@ export function IssueMarginPanel({
   const pullRequestPages = useListPages<HTMLDivElement>();
   const linkPages = useListPages<HTMLDivElement>();
   const componentPages = useListPages<HTMLDivElement>();
-  const referencePages = useListPages();
+  const [referencePages] = useState(() => ({
+    window: referencedByWindow(),
+    words: LIST_MORE_WORDS,
+  }));
   const filePages = useListPages<HTMLUListElement>();
   const panel = useRef<HTMLDivElement>(null);
   const referencesPanelId = useId();
@@ -205,7 +213,7 @@ export function IssueMarginPanel({
   const reading = useMarginDrawer()?.open === true;
   const readingDevelopment = reading && sections.isOpen("development");
   const readingReferences = reading && sections.isOpen("references");
-  const blockers = neededIssues(issue);
+  const blockers = issue.blocked_by ?? [];
   const queryClient = useQueryClient();
   const blockerRead = referenceTargetsQuery(
     blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))
@@ -675,7 +683,6 @@ export function IssueMarginPanel({
           {referencesOpen && readingReferences ? (
             <IssueReferencedBy
               className="w-full"
-              page
               pages={referencePages}
               reference={issueReference}
               {...referencesRetry}
