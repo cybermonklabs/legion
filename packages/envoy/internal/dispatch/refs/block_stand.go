@@ -33,6 +33,10 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+func (s blockStand) projectsTheStore() bool {
+	return s.version != nil && s.storeVersion != nil && *s.version == *s.storeVersion && !s.owed && !s.stale()
+}
+
 func (s blockStand) indexedAt(version, rule int) blockStand {
 	latest := version
 	if s.latestIndexed != nil && *s.latestIndexed > latest {

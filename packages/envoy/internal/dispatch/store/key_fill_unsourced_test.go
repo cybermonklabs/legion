@@ -58,6 +58,14 @@ func (c oldCatalog) sources(name string) []string {
 	return sources
 }
 
+func (c oldCatalog) names(t *testing.T, name string, edge RowSecurityParent) (found bool) {
+	t.Helper()
+	if err := c.database.Pool.QueryRow(t.Context(), `select exists (select from public.`+name+` t, public.`+edge.Table+` p where `+edge.On+`)`).Scan(&found); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
 type catalogRows struct {
 	keys             string
 	complete, closed bool
@@ -128,20 +136,23 @@ func rolledBack(t *testing.T, on txBeginner, step func(tx pgx.Tx) error) error {
 	return step(tx)
 }
 
+func (c oldCatalog) takeEveryKey() (statements []string) {
+	for _, name := range c.tables {
+		if statement := c.unkey[name]; statement != "" {
+			statements = append(statements, statement)
+		}
+	}
+	return statements
+}
+
 // TestNoRowIsClosedWhileItsSourceIsThere takes every key from the catalog, as every row was stored before the release, and
 // then fills or saves the rows of one table before their sources have a key.
 func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, `create schema kept`)
-	var unkeyed []string
-	for _, name := range catalog.tables {
-		if statement := catalog.unkey[name]; statement != "" {
-			unkeyed = append(unkeyed, statement)
-		}
-	}
 	if err := rolledBack(t, catalog.database.Pool, func(old pgx.Tx) error {
-		if err := inReplicaRole(t.Context(), old, unkeyed...); err != nil {
+		if err := inReplicaRole(t.Context(), old, catalog.takeEveryKey()...); err != nil {
 			return err
 		}
 		for _, name := range catalog.tables {
@@ -171,9 +182,15 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
 
+// TestTheWholeFillFindsTheSourceOfEveryOldRow takes every key from the catalog as TestNoRowIsClosedWhileItsSourceIsThere
+// does, and then fills all tables.
+func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
+	t.Parallel()
+	catalog := openOldCatalog(t)
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
+		return inReplicaRole(t.Context(), tx, append(catalog.takeEveryKey(), `delete from public.key_fills`)...)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +313,8 @@ func unlessForeignKeyHolds(err error) error {
 }
 
 // TestARowWithoutItsSourceIsClosedUntilTheSourceComes loses each table's sources in turn. Required sources close the row;
-// a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies.
+// a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies, and of
+// a table with rows of several kinds those whose own kind is Late.
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
@@ -313,9 +331,9 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		for _, source := range sources {
 			afterInsert = afterInsert || source == "agent_sessions" ||
 				slices.ContainsFunc(RowSecurityClasses[name].edges(), func(edge RowSecurityParent) bool {
-					return edge.Table == source && edge.Late
+					return edge.Table == source && edge.Late && catalog.names(t, name, edge)
 				}) || slices.ContainsFunc(RowSecurityClasses[source].Changes, func(edge RowSecurityParent) bool {
-				return edge.Table == name
+				return edge.Table == name && RowSecurityClasses[source].passesAtInsert(edge)
 			})
 		}
 		own := map[string]catalogRows{
