@@ -23,7 +23,7 @@ import (
 
 func lastSeenBucket(t *testing.T, conn *natsgo.Conn) bus.KeyValue {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 	}
 	reg.SetLastSeenBucket(bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, failingPutJS{KeyValue: state.WatchHandle()}, state.Streams()))
 	t.Cleanup(reg.StopWatch)
-	if err := reg.Put("ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}); err != nil {
+	if _, _, err := reg.PutWithin(testnats.Context(t), "ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register with a failing last-seen record: %v, want the registration written", err)
 	}
 	if _, err := reg.watcher.KV().Get("ses_unrecorded"); err != nil {
@@ -256,11 +256,11 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	}
 	t.Cleanup(reg.StopWatch)
 	reg.SetLastSeenBucket(lastSeenBucket(t, conn))
-	if err := reg.Put(sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}); err != nil {
+	if _, _, err := reg.PutWithin(testnats.Context(t), sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -322,11 +322,11 @@ func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
 		t.Fatalf("write the newer registration: %v", err)
 	}
 
-	reg.recordSeen(context.Background(), kv, sessionID, older)
+	reg.recordSeen(testnats.Context(t), kv, sessionID, older)
 	if entry, err := state.Get(bus.LastSeenKey(sessionID)); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the replaced write recorded %v, %v; want no last-seen record", entry, err)
 	}
-	reg.recordSeen(context.Background(), kv, sessionID, newer)
+	reg.recordSeen(testnats.Context(t), kv, sessionID, newer)
 	entry, err := state.Get(bus.LastSeenKey(sessionID))
 	if err != nil {
 		t.Fatalf("read the newer write's last-seen record: %v", err)
@@ -571,7 +571,15 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 		t.Fatalf("encode the registration: %v", err)
 	}
 	stored := reg.watcher.KV()
-	behind := &behindGetKV{KeyValue: stored.Legacy(), before: map[string]natsgo.KeyValueEntry{}}
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	legacy, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	behind := &behindGetKV{KeyValue: legacy, before: map[string]natsgo.KeyValueEntry{}}
 	kv := bus.NewKeyValue(behind, stored.WatchHandle(), stored.Streams())
 
 	for _, row := range []struct {
@@ -583,7 +591,7 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for range row.earlier {
-				if _, err := stored.Put(row.sessionID, value); err != nil {
+				if _, err := legacy.Put(row.sessionID, value); err != nil {
 					t.Fatalf("write an earlier registration of %s: %v", row.sessionID, err)
 				}
 			}
@@ -594,12 +602,12 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 			if entry, err := kv.Get(row.sessionID); err == nil && entry.Revision() >= written || err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
 				t.Fatalf("UNKNOWN: the copy answers %s's revision %d with %v (%v), not a write behind, so the row reads nothing", row.sessionID, written, entry, err)
 			}
-			reg.recordSeen(context.Background(), kv, row.sessionID, written)
+			reg.recordSeen(testnats.Context(t), kv, row.sessionID, written)
 			entry, err := state.Get(bus.LastSeenKey(row.sessionID))
 			if err != nil {
 				t.Fatalf("read %s's last-seen record: %v\nregistry log:\n%s", row.sessionID, err, logs.String())
 			}
-			registration, err := stored.Get(row.sessionID)
+			registration, err := legacy.Get(row.sessionID)
 			if err != nil || registration.Revision() != written {
 				t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not the registration at revision %d", row.sessionID, registration, err, written)
 			}
@@ -620,7 +628,7 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 		if err != nil {
 			t.Fatalf("write the registration of %s: %v", sessionID, err)
 		}
-		reg.recordSeen(context.Background(), kv, sessionID, written)
+		reg.recordSeen(testnats.Context(t), kv, sessionID, written)
 		if entry, err := state.Get(bus.LastSeenKey(sessionID)); !errors.Is(err, natsgo.ErrKeyNotFound) {
 			t.Fatalf("the unread write recorded %v, %v; want no last-seen record", entry, err)
 		}
