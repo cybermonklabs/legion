@@ -347,7 +347,10 @@ func TestTheOldestUnsentAgeCountsADirectPostThatWaits(t *testing.T) {
 		t.Fatalf("the direct post holds the intent %+v, its rows a direct post's with a pending attempt: %v (%v)", intent, direct, err)
 	}
 	seedExec(t, rig.database, "the publish of every event, each an hour old", `
-		update events set published_at = now(), created_at = created_at - interval '1 hour' where published_at is null
+		with published as (
+			update event_delivery_state set published_at = now() where published_at is null returning id
+		)
+		update events set created_at = created_at - interval '1 hour' where id in (select id from published)
 	`)
 
 	unsent := newOldestUnsent(clocktest.New(intent.CreatedAt.Add(12 * time.Second)))

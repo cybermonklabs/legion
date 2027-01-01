@@ -147,7 +147,7 @@ export function threadType(thread: MyReplyRow): InboxRowType {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") return "agent";
   if (row.kind === "ask") return row.ask_type ?? "question";
-  return "comment";
+  return thread.check_in === undefined ? "comment" : "check-in";
 }
 
 export function threadKind(thread: MyReplyRow): InboxThreadKind {

@@ -206,7 +206,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
 	database, cut := built.database, built.cut
-	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
+	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchkit.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
@@ -269,7 +269,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 				others := cutOthersRead(t, group)
 				beyond[others.kind] += len(others.ids)
 			}
-			for _, kind := range searchkit.SearchIndexedKindsForTest {
+			for _, kind := range searchkit.SearchIndexedKinds {
 				if want := !half || kind == "document" || kind == "issue"; want && beyond[kind] == 0 {
 					t.Errorf("%s every text of kind %s can reach the page, want more of one rank than it takes: %v", label, kind, beyond)
 				}
@@ -733,7 +733,7 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
-func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.Cut, parameters searchkit.SearchParametersForTest, ranksFirst bool, identity string) []any {
+func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.Cut, parameters searchkit.SearchParameters, ranksFirst bool, identity string) []any {
 	t.Helper()
 	ctx := asof.WithCut(t.Context(), cut)
 	arguments := searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), identity)
@@ -748,7 +748,7 @@ func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.
 }
 
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
-	rawByProject map[string]map[string]map[string]int, parameters searchkit.SearchParametersForTest) cutSearch {
+	rawByProject map[string]map[string]map[string]int, parameters searchkit.SearchParameters) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	(*searchkit.SearchParametersVersionsForTest(&parameters)) = &versions
@@ -1050,7 +1050,7 @@ func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string
 
 func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, main explaintest.Statement, kind string, head, mainSide cutWalkSide, unlimited []string) cutWalkArm {
 	t.Helper()
-	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind), head: head, main: mainSide}
+	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind), head: cutWalkAsCounted(t, head, mainSide), main: mainSide}
 	eligible, unlimited := cutWalkEligible(t, database, main, kind, arm.limit, raw, unlimited, arm.head.rows, arm.main.rows)
 	arm.head.eligible, arm.main.eligible, arm.unlimited = eligible, eligible, unlimited
 	return arm
@@ -1498,7 +1498,7 @@ func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.
 		trailing.Rows = rows
 		scanned = trailing
 	}
-	response, err := searchkit.ScanSearchRowsForTest(scanned, searchAtCutQuery, searchkit.SearchDefaultLimitForTest, offset, false)
+	response, err := searchkit.ScanSearchRowsForTest(scanned, searchAtCutQuery, searchkit.SearchDefaultLimit, offset, false)
 	if err != nil {
 		t.Fatalf("scan the meaning statement's rows: %v", err)
 	}

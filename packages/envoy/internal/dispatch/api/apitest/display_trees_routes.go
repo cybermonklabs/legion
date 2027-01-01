@@ -150,6 +150,11 @@ const (
 
 var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
+// VariantNeeds holds, for a variant that its route refuses alone, the query it goes with.
+var VariantNeeds = map[string]string{
+	"include=task_identities": "include=blocks&version=1",
+}
+
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
 }
@@ -239,7 +244,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
 	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -269,9 +273,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/issues/{key}/references":   {"members.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
 	RelatedRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
@@ -316,7 +317,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		return
 	}
 	tree := place.Tree
-	if strings.Contains(read, "/versions/{number}") {
+	if strings.Contains(read, "/versions/{number}") || strings.Contains(read, "&version=") {
 		tree = WithoutBlockIDs(t, tree)
 	}
 	if !bytes.Equal(tree, want) {

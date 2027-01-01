@@ -90,7 +90,7 @@ var deliveryIntentRowsByModule apitest.ModuleRows[func(rig *testserver.Inventory
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
 		if route.Method == http.MethodGet {
 			continue
 		}

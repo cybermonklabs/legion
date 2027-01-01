@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -56,6 +57,8 @@ type fakeCalls struct {
 	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	page    func(ctx context.Context, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error)
+	one     func(asked native.SessionReadOneRequest) (calls.StoredOne, error)
 	stands  func(session string) (native.HeartbeatMail, error)
 	follows func()
 	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
@@ -91,6 +94,16 @@ func (f *fakeCalls) Receipt(_ context.Context, _ stores.Conns, caller calls.Call
 func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
 	f.asked.Add(1)
 	return f.refuse(caller, request)
+}
+
+func (f *fakeCalls) ReadPage(ctx context.Context, _ stores.Conns, _ calls.Searcher, _ calls.Caller, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error) {
+	f.asked.Add(1)
+	return f.page(ctx, request)
+}
+
+func (f *fakeCalls) ReadOne(_ context.Context, _ stores.Conns, _ calls.Caller, asked native.SessionReadOneRequest) (calls.StoredOne, error) {
+	f.asked.Add(1)
+	return f.one(asked)
 }
 
 func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error) {

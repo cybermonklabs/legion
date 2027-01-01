@@ -1692,8 +1692,10 @@ func TestACopyOfAHiddenQuestionReadsAsOneOfNoQuestion(t *testing.T) {
 		return apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, open.Key, address, graphstore.StateProposed, login)
 	}
 	for _, copied := range copies {
-		apitest.RequireRefusedNaming(t, "a state on the copy of "+copied.name+" while every project is public", refusal(copied.document, "bob"),
-			http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		written := refusal(copied.document, "bob")
+		t.Run("a state on the copy of "+copied.name+" while every project is public", func(t *testing.T) {
+			apitest.RequireRefused(t, written, http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		})
 	}
 
 	testserver.MakeProjectPrivate(t, db, *api.ServerDepsForTest(srv.Served), "VEIL")

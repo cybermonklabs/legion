@@ -100,7 +100,7 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindComment, secondID, graphstore.KindComment, "", direct,
 		eventNaming(t, database, "comment.created", secondID))
 
-	broadcast := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	broadcast := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"},
 	}, "alice")
 	if broadcast.Code != http.StatusCreated {

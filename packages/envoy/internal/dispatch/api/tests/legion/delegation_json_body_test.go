@@ -48,8 +48,8 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), length
 		return rig.Serve(request)
 	}
-	walked := 0
-	for _, route := range apptest.ReadOnlyTable() {
+	walked, table := 0, apptest.ReadOnlyTable()
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.Version != core.ApiV2ForTest || route.Delegation == "" {
 			continue
 		}
@@ -64,7 +64,9 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				members = map[string]any{}
 			}
 			members["unlisted"] = true
-			encoded, err := json.Marshal(members)
+			asked := testserver.AtPublicAddress(t, table, route, operation.Path, members)
+			operation.Method, operation.Path = asked.Method, asked.Target
+			encoded, err := json.Marshal(asked.Body)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -26,7 +26,7 @@ import { postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
-import { CommentDeliveryList, useMentionRetry } from "./CommentDeliveryList";
+import { useMentionRetry } from "./CommentDeliveryList";
 import { agentThreadOf, type BeginReply, type ReplyTarget, replyTargets } from "./composer-model";
 import { type Conversation, targetHasPost } from "./conversation-model";
 import { type CommentDeliveryAttempt, commentDeliveries } from "./delivery";
@@ -291,6 +291,11 @@ export function CommentTurn({
         artifactSlug={artifactSlug}
         composerClassName={composerClassName}
         currentReplyId={currentReplyId}
+        deliveries={{
+          hasPost: (comment, attempt) => targetHasPost(comment, attempt, item.replies),
+          of: deliveriesFor,
+          retry,
+        }}
         expanded={currentExpanded}
         hovered={false}
         hideReplyComposer={hideReplyComposer}
@@ -319,19 +324,6 @@ export function CommentTurn({
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
         showReference={false}
-        renderDeliveries={(comment) => {
-          const deliveries = deliveriesFor(comment.id);
-          return deliveries.length === 0 ? null : (
-            <CommentDeliveryList
-              comment={comment}
-              deleted={postDeletion(comment)}
-              deliveries={deliveries}
-              hasPost={(attempt) => targetHasPost(comment, attempt, item.replies)}
-              onRetry={retry.press}
-              retrying={retry.retrying}
-            />
-          );
-        }}
         thread={thread}
         viewerLogin={viewerLogin}
       />

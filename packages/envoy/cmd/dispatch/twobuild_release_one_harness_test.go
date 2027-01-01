@@ -712,7 +712,7 @@ func releaseOneMention(t *testing.T, p *dispatchProcess, key, body string, targe
 
 func releaseOneBroadcast(t *testing.T, p *dispatchProcess, body string, sessions ...string) (string, map[string]string) {
 	t.Helper()
-	answer := requireReleaseOneStatus(t, "alice's broadcast", releaseOneCall(t, p, http.MethodPost, "/api/v1/broadcasts",
+	answer := requireReleaseOneStatus(t, "alice's broadcast", releaseOneCall(t, p, http.MethodPost, "/api/v2/broadcasts",
 		map[string]any{"body": body, "delivery": "steer", "session_ids": sessions}, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 	var read struct {
 		ID         string `json:"id"`

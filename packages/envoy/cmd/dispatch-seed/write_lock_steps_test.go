@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -335,7 +335,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 		run: &seedRun{
 			database: storetest.SingleConnection(t, database),
 			out:      io.Discard,
-			form:     versions.HeadForm,
+			form:     versionstest.HeadForm,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),

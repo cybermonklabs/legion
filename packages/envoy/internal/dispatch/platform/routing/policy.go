@@ -3,6 +3,7 @@ package routing
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"net/url"
 	"reflect"
@@ -72,6 +73,7 @@ type Policy struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
@@ -114,6 +116,8 @@ type Policy struct {
 	OwnProjectOnly          bool
 	CacheControl            string
 	List                    ListBounds
+	Orders                  []keyset.Order
+	OwnPage                 OwnPage
 	Refusals                []apicode.Refusal
 	RefusalForm             RefusalForm
 	CLI                     []CLIBinding

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +50,9 @@ const equalityGroups = 4
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
+// A row names a route or the entry of a case, which is read at the address of its route with cases
+// (testserver.AsOfRow.ReadsAt). Each read at the cut must reach that address (the mux names its
+// pattern) and be served:
 // 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
@@ -70,9 +73,10 @@ const equalityGroups = 4
 // Two of the four tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
 // that never searched: each test makes one search before its reads at the cut.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, group int) {
+	rows := append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow)
 	var equal []testserver.AsOfRow
-	for index := group; index < len(testserver.AsOfEqualityRows); index += equalityGroups {
-		equal = append(equal, testserver.AsOfEqualityRows[index])
+	for index := group; index < len(rows); index += equalityGroups {
+		equal = append(equal, rows[index])
 	}
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, equal, options)
@@ -80,6 +84,7 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 }
 
 func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, equal []testserver.AsOfRow, options testserver.TestServerOptions) {
+	options.Register = apptest.RegisterModules
 	rig := testserver.NewTracedAsOfRig(t, options)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
@@ -90,7 +95,10 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			apitest.BrokerTestPerson, apitest.AsOfOtherPerson, apitest.BrokerTestPerson)
 	}
-	rows := testserver.GetRowsOf(table)
+	reads := make([][]apitest.AsOfRead, len(equal))
+	for index, row := range equal {
+		reads[index] = row.ReadsAt(t, table, world)
+	}
 	rig.Settle(t)
 	search := "/api/v1/search?keywords_only=true&q=" + apitest.AsOfSearchWord
 	if answer := rig.Read(t, callers[author], search, false); answer.Status != http.StatusOK {
@@ -100,10 +108,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
 	for rowIndex, row := range equal {
-		for readIndex, read := range row.Reads(world) {
-			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); pattern != row.Route {
-				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.Route, read.Target, pattern)
-			}
+		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range callers {
 				answer := rig.Read(t, caller, read.Target, false)
 				if problem := servedAtTheCut(row.Route, read, caller, answer); problem != "" {
@@ -132,7 +137,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		if !apitest.AsOfSearchRoutes[row.Route] {
 			continue
 		}
-		for readIndex, read := range row.Reads(world) {
+		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range searchCallers {
 				rig.Statements.Take()
 				target := read.Target
@@ -172,7 +177,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	for rowIndex, row := range equal {
 		t.Run(row.Route, func(t *testing.T) {
 			moved := false
-			for readIndex, read := range row.Reads(world) {
+			for readIndex, read := range reads[rowIndex] {
 				for callerIndex, caller := range callers {
 					atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
 					if callerIndex == author {
@@ -209,7 +214,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
 					continue
 				}
-				comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
+				comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed, ByToken: true}
 				problems := comparison.Problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(statements)...)
 				if problem := world.ResolvedAnswerShown(read, answer); problem != "" {

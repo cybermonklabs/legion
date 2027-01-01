@@ -589,7 +589,11 @@ export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
 
-function toolFields(part: ToolCallPart, result: AgentStreamToolResult | undefined): ToolFields {
+function toolFields(
+  part: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  turnEnded: boolean
+): ToolFields {
   const kind = readAgentStreamToolKind(part.kind);
   const ended =
     result === undefined
@@ -599,10 +603,12 @@ function toolFields(part: ToolCallPart, result: AgentStreamToolResult | undefine
   const shown = result === undefined ? undefined : readAgentStreamToolResultView(result.view);
   const startedAt = readAgentStreamToolTime(part.startedAt);
   const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
+  const open = readAgentStreamToolStatus(part.status) ?? "in_progress";
   return {
     ...(kind === undefined ? {} : { kind }),
     kindSent: part.kind !== undefined,
-    status: ended ?? readAgentStreamToolStatus(part.status) ?? "in_progress",
+    status:
+      ended ?? (turnEnded && (open === "pending" || open === "in_progress") ? "incomplete" : open),
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(endedAt === undefined ? {} : { endedAt }),
     ...(call?.kind === kind ? { call } : {}),
@@ -714,15 +720,18 @@ function messageTexts(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
-function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
-  if (message.role !== "user") return undefined;
-  const card = isAgentStreamPiCardId(message.id);
-  if (
+function personMessage(message: AgentStreamMessage): boolean {
+  return (
+    message.role === "user" &&
     message.sender === undefined &&
-    (typeof message.dispatchMessageId === "string" || (!card && !isAgentStreamEventId(message.id)))
-  ) {
-    return undefined;
-  }
+    (typeof message.dispatchMessageId === "string" ||
+      (!isAgentStreamPiCardId(message.id) && !isAgentStreamEventId(message.id)))
+  );
+}
+
+function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
+  if (message.role !== "user" || personMessage(message)) return undefined;
+  const card = isAgentStreamPiCardId(message.id);
   let data: AgentEventData;
   if (message.sender !== undefined) {
     const delivered = readAgentStreamDeliveredMessage(message);
@@ -782,7 +791,8 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
 
 function threadParts(
   message: AgentStreamMessage,
-  results: AgentConversation["results"]
+  results: AgentConversation["results"],
+  turnEnded: boolean
 ): ThreadPart[] {
   const listed = shownImages(message.images, message.imagesOmitted, message.id);
   const placeholders = placeholdersOf(listed);
@@ -808,7 +818,7 @@ function threadParts(
           : withoutPlaceholderLines(result.output, placeholdersOf(resultImages)),
       toolCallId: part.toolCallId,
       toolName: part.toolName,
-      tool: toolFields(part, result),
+      tool: toolFields(part, result, turnEnded),
       type: "tool-call",
       ...(part.title === undefined ? {} : { title: part.title }),
       ...(resultImages === undefined ? {} : { images: resultImages }),
@@ -833,10 +843,11 @@ function threadParts(
 
 function threadMessage(
   message: AgentStreamMessage,
-  results: AgentConversation["results"]
+  results: AgentConversation["results"],
+  turnEnded: boolean
 ): StreamMessage {
   return {
-    content: eventParts(message) ?? threadParts(message, results),
+    content: eventParts(message) ?? threadParts(message, results, turnEnded),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
@@ -856,6 +867,7 @@ function threadMessage(
 
 interface BuiltRow {
   readonly results: readonly (AgentStreamToolResult | undefined)[];
+  readonly turnEnded: boolean;
   readonly row: StreamMessage;
 }
 
@@ -864,14 +876,29 @@ const builtRows = new WeakMap<AgentStreamMessage, BuiltRow>();
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results">
 ): StreamMessage[] {
-  return state.messages.map((message) => {
+  const laterTurn: boolean[] = [];
+  let replied = false;
+  let later = false;
+  for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+    laterTurn[index] = later;
+    const message = state.messages[index];
+    if (message?.role === "assistant") replied = true;
+    else if (replied && message !== undefined && personMessage(message)) later = true;
+  }
+  return state.messages.map((message, index) => {
+    const turnEnded = laterTurn[index] === true;
     const results = message.parts.flatMap((part) =>
       part.type === "tool-call" ? [state.results[part.toolCallId]] : []
     );
     const built = builtRows.get(message);
-    if (built?.results.every((result, index) => result === results[index])) return built.row;
-    const row = threadMessage(message, state.results);
-    builtRows.set(message, { results, row });
+    if (
+      built?.turnEnded === turnEnded &&
+      built.results.every((result, at) => result === results[at])
+    ) {
+      return built.row;
+    }
+    const row = threadMessage(message, state.results, turnEnded);
+    builtRows.set(message, { results, row, turnEnded });
     return row;
   });
 }

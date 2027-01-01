@@ -1038,7 +1038,7 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 	}{
 		{"the agent message route", "/api/v1/agents/" + s + "/messages", map[string]any{"body": "A keyed direct message.", "delivery": "steer"}},
 		{"the issue message route", "/api/v1/issues/" + issue + "/messages", map[string]any{"body": "A keyed issue message.", "target": "session:" + s, "delivery": "steer"}},
-		{"the broadcast route", "/api/v1/broadcasts", map[string]any{"body": "A keyed broadcast.", "delivery": "steer", "session_ids": []string{s}}},
+		{"the broadcast route", "/api/v2/broadcasts", map[string]any{"body": "A keyed broadcast.", "delivery": "steer", "session_ids": []string{s}}},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			key := uuid.NewString()
@@ -1064,8 +1064,8 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 		roll.listener.setGone(gone, true)
 		key := uuid.NewString()
 		body := map[string]any{"body": "A keyed broadcast no session takes.", "delivery": "steer", "session_ids": []string{gone}}
-		first := releaseOneCall(t, head, http.MethodPost, "/api/v1/broadcasts", body, asReleaseOneKeyed(key))
-		repeat := releaseOneCall(t, base, http.MethodPost, "/api/v1/broadcasts", body, asReleaseOneKeyed(key))
+		first := releaseOneCall(t, head, http.MethodPost, "/api/v2/broadcasts", body, asReleaseOneKeyed(key))
+		repeat := releaseOneCall(t, base, http.MethodPost, "/api/v2/broadcasts", body, asReleaseOneKeyed(key))
 		if repeat.status != first.status || repeat.code() != first.code() {
 			t.Errorf("the base answered the repeat of a broadcast that excluded every session %s, where release 1 answered %s", repeat, first)
 		}

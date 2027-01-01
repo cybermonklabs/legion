@@ -619,7 +619,8 @@ export function AskThread({
       framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
-      replies={(id) => (
+    >
+      {(id) => (
         <ul className={framed ? "space-y-4" : "space-y-2"} id={id}>
           {folded.map((comment) => (
             <AskReply
@@ -636,7 +637,7 @@ export function AskThread({
           ))}
         </ul>
       )}
-    />
+    </EarlierReplies>
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : takesReply(ask) ? (

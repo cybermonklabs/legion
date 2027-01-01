@@ -122,7 +122,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(s)) {
 		ran := 0
 		resolve, hidden := api.ServerSeenTargetOfForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -253,7 +253,7 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(s)) {
 		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
 			continue
 		}

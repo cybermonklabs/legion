@@ -1,5 +1,5 @@
 import type { ApprovalGateLine, ArtifactApproval } from "@legion/contracts";
-import { Sign } from "@legion/design/forms";
+import { Sign, type SignProps } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
 import { badgeMed } from "../../theme/classes";
@@ -13,6 +13,10 @@ import { gateStepLabel } from "../issue/gated-steps";
 import { type InboxRowType, inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
+export function threadSign(type: InboxRowType): SignProps["sign"] {
+  return type === "check-in" ? "comment" : type;
+}
+
 export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   return (
     <span
@@ -22,7 +26,7 @@ export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
       role="img"
     >
       <span aria-hidden="true" className="grid">
-        <Sign sign={type} />
+        <Sign sign={threadSign(type)} />
       </span>
     </span>
   );

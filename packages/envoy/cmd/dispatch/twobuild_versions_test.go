@@ -629,10 +629,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 		add(subject, "GET /api/v1/search/results", "/api/v1/search/results?"+keywords, false)
 		add(subject, "GET /api/v2/search-results", "/api/v2/search-results?"+url.Values{"q": {word}}.Encode(), false)
 	}
-	add("the project's related terms", "GET /api/v1/projects/{key}/related", project+"/related?"+url.Values{
-		"title": {"Keep the " + readBackEarlierWord},
-		"text":  {"The " + readBackEarlierWord + " and the " + readBackLaterWord + " of the chain."},
-	}.Encode(), false)
 
 	reads := slices.Clone(present)
 	for _, read := range present {

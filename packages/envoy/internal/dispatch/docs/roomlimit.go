@@ -20,12 +20,8 @@ const (
 	roomHeapPerStoredByte = 96
 	roomHeapFixed         = 512 << 10
 	roomHeapPerClient     = 40
-
-	roomHeapPerWriter   = 512
-	roomHeapPerPiece    = 256
-	roomHeapPerType     = 512
-	roomHeapPerKey      = 512
-	roomHeapPerTextByte = 3
+	roomHeapPerShownByte  = 2
+	roomHeapPerBlock      = 192
 )
 
 const loadWait = 45 * time.Second
@@ -51,6 +47,15 @@ func roomCharge(stored int64) int64 {
 
 func (stored storedLog) charge() int64 {
 	return roomCharge(stored.bytes) + stored.clients*roomHeapPerClient
+}
+
+func openCharge(doc *crdt.Doc, stored, clients int64) int64 {
+	return roomHeapFixed + doc.HeldBytes() + doc.CutBytes() + stored*roomHeapPerShownByte + clients*roomHeapPerClient
+}
+
+func takenCharge(update []byte) int64 {
+	size := int64(len(update))
+	return crdt.UpdateHeldBytes(update) + size + size*roomHeapPerShownByte
 }
 
 func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, fits bool, err error) {
@@ -241,7 +246,8 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if instance == nil || instance.resident == nil {
 		return
 	}
-	received, unstored := s.receivedByRoom(room, instance.resident)
+	load := instance.resident
+	received, taken, unstored := s.receivedByRoom(room, load)
 	held := instance.cursor.heldThrough()
 	stored, err := readStoredLog(ctx, s.store.Pool, room)
 	if err != nil {
@@ -253,31 +259,28 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if stored.generation != instance.cursor.historyGeneration() || stored.stamp.Version < held || instance.cursor.heldInDocument() < stored.stamp.Version {
 		return
 	}
-	pieces, writers := piecesOf(live)
+	charge := openCharge(live, stored.bytes+unstored, instance.clients.Value().count())
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	load := instance.resident
 	if load.ended {
 		return
 	}
 	load.oldest = stored.oldest
-	content := load.content
-	content.pieces, content.writers = pieces, writers
-	charge := content.charge(stored.bytes) + instance.clients.Value().count()*roomHeapPerClient
-	s.roomSlots.chargeLoadLocked(load, charge+(unstored+load.bytes-received)*roomHeapPerStoredByte)
+	load.reload = stored.charge() + (unstored+load.bytes-received)*roomHeapPerStoredByte
+	s.roomSlots.chargeLoadLocked(load, charge+load.kept+load.taken-taken)
 	s.closeOverLimitLocked()
 }
 
 func (s *Service) EndWaitsForSpace() { s.endSpaceWaits() }
 
-func (s *Service) receivedByRoom(room string, load *residentLoad) (received, unstored int64) {
+func (s *Service) receivedByRoom(room string, load *residentLoad) (received, taken, unstored int64) {
 	if state := s.lockExistingState(room); state != nil {
 		defer s.unlockState(room, state)
 		unstored = int64(state.queuedBytes + state.parkedUnstored)
 	}
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	return load.bytes, unstored
+	return load.bytes, load.taken, unstored
 }
 
 const (
