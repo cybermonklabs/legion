@@ -25,7 +25,7 @@ red() { echo "NAMED RED $1 of $T: $2"; echo "$1: $2" >> $S/REDS-$T; }  # a resul
 [ $N != Rp ] || DECIDED_ALIVE=" $WANT "; for s in $WANT; do case "${DECIDED_ALIVE:-$DECIDES}" in *" $s "*) [ -e $(mark $s) ] || [ ! -e $(mark $s)-begun ] || over "stage $s began and never ended";; esac; done
 left=; for s in $WANT; do [ -e $(mark $s) ] || left="$left $s"; done; [ -n "$left" ] || { [ $N != Rp ] || exit 9; exit 0; }  # the full-size Job runs one named kit, so nothing can follow its round: it ends
 q() { local db=$1; shift; psql "$(python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $db)" -v ON_ERROR_STOP=1 -At "$@"; }
-dsn() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' z_kept_$N; }
+dsn() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' ${OWNDB:-z_kept_$N}; }
 later() { [ -e /work/tmp/$1/$A/core/search_as_of.go ]; }  # whether a tree has main's later layout, with the server's code in api/core and its tests in api/tests
 place() { later $1 && echo $A/tests/ztester || echo $A; }  # where a tree holds the tester's probe
 serve() { local name=$1 bin=$2 port=$3; (home=base; ! later $bin || home=$bin; cd /work/tmp/$home/$(place $home) && env Z_POOL=${POOL:-42} Z_DB=z_kept_$N Z_PORT=$port "${@:4}" timeout 31000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$T-$name.log 2>&1) &
@@ -192,7 +192,7 @@ plans() { local d f; for d in $O/explain-*; do f=$O/plans-${d##*/explain-}.tar; 
 do_eight() { { [ -z "$P" ] || decided par 18202 $T-par; } && decided rank 18203 $T; }
 pick() { CAND=rank; CPORT=18203; [ -z "$P" ] || { [ -n "$REF" ] && [ "$(chosen)" != par ]; } || { CAND=par; CPORT=18202; }; }  # the head that the workload is of
 waited() { python3 $L/replay.py waited $RP $1 > $O/$2.txt 2>&1; local c=$?; say $2 < $O/$2.txt; return $c; }  # waited <lane> <name>: whether the embedder held each search by meaning for the delay of its row
-records() { sleep 5; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $1; }  # records <file>: the server's own steps of each search, for information. It writes them after its answer, so the last few can be missing
+records() { sleep 5; q ${OWNDB:-z_kept_$N} -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $1; }  # records <file>: the server's own steps of each search, for information. It writes them after its answer, so the last few can be missing
 do_one() { local lost; pick; mkdir -p $O/explain-$T; twice base 18201 Z_OWN_BOUND=1 && twice $CAND $CPORT Z_OWN_BOUND=1 || return 1
   FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $CAND=$(ports $CPORT); lost=$rc; rc=0; [ -s $O/$T-at1.jsonl ] || { down; return 1; }; waited $O/$T-at1.jsonl $T-waited || lost=1; records $O/$T-records.tsv || lost=1; down
   judge $CAND $T-at1 1:$O/$T-at1.jsonl || true; CUT=time again $T-at1-right oracle $O/$T-at1.jsonl $O/$N-f$F-exact-filled.jsonl
@@ -278,7 +278,7 @@ trycommit() { rm -f $S/pair; local f=$1 w=/work/tmp/trials/now/$1.commit d=packa
   [ -n "$ok" ] || { echo "NAMED TRY $f | REFUSED: $c does not build, serve or answer"; tail -30 $O/try-$f-tree.log | cut -c1-300 | sed "s/^/NAMED TRY $f | /"; }
   down; rc=0; [ -z "$logged" ] || { explaining off && echo "NAMED TRY $f | EXPLAINED until $(date -u +%FT%TZ)" || echo "PROVES NOTHING: the database's own log of plans is still on after $f"; }; [ -z "$stays" ] || { touch $S/dirty; rm -f $S/functions-before; echo "NAMED TRY $f | its change stays, so the next trial must say fresh"; return 0; }; [ ! -e $S/functions-before ] || { changed $f $undo; w1=$(functions); if [ -n "$w1" ] && [ "$w1" = "$(cat $S/functions-before)" ]; then rm $S/functions-before; echo "NAMED TRY $f | $undo has put them back, and they are the same as before: $w1"; else echo "PROVES NOTHING: after $undo of $f the functions are not the same as before: $w1"; fi; }
   [ -n "$b" ] || stand landhead || echo "PROVES NOTHING: the database does not stand at the head again after $f"; echo "NAMED TRY $f | is over $(date -u +%T)"; }
-. $L/ends.sh; . $L/pairs.sh; . $L/saves.sh; . $L/fills.sh; . $L/locks.sh
+. $L/ends.sh; . $L/pairs.sh; . $L/vectors.sh; . $L/saves.sh; . $L/fills.sh; . $L/locks.sh
 # A copy of the loaded database, made before a later head's migrations. A trial that says "fresh" starts from it.
 STATE="forward standing left-head history"
 # The full-size load. The database is copied before it, so a load that misses a limit costs neither the database nor the Job: it holds, and a newer kit either mends it (a file mend.sql) or loads anew from the copy.
@@ -299,12 +299,13 @@ fresh() { local t0=$SECONDS f; rm -f $S/pair; [ -e $S/at-copy/done ] || { echo '
 do_tries() { local h= k f t now=/work/tmp/trials/now done=/work/tmp/trials/done b=${TRIALBRANCH:-infra-7377-search-trials}; mkdir -p $done; joined || return 1; echo "NAMED TRIES are open $(date -u +%T): push <name>.try.py, <name>.plan.sql or <name>.commit to $b"; [ -e $S/history ] || { q z_kept_$N -F ' ' -f $L/history.sql 2>&1 | sed 's/^/NAMED TRIES /' && touch $S/history; }
   while [ $SECONDS -lt $((LIVE - 300)) ]; do t=$(tip $KITREF); [ ${#t} = 40 ] && [ "$t" != "$KITSHA" ] && { echo "NAMED TRIES pause for kit $t $(date -u +%T)"; exit 0; }
     k=$(tip $b); if [ ${#k} = 40 ] && [ "$k" != "$h" ]; then git fetch -q --no-tags $URL $k && rm -rf $now && mkdir -p $now && git archive $k | tar x -C $now || { sleep 4; continue; }; h=$k
-      for f in $(cd $now && ls *.try.py *.plan.sql *.commit *.ends *.pair *.save 2>/dev/null); do cmp -s $now/$f $done/$f && continue; [ ! -e $S/left-head ] || [ "${f##*.}" = ends ] || [ "${f##*.}" = pair ] || [ "${f##*.}" = save ] || grep -qs "^beside " $now/$f || { echo "NAMED TRY $f | NOT RUN: the database has left the head"; continue; }; cp $now/$f $done/$f; echo "NAMED TRY $f of $k starts $(date -u +%T)"
+      for f in $(cd $now && ls *.try.py *.plan.sql *.commit *.ends *.pair *.vectors *.save 2>/dev/null); do cmp -s $now/$f $done/$f && continue; [ ! -e $S/left-head ] || [ "${f##*.}" = ends ] || [ "${f##*.}" = pair ] || [ "${f##*.}" = vectors ] || [ "${f##*.}" = save ] || grep -qs "^beside " $now/$f || { echo "NAMED TRY $f | NOT RUN: the database has left the head"; continue; }; cp $now/$f $done/$f; echo "NAMED TRY $f of $k starts $(date -u +%T)"
         case $f in *.try.py) serve landhead landhead 18203 $R && timeout 3000 python3 $L/rt.py tries $RP $O/try-${f%.try.py}.jsonl 18203 $now/$f 2>&1 | cut -c1-900 | sed 's/^/NAMED /'; down; rc=0; emit $O/try-${f%.try.py}.jsonl; case $f in *-b-*) for t in $O/try-${f%%-b-*}-a-*.jsonl; do [ ! -s $t ] || python3 $L/rt.py agree $t $O/try-${f%.try.py}.jsonl 2>&1 | cut -c1-420 | sed 's/^/NAMED TRY /'; done;; esac;;
           *.plan.sql) PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=900s' timeout 1200 psql "$(dsn)" -X -v ON_ERROR_STOP=1 -f $now/$f > $O/try-${f%.sql}.txt 2>&1; echo "NAMED TRY $f | psql ends $?, $(wc -l < $O/try-${f%.sql}.txt) lines"; cut -c1-400 $O/try-${f%.sql}.txt | head -400 | sed "s/^/PLAN ${f%.plan.sql} | /"; emit $O/try-${f%.sql}.txt;;
           *.commit) trycommit ${f%.commit};;
           *.ends) tryends ${f%.ends};;
           *.pair) trypair ${f%.pair};;
+          *.vectors) tryvectors ${f%.vectors};;
           *.save) trysave ${f%.save};;
         esac; done; fi; sleep 5; done; echo "NAMED TRIES are over $(date -u +%T)"; }
 do_five() { local miss=0 v=$O/$T-rank-verdict5.txt; case $(chosen) in rank) echo "NAMED FIVE of $T: the lane of the choice is the one that counts"; grep -q '^VERDICT pass' $v || miss=1;; par) v=$O/$T-par-verdict5.txt; decide5 par 18202 $T-par || return 1; grep -q '^VERDICT pass' $v || miss=1;;
