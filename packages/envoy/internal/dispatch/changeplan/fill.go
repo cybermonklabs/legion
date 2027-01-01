@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -587,7 +588,7 @@ func (f *filler) named(s *slot) ([]string, error) {
 		var named []string
 		for _, project := range f.projects {
 			key, name, _ := strings.Cut(project, " ")
-			if nearWord(f.said, key) || name != "" && strings.Contains(strings.ToLower(f.said), strings.ToLower(name)) {
+			if text.NamesProject(f.said, key, name) {
 				named = append(named, key)
 			}
 		}
