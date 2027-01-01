@@ -163,7 +163,7 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: new(1)})
 	parent := pathsRoot
 	putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
-		Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 2})
+		Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", LastDispatchSeq: 2})
 	confirmNeverMerged(t, pool, pathsChild)
 	return admission
 }
@@ -189,7 +189,7 @@ func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, rout
 func personsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B"}, admission.engine)
+		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B", PersonActor: "smoke", StatusChanged: true}, admission.engine)
 }
 
 func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
