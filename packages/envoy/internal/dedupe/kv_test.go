@@ -5,7 +5,6 @@ import (
 	"errors"
 	"regexp"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -915,42 +914,44 @@ func TestJoining_HeldSweepsTheRecordsMadeBeforeTheJoinOnceTheirAgePasses(t *test
 	}
 }
 
-// Attempts of one pair that run beside the join proceed once between them: one the Memory answers
-// just before the join is not met by one the KV ledger answers just after it.
-func TestJoining_AttemptsBesideTheJoinProceedOnceForAPair(t *testing.T) {
+// Join waits for an Attempt the Memory is answering, so the pair it writes is one the Memory holds
+// a record of after the join: an attempt the Memory answers just before the join is not met by one
+// the KV ledger answers just after it.
+func TestJoining_JoinWaitsForAnAttemptTheMemoryIsAnswering(t *testing.T) {
 	kv := openTestBucket(t)
-	for round := range 300 {
-		ledger := NewJoining(testTakeoverAfter)
-		joined := newTestKV(kv, "boot-a", newTestClock())
-		key := "publish.beside-the-join-" + strconv.Itoa(round)
-		verdicts := make(chan Verdict, 8)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for range cap(verdicts) {
-			wg.Go(func() {
-				<-start
-				attempt, err := ledger.Attempt(key, "ses_target")
-				if err != nil {
-					t.Errorf("Attempt beside the join: %v", err)
-				}
-				verdicts <- attempt.Verdict
-			})
-		}
-		wg.Go(func() {
-			<-start
-			ledger.Join(joined)
+	ledger := NewJoining(testTakeoverAfter)
+	inside, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	ledger.memory.now = func() time.Time {
+		first.Do(func() {
+			close(inside)
+			<-release
 		})
-		close(start)
-		wg.Wait()
-		close(verdicts)
-		proceeded := 0
-		for verdict := range verdicts {
-			if verdict == Proceed {
-				proceeded++
-			}
-		}
-		if proceeded != 1 {
-			t.Fatalf("round %d: %d of %d attempts beside the join proceeded, want 1", round, proceeded, cap(verdicts))
-		}
+		return time.Now()
 	}
+	attempted := make(chan Verdict, 1)
+	go func() {
+		attempt, err := ledger.Attempt("publish.abc", "ses_target")
+		if err != nil {
+			t.Errorf("Attempt before the join: %v", err)
+		}
+		attempted <- attempt.Verdict
+	}()
+	<-inside
+	joined := make(chan struct{})
+	go func() {
+		ledger.Join(newTestKV(kv, "boot-a", newTestClock()))
+		close(joined)
+	}()
+	select {
+	case <-joined:
+		t.Error("Join returned while an Attempt the Memory is answering had not finished")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-joined
+	if verdict := <-attempted; verdict != Proceed {
+		t.Fatalf("the Attempt the Memory answered = %s, want proceed", verdict)
+	}
+	mustAttempt(t, ledger, "publish.abc", "ses_target", InFlight)
 }
