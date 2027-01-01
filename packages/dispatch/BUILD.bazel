@@ -1308,6 +1308,7 @@ _REAL_SERVER_DATA = [
     "e2e/migrate-database.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     "//scripts/e2e/lib:held-port.py",
 ]
 
@@ -2253,6 +2254,7 @@ genrule(
     srcs = [
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
@@ -2260,6 +2262,7 @@ genrule(
         '"$(location //bazel/postgres:bin_postgres)"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
+        '"$(location //packages/envoy/internal/dispatch/store/kepttriggers:drop.sql)"',
         '"$@"',
     ]),
     tools = [
