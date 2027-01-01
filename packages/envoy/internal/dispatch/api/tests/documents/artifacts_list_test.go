@@ -306,9 +306,9 @@ func TestTheListOfArtifactsAtAPastTime(t *testing.T) {
 		t.Fatalf("read the time of the cut: %v", err)
 	}
 	apitest.UploadDocument(t, world.handler, "/api/v1/projects/TEST", "later.md", "# Later\n")
-	for _, name := range []string{"log.txt", "later.txt"} {
-		apitest.RequireTaken(t, "a later "+name, apitest.MultipartRequest(t, world.handler, "/api/v2/artifacts?agent="+artifactsSession,
-			map[string]string{"name": name}, name, "text/plain", []byte("later"), "alice"), http.StatusCreated)
+	for name, replaced := range map[string]string{"log.txt": apitest.FileVersionTokenOf([]byte("log")), "later.txt": ""} {
+		file := heldUpload{name: name, contentType: "text/plain"}
+		apitest.RequireTaken(t, "a later "+name, file.send(t, world.handler, "/api/v2/artifacts?agent="+artifactsSession, "later", replaced), http.StatusCreated)
 	}
 	for query, slugs := range map[string][]string{
 		"issue=" + world.issue:                          {"spec", "plan-md", "photo-png"},

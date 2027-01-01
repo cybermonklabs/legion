@@ -140,6 +140,7 @@ func (s *Server) judgeFileUpload(ctx context.Context, q core.Queryer, caller cor
 				return nil, err
 			}
 		}
+		input.Sender = writer.Actor
 		err = s.fileUploadRefusal(ctx, q, writer, target, input)
 		if err == nil {
 			continue
@@ -179,7 +180,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer c
 	if err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
-	return apidocuments.FileTokenRefusal(kind, input, destination.Artifact.ID, destination.Standing())
+	return apidocuments.FileTokenRefusal(ctx, input, destination.Artifact, destination.Standing())
 }
 
 func blankUploadAtCall(destination documentkit.UploadDestination) *core.RuleAtCall {

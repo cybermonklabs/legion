@@ -154,11 +154,16 @@ func (s *server) credentialGates(entry core.ApiRoute, withoutRule, narrow bool) 
 func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {
 	served := s.newRouteSwitch(route)
 	for held := range served.entries() {
-		held.handler = s.entryHandler(held.entry)
+		held.handler = s.entryHandler(answeringFor(route, held.entry))
 		held.admits = s.credentialGates(held.entry, served.readsRulePath(held), false)
 		held.admitsNarrow = s.credentialGates(held.entry, true, true)
 	}
 	return served.serve
+}
+
+func answeringFor(route, entry core.ApiRoute) core.ApiRoute {
+	entry.Refusals = slices.Concat(entry.Refusals, route.Refusals)
+	return entry
 }
 
 func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
@@ -612,13 +617,16 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 	if _, declared := chosen.query.Field(dryRunKey); !declared {
 		parameters = append(parameters, dryRunKey)
 	}
-	cut := url.Values{}
+	cut, taken := url.Values{}, url.Values{}
 	for name, given := range entry.URL.Query() {
 		if slices.Contains(parameters, name) {
 			cut[name] = given
+			if slices.Contains(chosen.takes, name) {
+				taken[name] = given
+			}
 		}
 	}
-	entry = core.WithCutParameters(entry, cut)
+	entry = core.WithTakenParameters(core.WithCutParameters(entry, cut), taken)
 	entry.URL.RawQuery = core.WithoutParameters(entry.URL.RawQuery, parameters)
 	if !served.inBody {
 		return entry
