@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -604,9 +605,9 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 				if o := p.GitHubReadiness; o != nil && p.BaseRef == s.DefaultBranch {
 					o.ReadAt = stamp
 					o.Base = g.main
-					if o.MergeChecks != nil {
-						o.MergeChecks.Commit = "test-merge-" + g.main + "-" + p.Head
-					}
+					// The window's pass at the new main asks the git worker again, as the reader
+					// reads GitHub's facts again: each member's answer is at the main it lands on.
+					mergewindowtest.SetGitClean(p, g.main)
 				}
 			}
 			s.GitHubReadinessCompleteAt = &stamp
@@ -614,6 +615,28 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 			e.InputFingerprint = "landing-fixture:" + g.main
 			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, e.InputFingerprint); err != nil {
 				t.Fatal(err)
+			}
+			// The window's repository row follows the push of main as the window applies a push
+			// that is no force push (delivery's recordWindowPush): base_sha moves from the main the
+			// row holds to the new one. The bot reads a member's stored facts only at the main that
+			// row holds (LandingObservations). A second process of the same database (sweptProcess)
+			// may hold an older snapshot, or see the push after the window applied it, so the row's
+			// own main is the one the push moves it from.
+			var before string
+			if err := r.p.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1 and default_branch = $2`,
+				r.group.Repo, s.DefaultBranch).Scan(&before); err != nil {
+				t.Fatalf("the window's row of %s on %s: %v", r.group.Repo, s.DefaultBranch, err)
+			}
+			if before != g.main {
+				moved, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
+					where repo = $1 and default_branch = $2 and base_sha = $4 and $4 <> ''`, r.group.Repo, s.DefaultBranch, g.main, before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if moved.RowsAffected() != 1 {
+					t.Fatalf("the window's row of %s moved %d rows from %q to %s; want one, as the window applies the push",
+						r.group.Repo, moved.RowsAffected(), before, g.main)
+				}
 			}
 			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
 				t.Fatal(err)

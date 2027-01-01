@@ -56,11 +56,9 @@ func restoreChecks(p *mergewindow.PullRequest) {
 	}
 }
 
+// headCIOKPending has ci-ok still running at p's head, where required checks count.
 func headCIOKPending(p *mergewindow.PullRequest) {
 	o := p.GitHubReadiness
-	o.MergeChecks.Contexts = append(o.MergeChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: "ci-ok", App: mergewindowtest.RequiredCheckApp, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS",
-	})
 	o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
 }
 
@@ -76,8 +74,16 @@ func atHead(head string) func(*mergewindow.PullRequest) {
 		p.Head, p.FactsHead, p.ChecksHead = head, head, head
 		p.GitHubReadiness.Head = head
 		p.GitHubReadiness.HeadChecks.Commit = head
+		if p.GitConflict != nil {
+			g := *p.GitConflict
+			g.Head = head
+			p.GitConflict = &g
+		}
 	}
 }
+
+// gitUnanswered has the git worker give no answer for p's conflict with main.
+func gitUnanswered(p *mergewindow.PullRequest) { p.GitConflict = nil }
 
 // layerOf makes a pull request a layer of stack number based on branch base, with trunk main.
 func layerOf(number int, base string) func(*mergewindow.PullRequest) {
@@ -100,6 +106,24 @@ func windowAt(base string, prs ...mergewindow.PullRequest) mergewindow.Snapshot 
 	prs = slices.Clone(prs)
 	for i := range prs {
 		p := &prs[i]
+		if g := p.GitConflict; g != nil && p.BaseRef == "main" && g.Branch == "main" && g.Base == "base" {
+			copy := *g
+			copy.Base = base
+			p.GitConflict = &copy
+		}
+		// The git worker answers an upper layer of a stack on the head of the layer under it
+		// (Below), as the window asks it: an answer set before the layer was based on that layer
+		// names no layer below.
+		if g := p.GitConflict; g != nil && g.Branch != "" && g.Branch != p.BaseRef && g.Below == "" {
+			for _, lower := range prs {
+				if lower.HeadRef == p.BaseRef {
+					copy := *g
+					copy.Below = lower.Head
+					p.GitConflict = &copy
+					break
+				}
+			}
+		}
 		o := p.GitHubReadiness
 		if o == nil || o.BaseRef != p.BaseRef {
 			continue
@@ -1817,8 +1841,8 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		}
 		return mergewindow.Evaluate(s, a).Heads
 	}
-	conflicting := func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = "CONFLICTING" }
-	t.Run("one layer GitHub answers conflicting, beside a new peer not read", func(t *testing.T) {
+	conflicting := answeredConflicting
+	t.Run("one layer git answers conflicting, beside a new peer not read", func(t *testing.T) {
 		prs := []mergewindow.PullRequest{
 			pull(2, issueAt("ACME", 30), conflicting),
 			pull(3, owed(3), unreadChecks),
@@ -1828,7 +1852,7 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		}
 		requireHeadKind(t, oneLayer(t, window(prs...)), 2, "action_required", mergewindow.ConflictsWithBase, "")
 	})
-	t.Run("one layer GitHub answers conflicting, with the merge bot, beside a peer not read", func(t *testing.T) {
+	t.Run("one layer git answers conflicting, with the merge bot, beside a peer not read", func(t *testing.T) {
 		s := window(pull(2, issueAt("ACME", 30), conflicting), pull(9, issueAt("ACME", 5)), pull(3, owed(3)))
 		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: "the Dispatch issue of #3"}}}
 		requireHeadKind(t, oneLayer(t, s), 2, "action_required", mergewindow.ConflictsWithBase, "")
@@ -2386,6 +2410,9 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Run("a repository whose judgement fails", func(t *testing.T) {
 		t.Parallel()
 		h := mergewindowtest.NewHarness(t, storetest.Open(t))
+		// These heads are not commits of the origin, so the git worker's answer that each merges
+		// with main stands in for the real worker's, which cannot fetch them.
+		h.AnswerGitForEveryHead(conflicts.VerdictClean)
 		h.Evaluator.FactWait = -1
 		start := time.Now().UTC().Truncate(time.Second)
 		h.Clock = clocktest.New(start)
@@ -2723,7 +2750,7 @@ func TestAForkAtAStackBottomsCommitKeepsTheBottomInTheReplay(t *testing.T) {
 // are unread. The same denial at an older head or base does not settle it.
 func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 	t.Parallel()
-	conflict := func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting }
+	conflict := answeredConflicting
 	missingRules := func(p *mergewindow.PullRequest) { p.GitHubReadiness.Rules = nil }
 	oldHead := func(p *mergewindow.PullRequest) { p.GitHubReadiness.Head = "h0" }
 	oldBase := func(p *mergewindow.PullRequest) { p.GitHubReadiness.Base = "old-base" }
@@ -2801,7 +2828,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 }
 
 // TestAKnownRefusalBesideAnUnreadAnswerHoldsNothing: #2 ranks above #1 and conflicts with it, and
-// GitHub's conflict result or review decision for #2 is unread. Where #2's required check failed or
+// the git worker's conflict result or GitHub's review decision for #2 is unread. Where #2's required check failed or
 // has no run at its head, no answer makes #2 hold, so #1 is free. A check that still runs keeps #2
 // a possible holder only under a running-holder limit. A #2 with nothing else against it may be
 // ready, so #1 waits for it. Only the queue can still land a refused #2, so where its queue place is
@@ -2810,11 +2837,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 func TestAKnownRefusalBesideAnUnreadAnswerHoldsNothing(t *testing.T) {
 	t.Parallel()
 	type change = func(*mergewindow.PullRequest)
-	// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN answer.
-	conflictUnread := func(p *mergewindow.PullRequest) {
-		p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
-		p.GitHubReadiness.MergeCommit, p.GitHubReadiness.MergeChecks = "", nil
-	}
+	conflictUnread := gitUnanswered
 	noRun := func(p *mergewindow.PullRequest) { p.GitHubReadiness.HeadChecks.Contexts = nil }
 	runs := func(p *mergewindow.PullRequest) {
 		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
@@ -2827,9 +2850,9 @@ func TestAKnownRefusalBesideAnUnreadAnswerHoldsNothing(t *testing.T) {
 		change []change
 		fact   string
 	}{
-		{"conflict result", []change{conflictUnread}, "GitHub's conflict result for #2"},
+		{"conflict result", []change{conflictUnread}, "the git worker's conflict result for #2"},
 		{"review decision", []change{unreadReview}, "GitHub's review decision for #2"},
-		{"conflict result and review decision", []change{conflictUnread, unreadReview}, "GitHub's conflict result for #2"},
+		{"conflict result and review decision", []change{conflictUnread, unreadReview}, "the git worker's conflict result for #2"},
 	} {
 		for _, row := range []struct {
 			name   string

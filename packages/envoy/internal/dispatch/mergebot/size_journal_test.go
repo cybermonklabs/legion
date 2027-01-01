@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -62,6 +63,7 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 						in.Snapshot.BaseSHA = "next-base"
 						for i := range in.Snapshot.PullRequests {
 							in.Snapshot.PullRequests[i].GitHubReadiness.Base = in.Snapshot.BaseSHA
+							mergewindowtest.SetGitClean(&in.Snapshot.PullRequests[i], in.Snapshot.BaseSHA)
 						}
 					}
 					deliverEvaluation(t, pool, bot, botRepo, in.Snapshot, in.Evaluation)

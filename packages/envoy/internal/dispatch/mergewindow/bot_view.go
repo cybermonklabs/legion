@@ -80,7 +80,9 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 	}
 	var asked []int
 	for i := range w.prs {
-		if w.maySetRank(i) || w.unreadLayer[i].Fact == UnreadMergeability && w.mayLendUnreadRank(i) {
+		// A member whose stack is not up to date at its head cannot land until that stack or its
+		// head moves (staleStackFact), so whether the bot takes it is no fact of this pass.
+		if w.maySetRank(i) || w.unreadLayer[i].Fact == UnreadMergeability && !staleStackFact(w.unreadLayer[i]) && w.mayLendUnreadRank(i) {
 			asked = append(asked, i)
 		}
 	}

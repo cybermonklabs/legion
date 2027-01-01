@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -26,14 +25,14 @@ const notMergeable = `HTTP 405: {"message":"Pull Request is not mergeable"}`
 func (w *waitingLanding) noConflictResult(numbers ...int) {
 	for _, number := range numbers {
 		w.conflictAtGitHub(number, mergewindow.MergeableUnknown, mergewindow.PullRequestVerdict{
-			Number: number, Kind: mergewindow.NotJudged, Unread: []string{fmt.Sprintf("GitHub's conflict result for #%d", number)}})
+			Number: number, Kind: mergewindow.NotJudged, Unread: []string{fmt.Sprintf("the git worker's conflict result for #%d", number)}})
 	}
 }
 
 func (w *waitingLanding) conflictAtGitHub(number int, conflict string, verdict mergewindow.PullRequestVerdict) {
 	e := &w.readiness.Evaluation
 	o := *w.pull(number).GitHubReadiness
-	o.Conflict, o.MergeabilityPending, o.MergeCommit, o.MergeChecks = conflict, conflict == mergewindow.MergeableUnknown, "", nil
+	o.Conflict = conflict
 	w.pull(number).GitHubReadiness = &o
 	e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
 	e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: w.pull(number).Head, PullRequests: []mergewindow.PullRequestVerdict{verdict}})
@@ -612,76 +611,6 @@ func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
 	w.step(t)
 	w.requireMerges(t, "in the step after the second refusal", call, call, "merge #2 head-2")
 	w.requireLeft(t, 1, "GitHub refused the merge of #1: "+notMergeable)
-}
-
-// A required check can stand on GitHub's test merge alone, which comes with the conflict result. With
-// no result the head cannot show whether it passed, so the landing sends no merge call for it.
-func TestALandingWaitsForARequiredCheckThatOnlyTheTestMergeShows(t *testing.T) {
-	const check = "merge-ref-check"
-	w := newWaitingLanding(t, 2)
-	for _, number := range []int{1, 2} {
-		o := w.pull(number).GitHubReadiness
-		o.Rules.Required = append(slices.Clone(o.Rules.Required), check)
-		o.Rules.Checks.CheckApps[check] = []int64{mergewindowtest.RequiredCheckApp}
-		o.MergeChecks.Contexts = append(o.MergeChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: check, Run: 9, App: mergewindowtest.RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"})
-	}
-	w.noConflictResult(1)
-	w.step(t)
-	w.nextGroup(t, 2)
-	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
-	w.requireOpen(t, "before the limit")
-	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "at the limit", "merge #2 head-2")
-	w.requireLeft(t, 1, "no merge for 10 minutes: the head of #1 does not show the required check "+check)
-}
-
-// GitHub can give the test merge of a pull request while its conflict result is late. The required
-// check that this merge shows then counts, and the landing does not wait for the conflict result.
-func TestALandingTakesARequiredCheckFromTheTestMergeThatGitHubGave(t *testing.T) {
-	const check = "merge-ref-check"
-	for _, row := range []struct {
-		conclusion string
-		merges     []string
-	}{
-		{"SUCCESS", []string{"merge #1 head-1"}},
-		{"FAILURE", []string{"merge #2 head-2"}},
-	} {
-		t.Run(row.conclusion, func(t *testing.T) {
-			t.Parallel()
-			w := newWaitingLanding(t, 2)
-			for _, number := range []int{1, 2} {
-				o := w.pull(number).GitHubReadiness
-				o.Rules.Required = append(slices.Clone(o.Rules.Required), check)
-				o.Rules.Checks.CheckApps[check] = []int64{mergewindowtest.RequiredCheckApp}
-				o.MergeChecks.Contexts = append(o.MergeChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: check, Run: 9, App: mergewindowtest.RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"})
-			}
-			shown := *w.pull(1).GitHubReadiness.MergeChecks
-			shown.Contexts = slices.Clone(shown.Contexts)
-			shown.Contexts[len(shown.Contexts)-1].Conclusion = row.conclusion
-			w.noConflictResult(1)
-			o := w.pull(1).GitHubReadiness
-			o.MergeCommit, o.MergeChecks = "test-merge-1", &shown
-			w.step(t)
-			w.step(t)
-			w.requireMerges(t, "in the second step", row.merges...)
-		})
-	}
-}
-
-// GitHub can name a test merge whose checks the bot has not read yet. They are unread and not absent, so the
-// landing sends no merge call until it read them.
-func TestALandingWaitsForTheChecksOfATestMergeThatItHasNotRead(t *testing.T) {
-	w := newWaitingLanding(t, 2)
-	shown := w.pull(1).GitHubReadiness.MergeChecks
-	w.noConflictResult(1)
-	w.pull(1).GitHubReadiness.MergeCommit = "test-merge-1"
-	w.step(t)
-	w.stepAfter(t, mergebot.MergeCallWait)
-	w.requireMerges(t, "with unread checks of the test merge")
-	w.requireOpen(t, "with unread checks of the test merge")
-	w.pull(1).GitHubReadiness.MergeChecks = shown
-	w.stepAfter(t, mergebot.MergeCallWait)
-	w.requireMerges(t, "once the checks are read", "merge #1 head-1")
 }
 
 type unreadAfterRefusal struct {

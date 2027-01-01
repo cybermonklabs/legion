@@ -23,6 +23,11 @@ var (
 	AdmissionLog  = admissionLog
 )
 
+// BotTakesOf is the merge bot's answers a pass asks of e.Bot for s (botTakes), by number.
+func (e *Evaluator) BotTakesOf(ctx context.Context, s Snapshot) map[int]BotTake {
+	return e.botTakes(ctx, s, newWindow(s))
+}
+
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }

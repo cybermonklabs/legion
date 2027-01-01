@@ -46,7 +46,7 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	late := needed[len(needed)-1]
 
 	var mu sync.Mutex
-	var asked []conflicts.Request
+	var asked, based []conflicts.Request
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req conflicts.Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -54,8 +54,16 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 			return
 		}
 		mu.Lock()
-		asked = append(asked, req)
-		first := len(asked) == 1
+		// The pass asks each head's conflict with main first, in a request of its own: the
+		// worker answers it clean, and the deadline's error goes to the pass's first request of
+		// two pull requests.
+		first := false
+		if baseRequest(req) {
+			based = append(based, req)
+		} else {
+			asked = append(asked, req)
+			first = len(asked) == 1
+		}
 		mu.Unlock()
 		res := conflicts.Response{}
 		for _, q := range req.Questions {
@@ -75,7 +83,11 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	after := h.Clock.Now()
 	mu.Lock()
 	first := slices.Clone(asked)
+	firstBase := slices.Clone(based)
 	mu.Unlock()
+	if len(firstBase) != 1 || len(firstBase[0].Questions) != len(prs) {
+		t.Fatalf("the first pass sent %d requests of the base, want one of its %d heads", len(firstBase), len(prs))
+	}
 	if len(first) != 1 || len(first[0].Questions) != len(needed) {
 		t.Fatalf("the first pass sent %d requests, want one of its %d questions", len(first), len(needed))
 	}
@@ -90,7 +102,11 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	h.Pass()
 	mu.Lock()
 	second := slices.Clone(asked[1:])
+	secondBase := slices.Clone(based[1:])
 	mu.Unlock()
+	if len(secondBase) != 0 {
+		t.Fatalf("the next pass asked the base again %+v, want the answers the worker gave at the same base kept", secondBase)
+	}
 	if len(second) != 1 || !slices.Equal(second[0].Questions, []conflicts.Question{late}) {
 		t.Fatalf("the next pass asked %+v, want the question the worker did not answer alone, %+v", second, late)
 	}
@@ -125,7 +141,7 @@ func checkPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 		t.Fatalf("a pass asks %d questions, want more than five requests' worth", n)
 	}
 	var mu sync.Mutex
-	requests, undated := 0, 0
+	requests, baseRequests, undated := 0, 0, 0
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req conflicts.Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -133,12 +149,18 @@ func checkPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		requests++
+		// The questions of each head's conflict with main go first, in requests of their own,
+		// answered at once: the count and the clock are of the questions of two pull requests.
 		switch {
 		case req.Deadline.IsZero():
 			undated++
-		case requests == 1:
-			h.Clock.Advance(req.Deadline.Sub(h.Clock.Now()) - 3*time.Second)
+		case baseRequest(req):
+			baseRequests++
+		default:
+			requests++
+			if requests == 1 {
+				h.Clock.Advance(req.Deadline.Sub(h.Clock.Now()) - 3*time.Second)
+			}
 		}
 		mu.Unlock()
 		res := conflicts.Response{}
@@ -153,7 +175,10 @@ func checkPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if undated > 0 {
-		t.Fatalf("the pass sent %d of its %d requests with no deadline", undated, requests)
+		t.Fatalf("the pass sent %d of its %d requests with no deadline", undated, requests+baseRequests+undated)
+	}
+	if baseRequests == 0 {
+		t.Fatal("the pass sent no request of the base, want each head's conflict with main asked first")
 	}
 	if requests == 0 || requests > 4 {
 		t.Fatalf("the pass sent %d requests, want at most the four in flight when its clock passed the deadline less the margin", requests)
@@ -339,6 +364,18 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		var req conflicts.Request
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// Every head merges with its base without a conflict: no head edits the churn line any base
+		// edits. The server answers the pass's questions of each head's conflict with the base, which
+		// the pass asks before the others and waits for, so the paused work, the held fetch and the
+		// requests this test counts are those of the questions of two pull requests.
+		if baseRequest(req) {
+			res := conflicts.Response{Answers: []conflicts.Answer{}}
+			for _, q := range req.Questions {
+				res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+			}
+			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
 		wave, full := req.Base == waveBase, len(req.Questions) == batchSize
@@ -668,6 +705,19 @@ func TestARequestAtTheOlderBaseThatArrivesLateIsAnsweredAndMovesNoBase(t *testin
 	replies := make(chan []byte, 8)
 	held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/conflicts" {
+			worker.ServeHTTP(w, r)
+			return
+		}
+		// The pass asks each head's conflict with main at the older base first, in a request of
+		// its own, which passes at once: the request held is its first of two pull requests.
+		body, err := io.ReadAll(r.Body)
+		var req conflicts.Request
+		if err != nil || json.Unmarshal(body, &req) != nil {
+			http.Error(w, "read the request", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if baseRequest(req) {
 			worker.ServeHTTP(w, r)
 			return
 		}

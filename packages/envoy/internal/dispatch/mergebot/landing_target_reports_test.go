@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -507,6 +508,8 @@ func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown st
 	pr.Head, pr.FactsHead, pr.ChecksHead, pr.HeadRef, pr.StoredHeadRef = head, head, head, branch, branch
 	pr.GitHubReadiness.Head = head
 	pr.GitHubReadiness.HeadChecks.Commit = head
+	// The window's pass asks the git worker again at the new head.
+	mergewindowtest.SetGitClean(pr, pr.GitHubReadiness.Base)
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, issue
 	r.readiness.Evaluation.Admissions[1].Head = head
 	r.group.Members[1].Head, r.group.Members[1].Rank = head, pr.Rank

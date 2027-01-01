@@ -269,7 +269,7 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 		b.dropped[repo] += count
 	}
 	b.nextEvaluation++
-	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
+	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: mergewindow.GitAnswersAt(s), evaluation: e})
 	b.mu.Unlock()
 	b.Wake()
 }

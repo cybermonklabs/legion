@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -728,11 +729,185 @@ func TestAQueueStayLeavesOutAMemberWhoseOwnRunIsUnread(t *testing.T) {
 	}
 }
 
+// TestAStaleStackGitAnswerMovesNoOtherMembersAdmission: #2 and #5 share the head hU, on stacks 5
+// and 8. #5's stack is not up to date at hU, so the git worker gives no answer whether hU, landed on
+// #4's head, merges with main, and #5 waits for that answer. The missing answer is the stale landing
+// of #5's own run, so #5 keeps its own verdict, Not judged on its stack, and is in no admission list,
+// while #2, whose stack is up to date and whose answer is clean, keeps its Free admission. #5 ranks
+// below #2 in one row and above it in the other: where #5 ranks above, a completion world in which
+// the missing answer reads ready makes #5 the head's top member, so #2's admission then rests on
+// the completion leaving that answer out too.
+// Fails where the missing answer counts as a fact of #5 itself, in the window's judgement or in a
+// completion: the head then offers no member, or #2's admission falls to the disagreeing worlds.
+func TestAStaleStackGitAnswerMovesNoOtherMembersAdmission(t *testing.T) {
+	t.Parallel()
+	for _, board5 := range []int{50, 10} {
+		for _, bot := range []*mergewindow.BotFacts{nil, {Takes: map[int]mergewindow.BotTake{2: {Take: true}, 5: {Take: true}}}} {
+			s := window(
+				pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+				pull(2, issueAt("ACME", 30), layerOf(5, "b1"), atHead("hU")),
+				pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+				pull(5, issueAt("ACME", board5), layerOf(8, "b4"), atHead("hU")),
+			)
+			s.Bot = bot
+			k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 5 })
+			s.PullRequests[k].GitConflict = &mergewindow.GitConflict{Head: "hU", Below: headOf(4), Base: s.BaseSHA, Branch: "main", Cause: mergewindow.GitCauseStaleStack}
+			a := answer(s)
+			a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(4), Head: "hU", Protected: s.BaseSHA}] = staleAnswer()
+			e := mergewindow.Evaluate(s, a)
+			_, v := verdictOf(t, e.Heads, 5)
+			if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #5, not up to date") {
+				t.Fatalf("#5 at board %d, bot facts %v: #5 is %s; want Not judged on its stack", board5, bot != nil, sharedVerdictText(v))
+			}
+			if slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 5 }) {
+				t.Fatalf("#5 at board %d, bot facts %v: admissions %+v hold #5, whose stack is not up to date", board5, bot != nil, e.Admissions)
+			}
+			if !slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 2 && adm.Kind == mergewindow.Free }) {
+				t.Fatalf("#5 at board %d, bot facts %v: admissions %+v drop #2, whose stack is up to date and whose git answer is clean", board5, bot != nil, e.Admissions)
+			}
+		}
+	}
+}
+
 // staleAnswer is the conflict worker's answer that it could not judge a landing because the
 // layer's own stack is not up to date.
 func staleAnswer() conflicts.Answer {
 	return conflicts.Answer{Verdict: conflicts.VerdictError, Files: []string{},
 		Error: conflicts.StackNotUpToDatePrefix + " below is not an ancestor of head", Method: conflicts.MethodVersion}
+}
+
+// staleUpperLayer sets the git worker's answer for the upper layer n on the layer below: the stack
+// is not up to date at n's head, in the pull request's answer and in the worker's answers a.
+func staleUpperLayer(s *mergewindow.Snapshot, a mergewindow.Answers, n, below int) {
+	k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })
+	head := s.PullRequests[k].Head
+	s.PullRequests[k].GitConflict = &mergewindow.GitConflict{Head: head, Below: headOf(below), Base: s.BaseSHA, Branch: "main", Cause: mergewindow.GitCauseStaleStack}
+	a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(below), Head: head, Protected: s.BaseSHA}] = staleAnswer()
+}
+
+// TestAStaleStackMemberHoldsNoPullRequestAtAnotherHead: #5, an upper layer of stack 8 on #4, ranks
+// first, and its stack is not up to date at its head, so the git worker gives no answer whether #5
+// merges with main, and no read at that head and that stack gives one: #5 cannot land until one of
+// them moves. #3, ready at a head of its own, conflicts with #5's head. #3 is Free: #5 holds
+// nothing, so the window asks #3 nothing of #5 and names no read of #5.
+// Fails where #5's missing answer counts as a fact a read may yet give: #5 is then a possible
+// holder, and #3 is Not judged on #5's conflict result.
+func TestAStaleStackMemberHoldsNoPullRequestAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	for _, bot := range []*mergewindow.BotFacts{nil, {Takes: map[int]mergewindow.BotTake{3: {Take: true}, 4: {Take: true}, 5: {Take: true}}}} {
+		s := window(
+			pull(3, issueAt("ACME", 30)),
+			pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+			pull(5, issueAt("ACME", 10), layerOf(8, "b4")),
+		)
+		s.Bot = bot
+		staleUpperLayer(&s, mergewindow.Answers{}, 5, 4)
+		a := answer(s, edge{headOf(3), headOf(5)})
+		staleUpperLayer(&s, a, 5, 4)
+		e := mergewindow.Evaluate(s, a)
+		if _, v := verdictOf(t, e.Heads, 5); v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #5, not up to date") {
+			t.Fatalf("control: bot facts %v: #5 is %s; want Not judged on its stack", bot != nil, sharedVerdictText(v))
+		}
+		if _, v := verdictOf(t, e.Heads, 3); v.Kind != mergewindow.Free {
+			t.Fatalf("bot facts %v: #3 is %s; want Free, as #5, whose stack is not up to date, holds nothing", bot != nil, sharedVerdictText(v))
+		}
+		if !slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 3 && adm.Kind == mergewindow.Free }) {
+			t.Fatalf("bot facts %v: admissions %+v drop #3", bot != nil, e.Admissions)
+		}
+	}
+}
+
+// TestStaleStackMembersAskTheMergeBotNothingAtASharedHead: five upper layers, each on a stack of
+// its own, share the head hU with #2, and each stack is not up to date at hU. The merge bot has not
+// said whether it takes the five. #2, whose stack is up to date and whose answer is clean, keeps its
+// Free admission: a stale member cannot land at hU, so whether the bot takes it is no fact that a
+// completion of the head tries.
+// Fails where each stale member adds the merge bot's answer as a fact of the head: each stale member
+// is then Not judged on the merge bot's questions, not on its stack, and five such facts are more
+// than a completion tries, so #2's admission falls to Not judged.
+func TestStaleStackMembersAskTheMergeBotNothingAtASharedHead(t *testing.T) {
+	t.Parallel()
+	pulls := []mergewindow.PullRequest{
+		pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+		pull(2, issueAt("ACME", 30), layerOf(5, "b1"), atHead("hU")),
+	}
+	takes := map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}}
+	var stale [][2]int
+	for k := range 5 {
+		lower, upper := 10+2*k, 11+2*k
+		pulls = append(pulls,
+			pull(lower, issueAt("ACME", 40+2*k), layerOf(20+k, "main")),
+			pull(upper, issueAt("ACME", 41+2*k), layerOf(20+k, fmt.Sprintf("b%d", lower)), atHead("hU")))
+		takes[lower] = mergewindow.BotTake{Take: true}
+		stale = append(stale, [2]int{upper, lower})
+	}
+	s := window(pulls...)
+	s.Bot = &mergewindow.BotFacts{Takes: takes}
+	for _, p := range stale {
+		staleUpperLayer(&s, mergewindow.Answers{}, p[0], p[1])
+	}
+	a := answer(s)
+	for _, p := range stale {
+		staleUpperLayer(&s, a, p[0], p[1])
+	}
+	e := mergewindow.Evaluate(s, a)
+	for _, p := range stale {
+		if _, v := verdictOf(t, e.Heads, p[0]); v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, fmt.Sprintf("the stack of #%d, not up to date", p[0])) {
+			t.Errorf("#%d is %s; want Not judged on its stack", p[0], sharedVerdictText(v))
+		}
+	}
+	if !slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 2 && adm.Kind == mergewindow.Free }) {
+		t.Fatalf("admissions %+v drop #2, whose stack is up to date and whose git answer is clean", e.Admissions)
+	}
+}
+
+// recordingBot is a merge bot view that takes each pull request it is asked about and records the
+// numbers it was asked about.
+type recordingBot struct {
+	mu    sync.Mutex
+	asked []int
+}
+
+func (b *recordingBot) Facts(context.Context, mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
+	return &mergewindow.BotFacts{}, nil
+}
+
+func (b *recordingBot) WouldTake(_ context.Context, _ mergewindow.Snapshot, pr mergewindow.PullRequest, _ string) mergewindow.BotTake {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = append(b.asked, pr.Number)
+	return mergewindow.BotTake{Take: true}
+}
+
+// TestAPassAsksTheMergeBotNothingOfAStaleStackMember: #5, the upper layer of stack 8 on #4, has a
+// stack that is not up to date at its head, and #7, the upper layer of stack 9 on #6, has no answer
+// from the git worker for a reason a later read may change. A pass asks the merge bot whether it
+// takes #7, whose answer may yet come, and asks nothing of #5, which cannot land until its stack or
+// its head moves.
+// Fails where the pass asks the bot of every member whose git answer is unread: #5 is then asked,
+// and the bot reads the issue of a member that cannot land.
+func TestAPassAsksTheMergeBotNothingOfAStaleStackMember(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+		pull(5, issueAt("ACME", 10), layerOf(8, "b4")),
+		pull(6, issueAt("ACME", 60), layerOf(9, "main")),
+		pull(7, issueAt("ACME", 20), layerOf(9, "b6")),
+	)
+	s.Bot = &mergewindow.BotFacts{}
+	staleUpperLayer(&s, mergewindow.Answers{}, 5, 4)
+	k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+	upper := &s.PullRequests[k]
+	upper.GitConflict = &mergewindow.GitConflict{Head: upper.Head, Below: headOf(6), Base: s.BaseSHA, Branch: "main", Cause: "the conflict worker did not answer"}
+	bot := &recordingBot{}
+	takes := (&mergewindow.Evaluator{Bot: bot}).BotTakesOf(t.Context(), s)
+	slices.Sort(bot.asked)
+	if !slices.Contains(bot.asked, 7) {
+		t.Fatalf("control: the pass asked the merge bot of %v and not of #7, whose git answer may yet come; takes %+v", bot.asked, takes)
+	}
+	if slices.Contains(bot.asked, 5) {
+		t.Fatalf("the pass asked the merge bot of %v, #5 among them, whose stack is not up to date at its head", bot.asked)
+	}
 }
 
 // TestAStaleLandingIsReadWhateverQuestionCarriesIt: the worker's answer that a member's landing is

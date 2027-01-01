@@ -3,58 +3,37 @@ package mergewindow
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
 	"time"
 )
 
 // GitHubReadiness is GitHub's observation for one pull request, not an admission decision.
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
-// native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
-// UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
+// native stack. Review is GitHub's review decision, the whole review fact: Dispatch reads no
+// review. An empty Review is unread; NONE means GitHub explicitly returned null.
+// Nil rules or check sets were not read whole. Required checks count at the head alone: the
+// observation keeps no checks of GitHub's test merge. Conflict is GitHub's own conflict result,
+// kept for the decision journal and the task workflow; it decides no admission, since the git
+// worker answers the conflict with main (GitConflict), so it moves no landing's evidence
+// (SameGitHubEvidence). It moves the window's input fingerprint (inputEvidence): the journal
+// records it with each decision, and a pass that skips an unchanged input fills new events from
+// the decisions it recorded.
 type GitHubReadiness struct {
-	Head                string                 `json:"head"`
-	BaseRef             string                 `json:"base_ref"`
-	Base                string                 `json:"base"`
-	Review              string                 `json:"review"`
-	Conflict            string                 `json:"conflict"`
-	RepositoryID        int64                  `json:"repository_id,omitempty"`
-	PullID              int64                  `json:"pull_id,omitempty"`
-	MergeabilityPending bool                   `json:"mergeability_pending,omitempty"`
-	NonCandidate        bool                   `json:"non_candidate,omitempty"`
-	Rules               *GitHubReadinessRules  `json:"rules"`
-	HeadApprovals       int                    `json:"head_approvals,omitempty"`
-	AllApprovalsCurrent bool                   `json:"all_approvals_current,omitempty"`
-	OpenReviewRequests  *int                   `json:"open_review_requests,omitempty"`
-	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
-	MergeCommit         string                 `json:"merge_commit,omitempty"`
-	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
-	ReadAt              time.Time              `json:"read_at"`
+	Head               string                 `json:"head"`
+	BaseRef            string                 `json:"base_ref"`
+	Base               string                 `json:"base"`
+	Review             string                 `json:"review"`
+	Conflict           string                 `json:"conflict"`
+	RepositoryID       int64                  `json:"repository_id,omitempty"`
+	PullID             int64                  `json:"pull_id,omitempty"`
+	NonCandidate       bool                   `json:"non_candidate,omitempty"`
+	Rules              *GitHubReadinessRules  `json:"rules"`
+	OpenReviewRequests *int                   `json:"open_review_requests,omitempty"`
+	HeadChecks         *GitHubReadinessChecks `json:"head_checks"`
+	ReadAt             time.Time              `json:"read_at"`
 }
 
-// AssumingNoConflict is o judged as if GitHub had answered that the pull request conflicts with
-// nothing, and o itself where GitHub did. Where GitHub gives no test merge, the checks at the head
-// alone count. The checks of a test merge that GitHub gave stay unread until they are read. It is
-// never the stored observation.
-func (o *GitHubReadiness) AssumingNoConflict() *GitHubReadiness {
-	if o == nil || o.Conflict == MergeableYes {
-		return o
-	}
-	assumed := *o
-	assumed.Conflict = MergeableYes
-	if o.MergeCommit == "" {
-		assumed.MergeChecks = &GitHubReadinessChecks{Commit: "unanswered"}
-	}
-	assumed.MergeabilityPending = false
-	return &assumed
-}
-
-// HeadShows is whether o has a check run or a commit status of the check name at the head. Where it
-// has none, the check can stand on GitHub's test merge alone.
-func (o *GitHubReadiness) HeadShows(name string) bool {
-	return o.HeadChecks != nil && slices.ContainsFunc(o.HeadChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name })
-}
-
-func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
+// inputEvidence is o as the window's input: without the times of its reads.
+func (o GitHubReadiness) inputEvidence() GitHubReadiness {
 	o.ReadAt = time.Time{}
 	if o.Rules != nil {
 		rules := *o.Rules
@@ -64,17 +43,26 @@ func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
 	return o
 }
 
+// evidence is o as admission evidence: its input (inputEvidence) without GitHub's own conflict
+// result, which decides nothing.
+func (o GitHubReadiness) evidence() GitHubReadiness {
+	o = o.inputEvidence()
+	o.Conflict = ""
+	return o
+}
+
 // SameGitHubEvidence is whether a and b are the same GitHub evidence, apart from the times of
-// their reads: a difference here moves the window's input fingerprint.
+// their reads and GitHub's own conflict result: a difference here moves the window's input
+// fingerprint.
 func SameGitHubEvidence(a, b *GitHubReadiness) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	x, err := json.Marshal(a.withoutReadTimes())
+	x, err := json.Marshal(a.evidence())
 	if err != nil {
 		return false
 	}
-	y, err := json.Marshal(b.withoutReadTimes())
+	y, err := json.Marshal(b.evidence())
 	return err == nil && bytes.Equal(x, y)
 }
 

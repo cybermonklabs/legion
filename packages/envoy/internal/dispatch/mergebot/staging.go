@@ -360,7 +360,13 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
 	if errors.Is(err, errPeerReadPending) {
-		return false, nil
+		// A conclusion that waits for a fact the window reads, a peer's or the git worker's
+		// answer, waits within the stall bound: a worker that never answers leaves no staging
+		// holding the repository's slot.
+		if stagingStallReason(s, dbNow) == "" {
+			return false, nil
+		}
+		err = nil
 	}
 	if moved {
 		return moved, err

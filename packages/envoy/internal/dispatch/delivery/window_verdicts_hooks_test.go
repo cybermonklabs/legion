@@ -303,12 +303,12 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
 	answers := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(s) {
+	for _, q := range mergewindow.Needed(gitAsGitHub(s)) {
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 			Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 	}
 	verdicts := map[string]string{}
-	for _, v := range mergewindow.Evaluate(s, answers).Heads {
+	for _, v := range mergewindow.Evaluate(gitAsGitHub(s), answers).Heads {
 		verdicts[v.Head] = v.Conclusion + " " + v.Title
 	}
 	return verdicts
@@ -1024,7 +1024,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 			recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "reopened", "number": "50",
 				"head_sha": "head-50", "base_ref": "main", "state": "open", "draft": "false", "updated_at": "2026-03-02T00:00:00Z"})
 			judge("after a newer event reopens #50 without a new observation", map[string]string{
-				"head-50": "action_required Not judged: #50 waits for GitHub's conflict result for it",
+				"head-50": "action_required Not judged: #50 waits for the git worker's conflict result for it",
 				"head-51": windowFree(51),
 			}, []int{50, 51})
 			seedWindowObservation(t, ctx, r.pool, 50, "head-50")
@@ -1242,7 +1242,7 @@ func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *test
 	}) {
 		t.Fatalf("snapshot did not include unread #8 on release: %+v", s.PullRequests)
 	}
-	for _, head := range mergewindow.Evaluate(s, nil).Heads {
+	for _, head := range mergewindow.Evaluate(gitAsGitHub(s), nil).Heads {
 		for _, p := range head.PullRequests {
 			if p.Number != 7 {
 				continue
@@ -1350,7 +1350,7 @@ func TestMoreOwedReadsThanTheRepairBoundDoNotMakeTheWindowGiveWay(t *testing.T) 
 		}
 		own := fmt.Sprintf("the GitHub facts of #%d, not read since ", stale)
 		judged := 0
-		for _, h := range mergewindow.Evaluate(s, nil).Heads {
+		for _, h := range mergewindow.Evaluate(gitAsGitHub(s), nil).Heads {
 			for _, v := range h.PullRequests {
 				if v.Number < 100 || v.Number >= 145 {
 					continue

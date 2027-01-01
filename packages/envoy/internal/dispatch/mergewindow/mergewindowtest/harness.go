@@ -161,11 +161,11 @@ type GitHub struct {
 	requiredChecks    []string
 	requiredCheckApps map[string][]int64
 	headRollups       map[string][]mergewindow.GitHubCheckEvidence
-	mergeRollups      map[[2]string][]mergewindow.GitHubCheckEvidence
 	reviewDue         map[int]bool
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
 	graphQLQueries    []string
+	restRequests      []string
 
 	rulesReads, rulesNotModified   int
 	rulesFailures, rulesFailStatus int
@@ -208,6 +208,14 @@ func (g *GitHub) GraphQLQueries() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.graphQLQueries)
+}
+
+// RESTRequests is the method and path of each request the fake GitHub served other than GraphQL, in
+// the order it served them.
+func (g *GitHub) RESTRequests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.restRequests)
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -765,6 +773,7 @@ type Harness struct {
 	readsOnClock bool
 	readsHeads   bool
 	mergeBot     bool
+	gitAnswers   *gitAnswers
 }
 
 // Option configures a Harness NewHarness builds.
@@ -812,14 +821,15 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
 	origin := NewOrigin(t)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
+	answers := &gitAnswers{next: conflicts.NewHandler(t.TempDir(), origin.URL(), 4)}
+	worker := httptest.NewServer(answers)
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
 		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, checknames.MergeWindowCheck: {1}},
 		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
-		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
+		reviewDue:         map[int]bool{}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}, observed: gh},
-		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+		Clock: clocktest.Held(), heads: map[int]*headRow{}, gitAnswers: answers}
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)
@@ -1582,6 +1592,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if path != "/graphql" {
+		g.restRequests = append(g.restRequests, r.Method+" "+path)
+	}
 	if strings.Contains(path, "/check-runs") && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
 		g.attempts++
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -2041,7 +2054,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
-			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+			"pullRequests": map[string]any{"totalCount": len(pulls), "pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
 		var nodes []any
 		for _, p := range g.sorted() {

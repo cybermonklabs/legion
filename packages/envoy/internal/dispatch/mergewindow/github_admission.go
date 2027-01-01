@@ -13,11 +13,12 @@ import (
 
 // AdmissionProducer names the check runs of Dispatch's own that the admission treats apart. App and
 // Check are the check the caller will publish after admission: App identifies that producer, not
-// the App that reads the pull request, and with App zero no source of Check is exempt. DispatchApp
-// is Dispatch's own GitHub App, which the setting DISPATCH_APP_ID names: a required `Dispatch
-// verification` counts only from it, beside each App the rules take it from, and with DispatchApp
-// zero it never passes. Readiness counts no `merge-window` run from DispatchApp, the App the window
-// posts that check with.
+// the App that reads the pull request, and no source is exempt when App is zero. DispatchApp is
+// Dispatch's own GitHub App, which the setting DISPATCH_APP_ID names: a required `Dispatch
+// verification` counts only from it, beside each App the rules take it from, and with
+// DispatchApp zero it never passes. R1 leaves the bot's and the window's own checks out of
+// readiness, whoever reads it (outputApp): merge-bot from MergeBotApp, and the window's check, by
+// either of its names, from the App the window posts it from.
 type AdmissionProducer struct {
 	App         int64
 	Check       string
@@ -33,26 +34,53 @@ const (
 	RequireHeadCIOK
 )
 
-// UnreadMergeability identifies a readiness answer whose facts GitHub answered at the head and
-// base, but with no conflict result: GitHub drops that answer at each push to the base.
+// UnreadMergeability identifies a readiness answer with no answer of Dispatch's git worker whether
+// the head merges with the head of the default branch (PullRequest.GitConflict). GitHub's own
+// conflict result counts for nothing: GitHub keeps a test merge commit on an older base for up to
+// 12 hours after another pull request merges.
 const UnreadMergeability = "mergeable"
 
 func conflictResultOf(number int) string {
-	return fmt.Sprintf("GitHub's conflict result for #%d", number)
+	return fmt.Sprintf("the git worker's conflict result for #%d", number)
 }
 
 func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
-func (p AdmissionProducer) ownApp(name string) int64 {
+// outputApp is the App whose runs of the required check name the admission counts for nothing, and
+// where a rule takes name from that App alone, the check holds nothing; zero where name is no
+// output of Dispatch's. R1's only exceptions are merge-bot and the window's check, which the bot
+// and the window post: the caller's own check comes from App; merge-bot from MergeBotApp; and the
+// window's check, under either name (merge-window, or Legion merge order, its name under
+// INFRA-4843), from App where the caller is the window, else from DispatchApp, the App the window
+// posts from. A check of that name from any other App counts as any other check.
+func (p AdmissionProducer) outputApp(name string) int64 {
 	switch {
 	case p.ownsName(name):
 		return p.App
-	case name == checknames.MergeWindowCheck && p.DispatchApp > 0:
-		return p.DispatchApp
+	case name == checknames.MergeBotCheck:
+		return MergeBotApp
+	case !windowCheck(name):
+		return 0
+	case windowCheck(p.Check) && p.App > 0:
+		return p.App
 	}
-	return 0
+	return p.DispatchApp
+}
+
+// CountsForNothing is whether a result of the required check name, from app (zero for a commit
+// status), is one the admission counts for nothing (admissionChecks): a run from the check's output
+// App (outputApp), or any result of a check whose rules take it from that App alone (pins), which
+// holds nothing. A new result of such a check asks nothing of readiness, so the reader of GitHub's
+// facts keeps the checks it read beside it.
+func (p AdmissionProducer) CountsForNothing(name string, app int64, pins []int64) bool {
+	out := p.outputApp(name)
+	return out > 0 && (app == out || len(pins) == 1 && pins[0] == out)
+}
+
+func windowCheck(name string) bool {
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }
 
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
@@ -80,8 +108,10 @@ func (pr PullRequest) owedReadFact() string {
 	return fmt.Sprintf("the GitHub facts of #%d, not read since %s", pr.Number, pr.ReadOwedSince.UTC().Format(time.RFC3339))
 }
 
-// GitHubAdmission evaluates only the observed GitHub facts. It cannot authorize an enqueue,
-// a merge, or a post. The window adds queue and hold decisions; the bot adds Dispatch's gates.
+// GitHubAdmission evaluates the observed GitHub facts, and Dispatch's git worker's answer for the
+// conflict with the default branch (PullRequest.GitConflict) in place of GitHub's mergeable field.
+// It cannot authorize an enqueue, a merge, or a post. The window adds queue and hold decisions; the
+// bot adds Dispatch's gates.
 func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	if pr.ReadOwedSince != nil {
 		return pr.unreadAs(UnreadState, pr.owedReadFact())
@@ -93,8 +123,8 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	if o == nil {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", pr.Number))
 	}
-	if o.Conflict == MergeableConflicting {
-		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef), Copied: true}
+	if pr.GitConflictsAt(base) {
+		return Readiness{Reason: fmt.Sprintf("git answers that #%d conflicts with %s", pr.Number, pr.GitConflict.Branch), Copied: true}
 	}
 	switch o.Review {
 	case "REVIEW_REQUIRED":
@@ -102,8 +132,8 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	case "CHANGES_REQUESTED":
 		return Readiness{Reason: "GitHub reports changes requested"}
 	}
-	if o.Conflict != MergeableYes {
-		return pr.unreadAs(UnreadMergeability, conflictResultOf(pr.Number))
+	if !pr.gitCleanAt(base) {
+		return pr.gitConflictUnread(base)
 	}
 	ref := pr.BaseRef
 	if pr.Stack != nil {
@@ -132,6 +162,8 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	return Readiness{Ready: true, Basis: basis}
 }
 
+// admissionChecks reads each required check at the pull request's head, as GitHub's rules require
+// it there, and none at GitHub's test merge commit, which GitHub may keep on an older base.
 func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	rules := o.Rules
 	for _, name := range rules.Required {
@@ -140,30 +172,20 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 		if verification && producer.DispatchApp > 0 && !slices.Contains(pins, producer.DispatchApp) {
 			pins = append(slices.Clone(pins), producer.DispatchApp)
 		}
-		if app := producer.ownApp(name); app > 0 && len(pins) == 1 && pins[0] == app {
+		app := producer.outputApp(name)
+		if app > 0 && len(pins) == 1 && pins[0] == app {
 			continue
 		}
-		if o.HeadChecks == nil || o.HeadChecks.Commit != pr.Head || o.MergeChecks == nil || o.MergeChecks.Commit == "" {
+		if o.HeadChecks == nil || o.HeadChecks.Commit != pr.Head {
 			return pr.unreadAs(UnreadChecks, fmt.Sprintf("the required checks of #%d", pr.Number))
 		}
 		if verification && producer.DispatchApp <= 0 {
 			return Readiness{Failed: name, Reason: "the required check " + name + " counts only from Dispatch's App, which no setting names", Copied: true}
 		}
-		headCIOK := policy == RequireHeadCIOK && name == contracts.CIOKJob
-		if headCIOK && len(pins) == 0 {
+		if policy == RequireHeadCIOK && name == contracts.CIOKJob && len(pins) == 0 {
 			return Readiness{Failed: name, Reason: "the required check " + name + " has no App pin", Copied: true}
 		}
-		checks := o.HeadChecks.Contexts
-		if slices.ContainsFunc(o.MergeChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
-			if headCIOK {
-				if why := requiredGitHubCheck(name, pins, 0, checks); why != "" {
-					return Readiness{Failed: name, Reason: "the required check " + name + " on the pull request head " + why, Copied: true}
-				}
-			}
-			checks = o.MergeChecks.Contexts
-		}
-		app := producer.ownApp(name)
-		if why := requiredGitHubCheck(name, pins, app, checks); why != "" {
+		if why := requiredGitHubCheck(name, pins, app, o.HeadChecks.Contexts); why != "" {
 			return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 		}
 	}

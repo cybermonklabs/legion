@@ -16,6 +16,7 @@ var (
 	MapRunConclusion    = mapRunConclusion
 	MapRunConclusionPtr = mapRunConclusionPtr
 	MapJobConclusion    = mapJobConclusion
+	GitAsGitHub         = gitAsGitHub
 )
 
 func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (bool, []partFailure) {

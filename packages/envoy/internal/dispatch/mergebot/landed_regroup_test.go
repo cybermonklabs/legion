@@ -202,9 +202,6 @@ func (r *stagingRig) readMain(main string, closed ...int) {
 		pr := &s.PullRequests[i]
 		if o := pr.GitHubReadiness; o != nil && pr.BaseRef == s.DefaultBranch {
 			o.ReadAt, o.Base = stamp, main
-			if o.MergeChecks != nil {
-				o.MergeChecks.Commit = "test-merge-" + main + "-" + pr.Head
-			}
 		}
 	}
 }

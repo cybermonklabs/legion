@@ -68,14 +68,16 @@ type Readiness struct {
 // branch was read (LeftOutFactDefaultBranch); the head branch is not in a fork (LeftOutFromFork);
 // it is not a draft (LeftOutDraft); its Dispatch claim names a known issue; the window frees it at
 // this pass (LeftOutHeld, LeftOutWaitsForCap, LeftOutWaitsForLayer, LeftOutNotJudged otherwise);
-// its rank and queue place were read; GitHub's review decision, conflict result and effective
-// required checks, except the bot's own check and `merge-window` from dispatchApp, hold at the head
-// and base, with a required `Dispatch verification` only from dispatchApp, Dispatch's own App (the
-// window snapshot's Producer.DispatchApp) (mergewindow.GitHubAdmission; LeftOutNotApproved,
-// LeftOutNotMergeable, LeftOutCIOKNotPassed, LeftOutCheckNotPassed, or the fact not read); its own
-// ci holds (R16); a Legion pull request's issue is design-ready: work started with any required
-// first approval for an issue whose work runs as tasks, an open design gate for any other issue
-// (LeftOutDesignGateNotOpen); and its issue's acceptance and before_merge results pass at the head.
+// its rank and queue place were read; Dispatch's git worker answers that the head merges with the
+// head of the default branch without a conflict, where GitHub's own conflict result counts for
+// nothing; GitHub's review decision holds; and the effective required checks, except the bot's and
+// the window's own checks, passed at the head, with a required `Dispatch verification` only from
+// dispatchApp, Dispatch's own App (the window snapshot's Producer.DispatchApp)
+// (mergewindow.GitHubAdmission; LeftOutNotApproved, LeftOutNotMergeable, LeftOutCIOKNotPassed,
+// LeftOutCheckNotPassed, or the fact not read); its own ci holds (R16); a Legion pull request's
+// issue is design-ready: work started with any required first approval for an issue whose work
+// runs as tasks, an open design gate for any other issue (LeftOutDesignGateNotOpen); and its
+// issue's acceptance and before_merge results pass at the head.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, defaultBranch, base string, dispatchApp int64) Readiness {
 	if r := readyBeforeIssue(pr, &admission, defaultBranch, base, dispatchApp); !r.Ready {
 		return r
@@ -124,7 +126,7 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 			return notRead(r.Fact)
 		case r.Failed != "":
 			return notPassed(r.Failed)
-		case pr.GitHubReadiness != nil && pr.GitHubReadiness.Conflict == mergewindow.MergeableConflicting:
+		case pr.GitConflictsAt(base):
 			return Readiness{Reason: LeftOutNotMergeable}
 		default:
 			return Readiness{Reason: LeftOutNotApproved}

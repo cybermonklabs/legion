@@ -85,6 +85,9 @@ type windowSource struct {
 	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
 	// (writeRulesetWake).
 	delivery string
+	// dispatchApp is Dispatch's own GitHub App, as the intake that applies the source knows it
+	// (readinessProducer).
+	dispatchApp int64
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
@@ -423,6 +426,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if err != nil {
 		return err
 	}
+	source.dispatchApp = in.dispatchApp
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}

@@ -49,6 +49,7 @@ const (
 	windowOffConflictFile              = "shared.txt"
 	windowOffQueueState                = "AWAITING_CHECKS"
 	windowOffConflictAnswered          = "worker answered the conflict"
+	windowOffBaseAnswered              = "worker answered the heads against main"
 	windowOffContentsFetch             = "origin accepted a contents-token upload-pack"
 	windowOffReaderFetchDenied         = "origin denied a reader-token fetch"
 	windowOffReadinessRead             = "POST /graphql (readiness)"
@@ -192,9 +193,10 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 					and peer.queued and peer.queue_head = $4 and peer.head_sha = $4, false),
 				coalesce(subject.head_sha = $3 and subject.github_readiness @> jsonb_build_object(
 					'head', $3::text, 'base', $2::text, 'base_ref', 'main', 'review', 'APPROVED',
-					'conflict', 'MERGEABLE', 'head_approvals', 1, 'all_approvals_current', true, 'merge_commit', $7::text,
+					'conflict', 'MERGEABLE',
 					'repository_id', 1, 'pull_id', 9007199254740993,
 					'rules', '{"ref":"main","required":["gate"],"checks":{"CheckApps":{"gate":[15368]},"MergeQueue":true}}'::jsonb)
+					and not subject.github_readiness ?| array['head_approvals', 'all_approvals_current', 'merge_commit', 'merge_checks', 'mergeability_pending']
 					and subject.github_readiness->'head_checks' = jsonb_build_object('commit', $3::text,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
@@ -206,7 +208,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
-			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at, f.merge).
+			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at).
 			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness, &readinessText, &queueText)
 		if err == nil {
 			last.metadataBranch, last.windowBranch, last.base = metadataBranch, windowBranch, base
@@ -225,7 +227,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		requests := g.requests(false)
 		seen := []string{
 			windowOffMetadataRead, windowOffQueueRead, "GET " + windowOffRepoPath + "/rules/branches/main",
-			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffConflictAnswered,
+			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffBaseAnswered, windowOffConflictAnswered,
 		}
 		missing := slices.DeleteFunc(seen, func(want string) bool { return slices.Contains(requests, want) })
 		if err == nil && metadataBranch == "main" && windowBranch == "main" && base == f.base &&
@@ -313,6 +315,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
+		insert into project_repository_ids (project, repo, repository_id) values ('ACME', 'acme/window', 1);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Window test', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -326,8 +329,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		subjectHead = github.broker.head
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T')`); err != nil {
-			t.Fatalf("seed the issue for the queued peer: %v", err)
+			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T');
+			insert into projects (key, name, default_assignee, default_repo)
+			values ('UNREAD', 'Unread', 'alice', 'acme/window')`); err != nil {
+			t.Fatalf("seed the issue for the queued peer, and a project that has no repository id until Dispatch reads GET %s: %v", windowOffRepoPath, err)
 		}
 	}
 	_, natsURL := testnats.Start(t)
@@ -466,7 +471,7 @@ func windowOffPullRequestEnvelope(t *testing.T, github *windowOffGitHub, number 
 	if merged {
 		state = "closed"
 	}
-	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
+	repo := map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
@@ -728,16 +733,15 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
 	}
 	pull := func(rollups bool) string {
-		withHead, withMerge := "", ""
+		withHead := ""
 		if rollups {
 			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
-			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
 		}
 		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
 			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
 			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
 			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
-			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}}` + withHead + `}`
 	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
@@ -809,19 +813,18 @@ func (f *windowOffBrokerFixture) pull(number int, rollups bool) string {
 	if number == 8 {
 		head, ref, merge = f.peer, "queued", f.group
 	}
-	withHead, withMerge := "", ""
+	withHead := ""
 	if rollups {
 		withHead = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"1"},"baseRefOid":%q,"readinessHead":%s`,
 			9007199254740993+int64(number-7), f.base, f.rollup(head, 7001+(number-7)*2))
-		withMerge = `,"readinessMerge":` + f.rollup(merge, 7002+(number-7)*2)
 	}
 	return fmt.Sprintf(`{"number":%d,"state":"OPEN","updatedAt":%q,"headRefOid":%q,"headRefName":%q,
 		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":%t,
 		"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,"lastEditedAt":null,
 		"labels":{%s,"nodes":[]},"latestOpinionatedReviews":{%s,"nodes":[{"databaseId":%d,"state":"APPROVED",
 		"submittedAt":%q,"author":{"id":"alice-node","login":"alice"},"commit":{"oid":%q}}]},
-		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}%s}%s}`,
-		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withMerge, withHead)
+		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}}%s}`,
+		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withHead)
 }
 
 func (f *windowOffBrokerFixture) rollup(sha string, run int) string {
@@ -973,9 +976,35 @@ func (g *windowOffGitHub) startBrokerWorker(t *testing.T) string {
 		body, err := io.ReadAll(r.Body)
 		var request conflicts.Request
 		if err != nil || json.Unmarshal(body, &request) != nil || request.Repo != windowOffRepo ||
-			request.Base != f.base || request.FetchToken != windowOffContentsToken || !slices.Equal(request.Questions, []conflicts.Question{question}) {
-			t.Error("the window did not send the scoped Contents request for the exact repository, base and peer")
+			request.Base != f.base || request.FetchToken != windowOffContentsToken {
+			t.Error("the window did not send the scoped Contents request for the exact repository and base")
 			http.Error(w, "invalid conflict request", http.StatusBadRequest)
+			return
+		}
+		// The window's pass first asks whether each head merges with main (the base questions, whose
+		// protected head is main itself), then asks of the peer: each in a request of its own.
+		base := len(request.Questions) > 0 && !slices.ContainsFunc(request.Questions, func(q conflicts.Question) bool {
+			return q.Below != "" || q.Protected != f.base || q.Head != f.head && q.Head != f.peer
+		})
+		if !base && !slices.Equal(request.Questions, []conflicts.Question{question}) {
+			t.Errorf("the window asked %+v, want the base questions of #7 and #8 or the question of #7 against the peer", request.Questions)
+			http.Error(w, "invalid conflict request", http.StatusBadRequest)
+			return
+		}
+		if base {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, r)
+			var result conflicts.Response
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || len(result.Answers) != len(request.Questions) ||
+				slices.ContainsFunc(result.Answers, func(a conflicts.Answer) bool { return a.Verdict != conflicts.VerdictClean }) {
+				t.Errorf("real conflict worker did not answer the base questions clean (status=%d, decode error=%t): %+v", response.Code, err != nil, result.Answers)
+			} else {
+				g.recordRequest(windowOffBaseAnswered, true)
+			}
+			w.Header().Set("Content-Type", response.Header().Get("Content-Type"))
+			w.WriteHeader(response.Code)
+			_, _ = w.Write(response.Body.Bytes())
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -986,8 +1015,8 @@ func (g *windowOffGitHub) startBrokerWorker(t *testing.T) string {
 			t.Errorf("real conflict worker did not answer one question (status=%d, decode error=%t)", response.Code, err != nil)
 		} else if got := result.Answers[0]; got.Question != question || got.Verdict != conflicts.VerdictConflict ||
 			got.Method != conflicts.MethodVersion || got.FileCount != 1 || !slices.Equal(got.Files, []string{windowOffConflictFile}) {
-			t.Errorf("real conflict worker answered verdict=%q method=%d file count=%d, want a conflict in %s",
-				got.Verdict, got.Method, got.FileCount, windowOffConflictFile)
+			t.Errorf("real conflict worker answered verdict=%q method=%d file count=%d error=%q, want a conflict in %s",
+				got.Verdict, got.Method, got.FileCount, got.Error, windowOffConflictFile)
 		} else {
 			g.recordRequest(windowOffConflictAnswered, true)
 		}

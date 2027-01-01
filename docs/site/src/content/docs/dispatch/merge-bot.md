@@ -148,9 +148,14 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 ## Readiness and issue acceptance
 
-A candidate needs GitHub's review decision, effective required checks, and conflict result at
-its current head and target base. After a push to the default branch the last read counts until a
-newer one replaces it. A queue entry alone does not satisfy this test. For a stacked
+A candidate needs GitHub's review decision and effective required checks at its current head and
+target base, and the answer of Dispatch's git worker that the head merges with the head of the
+default branch without a conflict. GitHub's own conflict result (`mergeable`) decides nothing:
+GitHub can keep a test merge on an older base for hours after another pull request merges. A
+missing answer, or one the worker gave with a cause or by another method, is not clean, and the
+pull request waits for it. After a push to the default branch the last read of GitHub's facts
+counts until a newer one replaces it; the git worker's answer counts only at the default branch's
+current head. A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
 picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
@@ -168,16 +173,19 @@ and tells its issue, where it has one.
 
 GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
 do not. An explicit null passes only when the effective rule requires no general approvals.
-It does not prove code-owner approval. Dispatch does not count votes or resolve code owners.
-For an open pull request that matches a native task and still requires a review, the sweep reads the effective rules and head checks even if GitHub reports a conflict.
+It does not prove code-owner approval. Dispatch does not count votes or resolve code owners: it
+reads no review, CODEOWNERS file or team. An approval, a change request or a dismissal leaves the
+review decision unread until a read of GitHub that starts after its event. A change request also
+stands, across pushes, until an approval by the same reviewer or the dismissal of their review,
+taken at or after it: while one stands, a review decision other than `CHANGES_REQUESTED` stays
+unread, as a decision that lags the event does. No time and no read lifts it.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
 commit status in state `success`; a cancelled run does not pass. An App-pinned check needs a run from that App, not a commit status
-of the same name. When GitHub reports a required context on the current test merge, Dispatch uses
-that result rather than the result on the head. When the rules require the CI-OK job (`ci-ok` in
-Legion), the bot also requires a passing run from the pinned App on the pull request head; a
-passing run on the test merge cannot replace it.
+of the same name. Dispatch reads each required context at the pull request head only, never at
+GitHub's test merge. When the rules require the CI-OK job (`ci-ok` in Legion), the bot requires a
+passing run from the pinned App on the head.
 A required `Dispatch verification` passes only with a passing run from Dispatch's own App, the one
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
@@ -348,14 +356,23 @@ In event serving the results routes, `?at=` included, read the same record as th
 
 ## Mergeability freshness
 
-To choose a group, the bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
-missing conflict result does not admit a head. The observation must name the
-current head and the target branch. To choose a group, the last observation
-before a push to the default branch counts until a newer one replaces it. To
-land a member, and for a stacked layer, the observation must also name the
-target branch's current commit.
+The bot rejects a head that Dispatch's git worker answers conflicts with the head of the default
+branch. A missing answer, an answer with a cause, or one by another method does not admit a head,
+and GitHub's `mergeable`, whatever it answers, counts for nothing. The answer must name the current
+head and the head of the default branch the window judged at; for a stacked layer, it must name the
+head of the layer below too. The window asks the worker again at each new head of the default
+branch, so an answer at an older one admits nothing.
 
-A landing does not use that result: the conflict worker merges the tested head just before the merge
+A staging starts only where the window's repository row still holds the default branch head the
+group was judged at: a push since leaves the group waiting for a judgment of the new head. A
+staging's conclusion reads the window's latest judgment. Where the worker's answer for a member's
+head at the default branch head of that judgment is the one fact the member lacks, the conclusion
+waits for it, within the staging's 30-minute stall bound; an answer that the member's stack is not
+up to date at its head, or any other refusal, ends the staging not ready. A push of the default
+branch after that judgment is read by the landing, which reads the live head of the default branch
+before each merge.
+
+A landing does not use the window's conflict answer: the conflict worker merges the tested head just before the merge
 call, and the landing waits for the worker's answer, not for GitHub's. GitHub's conflict result, of
 the window's observation or of the bot's own read of the pull request, neither starts nor ends that
 wait, and a conflict that GitHub alone reports holds no merge. The landing asks the worker only for
@@ -363,8 +380,7 @@ the unit that it merges next, so a later member holds no earlier one. Every othe
 still counts, and a required check that the member's head does not show still holds its merge.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
-There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
-asks GitHub again 5 seconds later. An observation on another head or target
+There is no per-process startup cutoff. A GitHub observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
 
@@ -1253,8 +1269,13 @@ The newest read with entries is the repository's current queue.
 Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read.
-`pull_request_window_facts.github_readiness` stores the observed head, target base and readiness;
-the ordinary mergeability fields remain for rollback.
+`pull_request_window_facts.github_readiness` stores the observed head, target base, GitHub's review
+decision, rules and head checks, and GitHub's own conflict result, which the decision journal and
+the task workflow read and no admission does. This release writes no test-merge checks, merge
+commit or pending-mergeability mark there, and a sweep that clears a pull request's evidence
+removes those an earlier release wrote. The
+loader stores no answer of the git worker: the window's pass asks for each answer at the head of
+the default branch it judges.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.

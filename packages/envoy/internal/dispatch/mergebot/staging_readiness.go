@@ -71,11 +71,13 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, pa
 		if pr.Head != member.Head {
 			continue
 		}
-		if mode == ModeStage && pr.Queued && pr.QueueHead == member.Head {
+		// In stage mode a member GitHub's merge queue holds at the staged head leaves the
+		// conclusion to the queue, but only where the window read that queue place: a stored place
+		// whose read failed (UnreadQueue) may be gone, and the member's readiness is then read.
+		if mode == ModeStage && pr.Queued && pr.QueueHead == member.Head && !mergewindow.QueuePlaceUnread(pr) {
 			continue
 		}
 		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], deferConflict)
-		o := pr.GitHubReadiness
 		switch {
 		case err == errPeerReadPending:
 			wait = true
@@ -84,9 +86,6 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, pa
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable", []int{})
-		case passed && deferConflict && r.Reason == LeftOutFactNotRead && r.Fact == mergewindow.UnreadChecks &&
-			o != nil && o.MergeCommit != "" && o.HeadChecks != nil && o.HeadChecks.Commit == pr.Head &&
-			(o.MergeChecks == nil || o.MergeChecks.Commit == ""):
 		case !r.Ready:
 			fact, named := readinessFact(r)
 			leaves(fact, named)
@@ -134,7 +133,6 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	conflictOnly := false
 	if deferConflict {
 		conflictOnly = !found && windowPermitsLandingWithoutAdmission(seen.evaluation, pr)
-		pr.GitHubReadiness = pr.GitHubReadiness.AssumingNoConflict()
 	}
 	peerPending := !conflictOnly && (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
 	var gate *mergewindow.Admission
@@ -143,6 +141,23 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	}
 	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
+		if (r.Reason == LeftOutNotJudged || r.Reason == LeftOutFactNotRead) && gitAnswerUnread(pr, s, base) {
+			// Dispatch's git worker gave no answer for the member's head at this main, the one
+			// fact before the issue's that it lacks: an unknown answer is no conflict, and the window
+			// asks again at its next pass. The issue's facts and the member's own ci can still refuse
+			// it whatever the answer, so they are read first, and a refusal there ends the conclusion
+			// now, as where a peer read is pending; otherwise the conclusion waits for the answer.
+			// The staging's stall bound still holds (advanceStaging).
+			clean := pr.WithGitClean()
+			results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, clean, member.Head, base, staging.Tester, nil)
+			if err != nil {
+				return Readiness{}, nil, err
+			}
+			if r := refusedOnMissingCIRecord(readyWithIssue(clean, results)); !r.Ready {
+				return r, nil, nil
+			}
+			return Readiness{}, nil, errPeerReadPending
+		}
 		return r, nil, nil
 	}
 	if !found && !peerPending && !conflictOnly {
@@ -157,6 +172,19 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		return Readiness{}, nil, errPeerReadPending
 	}
 	return r, results.GroupTargets, nil
+}
+
+// gitAnswerUnread is whether pr, judged without the window's admission, waits on Dispatch's git
+// worker's answer at base (mergewindow.UnreadMergeability) and on no other fact before the issue's:
+// with a clean answer it would be ready but for its issue and its own ci, which the caller reads. The window asks the worker only of a pull request it may admit, so a draft, a
+// refused review, a failed required check or another fact not read is pr's own reason, and no wait
+// for an answer. Nor is an answer that the stack is not up to date at pr's head
+// (mergewindow.PullRequest.GitStackStaleAt): no later answer at these heads differs, so the
+// conclusion reads it as the fact not read that it is.
+func gitAnswerUnread(pr mergewindow.PullRequest, s *mergewindow.Snapshot, base string) bool {
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
+	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable && !pr.GitStackStaleAt(base) &&
+		readyBeforeIssue(pr.WithGitClean(), nil, s.DefaultBranch, base, s.Producer.DispatchApp).Ready
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {

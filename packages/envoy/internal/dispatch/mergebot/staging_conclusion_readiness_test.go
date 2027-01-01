@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -173,7 +174,7 @@ func TestGitHubRunConclusionKeepsAPassingStagingWhenMainMoves(t *testing.T) {
 			}
 			p := s.PullRequests[1]
 			o := p.GitHubReadiness
-			o.Conflict, o.Review, o.MergeCommit, o.MergeChecks = mergewindow.MergeableConflicting, review, "", nil
+			o.Conflict, o.Review = mergewindow.MergeableConflicting, review
 			e := &r.readiness.Evaluation
 			e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == p.Number })
 			e.Heads = []mergewindow.HeadVerdict{{Head: p.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: p.Number, Kind: mergewindow.Free}}}}
@@ -220,40 +221,6 @@ func TestGitHubRunStartsLandingWithALaterConflictResultUnread(t *testing.T) {
 	}
 }
 
-func TestGitHubRunKeepsItsPassingStagingWhileTestMergeChecksAreUnread(t *testing.T) {
-	t.Parallel()
-	r := newStagingRig(t)
-	g := wireLandingGitHub(r)
-	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	mergebot.SweptForTest(r.b, stagingRepo)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-	r.step(t)
-	staged := r.first(t)
-	runs, statuses := passedStagingCommit()
-	g.stagingChecks = map[string][]mergewindow.CheckRun{staged.SHA: runs}
-	g.stagingStatuses = map[string][]mergewindow.CommitStatus{staged.SHA: statuses}
-	w := waitingLandingOn(t, r, g)
-	w.noConflictResult(1)
-	observation := w.pull(1).GitHubReadiness
-	observation.MergeCommit = "test-merge-1"
-	r.g.jobs[100] = greenStagingJobs()
-
-	w.step(t)
-	if got := w.first(t); got.ID != staged.ID || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
-		t.Fatalf("unread checks of the test merge ended GitHub run 100 as %q, want its original staging passed", got.Verdict)
-	}
-	w.stepAfter(t, time.Minute)
-	w.requireMerges(t, "while the test merge's checks are unread")
-	w.requireOpen(t, "while its required checks are unread")
-
-	observation.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: observation.MergeCommit}
-	w.step(t)
-	w.requireMerges(t, "after the test merge's checks were read", "merge #1 head-1")
-	if got := w.all(t); len(got) != 1 || got[0].ID != staged.ID || len(got[0].Pushes) != 1 {
-		t.Fatalf("the landing discarded the original run or started a new one: %+v", got)
-	}
-}
-
 func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -287,6 +254,136 @@ func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 	r.step(t)
 	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
 		t.Fatalf("the saved conclusion did not resume after its judgement arrived: %+v", st)
+	}
+}
+
+// Dispatch's git worker gives no answer for a staged member's head at the conclusion's pass. An
+// unknown answer is no conflict, and the window asks again at its next pass, so the concluded
+// staging waits, where the window left the member not judged for the missing answer and where it
+// admitted the member, then passes once the answer comes. A member the window left not judged with
+// its git answer given leaves: the control that shows the wait is the git answer's alone.
+func TestStagingConclusionWaitsForTheGitWorkersAnswer(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"not_judged", "admitted", "not_judged_answered"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			admission := &r.readiness.Evaluation.Admissions[0]
+			if pr.Number != 1 || admission.Number != 1 {
+				t.Fatalf("the rig's first member is #%d, admission #%d; want #1", pr.Number, admission.Number)
+			}
+			answer := pr.GitConflict
+			if kind != "not_judged_answered" {
+				pr.GitConflict = nil
+			}
+			if kind != "admitted" {
+				admission.Kind = mergewindow.NotJudged
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if kind == "not_judged_answered" {
+				if st.Verdict != mergebot.StagingNotReady {
+					t.Fatalf("a member not judged with its git answer given ended the staging with %q; want %s", st.Verdict, mergebot.StagingNotReady)
+				}
+				return
+			}
+			if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(st.Cancels) != 0 {
+				t.Fatalf("an unknown git answer ended the concluded staging: %+v; %s", st, r.logs.String())
+			}
+			pr.GitConflict, admission.Kind = answer, mergewindow.Free
+			r.step(t)
+			if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+				t.Fatalf("the concluded staging did not pass once the git answer came: %+v", st)
+			}
+		})
+	}
+}
+
+// A concluded staging waits for the git worker only while its answer is the one fact that can
+// change the member's verdict, and within the staging's stall bound. An answer that the member's
+// stack is not up to date at its head does not change at these heads, and a failed required check
+// or an issue whose acceptance has not passed refuses the member whatever the answer, so the
+// conclusion ends the staging not ready at once; a worker that never answers leaves the staging
+// stalled 30 minutes after its run completed. The TestStagingConclusionWaitsForTheGitWorkersAnswer
+// cases are the control: the same staging waits where the missing answer is the only fact it lacks.
+//
+// Fails where the conclusion waits on any unread git answer, waits before it reads the issue, or
+// returns before the stall bound while it waits: the staging then holds the repository's slot for a
+// member it cannot take, or with no end.
+func TestStagingConclusionWaitsForTheGitWorkerOnlyWhileItsAnswerCanChangeTheVerdict(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"stale_stack", "failed_check", "issue_refuses", "stalls"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			admission := &r.readiness.Evaluation.Admissions[0]
+			if pr.Number != 1 || admission.Number != 1 {
+				t.Fatalf("the rig's first member is #%d, admission #%d; want #1", pr.Number, admission.Number)
+			}
+			admission.Kind = mergewindow.NotJudged
+			switch kind {
+			case "stale_stack":
+				mergewindowtest.SetGitStaleStack(pr, r.readiness.Snapshot.BaseSHA)
+			case "failed_check":
+				pr.GitConflict = nil
+				failed := 0
+				for i := range pr.GitHubReadiness.HeadChecks.Contexts {
+					if c := &pr.GitHubReadiness.HeadChecks.Contexts[i]; c.Name == "ci-ok" {
+						c.Conclusion, failed = "FAILURE", failed+1
+					}
+				}
+				if failed == 0 {
+					t.Fatalf("setup: #1 has no ci-ok result at its head to fail: %+v", pr.GitHubReadiness.HeadChecks)
+				}
+			case "issue_refuses":
+				pr.GitConflict = nil
+				publishOpenGate(t, r, "REFUSE-1")
+				pr.Rank.HasIssue, pr.Rank.IssueKey = true, "REFUSE-1"
+				asked := 0
+				r.b.Results = func(_ context.Context, issue, _, _, _ string, number int) (mergebot.IssueResults, error) {
+					if issue != "REFUSE-1" || number != 1 {
+						t.Errorf("the conclusion asked for %s on #%d, want REFUSE-1 on #1", issue, number)
+					}
+					asked++
+					return acceptedIssueResults("before_merge"), nil
+				}
+				defer func() {
+					if asked == 0 {
+						t.Errorf("setup: the conclusion never read #1's issue")
+					}
+				}()
+			case "stalls":
+				pr.GitConflict = nil
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if kind != "stalls" {
+				if st.Verdict != mergebot.StagingNotReady {
+					t.Fatalf("the conclusion with #1's %s ended the staging with %q; want %s at once: %+v; %s", kind, st.Verdict, mergebot.StagingNotReady, st, r.logs.String())
+				}
+				return
+			}
+			if st.Verdict != "" || !st.EndedAt.IsZero() {
+				t.Fatalf("setup: a missing git answer, the only fact #1 lacks, ended the staging: %+v", st)
+			}
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '31 minutes'`); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			if st := r.first(t); string(st.Verdict) != "stalled" {
+				t.Fatalf("a staging that waited for the git worker 31 minutes after its run completed stayed: %+v; %s", st, r.logs.String())
+			}
+		})
 	}
 }
 
@@ -324,6 +421,7 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 	peer := w.h.Commit(w.h.Origin.SHA("main"), "conflict with the shared head", map[string]string{"p.txt": "peer\n"})
 	w.h.OpenLinked(3, "ACME-3", peer, "b3", "main")
 	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "UNKNOWN" })
+	w.h.AnswerGit(peer, conflicts.VerdictError)
 	w.h.Approve(3, peer)
 	w.h.Settle(3, peer)
 	w.h.Reconcile()
@@ -358,6 +456,10 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 
 	if !expires {
 		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
+		w.h.AnswerGit(peer, conflicts.VerdictChangeConflictsBase)
+		// The git worker gave no verdict for #3, so the window asks it again within a minute: GitHub's
+		// new answer brings no pass, since it counts for nothing.
+		w.h.Clock.Advance(time.Minute)
 		w.h.Reconcile()
 		w.h.Pass()
 		w.bot.Step(t.Context())

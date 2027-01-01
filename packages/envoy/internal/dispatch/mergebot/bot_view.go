@@ -252,13 +252,11 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting, unless the bot would leave it out also where
-// GitHub answers MERGEABLE: GitHub drops that answer at each push to the base, and a head that
-// GitHub's other facts, its own ci or its issue keep out holds nothing whatever GitHub answers
-// next. GitHub drops the test merge and its checks with that answer, so that read takes missing
-// merge checks as a new test merge with no checks of its own. An answer that read every fact is
-// kept in Takes, and given again while its digest stands (takeDigest) and the CI records its read
-// folded keep their version (Records), unless a check the listener's CI record could not decide
+// the git worker has not answered clean or conflicting at the current main, unless the bot would
+// leave it out also where the worker answers clean: a head that GitHub's other facts, its own ci
+// or its issue keep out holds nothing whatever the worker answers next. An answer that read every
+// fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI records
+// its read folded keep their version (Records), unless a check the listener's CI record could not decide
 // decided it (IssueResults.RecordUndecided). A read in the
 // event serving mode (Snapshot.EventCIEvidence) folds none of those records, so Records neither
 // keeps nor fences its answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read
@@ -284,14 +282,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	}
 	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
 	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable {
-		answered := *pr.GitHubReadiness
-		answered.Conflict = mergewindow.MergeableYes
-		if answered.MergeChecks == nil {
-			answered.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "unanswered", Contexts: []mergewindow.GitHubCheckEvidence{}}
-		}
-		mergeable := pr
-		mergeable.GitHubReadiness = &answered
-		if take := v.WouldTake(ctx, s, mergeable, base); !take.Take && !take.Running && take.Unread == "" {
+		if take := v.WouldTake(ctx, s, pr.WithGitClean(), base); !take.Take && !take.Running && take.Unread == "" {
 			return take
 		}
 		return takeOf(r, pr)

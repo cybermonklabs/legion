@@ -27,9 +27,6 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		wait := memberWait(member, fmt.Sprintf("member #%d issue facts are unreadable", member.Number), err)
 		wait.named = nil
 		return nil, nil, wait
-	case !r.Ready && r.Check != "" && !noConflictAtGitHub(pr) && pr.GitHubReadiness.MergeCommit == "" && !pr.GitHubReadiness.HeadShows(r.Check):
-		return nil, nil, gitHubWait(member, factStored, fmt.Sprintf(
-			"the head of #%d does not show the required check %s, and GitHub gives no test merge that could show it", member.Number, r.Check), nil)
 	case !r.Ready && r.Reason == LeftOutFactNotRead:
 		fact, others := readinessFact(r)
 		wait := memberWait(member, fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), nil)
@@ -60,15 +57,10 @@ func noWindowVerdict(member Member, e mergewindow.Evaluation) *landWait {
 	return wait
 }
 
-func noConflictAtGitHub(pr mergewindow.PullRequest) bool {
-	return pr.GitHubReadiness.AssumingNoConflict() == pr.GitHubReadiness
-}
-
 func windowPermitsLandingWithoutAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest) bool {
 	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
 		return h.Head == pr.Head && !h.Kept && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-			return v.Number == pr.Number && (v.AwaitsOnlyItsConflictResult() || v.ConflictsOnlyWithBase() ||
-				v.Kind == mergewindow.Free && !noConflictAtGitHub(pr))
+			return v.Number == pr.Number && (v.AwaitsOnlyItsConflictResult() || v.ConflictsOnlyWithBase())
 		})
 	})
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -51,35 +52,23 @@ func readinessIntake(t *testing.T, r *WindowReconcile) *Intake {
 	return &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 }
 
-func earlierApprovalReadiness(t *testing.T) (r *WindowReconcile, fake *windowTestGitHub, pull, alice map[string]any) {
+// approvedReadiness gives a reconcile whose first read of #7 stored GitHub's APPROVED under a rule
+// that requires one approval.
+func approvedReadiness(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
 	t.Helper()
-	r, fake = newReadinessTestReconcile(t)
-	pull = readinessTestPull("MERGEABLE", "base")
-	alice = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
-		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "approved-7"}}
-	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{alice}}
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "base")
+	pull["reviewDecision"] = "APPROVED"
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{pull}
-	fake.readinessReviewNode = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED",
-		"commit": map[string]any{"oid": "approved-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
-			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
 	primeReadiness(t, r)
-	if got := readGitHubReadinessTest(t, r)["head_approvals"]; got != 1.0 {
-		t.Fatalf("control: the earlier approval counted %v before its dismissal, want 1", got)
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "APPROVED" {
+		t.Fatalf("setup: the first read stored the review %v, want APPROVED", got)
 	}
-	return r, fake, pull, alice
+	return r, fake, pull
 }
 
-func readinessFenceDismissals(t *testing.T, r *WindowReconcile) []windowReadinessReviewRef {
-	t.Helper()
-	var fence windowReadinessFence
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence, '{}') from pull_request_window_facts
-		where repo = 'acme/widgets' and number = 7`).Scan(&fence); err != nil {
-		t.Fatal(err)
-	}
-	return fence.Dismissals
-}
 func readinessBranchRule(context string) map[string]any {
 	return map[string]any{"type": "required_status_checks", "ruleset_id": 71,
 		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": context, "integration_id": 15368}}}}
@@ -92,34 +81,12 @@ func readinessCheckRollup(sha, name, state, conclusion string, id int64) map[str
 				"status": state, "conclusion": conclusion, "checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}}}}}
 }
 
-func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	p := readinessTestPull("MERGEABLE", "base")
-	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
-		"parameters": map[string]any{"required_approving_review_count": 1}}}
-	fake.pulls = []map[string]any{p}
-	fake.readinessReviewNode = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED",
-		"commit": map[string]any{"oid": "head-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
-			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
-	primeReadiness(t, r)
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, readinessDismissal(t)); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
-		t.Fatalf("the stale aggregate restored the approval: %v", err)
-	}
-	fake.readinessReviewNode["state"] = "DISMISSED"
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
-		t.Fatalf("an applied dismissal hid Bob's remaining approval and blocked coverage: %v", err)
-	}
-}
-
 // GitHub keeps an approval at an earlier commit across pushes, so its dismissal matters whichever
 // head the event names: a later head the record has not seen yet, or an earlier head when the
-// event arrives after a later push. The fence holds it as it holds one that names the head.
+// event arrives after a later push. The dismissal makes the review fact unread as one that names
+// the head does, and the next read takes GitHub's decision.
+//
+// Fails where a dismissal that names another head leaves the stored decision standing.
 func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, head string }{
@@ -130,15 +97,21 @@ func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			r, _, _, _ := earlierApprovalReadiness(t)
+			r, fake, pull := approvedReadiness(t)
 			if _, err := readinessIntake(t, r).route(ctx, nil, readinessDismissalAt(t, "approved-7", tc.head)); err != nil {
 				t.Fatal(err)
 			}
-			if held := readinessFenceDismissals(t, r); !slices.Contains(held, windowReadinessReviewRef{Node: "review-701", Commit: "approved-7"}) {
-				t.Fatalf("the fence holds dismissals %v, want Alice's", held)
+			if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+				t.Fatalf("the dismissal left the review fact %v, want it unread until the next read", got)
 			}
-			if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
-				t.Fatalf("the held dismissal did not hold the aggregate: %v", err)
+			fake.mu.Lock()
+			pull["reviewDecision"] = "REVIEW_REQUIRED"
+			fake.mu.Unlock()
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("the read after the dismissal: %v", err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != "REVIEW_REQUIRED" {
+				t.Fatalf("the read after the dismissal stored the review %v, want GitHub's REVIEW_REQUIRED", got)
 			}
 		})
 	}
@@ -182,7 +155,7 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+			if _, err := r.storeReadinessSubject(ctx, scope, p, started, o); err != nil {
 				t.Fatal(err)
 			}
 			var positive bool
@@ -193,6 +166,613 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A review event, a dismissal, an approval or a change request, makes the pull request's review fact
+// unread, and a read proves the event by its order alone (spec v190: "The reader reads no review,
+// CODEOWNERS file or team"): a read of #7 that started before the event's receipt stores nothing,
+// and the next read, which started after it, stores GitHub's review decision as GitHub answers it
+// then. In dismissal_of_one_of_two, GitHub still approves #7 after Alice's dismissal, as Bob's
+// approval stands: the read after the event takes that APPROVED with no read of the review.
+//
+// Fails where a read needs a read of the review itself, its node or the pull request's reviews, to
+// take GitHub's decision after a review event, or where a read that started before the event stores
+// its decision.
+func TestTheReadAfterAReviewEventTakesGitHubsDecision(t *testing.T) {
+	t.Parallel()
+	dismissal := func(t *testing.T) *contracts.Envelope { return readinessDismissal(t) }
+	review := func(state string) func(*testing.T) *contracts.Envelope {
+		return func(t *testing.T) *contracts.Envelope {
+			body := windowReviewBody(7, 702, "bob", state, "head-7", "head-7", "2026-09-03T12:05:00Z")
+			body["review"].(map[string]any)["node_id"] = "review-702"
+			return windowBodyEnvelope(t, state+"-702", "pr.7.review", "pull_request_review", body)
+		}
+	}
+	for _, tc := range []struct {
+		name, before, after string
+		event               func(*testing.T) *contracts.Envelope
+	}{
+		{"dismissal", "APPROVED", "REVIEW_REQUIRED", dismissal},
+		{"dismissal_of_one_of_two", "APPROVED", "APPROVED", dismissal},
+		{"approval", "REVIEW_REQUIRED", "APPROVED", review("approved")},
+		{"change_request", "APPROVED", "CHANGES_REQUESTED", review("changes_requested")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("MERGEABLE", "base")
+			pull["reviewDecision"] = tc.before
+			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok"), map[string]any{"ruleset_id": 71, "type": "pull_request",
+				"parameters": map[string]any{"required_approving_review_count": 1}}}
+			fake.pulls = []map[string]any{pull}
+			primeReadiness(t, r)
+			if got := readGitHubReadinessTest(t, r)["review"]; got != tc.before {
+				t.Fatalf("setup: the first read stored the review %v, want %s", got, tc.before)
+			}
+			// A read of #7 that starts before the event's receipt, with GitHub's answer of then.
+			fake.mu.Lock()
+			raw, err := json.Marshal(pull)
+			fake.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var early windowGitHubPull
+			if err := json.Unmarshal(raw, &early); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
+			started, err := r.windowClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readinessIntake(t, r).route(ctx, nil, tc.event(t)); err != nil {
+				t.Fatal(err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+				t.Fatalf("the %s left the review fact %v, want it unread until a read that started after it", tc.name, got)
+			}
+			if _, err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: early, started: started}}, &windowPassCost{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+				t.Fatalf("a read that started before the %s stored its review %v", tc.name, got)
+			}
+			fake.mu.Lock()
+			pull["reviewDecision"] = tc.after
+			fake.mu.Unlock()
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("the read after the %s: %v", tc.name, err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != tc.after {
+				t.Fatalf("the read after the %s stored the review %v, want GitHub's %s", tc.name, got, tc.after)
+			}
+		})
+	}
+}
+
+// readinessReviewEvent is GitHub's pull_request_review event of #7's review id by reviewer, in state
+// (approved, changes_requested, or dismissed for the review's dismissal), submitted at submittedAt,
+// where GitHub names head as #7's head. readinessReviewEventBy gives the reviewer a GitHub node ID.
+func readinessReviewEvent(t *testing.T, id int64, reviewer, state, head, submittedAt string) *contracts.Envelope {
+	t.Helper()
+	return readinessReviewEventBy(t, id, reviewer, "", state, head, submittedAt)
+}
+
+func readinessReviewEventBy(t *testing.T, id int64, reviewer, reviewerNode, state, head, submittedAt string) *contracts.Envelope {
+	t.Helper()
+	body := windowReviewBody(7, id, reviewer, state, head, head, submittedAt)
+	review := body["review"].(map[string]any)
+	review["node_id"] = fmt.Sprintf("review-%d", id)
+	if reviewerNode != "" {
+		review["user"].(map[string]any)["node_id"] = reviewerNode
+	}
+	if state == "dismissed" {
+		body["action"] = "dismissed"
+	}
+	return windowBodyEnvelope(t, fmt.Sprintf("%s-%d-%s-%s", state, id, head, reviewer), "pr.7.review", "pull_request_review", body)
+}
+
+// reviewAfter delivers events and then runs a sweep, in which GitHub answers #7's review decision
+// APPROVED, as a decision that lags a change request does. It answers the review fact the sweep
+// stored and the sweep's error.
+func reviewAfter(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, events ...*contracts.Envelope) (any, error) {
+	t.Helper()
+	for _, e := range events {
+		if _, err := readinessIntake(t, r).route(t.Context(), nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := readinessReadsOfSeven(fake)
+	err := r.sweepGitHubReadiness(t.Context())
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("the sweep did not read #7, so no read was checked")
+	}
+	return readGitHubReadinessTest(t, r)["review"], err
+}
+
+func primedReviewReadiness(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	return r, fake
+}
+
+// wantReviewHeld fails the test unless the sweep after a change request left the review fact
+// unread and #7 uncovered (an error).
+func wantReviewHeld(t *testing.T, step string, review any, err error) {
+	t.Helper()
+	if review != "" || err == nil {
+		t.Fatalf("%s: the read, GitHub answering APPROVED, stored the review %v (sweep error %v); want it unread and #7 uncovered", step, review, err)
+	}
+}
+
+func wantReviewTaken(t *testing.T, step string, review any, err error) {
+	t.Helper()
+	if review != "APPROVED" || err != nil {
+		t.Fatalf("%s: the read stored the review %v (sweep error %v); want GitHub's APPROVED", step, review, err)
+	}
+}
+
+// A change request stands until an event of its reviewer lifts it: the dismissal of the change
+// request lifts it, and a read after the dismissal takes GitHub's APPROVED. The dismissal of an
+// earlier review of the same reviewer, one GitHub took before the change request, lifts nothing.
+// Reviewers' logins are compared in any case.
+//
+// Fails where a read after a change request stores GitHub's APPROVED, where the dismissal of the
+// change request does not lift it, or where the dismissal of an earlier review does.
+func TestADismissalOfAChangeRequestLiftsItsHold(t *testing.T) {
+	t.Parallel()
+	t.Run("the_change_request", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "Bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "after the dismissal of Bob's change request", review, err)
+	})
+	t.Run("an_earlier_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 700, "bob", "approved", "head-7", "2026-09-03T12:02:00Z"))
+		wantReviewTaken(t, "setup: after Bob's approval", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 700, "bob", "dismissed", "head-7", "2026-09-03T12:02:00Z"))
+		wantReviewHeld(t, "after the dismissal of Bob's earlier approval", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "control: after the dismissal of Bob's change request", review, err)
+	})
+}
+
+// Each reviewer's change request stands on its own: after Bob's change request is lifted, Carol's
+// later change request holds, Bob's own approval lifts nothing of hers, and her approval lifts it.
+//
+// Fails where one reviewer's event lifts another reviewer's change request, or where a change request
+// after an earlier one was lifted does not hold.
+func TestALaterChangeRequestOfAnotherReviewerHoldsOnItsOwn(t *testing.T) {
+	t.Parallel()
+	r, fake := primedReviewReadiness(t)
+	review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewHeld(t, "after Bob's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewTaken(t, "after the dismissal of Bob's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "carol", "changes_requested", "head-7", "2026-09-03T12:05:00Z"))
+	wantReviewHeld(t, "after Carol's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 703, "bob", "approved", "head-7", "2026-09-03T12:06:00Z"))
+	wantReviewHeld(t, "after Bob's approval", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 704, "carol", "approved", "head-7", "2026-09-03T12:07:00Z"))
+	wantReviewTaken(t, "after Carol's approval", review, err)
+}
+
+// A change request fails closed: with no event of its reviewer, no later read lifts it, however
+// much time passes and however often the readiness repair and the sweep read #7 while GitHub
+// answers APPROVED. The reviewer's own approval lifts it, so the hold does not block for ever.
+//
+// Fails where time or repeated reads lift a change request, or where its reviewer's approval does not.
+func TestAChangeRequestHoldsUntilAnEventOfItsReviewerLiftsIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewHeld(t, "after Bob's change request", review, err)
+	for round := range 3 {
+		clk.Advance(2 * time.Hour)
+		reads := readinessReadsOfSeven(fake)
+		_, _ = r.refreshGitHubReadiness(ctx)
+		if readinessReadsOfSeven(fake) == reads {
+			t.Fatalf("round %d: the readiness repair two hours on did not read #7, whose read stayed uncovered", round+1)
+		}
+		if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+			t.Fatalf("round %d: the repair's read with no event of Bob's stored the review %v; want it unread", round+1, got)
+		}
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, fmt.Sprintf("round %d, the sweep with no event of Bob's", round+1), review, err)
+	}
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+	wantReviewTaken(t, "control: after Bob's approval", review, err)
+}
+
+// GitHub keeps a change request across pushes, so a change request holds whichever head the pull
+// request moves to: one made before a push holds at the new head, and one whose event names an
+// earlier head, as a delivery after a later push does, holds too. The reviewer's approval at the new
+// head lifts it.
+//
+// Fails where a read at a new head, or the facts' move to it, drops a change request, or where a
+// change request whose event names an earlier head holds nothing.
+func TestAChangeRequestStandsAcrossAPush(t *testing.T) {
+	t.Parallel()
+	push := pushReadinessHead
+	t.Run("a_request_before_the_push", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		push(t, r, fake, "head-8")
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read at the new head", review, err)
+		if got := readGitHubReadinessTest(t, r)["head"]; got != "head-8" {
+			t.Fatalf("the read at the new head stored the facts of %v, want head-8", got)
+		}
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-8", "2026-09-03T12:05:00Z"))
+		wantReviewTaken(t, "control: after Bob's approval at the new head", review, err)
+	})
+	t.Run("a_request_that_names_an_earlier_head", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		push(t, r, fake, "head-8")
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "setup: the read at the new head", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request that names head-7", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-8", "2026-09-03T12:05:00Z"))
+		wantReviewTaken(t, "control: after Bob's approval at the new head", review, err)
+	})
+}
+
+// pushReadinessHead moves #7 to head: GitHub answers it there, and its head rows and facts name it.
+func pushReadinessHead(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, head string) {
+	t.Helper()
+	ctx := t.Context()
+	fake.mu.Lock()
+	pull := fake.pulls[0]
+	pull["headRefOid"] = head
+	pull["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+	fake.mu.Unlock()
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set head_sha = $1 where lower(repo) = 'acme/widgets' and number = 7`, head); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = $1 where repo = 'acme/widgets' and number = 7`, head); err != nil {
+		t.Fatal(err)
+	}
+	var row, facts string
+	if err := r.pool.QueryRow(ctx, `select (select string_agg(distinct head_sha, ',') from pull_request_heads
+			where lower(repo) = 'acme/widgets' and number = 7),
+		(select head_sha from pull_request_window_facts where repo = 'acme/widgets' and number = 7)`).Scan(&row, &facts); err != nil ||
+		row != head || facts != head {
+		t.Fatalf("setup: after the push #7's head rows are at %s and its facts at %s (%v), want %s", row, facts, err, head)
+	}
+}
+
+// GitHub can deliver a reviewer's events out of order. An approval or a dismissal of the reviewer
+// that arrives before an earlier change request of theirs is kept (review_lifts), so the change
+// request, taken by GitHub no later than it, holds nothing: an approval before an earlier change
+// request, a dismissal of the change request before the change request itself, and an approval whose
+// event names an earlier head than the facts hold. A change request after the reviewer's approval
+// still holds.
+//
+// Fails where an approval or dismissal that finds no change request is dropped, so the change
+// request delivered after it holds with nothing left to lift it, or where the kept approval covers a
+// later change request.
+func TestAnApprovalDeliveredBeforeAnEarlierChangeRequestLeavesNoHold(t *testing.T) {
+	t.Parallel()
+	t.Run("an_approval_before_an_earlier_change_request", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+		wantReviewTaken(t, "after Bob's approval", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "after Bob's earlier change request, delivered late", review, err)
+	})
+	t.Run("a_dismissal_before_its_change_request", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "after the dismissal of Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "after the dismissed change request itself, delivered late", review, err)
+	})
+	t.Run("an_approval_that_names_an_earlier_head", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		pushReadinessHead(t, r, fake, "head-8")
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+		wantReviewTaken(t, "after Bob's approval that names head-7", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "after Bob's earlier change request, delivered late", review, err)
+	})
+	t.Run("control_a_change_request_after_the_approval", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+		wantReviewTaken(t, "after Bob's approval", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 703, "bob", "changes_requested", "head-7", "2026-09-03T12:05:00Z"))
+		wantReviewHeld(t, "after Bob's later change request", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 704, "bob", "approved", "head-7", "2026-09-03T12:06:00Z"))
+		wantReviewTaken(t, "after Bob's approval after it", review, err)
+	})
+}
+
+// A reviewer is the same reviewer by GitHub's node ID wherever both events carry one, and by login
+// otherwise: after Bob renames himself Robert, Robert's approval lifts Bob's change request, and the
+// approval of another user who took the login bob lifts nothing.
+//
+// Fails where reviewers match by login alone: the new bob lifts Bob's change request, and Robert's
+// approval lifts nothing.
+func TestAChangeRequestIsLiftedByItsReviewerWhateverTheirLogin(t *testing.T) {
+	t.Parallel()
+	r, fake := primedReviewReadiness(t)
+	review, err := reviewAfter(t, r, fake, readinessReviewEventBy(t, 701, "bob", "node-bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewHeld(t, "after Bob's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEventBy(t, 702, "bob", "node-new-bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+	wantReviewHeld(t, "after the approval of another user who took the login bob", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEventBy(t, 703, "Robert", "node-bob", "approved", "head-7", "2026-09-03T12:05:00Z"))
+	wantReviewTaken(t, "after the approval of Bob, renamed Robert", review, err)
+}
+
+// The fence of the release before this one (origin/main's window_github_readiness_events.go) keeps
+// its change requests (change_requests) and dismissals in these forms.
+type mainReadinessReviewRef struct {
+	Node   string `json:"node"`
+	Commit string `json:"commit"`
+}
+
+type mainReadinessApproval struct {
+	mainReadinessReviewRef
+	ID int64     `json:"id"`
+	At time.Time `json:"at"`
+}
+
+type mainReadinessChangeRequest struct {
+	mainReadinessReviewRef
+	ID          int64                  `json:"id"`
+	Reviewer    string                 `json:"reviewer"`
+	ReviewerID  string                 `json:"reviewer_id,omitempty"`
+	At          time.Time              `json:"at"`
+	Replacement *mainReadinessApproval `json:"replacement,omitempty"`
+}
+
+type mainReadinessFence struct {
+	Head       string                       `json:"head,omitempty"`
+	Review     bool                         `json:"review,omitempty"`
+	Dismissals []mainReadinessReviewRef     `json:"dismissals,omitempty"`
+	Requests   []mainReadinessChangeRequest `json:"change_requests,omitempty"`
+	Retry      bool                         `json:"retry,omitempty"`
+	Retries    int                          `json:"retries,omitempty"`
+}
+
+// A change request that stands in the fence of the release before this one, at its deploy, holds as
+// one this release recorded: a read's APPROVED stays unread. Only the reviewer's latest request
+// counts, and one that the reviewer's later approval replaced, or whose dismissal the fence holds,
+// seeds nothing. Once an approval of the reviewer lifts a seeded change request, this release stops
+// writing the old fence's keys, so a later read does not seed it again.
+//
+// Fails where this release ignores the old fence's change requests, so a change request that stands
+// at the deploy holds nothing, where a replaced or dismissed one seeds a hold, or where a lifted one
+// comes back.
+func TestAChangeRequestInTheFenceOfTheReleaseBeforeHolds(t *testing.T) {
+	t.Parallel()
+	at := func(clock string) time.Time {
+		t.Helper()
+		v, err := time.Parse(time.RFC3339, "2026-09-03T"+clock+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	request := earlierReleaseRequest()
+	seed := func(t *testing.T, fence mainReadinessFence) (*WindowReconcile, *windowTestGitHub) {
+		t.Helper()
+		return seedEarlierReleaseFence(t, fence)
+	}
+	oldKeys := func(t *testing.T, r *WindowReconcile) bool {
+		t.Helper()
+		var held bool
+		if err := r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence ?| array['change_requests', 'dismissals'], false)
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	t.Run("a_standing_request", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seed(t, mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{request}})
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read after the deploy", review, err)
+	})
+	t.Run("a_replaced_request", func(t *testing.T) {
+		t.Parallel()
+		replaced := request
+		replaced.Replacement = &mainReadinessApproval{mainReadinessReviewRef: mainReadinessReviewRef{Node: "review-702", Commit: "head-7"},
+			ID: 702, At: at("12:04:00")}
+		r, fake := seed(t, mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{replaced}})
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after the deploy", review, err)
+	})
+	t.Run("a_dismissed_request", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seed(t, mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{request},
+			Dismissals: []mainReadinessReviewRef{request.mainReadinessReviewRef}})
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after the deploy", review, err)
+	})
+	t.Run("an_earlier_request_beside_a_replaced_latest_one", func(t *testing.T) {
+		t.Parallel()
+		earlier := request
+		earlier.mainReadinessReviewRef, earlier.ID, earlier.At = mainReadinessReviewRef{Node: "review-700", Commit: "head-7"}, 700, at("12:01:00")
+		latest := request
+		latest.Replacement = &mainReadinessApproval{mainReadinessReviewRef: mainReadinessReviewRef{Node: "review-702", Commit: "head-7"},
+			ID: 702, At: at("12:04:00")}
+		r, fake := seed(t, mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{earlier, latest}})
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after the deploy", review, err)
+	})
+	t.Run("a_lifted_request_does_not_come_back", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seed(t, mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{request}})
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read after the deploy", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEventBy(t, 702, "bob", "node-bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+		wantReviewTaken(t, "after Bob's approval", review, err)
+		if oldKeys(t, r) {
+			t.Fatal("the fence written after Bob's approval still holds the old fence's keys, which would seed the change request again")
+		}
+		review, err = reviewAfter(t, r, fake)
+		wantReviewTaken(t, "a later read", review, err)
+	})
+}
+
+// earlierReleaseRequest is Bob's change request 701 at 12:03, as the fence of the release before
+// keeps it.
+func earlierReleaseRequest() mainReadinessChangeRequest {
+	return mainReadinessChangeRequest{mainReadinessReviewRef: mainReadinessReviewRef{Node: "review-701", Commit: "head-7"},
+		ID: 701, Reviewer: "bob", ReviewerID: "node-bob", At: time.Date(2026, 9, 3, 12, 3, 0, 0, time.UTC)}
+}
+
+// seedEarlierReleaseFence primes #7 and stores fence, in the form of the release before, as #7's.
+// GitHub lists reviews as #7's reviews, or where none is given, Bob's change request 701, standing.
+func seedEarlierReleaseFence(t *testing.T, fence mainReadinessFence, reviews ...any) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := primedReviewReadiness(t)
+	if len(reviews) == 0 {
+		reviews = []any{gitHubReview(701, "bob", "node-bob", "CHANGES_REQUESTED", "12:03:00")}
+	}
+	fake.mu.Lock()
+	fake.reviews = map[int][]any{7: reviews}
+	fake.mu.Unlock()
+	raw, err := json.Marshal(fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_fence = $1::jsonb
+		where repo = 'acme/widgets' and number = 7`, string(raw)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("setup: store the old fence %s: %v (%d rows)", raw, err, tag.RowsAffected())
+	}
+	return r, fake
+}
+
+// gitHubReview is review id of #7 as GitHub lists it: by login, whose node ID is node, in state,
+// submitted at clock on 2026-09-03.
+func gitHubReview(id int64, login, node, state, clock string) map[string]any {
+	return map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": state, "submittedAt": "2026-09-03T" + clock + "Z",
+		"author": map[string]any{"__typename": "User", "login": login, "id": node}}
+}
+
+// reviewReads is how many reads of a pull request's reviews the fake GitHub has answered.
+func reviewReads(fake *windowTestGitHub) int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return fake.reviewReads
+}
+
+// A change request seeded from the fence of the release before is not confirmed: that release lost
+// track of some dismissals and approvals. At the pull request's next readiness read, Dispatch reads
+// its reviews from GitHub once. GitHub showing the change request's review DISMISSED, or a later
+// approval of its reviewer, by node ID and otherwise by login, lifts it, and the read takes GitHub's
+// APPROVED. Otherwise it stands: an earlier approval of its reviewer, another reviewer's approval,
+// and one of a user who took its reviewer's login lift nothing, and its reviewer's approval event
+// still does. Once GitHub answered, no later read asks again; after a failed read, the next asks
+// again. A change request from a live event asks GitHub for no review.
+//
+// Fails where a seeded change request stands whatever GitHub's reviews answer, where a review that
+// is not its reviewer's later approval lifts it, where a read asks for reviews again after GitHub
+// answered, or not again after a failed read, or where a live change request asks for reviews.
+func TestASeededChangeRequestIsSettledByOneReadOfItsReviews(t *testing.T) {
+	t.Parallel()
+	standing := mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{earlierReleaseRequest()}}
+	wantReads := func(t *testing.T, step string, fake *windowTestGitHub, want int) {
+		t.Helper()
+		if got := reviewReads(fake); got != want {
+			t.Fatalf("%s: GitHub answered %d reads of #7's reviews, want %d", step, got, want)
+		}
+	}
+	t.Run("a_dismissed_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing, gitHubReview(701, "bob", "node-bob", "DISMISSED", "12:03:00"))
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after the deploy", review, err)
+		wantReads(t, "the read after the deploy", fake, 1)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the next read", review, err)
+	})
+	t.Run("a_later_approval_of_its_reviewer", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing,
+			gitHubReview(701, "bob", "node-bob", "CHANGES_REQUESTED", "12:03:00"),
+			gitHubReview(702, "robert", "node-bob", "APPROVED", "12:04:00"))
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after Bob, renamed Robert, approved", review, err)
+		wantReads(t, "the read after Bob, renamed Robert, approved", fake, 1)
+	})
+	t.Run("control_a_standing_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing,
+			gitHubReview(700, "bob", "node-bob", "APPROVED", "12:02:00"),
+			gitHubReview(701, "bob", "node-bob", "CHANGES_REQUESTED", "12:03:00"),
+			gitHubReview(703, "alice", "node-alice", "APPROVED", "12:05:00"),
+			gitHubReview(704, "bob", "node-new-bob", "APPROVED", "12:06:00"))
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read after the deploy", review, err)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the next read", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEventBy(t, 705, "bob", "node-bob", "approved", "head-7", "2026-09-03T12:07:00Z"))
+		wantReviewTaken(t, "control: after Bob's approval event", review, err)
+	})
+	t.Run("a_read_that_answered_is_not_asked_again", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing)
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read after the deploy", review, err)
+		wantReads(t, "the read after the deploy", fake, 1)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the next read", review, err)
+		wantReads(t, "the next read", fake, 1)
+	})
+	t.Run("control_a_live_change_request_reads_no_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		fake.mu.Lock()
+		fake.reviews = map[int][]any{7: {gitHubReview(701, "bob", "node-bob", "DISMISSED", "12:03:00")}}
+		fake.mu.Unlock()
+		review, err := reviewAfter(t, r, fake, readinessReviewEventBy(t, 701, "bob", "node-bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the next read", review, err)
+		wantReads(t, "the reads after Bob's change request", fake, 0)
+	})
+	t.Run("a_failed_read_asks_again", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing, gitHubReview(701, "bob", "node-bob", "DISMISSED", "12:03:00"))
+		fake.mu.Lock()
+		fake.refuseReviews = 1
+		fake.mu.Unlock()
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read whose read of the reviews GitHub refused", review, err)
+		wantReads(t, "the read whose read of the reviews GitHub refused", fake, 1)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the next read", review, err)
+		wantReads(t, "the next read", fake, 2)
+	})
 }
 
 // A readiness pass reads a branch's rules once and keeps them for each later batch of the pass. A
@@ -249,7 +829,7 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 	if o == nil || o.Rules == nil || !o.Rules.ReadAt.Equal(read.Rules.ReadAt) || !o.Rules.ReadAt.Before(later) {
 		t.Fatalf("setup: the later batch at %s did not keep the rules the first batch read at %s: %+v", later, read.Rules.ReadAt, o)
 	}
-	if _, err := r.storeReadinessSubject(ctx, scope, p, later, o, nil); err != nil {
+	if _, err := r.storeReadinessSubject(ctx, scope, p, later, o); err != nil {
 		t.Fatal(err)
 	}
 	var owed bool
@@ -503,7 +1083,7 @@ func TestReadinessFenceRefusesAFirstReadStartedBeforeARulesetWake(t *testing.T) 
 	}
 	scope, p, started, o := readFirstObservation(t, r, fake)
 	deliverRulesetWake(t, r)
-	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o); err != nil {
 		t.Fatal(err)
 	}
 	if required := readinessRequired(t, r); len(required) != 0 {
@@ -634,7 +1214,7 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 	}
 	stored := make(chan error, 1)
 	go func() {
-		_, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil)
+		_, err := r.storeReadinessSubject(ctx, scope, p, started, o)
 		stored <- err
 	}()
 	queuedBehind(t, wake, "the readiness write", stored)
@@ -720,7 +1300,7 @@ func TestAReadinessWriteOfARepositoryWithNoRowStoresNothing(t *testing.T) {
 		return stored
 	}
 	renameWindowRepository(t, r, "acme/widgets", "acme/widgets-unrecorded")
-	covered, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil)
+	covered, err := r.storeReadinessSubject(ctx, scope, p, started, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +1308,7 @@ func TestAReadinessWriteOfARepositoryWithNoRowStoresNothing(t *testing.T) {
 		t.Fatalf("with no row of its repository a readiness write covered #7 (%t) or stored its facts (%t)", covered, stored())
 	}
 	renameWindowRepository(t, r, "acme/widgets-unrecorded", "acme/widgets")
-	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o); err != nil {
 		t.Fatal(err)
 	}
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
@@ -815,7 +1395,7 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 	queuedBehind(t, fence, "the ruleset wake after the record", routed)
 	stored := make(chan error, 1)
 	go func() {
-		_, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil)
+		_, err := r.storeReadinessSubject(ctx, scope, p, started, o)
 		stored <- err
 	}()
 	if err := fence.Commit(ctx); err != nil {
@@ -905,71 +1485,153 @@ func TestReadinessKeepsANewlyRequiredStatusAfterARulesetWake(t *testing.T) {
 	}
 }
 
-func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *testing.T) {
+// Required checks count at the head alone. A pending status or a queued check run of a required
+// check at GitHub's test merge commit asks nothing of readiness: the intake keeps no fence for it and
+// owes no read, and the sweep, where GitHub has made a new test merge on a new base, still covers the
+// pull request by its head's checks and keeps none of the test merge's. The control delivers the same
+// event at the head, where it makes the head's checks unread and owes a read.
+func TestReadinessFenceKeepsNothingOfGitHubsTestMerge(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	primeReadiness(t, r)
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	e := readinessDelivery(t, "status", map[string]any{"id": 31, "sha": "test-merge", "context": "ci-ok", "state": "pending", "created_at": "2026-09-03T12:03:00Z", "repository": map[string]any{"full_name": "acme/widgets"}})
-	if _, err := in.route(ctx, nil, e); err != nil {
-		t.Fatal(err)
-	}
-	p := readinessTestPull("MERGEABLE", "base")
-	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
-	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
-	fake.pulls[0] = p
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
-		t.Fatalf("a test merge with the wrong parent cleared the mask: %v", err)
-	}
-	p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
-	if err := r.sweepGitHubReadiness(ctx); err != nil {
-		t.Fatalf("the prior merge's status prevented coverage of the validated replacement: %v", err)
-	}
-	got, _ := readGitHubReadinessTest(t, r)["merge_checks"].(map[string]any)
-	if got["commit"] != "test-merge-2" {
-		t.Fatalf("the prior merge's status masked the replacement: %v", got)
-	}
-}
-
-func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
-	t.Parallel()
-	for _, replacement := range []bool{false, true} {
-		t.Run(fmt.Sprintf("replacement=%t", replacement), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, sha string
+		head             bool
+	}{
+		{"status_at_test_merge", "status", "test-merge", false},
+		{"check_run_at_test_merge", "check_run", "test-merge", false},
+		{"status_at_head", "status", "head-7", true},
+		{"check_run_at_head", "check_run", "head-7", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
-			if err := r.Pass(ctx); err != nil {
-				t.Fatal(err)
-			}
-			merge := p["potentialMergeCommit"].(map[string]any)
-			sha := strings.Repeat("8", 40)
-			if replacement {
-				if err := r.sweepGitHubReadiness(ctx); err != nil {
+			primeReadiness(t, r)
+			invalidatedAt := func() string {
+				t.Helper()
+				var at string
+				if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_invalidated_at::text, '')
+					from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&at); err != nil {
 					t.Fatal(err)
 				}
-				p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
-				merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
+				return at
 			}
-			merge["oid"] = sha
-			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 10)
+			before := invalidatedAt()
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			e := readinessDelivery(t, "check_run", map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
-				"check_run": map[string]any{"id": 20, "head_sha": sha, "name": "ci-ok", "status": "queued", "app": map[string]any{"id": 15368}}})
+			e := readinessDelivery(t, "status", map[string]any{"id": 31, "sha": tc.sha, "context": "ci-ok", "state": "pending",
+				"created_at": "2026-09-03T12:03:00Z", "repository": map[string]any{"full_name": "acme/widgets"}})
+			if tc.event == "check_run" {
+				e = readinessDelivery(t, "check_run", map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
+					"check_run": map[string]any{"id": 20, "head_sha": tc.sha, "name": "ci-ok", "status": "queued", "app": map[string]any{"id": 15368}}})
+			}
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
-			err := r.sweepGitHubReadiness(ctx)
-			got := readGitHubReadinessTest(t, r)
-			if got["merge_checks"] != nil || !errors.Is(err, errReadinessIncomplete) {
-				t.Errorf("unobserved test merge exposed run 10 after queued run 20: %v (sweep %v)", got["merge_checks"], err)
+			var statuses []windowReadinessStatus
+			if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_fence->'statuses', '[]'::jsonb)
+				from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+				t.Fatal(err)
 			}
-			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
-			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["merge_checks"] == nil {
-				t.Fatalf("a completed read of the witnessed run did not restore test merge checks: %v", err)
+			got := readGitHubReadinessTest(t, r)
+			// The prime keeps ci-ok's run 10 at the head in the fence; the event's own status is a
+			// pending ci-ok status or queued run 20 at tc.sha.
+			kept := slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool {
+				return s.SHA == tc.sha && (s.Run == 20 || strings.EqualFold(s.State, "pending"))
+			})
+			if tc.head {
+				if got["head_checks"] != nil || invalidatedAt() == before || !kept {
+					t.Fatalf("control: a pending ci-ok at the head left its checks %v, owed no read (%t), or kept no fence of it %+v",
+						got["head_checks"], invalidatedAt() == before, statuses)
+				}
+				return
+			}
+			if got["head_checks"] == nil || invalidatedAt() != before || kept {
+				t.Fatalf("a %s at GitHub's test merge made the head's checks %v, owed a read (%t), or kept it in the fence %+v",
+					tc.event, got["head_checks"], invalidatedAt() != before, statuses)
+			}
+			p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
+			p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-2",
+				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}}
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("GitHub's test merge kept the pull request uncovered: %v", err)
+			}
+			got = readGitHubReadinessTest(t, r)
+			if _, held := got["merge_checks"]; held || got["head_checks"] == nil || got["base"] != "base-2" {
+				t.Fatalf("the sweep at the new base kept checks of the test merge or lost the head's: %v", got)
+			}
+		})
+	}
+}
+
+// A new run of the window's own check from Dispatch's App, under either of its names, or of
+// merge-bot from the bot's App, counts for nothing in the admission (AdmissionProducer.
+// CountsForNothing), so it asks nothing of readiness: the intake keeps no fence for it, leaves the
+// head's checks and owes no read, and the sweep, which finds the run among the recent checks, keeps
+// the head's checks and completes. The controls deliver the window's name from another App, and the
+// window's run to an intake and a sweep that know no Dispatch App: each makes the head's checks
+// unread, owes a read and keeps the run in the fence, and the sweep leaves the checks unread.
+func TestReadinessKeepsTheHeadsChecksBesideARunOfDispatchsOwnCheck(t *testing.T) {
+	t.Parallel()
+	const dispatchApp, other = 555, 777
+	for _, tc := range []struct {
+		name  string
+		check string
+		app   int
+		known int64
+		owes  bool
+	}{
+		{"window_run", checknames.MergeWindowCheck, dispatchApp, dispatchApp, false},
+		{"merge_order_run", checknames.MergeOrderCheck, dispatchApp, dispatchApp, false},
+		{"merge_bot_run", checknames.MergeBotCheck, int(mergewindow.MergeBotApp), dispatchApp, false},
+		{"window_name_from_another_app", checknames.MergeWindowCheck, other, dispatchApp, true},
+		{"window_run_with_no_dispatch_app", checknames.MergeWindowCheck, dispatchApp, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			r.WithDispatchApp(tc.known)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+				"parameters": map[string]any{"required_status_checks": []any{
+					map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": tc.check}}}}}
+			primeReadiness(t, r)
+			invalidatedAt := func() string {
+				t.Helper()
+				var at string
+				if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_invalidated_at::text, '')
+					from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+			before := invalidatedAt()
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+				heldDurable: heldDurable{tuning: tuningFor(t)}, dispatchApp: tc.known}
+			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 20, tc.check, tc.app)); err != nil {
+				t.Fatal(err)
+			}
+			var statuses []windowReadinessStatus
+			if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_fence->'statuses', '[]'::jsonb)
+				from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+				t.Fatal(err)
+			}
+			got := readGitHubReadinessTest(t, r)
+			kept := slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool { return s.Context == tc.check && s.Run == 20 })
+			if (got["head_checks"] == nil) != tc.owes || (invalidatedAt() != before) != tc.owes || kept != tc.owes {
+				t.Fatalf("a queued %s of App %d left the head's checks %v, invalidated at %q (was %q), fence %+v; want a read owed = %t",
+					tc.check, tc.app, got["head_checks"], invalidatedAt(), before, statuses, tc.owes)
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			got = readGitHubReadinessTest(t, r)
+			if (got["head_checks"] == nil) != tc.owes || (err != nil) != tc.owes {
+				t.Fatalf("the sweep beside the queued %s of App %d left the head's checks %v (sweep %v); want them unread = %t",
+					tc.check, tc.app, got["head_checks"], err, tc.owes)
 			}
 		})
 	}
@@ -1072,11 +1734,11 @@ func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 110, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("a passing run of App 22 hid the missing failing run 100")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 11, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if !readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
@@ -1095,12 +1757,45 @@ func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 90, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("App 22's earlier passing run 90 hid the failing run 100 of an unknown App")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 22, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if !readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
+	}
+}
+
+// TestReadinessChecksAreNotBehindARecordedRunOfDispatchsOwnCheck: the CI record holds queued run
+// 100 of the window's own check from Dispatch's App, which the head's checks do not show. The
+// admission counts that run for nothing, so the checks are not behind it. The controls: the same run
+// from another App, and the same run where the reader knows no Dispatch App, hold the checks behind.
+func TestReadinessChecksAreNotBehindARecordedRunOfDispatchsOwnCheck(t *testing.T) {
+	t.Parallel()
+	const dispatchApp = 555
+	rules := &mergewindow.GitHubReadinessRules{Required: []string{"ci-ok", checknames.MergeWindowCheck},
+		Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}}}}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "ci-ok", App: 15368, Run: 10, State: "COMPLETED", Conclusion: "SUCCESS"}}}
+	for _, tc := range []struct {
+		name   string
+		app    uint64
+		known  int64
+		behind bool
+	}{
+		{"own_run", dispatchApp, dispatchApp, false},
+		{"another_app", 777, dispatchApp, true},
+		{"no_dispatch_app", dispatchApp, 0, true},
+	} {
+		settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{
+			{Name: "ci-ok", ID: 10, AppID: 15368, Conclusion: "success"},
+			{Name: checknames.MergeWindowCheck, ID: 100, AppID: tc.app}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := !readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(tc.known)); got != tc.behind {
+			t.Errorf("%s: the head's checks behind a recorded run of App %d = %t, want %t", tc.name, tc.app, got, tc.behind)
+		}
 	}
 }
 
@@ -1406,115 +2101,10 @@ func TestReadinessChecksEventHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *t
 	}
 }
 
-func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	p := readinessTestPull("MERGEABLE", "base")
-	fake.pulls = []map[string]any{p}
-	primeReadiness(t, r)
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	deliver := func(id int64, login, state, at string) {
-		t.Helper()
-		key := fmt.Sprintf("review-%d", id)
-		body := windowReviewBody(7, id, login, state, "head-7", "head-7", at)
-		body["review"].(map[string]any)["node_id"] = key
-		if _, err := in.route(ctx, nil, windowBodyEnvelope(t, key, "pr.7.review", "pull_request_review", body)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setOpinion := func(id int, login, at string) {
-		p["latestOpinionatedReviews"] = map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": false},
-			"nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
-				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}}},
-		}
-	}
-	deliver(701, "alice", "changes_requested", "2026-09-03T12:01:00Z")
-	deliver(702, "bob", "approved", "2026-09-03T12:02:00Z")
-	setOpinion(702, "bob", "2026-09-03T12:02:00Z")
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
-		t.Fatalf("Bob's approval let a stale APPROVED decision clear Alice's request: %v", err)
-	}
-	deliver(703, "alice", "approved", "2026-09-03T12:03:00Z")
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
-		t.Fatalf("Alice's approval delivery let a read that missed it clear the request: %v", err)
-	}
-	setOpinion(703, "alice", "2026-09-03T12:03:00Z")
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
-		t.Fatalf("the read of Alice's replacement approval left the decision unread: %v", err)
-	}
-	setOpinion(702, "bob", "2026-09-03T12:02:00Z")
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
-		t.Fatalf("a subsequent replica missed Alice's replacement but restored approval: %v", err)
-	}
-	fake.readinessReviewNode = map[string]any{"id": "review-703", "state": "APPROVED",
-		"commit": map[string]any{"oid": "head-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
-			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
-		t.Fatalf("the exact replacement proved the decision, but its absence from the review page still hid it: %v", err)
-	}
-}
-
-func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		pageHead   string
-		pastBound  bool
-		wantReview string
-		wantPages  int
-	}{
-		{name: "approval on page two", pageHead: "head-7", wantReview: "APPROVED", wantPages: 1},
-		{name: "approval page at another head", pageHead: "head-8", wantPages: 1},
-		{name: "more than ten pages", pageHead: "head-7", pastBound: true, wantPages: 9},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			r, fake := newReadinessTestReconcile(t)
-			p := readinessTestPull("MERGEABLE", "base")
-			fake.pulls = []map[string]any{p}
-			primeReadiness(t, r)
-			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			body := windowReviewBody(7, 701, "alice", "changes_requested", "head-7", "head-7", "2026-09-03T12:01:00Z")
-			review := body["review"].(map[string]any)
-			review["node_id"] = "review-701"
-			review["user"].(map[string]any)["node_id"] = "user-alice"
-			if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "review-701", "pr.7.review", "pull_request_review", body)); err != nil {
-				t.Fatal(err)
-			}
-			approval := map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:02:00Z",
-				"author": map[string]any{"login": "alice-renamed", "id": "user-alice"}, "commit": map[string]any{"oid": "head-7"}}
-			fake.mu.Lock()
-			fake.reviewPageHead = tc.pageHead
-			page := map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}}
-			p["latestOpinionatedReviews"] = page
-			page["nodes"] = []any{map[string]any{"databaseId": 703, "state": "APPROVED", "submittedAt": "2026-09-03T12:03:00Z",
-				"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}}}
-			if tc.pastBound {
-				page["nodes"] = append(page["nodes"].([]any), approval)
-				fake.reviewsPastBound = true
-			} else {
-				fake.nextReviews = map[int][]any{7: {approval}}
-			}
-			fake.mu.Unlock()
-
-			err := r.sweepGitHubReadiness(ctx)
-			got := readGitHubReadinessTest(t, r)
-			if got["head"] != "head-7" || got["review"] != tc.wantReview ||
-				(tc.wantReview == "" && !errors.Is(err, errReadinessIncomplete)) || (tc.wantReview != "" && err != nil) {
-				t.Errorf("readiness at head-7 = %q (sweep %v), want review %q; observation: %v", got["review"], err, tc.wantReview, got)
-			}
-			fake.mu.Lock()
-			pages := fake.reviewPages
-			fake.mu.Unlock()
-			if pages != tc.wantPages {
-				t.Errorf("read %d continuation pages, want %d", pages, tc.wantPages)
-			}
-		})
-	}
-}
-
+// Pushes of main delivered out of order do not pin the observation to an older base: the sweep reads
+// the pull request at the base GitHub names, base-2. GitHub's MERGEABLE counts as given there only
+// where its test merge is built on base-2; a test merge on an older base leaves the observation's
+// conflict UNKNOWN, and the pull request covered, since GitHub's conflict result decides nothing.
 func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1536,8 +2126,11 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
-		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("a test merge on an older base kept the pull request uncovered: %v", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["base"] != "base-2" {
+		t.Fatalf("a test merge on an older base counted GitHub's MERGEABLE, or the read stayed on an older base: %v", got)
 	}
 	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 	err := r.sweepGitHubReadiness(ctx)
@@ -1607,7 +2200,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 		alreadyObserved           bool
 	}{
 		{"head", headSHA, "head_checks", "pr-title", 15368, true, false},
-		{"test_merge", mergeSHA, "merge_checks", "pr-title", 15368, true, false},
+		// Required checks count at the head alone: a new run at GitHub's test merge masks nothing.
+		{"test_merge", mergeSHA, "head_checks", "pr-title", 15368, false, false},
 		{"other_app", headSHA, "head_checks", "pr-title", 12345, false, false},
 		{"optional", headSHA, "head_checks", "not-required", 15368, false, false},
 		{"already_observed", headSHA, "head_checks", "pr-title", 15368, false, true},
@@ -1621,7 +2215,6 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			merge := p["potentialMergeCommit"].(map[string]any)
 			merge["oid"] = mergeSHA
 			merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": headSHA}}}
-			merge["statusCheckRollup"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
 			if tc.alreadyObserved {
 				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
@@ -1696,12 +2289,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				t.Fatalf("GitHub's old successful run restored readiness after the new run started: %v", err)
 			}
 			join()
-			newRun := readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
-			if tc.field == "head_checks" {
-				p["statusCheckRollup"] = newRun
-			} else {
-				merge["statusCheckRollup"] = newRun
-			}
+			p["statusCheckRollup"] = readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
 			}

@@ -18,22 +18,17 @@ type windowQueueEventVariables struct {
 	Type   string `json:"type"`
 }
 
+type windowReviewsVariables struct {
+	Name   string `json:"name"`
+	Number int    `json:"number"`
+	Owner  string `json:"owner"`
+}
+
 type windowCheckPageVariables struct {
 	After string `json:"after"`
 	Name  string `json:"name"`
 	OID   string `json:"oid"`
 	Owner string `json:"owner"`
-}
-
-type windowReviewNodeVariables struct {
-	ID string `json:"id"`
-}
-
-type windowReviewPageVariables struct {
-	Cursor string `json:"cursor"`
-	Name   string `json:"name"`
-	Number int    `json:"number"`
-	Owner  string `json:"owner"`
 }
 
 type windowPullVariables struct {

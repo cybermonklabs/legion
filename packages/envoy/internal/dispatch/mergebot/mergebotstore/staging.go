@@ -131,6 +131,24 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	members := memberRowsOf(staging.Members)
+	if staging.RequireCurrentGroup {
+		// The group is of the head of the default branch the window's repository row holds now:
+		// the window judged each member's conflict with that head (mergewindow.GitConflict), and a
+		// push of the default branch since leaves the group waiting for a judgment of the new head.
+		// The row stays locked shared until the start commits, so a push commits before the start,
+		// and is seen here, or after it. It is locked before the members' facts rows, as a push
+		// (recordWindowPush, then invalidateWindowReadiness) and a ruleset wake lock the row before
+		// those rows: locked after them, a start and such a write could each wait for the other.
+		var onBase bool
+		err = tx.QueryRow(ctx, `select base_sha = $2 from merge_window_repositories where lower(repo) = lower($1) for share`,
+			staging.Repo, staging.BaseSHA).Scan(&onBase)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || !onBase {
+			return false, err
+		}
+	}
 	// A member whose GitHub facts hold no rules (null) has no facts the window can judge now: a
 	// ruleset wake drops them until a readiness read under the rules GitHub applies now, as does a
 	// read whose rules read failed. Nor does a member whose facts row holds no GitHub facts at all

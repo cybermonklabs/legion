@@ -159,7 +159,9 @@ const (
 	// LeftOutCheckNotPassed is a head at which a check the repository requires, named in
 	// LeftOut.Check, has not passed.
 	LeftOutCheckNotPassed LeftOutReason = "check_not_passed"
-	// LeftOutNotMergeable is a head GitHub does not answer MERGEABLE: CONFLICTING, or UNKNOWN.
+	// LeftOutNotMergeable is a head that Dispatch's git worker answers conflicts with the head of the
+	// default branch. GitHub's own conflict result counts for nothing, and an unknown answer is a
+	// fact not read (LeftOutFactNotRead).
 	LeftOutNotMergeable LeftOutReason = "not_mergeable"
 	// LeftOutHeld is a pull request the merge window holds.
 	LeftOutHeld LeftOutReason = "held"

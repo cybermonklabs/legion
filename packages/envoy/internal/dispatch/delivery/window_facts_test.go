@@ -416,7 +416,6 @@ func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, 
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: head, Contexts: []mergewindow.GitHubCheckEvidence{
 			{Name: "ci-ok", App: 15368, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"},
 		}},
-		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-" + head},
 	}
 	raw, err := json.Marshal(observation)
 	if err != nil {

@@ -42,10 +42,6 @@ func recordsAtLevel(buffer *lockedBuffer, level string) []map[string]any {
 	return slices.DeleteFunc(loggedRecords(buffer), func(record map[string]any) bool { return record["level"] != level })
 }
 
-func readinessRepairReviewPage() map[string]any {
-	return map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}, "nodes": []any{}}
-}
-
 func readinessTestPullOf(number int) map[string]any {
 	p := readinessTestPull("MERGEABLE", "base")
 	maps.Copy(p, windowTestPull(number, "main"))
@@ -124,12 +120,11 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 }
 
 // TestAReadinessRepairLogsAnIncompleteReadAtWarn runs the repair loop over reads of #7 and #8. A read
-// whose answer leaves a pull request uncovered, as where the batch left it out, its check rollup
-// answered another commit or a page of its reviews answered another head, is read again by a later
-// run or the sweep: the loop logs that at WARN. A read that GitHub refuses (a pull request or its
-// stack), or a rules, check page or review page request that fails, is a failure whether or not the
-// pull request is covered: the loop logs it at ERROR and names it, and no line holds the text of
-// GitHub's answer, which carries a canary in every case.
+// whose answer leaves a pull request uncovered, as where the batch left it out or its check rollup
+// answered another commit, is read again by a later run or the sweep: the loop logs that at WARN. A
+// read that GitHub refuses (a pull request or its stack), or a rules or check page request that
+// fails, is a failure whether or not the pull request is covered: the loop logs it at ERROR and
+// names it, and no line holds the text of GitHub's answer, which carries a canary in every case.
 func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -143,11 +138,6 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 		{"check rollup of another commit", func(fake *windowTestGitHub) {
 			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 		}, "WARN", []string{"readiness sweep incomplete: evidence of #7"}},
-		{"review page of a moved head", func(fake *windowTestGitHub) {
-			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
-			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
-			fake.reviewPageHead = "head-moved"
-		}, "WARN", []string{`readiness sweep incomplete: #7: the read of page 2 of its reviews failed: GitHub answered reviews at head "head-moved"`}},
 		{"refused read beside an incomplete one", func(fake *windowTestGitHub) {
 			fake.omitDirect, fake.nodeRefused, fake.refuseInternal = map[int]bool{7: true}, map[int]string{8: "."}, true
 		}, "ERROR", []string{"readiness sweep incomplete: the batch did not answer #7",
@@ -165,10 +155,6 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 			fake.readinessPageRefused = true
 		}, "ERROR", []string{"readiness sweep incomplete: evidence of #7",
 			"acme/widgets#7 github_readiness_head_checks: could not read the readiness head checks"}},
-		{"failed review page request", func(fake *windowTestGitHub) {
-			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
-			fake.reviewsRefused, fake.refuseInternal = true, true
-		}, "ERROR", []string{"acme/widgets#7 github_readiness_reviews: could not read a page of the readiness reviews"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

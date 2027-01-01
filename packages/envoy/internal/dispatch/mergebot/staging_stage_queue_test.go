@@ -20,6 +20,7 @@ func TestStagingQueueMovementPreservesStageVerdictsOnly(t *testing.T) {
 		{"land_queued", mergebot.ModeLand, "queued", mergebot.StagingNotReady},
 		{"land_missing", mergebot.ModeLand, "merged", mergebot.StagingNotReady},
 		{"stage_stale_queue_head", mergebot.ModeStage, "stale_queue", mergebot.StagingNotReady},
+		{"stage_queue_unread", mergebot.ModeStage, "queue_unread", mergebot.StagingNotReady},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -35,6 +36,10 @@ func TestStagingQueueMovementPreservesStageVerdictsOnly(t *testing.T) {
 					pr.Queued, pr.QueueHead = true, pr.Head
 					if tc.movement == "stale_queue" {
 						pr.QueueHead = "older-head"
+					}
+					if tc.movement == "queue_unread" {
+						// The window's last read of the queue failed: its stored place may be gone.
+						pr.Unread = append(pr.Unread, mergewindow.UnreadQueue)
 					}
 				}
 			}

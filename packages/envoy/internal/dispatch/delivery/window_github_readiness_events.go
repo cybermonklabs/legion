@@ -15,56 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-type windowReadinessReviewRef struct {
-	Node   string `json:"node"`
-	Commit string `json:"commit"`
-}
-
-type windowReadinessReviewProof struct {
-	windowReadinessReviewRef
-	state string
-}
-
-type windowReadinessApproval struct {
-	windowReadinessReviewRef
-	ID int64     `json:"id"`
-	At time.Time `json:"at"`
-}
-
-func (a *windowReadinessApproval) proof() windowReadinessReviewProof {
-	return windowReadinessReviewProof{a.windowReadinessReviewRef, "APPROVED"}
-}
-
-type windowReadinessChangeRequest struct {
-	windowReadinessReviewRef
-	ID          int64                    `json:"id"`
-	Reviewer    string                   `json:"reviewer"`
-	ReviewerID  string                   `json:"reviewer_id,omitempty"`
-	At          time.Time                `json:"at"`
-	Replacement *windowReadinessApproval `json:"replacement,omitempty"`
-}
-
-func (w windowReadinessChangeRequest) replacedBy(reviews []windowReview) bool {
-	return slices.ContainsFunc(reviews, func(v windowReview) bool {
-		if !v.opinion() || v.State != "APPROVED" || v.DatabaseID == w.ID || !w.before(v.SubmittedAt, v.DatabaseID) {
-			return false
-		}
-		if w.ReviewerID != "" {
-			return v.Author.ID == w.ReviewerID
-		}
-		return strings.EqualFold(v.Author.Login, w.Reviewer)
-	})
-}
-
-func (w windowReadinessChangeRequest) before(at time.Time, id int64) bool {
-	return w.At.Before(at) || w.At.Equal(at) && w.ID < id
-}
-
-type windowReadinessReviewFences struct {
-	dismissals []windowReadinessReviewRef
-	requests   []windowReadinessChangeRequest
-}
-
 type windowReadinessStatus struct {
 	SHA         string    `json:"sha"`
 	Context     string    `json:"context"`
@@ -151,20 +101,11 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 	if o == nil || o.Rules == nil {
 		return nil, nil
 	}
-	a, b := o.Head, o.MergeCommit
-	if b != "" && b < a {
-		a, b = b, a
-	}
-	if err := lockReadinessChecks(ctx, tx, repo, a); err != nil {
+	if err := lockReadinessChecks(ctx, tx, repo, o.Head); err != nil {
 		return nil, err
 	}
-	if b != "" && b != a {
-		if err := lockReadinessChecks(ctx, tx, repo, b); err != nil {
-			return nil, err
-		}
-	}
 	rows, err := tx.Query(ctx, `select witness from merge_window_readiness_check_runs
-		where repo = $1 and sha in ($2, $3) order by sha, name, app`, repo, a, b)
+		where repo = $1 and sha = $2 order by sha, name, app`, repo, o.Head)
 	if err != nil {
 		return nil, err
 	}
@@ -177,10 +118,7 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 		index[s.key()] = i
 	}
 	var changed map[windowReadinessCheckKey]windowReadinessStatus
-	for _, set := range []*mergewindow.GitHubReadinessChecks{o.HeadChecks, o.MergeChecks} {
-		if set == nil {
-			continue
-		}
+	if set := o.HeadChecks; set != nil {
 		for _, g := range set.Contexts {
 			if g.Run == 0 {
 				continue
@@ -228,126 +166,291 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
-// windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
-// no conflict result, which the readiness repair reads again with no event to come: Retries counts
-// such reads of one kind (Pending) in a row, and RetryAt, on the repair's clock, is the earliest time
-// the repair reads them again (windowReadinessRetry, windowConflictRetry).
+// windowReadinessFence holds what status and review events said about a pull request until a GitHub
+// read proves it. A review event makes the review fact unread (github_readiness_invalidated_at), and
+// a read that started after it proves it (storeReadinessSubject), with one exception, as the reader
+// reads no review (spec v190): a change request stands in ChangeRequests until an event of its
+// reviewer lifts it (recordChangeRequest), and while any stands, a read that answers a review
+// decision other than CHANGES_REQUESTED leaves the review fact unread, as a decision that lags the
+// events does. No time and no read lifts one: it fails closed. Lifts keeps each reviewer's latest
+// approval or dismissal, so a change request that GitHub took no later than it, delivered after it,
+// holds nothing. GitHub keeps a change request across pushes, so ChangeRequests and Lifts outlive
+// the head (atHead). The fences of the release before this one keep change requests and dismissals
+// in another form (change_requests, dismissals): decoding such a fence seeds the change requests
+// that stand there (UnmarshalJSON), and the fence is written without those keys, so the seed runs
+// once. That release lost track of some dismissals and approvals, so a seeded change request is not
+// confirmed (Seeded) until one read of its pull request's reviews settles it (settleSeeded), the one
+// review read (settleSeededChangeRequests). Retry marks facts that a read left uncovered after an
+// invalidation, or where a Legion task subject waits for GitHub's conflict result, which the
+// readiness repair reads again with no event to come: Retries counts such reads in a row, and
+// RetryAt, on the repair's clock, is the earliest time the repair reads them again
+// (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
-	Head       string                         `json:"head,omitempty"`
-	Review     bool                           `json:"review,omitempty"`
-	Dismissals []windowReadinessReviewRef     `json:"dismissals,omitempty"`
-	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
-	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
-	Retry      bool                           `json:"retry,omitempty"`
-	Retries    int                            `json:"retries,omitempty"`
-	RetryAt    time.Time                      `json:"retry_at,omitzero"`
-	Pending    bool                           `json:"pending,omitempty"`
+	Head           string                      `json:"head,omitempty"`
+	Statuses       []windowReadinessStatus     `json:"statuses,omitempty"`
+	ChangeRequests []windowReadinessReviewMark `json:"review_holds,omitempty"`
+	Lifts          []windowReadinessReviewMark `json:"review_lifts,omitempty"`
+	Retry          bool                        `json:"retry,omitempty"`
+	Retries        int                         `json:"retries,omitempty"`
+	RetryAt        time.Time                   `json:"retry_at,omitzero"`
 }
 
-func (f *windowReadinessFence) atHead(head string) {
-	if f.Head != head {
-		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt = head, false, nil, 0, time.Time{}
-	}
+// windowReadinessReviewMark is a review the fence keeps: a change request that stands, or a
+// reviewer's latest approval or dismissal. Its reviewer is their lowercased login and GitHub node
+// ID, and the review its ID, node ID where known, and the time GitHub took it. Seeded marks a
+// change request seeded from the fence of the release before that no read of its pull request's
+// reviews has settled yet.
+type windowReadinessReviewMark struct {
+	Reviewer   string    `json:"reviewer"`
+	ReviewerID string    `json:"reviewer_id,omitempty"`
+	Review     int64     `json:"review,omitempty"`
+	ReviewNode string    `json:"review_node,omitempty"`
+	At         time.Time `json:"at,omitzero"`
+	Seeded     bool      `json:"seeded,omitempty"`
 }
 
-func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGitHubPull, verified map[windowReadinessReviewProof]bool) {
-	f.atHead(o.Head)
-	if f.Review {
-		switch o.Review {
-		case "CHANGES_REQUESTED", "REVIEW_REQUIRED":
-			f.Review = false
-		default:
-			o.Review = ""
-		}
+// by is whether m and o are of the same reviewer: by GitHub node ID where both have one, which a
+// rename keeps, and by login otherwise.
+func (m windowReadinessReviewMark) by(o windowReadinessReviewMark) bool {
+	if m.ReviewerID != "" && o.ReviewerID != "" {
+		return m.ReviewerID == o.ReviewerID
 	}
-	f.Dismissals = slices.DeleteFunc(f.Dismissals, func(d windowReadinessReviewRef) bool {
-		return verified[windowReadinessReviewProof{d, "DISMISSED"}]
-	})
-	if o.Review != "APPROVED" && o.Review != "NONE" {
-		return
-	}
-	if len(f.Dismissals) != 0 || slices.ContainsFunc(f.Requests, func(w windowReadinessChangeRequest) bool {
-		return p.ReviewsUnread || (!verified[windowReadinessReviewProof{w.windowReadinessReviewRef, "DISMISSED"}] &&
-			(w.Replacement == nil || !verified[w.Replacement.proof()]) && !w.replacedBy(p.Reviews.Nodes))
-	}) {
-		o.Review = ""
-	}
+	return m.Reviewer != "" && m.Reviewer == o.Reviewer
 }
 
-func (f *windowReadinessFence) recordReview(p map[string]string) {
-	id, _ := strconv.ParseInt(p["review_id"], 10, 64)
-	proof := windowReadinessReviewRef{Node: p["review_node_id"], Commit: p["commit_id"]}
-	if p["action"] == "dismissed" {
-		switch {
-		case id <= 0 || proof.Node == "" || proof.Commit == "":
-			f.Review = true
-		case !slices.Contains(f.Dismissals, proof):
-			f.Dismissals = append(f.Dismissals, proof)
-		}
-		return
+func (m windowReadinessReviewMark) same(o windowReadinessReviewMark) bool {
+	return m.Reviewer == o.Reviewer && m.ReviewerID == o.ReviewerID && m.Review == o.Review && m.At.Equal(o.At)
+}
+
+// notAfter is whether GitHub took m no later than l, by time and then by review ID, so l, an
+// approval or dismissal, lifts m: a review taken before a change request, such as an earlier
+// approval that a late delivery or a dismissal names, lifts nothing. A review with no time lifts
+// only a change request with none.
+func (m windowReadinessReviewMark) notAfter(l windowReadinessReviewMark) bool {
+	if m.At.IsZero() {
+		return true
 	}
-	changes := strings.EqualFold(p["state"], "changes_requested")
-	at := envelopeTime(p["submitted_at"])
-	if id <= 0 || p["author"] == "" || at == nil {
-		f.Review = f.Review || changes
-		return
+	return !l.At.IsZero() && (l.At.After(m.At) || l.At.Equal(m.At) && l.Review >= m.Review)
+}
+
+// recordChangeRequest keeps the review event p in f: a change request stands for its reviewer, and
+// only that reviewer's approval, or the dismissal of their review, at or after it lifts it. It
+// answers whether the event changed f.ChangeRequests (holds), and whether it changed f at all
+// (kept). An event that names no reviewer keeps nothing.
+func (f *windowReadinessFence) recordChangeRequest(p map[string]string) (holds, kept bool) {
+	e := windowReadinessReviewMark{Reviewer: strings.ToLower(p["author"]), ReviewerID: p["review_author_node_id"]}
+	if e.Reviewer == "" && e.ReviewerID == "" {
+		return false, false
 	}
-	w := windowReadinessChangeRequest{windowReadinessReviewRef: proof,
-		ID: id, Reviewer: p["author"], ReviewerID: p["review_author_node_id"], At: *at}
-	i := slices.IndexFunc(f.Requests, func(old windowReadinessChangeRequest) bool {
-		if old.ReviewerID != "" && w.ReviewerID != "" {
-			return old.ReviewerID == w.ReviewerID
-		}
-		return strings.EqualFold(old.Reviewer, w.Reviewer)
-	})
-	if !changes {
-		if i >= 0 && proof.Node != "" && proof.Commit != "" {
-			request := &f.Requests[i]
-			old := request.Replacement
-			if id != request.ID && request.before(*at, id) &&
-				(old == nil || old.At.Before(*at) || old.At.Equal(*at) && old.ID < id) {
-				request.Replacement = &windowReadinessApproval{windowReadinessReviewRef: proof, ID: id, At: *at}
-			}
-		}
-		return
+	e.Review, _ = strconv.ParseInt(p["review_id"], 10, 64)
+	if at := envelopeTime(p["submitted_at"]); at != nil {
+		e.At = at.UTC()
 	}
 	switch {
-	case i < 0:
-		f.Requests = append(f.Requests, w)
-	case f.Requests[i].before(w.At, w.ID):
-		if a := f.Requests[i].Replacement; a != nil && w.before(a.At, a.ID) {
-			w.Replacement = a
+	case p["action"] == "dismissed" || strings.EqualFold(p["state"], "approved"):
+		return f.lift(e)
+	case strings.EqualFold(p["state"], "changes_requested"):
+		holds = f.hold(e)
+		return holds, holds
+	}
+	return false, false
+}
+
+// lift keeps the approval or dismissal e: it lifts each change request of its reviewer that GitHub
+// took no later than it, and stays as the reviewer's latest, so such a change request delivered
+// after it holds nothing.
+func (f *windowReadinessFence) lift(e windowReadinessReviewMark) (holds, kept bool) {
+	n := len(f.ChangeRequests)
+	f.ChangeRequests = slices.DeleteFunc(f.ChangeRequests, func(m windowReadinessReviewMark) bool { return e.by(m) && m.notAfter(e) })
+	holds = len(f.ChangeRequests) != n
+	found := false
+	for i, l := range f.Lifts {
+		if !e.by(l) {
+			continue
 		}
-		f.Requests[i] = w
+		found = true
+		if l.notAfter(e) && !l.same(e) {
+			f.Lifts[i], kept = e, true
+		}
+	}
+	if !found {
+		f.Lifts, kept = append(f.Lifts, e), true
+	}
+	return holds, holds || kept
+}
+
+// hold keeps the change request e, unless its reviewer's approval or dismissal at or after it came
+// first. It replaces an earlier change request of the same reviewer. It answers whether it changed
+// f.ChangeRequests.
+func (f *windowReadinessFence) hold(e windowReadinessReviewMark) bool {
+	if slices.ContainsFunc(f.Lifts, func(l windowReadinessReviewMark) bool { return e.by(l) && e.notAfter(l) }) {
+		return false
+	}
+	i := slices.IndexFunc(f.ChangeRequests, e.by)
+	if i < 0 {
+		f.ChangeRequests = append(f.ChangeRequests, e)
+		return true
+	}
+	if old := f.ChangeRequests[i]; old.same(e) || !old.notAfter(e) {
+		return false
+	}
+	f.ChangeRequests[i] = e
+	return true
+}
+
+// windowReadinessEarlierReviewRef and windowReadinessEarlierChangeRequest are the forms in which
+// the fences of the release before this one keep dismissals (dismissals) and change requests
+// (change_requests). Of a change request's replacement, its reviewer's later approval, only
+// whether it has one counts.
+type windowReadinessEarlierReviewRef struct {
+	Node   string `json:"node"`
+	Commit string `json:"commit"`
+}
+
+type windowReadinessEarlierChangeRequest struct {
+	windowReadinessEarlierReviewRef
+	ID          int64     `json:"id"`
+	Reviewer    string    `json:"reviewer"`
+	ReviewerID  string    `json:"reviewer_id,omitempty"`
+	At          time.Time `json:"at"`
+	Replacement *struct{} `json:"replacement,omitempty"`
+}
+
+// mark is r as a change request this release holds, not confirmed (Seeded).
+func (r windowReadinessEarlierChangeRequest) mark() windowReadinessReviewMark {
+	return windowReadinessReviewMark{Reviewer: strings.ToLower(r.Reviewer), ReviewerID: r.ReviewerID, Review: r.ID, ReviewNode: r.Node,
+		At: r.At.UTC(), Seeded: true}
+}
+
+// UnmarshalJSON decodes a fence, and where it is one of the release before this one, keeps the
+// change requests that stand there, not confirmed (Seeded): each reviewer's latest, unless its
+// reviewer's later approval replaced it or the fence holds its dismissal. This release writes
+// neither of those keys, so a change request that an event or a read of reviews lifts here is not
+// seeded again.
+func (f *windowReadinessFence) UnmarshalJSON(data []byte) error {
+	type fence windowReadinessFence
+	var v struct {
+		fence
+		Requests   []windowReadinessEarlierChangeRequest `json:"change_requests"`
+		Dismissals []windowReadinessEarlierReviewRef     `json:"dismissals"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*f = windowReadinessFence(v.fence)
+	var latest []windowReadinessEarlierChangeRequest
+	for _, r := range v.Requests {
+		m := r.mark()
+		if m.Reviewer == "" && m.ReviewerID == "" {
+			continue
+		}
+		switch i := slices.IndexFunc(latest, func(o windowReadinessEarlierChangeRequest) bool { return o.mark().by(m) }); {
+		case i < 0:
+			latest = append(latest, r)
+		case latest[i].mark().notAfter(m):
+			latest[i] = r
+		}
+	}
+	for _, r := range latest {
+		if r.Replacement == nil && !slices.Contains(v.Dismissals, r.windowReadinessEarlierReviewRef) {
+			f.hold(r.mark())
+		}
+	}
+	return nil
+}
+
+// seeded is whether f holds a change request seeded from the fence of the release before that no
+// read of its pull request's reviews has settled.
+func (f *windowReadinessFence) seeded() bool {
+	return slices.ContainsFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool { return h.Seeded })
+}
+
+// settleSeeded keeps what GitHub's reviews of the pull request answer of each seeded change
+// request: one that a review lifts (lifts) goes, and each other stands, confirmed, so no later read
+// asks again. Where GitHub listed only its latest reviews (all is false) and not a seeded change
+// request's own review, the reviews answer nothing of it: settleSeeded changes nothing and answers
+// false, so the next read asks again. It answers false where f holds no seeded change request.
+func (f *windowReadinessFence) settleSeeded(reviews []windowReadinessGitHubReview, all bool) bool {
+	if !f.seeded() || !all && slices.ContainsFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool {
+		return h.Seeded && !slices.ContainsFunc(reviews, func(g windowReadinessGitHubReview) bool { return g.is(h) })
+	}) {
+		return false
+	}
+	f.ChangeRequests = slices.DeleteFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool {
+		return h.Seeded && slices.ContainsFunc(reviews, func(g windowReadinessGitHubReview) bool { return g.lifts(h) })
+	})
+	for i := range f.ChangeRequests {
+		f.ChangeRequests[i].Seeded = false
+	}
+	return true
+}
+
+// windowReadinessGitHubReview is a review of a pull request as GitHub lists it (readSeededReviews).
+type windowReadinessGitHubReview struct {
+	Node      string     `json:"id"`
+	ID        int64      `json:"databaseId"`
+	State     string     `json:"state"`
+	Submitted *time.Time `json:"submittedAt"`
+	Author    *struct {
+		Login string `json:"login"`
+		ID    string `json:"id"`
+	} `json:"author"`
+}
+
+// is whether g is the review of the change request h, by node ID or by ID.
+func (g windowReadinessGitHubReview) is(h windowReadinessReviewMark) bool {
+	return g.Node != "" && g.Node == h.ReviewNode || g.ID > 0 && g.ID == h.Review
+}
+
+// lifts is whether g lifts the change request h: g is h's review, dismissed, or an approval of h's
+// reviewer, by node ID and otherwise by login, that GitHub took after h (notAfter).
+func (g windowReadinessGitHubReview) lifts(h windowReadinessReviewMark) bool {
+	switch g.State {
+	case "DISMISSED":
+		return g.is(h)
+	case "APPROVED":
+		if g.Author == nil || g.Submitted == nil {
+			return false
+		}
+		approval := windowReadinessReviewMark{Reviewer: strings.ToLower(g.Author.Login), ReviewerID: g.Author.ID, Review: g.ID, At: g.Submitted.UTC()}
+		return approval.by(h) && h.notAfter(approval)
+	}
+	return false
+}
+
+// atHead moves f to head: what status events said of another head asks nothing of it. The change
+// requests and the reviewers' lifts stay, as GitHub keeps change requests across pushes.
+func (f *windowReadinessFence) atHead(head string) {
+	if f.Head != head {
+		f.Head, f.Statuses, f.Retries, f.RetryAt = head, nil, 0, time.Time{}
 	}
 }
 
-func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus) {
+func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus, own mergewindow.AdmissionProducer) {
+	var apps map[string][]int64
+	if o.Rules != nil {
+		apps = o.Rules.Checks.CheckApps
+	}
 	for _, s := range recent {
-		if (s.SHA == o.Head || s.SHA == o.MergeCommit) && s.requiredBy(o.Rules, nil, nil) {
+		if s.SHA == o.Head && s.requiredBy(o.Rules, nil, nil) && !s.countsForNothing(own, apps) {
 			f.rememberStatus(s)
 		}
 	}
+	// Required checks count at the head alone: a status the fence kept at another commit, as GitHub's
+	// test merge before they did, asks nothing of this read, nor does a result the admission counts
+	// for nothing, as a run of the window's own check.
 	remaining := f.Statuses[:0]
-	head, merge := o.HeadChecks, o.MergeChecks
+	head := o.HeadChecks
 	for _, want := range f.Statuses {
-		if want.SHA != o.Head && o.MergeCommit != "" && want.SHA != o.MergeCommit {
+		if want.SHA != o.Head || want.countsForNothing(own, apps) {
 			continue
 		}
 		if o.Rules != nil && !want.requiredBy(o.Rules, nil, nil) {
 			continue
 		}
 		remaining = append(remaining, want)
-		if o.Rules == nil {
-			continue
-		}
-		if want.SHA == o.Head {
-			if !want.answeredBy(head) {
-				o.HeadChecks = nil
-			}
-		} else if !want.answeredBy(merge) {
-			o.MergeChecks = nil
+		if o.Rules != nil && !want.answeredBy(head) {
+			o.HeadChecks = nil
 		}
 	}
 	f.Statuses = remaining
@@ -359,6 +462,20 @@ func (s windowReadinessStatus) requiredBy(rules *mergewindow.GitHubReadinessRule
 	}
 	pins := apps[s.Context]
 	return slices.Contains(required, s.Context) && (s.Run == 0 || len(pins) == 0 || slices.Contains(pins, s.App))
+}
+
+// countsForNothing is whether the admission counts s for nothing (AdmissionProducer.CountsForNothing)
+// under apps, the Apps the rules take each required check from: such a result, as a new run of the
+// window's own check, asks nothing of the checks read at the head.
+func (s windowReadinessStatus) countsForNothing(own mergewindow.AdmissionProducer, apps map[string][]int64) bool {
+	return own.CountsForNothing(s.Context, s.App, apps[s.Context])
+}
+
+// readinessProducer is the producer whose own checks the readiness facts leave out, as the
+// admission does whichever producer judges: merge-bot from MergeBotApp, and the window's check, by
+// either name, from dispatchApp, Dispatch's own App, from which the window posts it.
+func readinessProducer(dispatchApp int64) mergewindow.AdmissionProducer {
+	return mergewindow.AdmissionProducer{DispatchApp: dispatchApp}
 }
 
 func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks) bool {
@@ -460,6 +577,14 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
+	// GitHub keeps a change request across pushes (windowReadinessFence.ChangeRequests), so a review
+	// event reaches the pull request's facts whichever head it names, to keep or lift its reviewer's
+	// change request there, and to keep the reviewer's approval or dismissal, which lifts a change
+	// request delivered after it. Otherwise it makes the review fact unread only at the head it names.
+	rowsHead := sha
+	if kind == "review" {
+		rowsHead = ""
+	}
 	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
 	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
 	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
@@ -469,11 +594,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,
 			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
-		cross join lateral (
-			select f.github_readiness->>'head' as head,
-				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
-		) as seen
-		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
+		cross join lateral (select f.github_readiness->>'head' as head) as seen
+		cross join lateral (select case when $5 = '' or $4 = seen.head
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
 		cross join lateral (
@@ -486,12 +608,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		) proof
 		where f.repo = $1 and ($2 = 0 or f.number = $2)
 		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
-		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
+		and ($4 = '' or $4 in (f.head_sha, seen.head))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+		order by f.number for update of f`, source.repo, number, branch, rowsHead, contextName)
 	if err != nil {
 		return err
 	}
@@ -525,13 +647,18 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	for _, h := range found {
 		invalidate := true
 		if kind == "review" {
-			if sha != "" && h.head != sha {
-				continue
-			}
 			if h.f == nil {
 				h.f = &windowReadinessFence{Head: h.head}
 			}
-			h.f.atHead(h.head)
+			holds, kept := h.f.recordChangeRequest(p)
+			switch {
+			case sha == "" || h.head == sha || holds:
+				h.f.atHead(h.head)
+			case !kept:
+				continue
+			default:
+				invalidate = false
+			}
 		} else {
 			if h.o != nil {
 				h.head = h.o.Head
@@ -545,8 +672,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		switch kind {
 		case "review":
-			h.f.recordReview(p)
-			if h.o != nil {
+			if h.o != nil && invalidate {
 				h.o.Review = ""
 				h.o.NonCandidate = false
 			}
@@ -561,22 +687,30 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				source.repo, h.number, h.head).Scan(&settlement, &view); err != nil {
 				return err
 			}
-			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view) {
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view, readinessProducer(source.dispatchApp)) {
 				continue
 			}
 			h.o.HeadChecks = nil
 		case "status":
 			s := *source.readinessStatus
+			// The observation is held only where the status names its head (seen.head), so a
+			// verified status is one at the head, where required checks count.
 			var rules *mergewindow.GitHubReadinessRules
 			var checks *mergewindow.GitHubReadinessChecks
 			if h.verified {
 				rules, checks = h.o.Rules, h.o.HeadChecks
-				if s.SHA != h.head {
-					checks = h.o.MergeChecks
-				}
 			}
 			known := h.verified || h.required != nil
 			if known && !s.requiredBy(rules, h.required, h.apps) {
+				continue
+			}
+			apps := h.apps
+			if rules != nil {
+				apps = rules.Checks.CheckApps
+			}
+			// A result the admission counts for nothing, as a run of the window's own check, asks
+			// nothing of the checks read at the head: the intake keeps neither it nor a read due.
+			if s.countsForNothing(readinessProducer(source.dispatchApp), apps) {
 				continue
 			}
 			// Keep the delivery while rules are unread, but only a known
@@ -585,21 +719,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if !h.f.rememberStatus(s) {
 				continue
 			}
-			if h.o != nil && invalidate {
-				if s.SHA == h.head {
-					h.o.HeadChecks = nil
-				} else {
-					h.o.MergeChecks = nil
-				}
+			if h.o != nil && invalidate && s.SHA == h.head {
+				h.o.HeadChecks = nil
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
+				h.o.Conflict = "UNKNOWN"
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
+				h.o.Conflict, h.o.Review, h.o.HeadChecks = "UNKNOWN", "", nil
 				h.o.NonCandidate = false
 			}
 		}
@@ -615,91 +745,4 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, ''), pg_notify($2, '')`, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return err
-}
-
-func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string, cost *windowPassCost) (map[int]windowReadinessReviewFences, error) {
-	if held, ok := cost.readinessReviewFences[repo]; ok {
-		return held, nil
-	}
-	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'change_requests'
-		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'change_requests']`, repo)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	held := make(map[int]windowReadinessReviewFences)
-	for rows.Next() {
-		var number int
-		var reviews windowReadinessReviewFences
-		if err := rows.Scan(&number, &reviews.dismissals, &reviews.requests); err != nil {
-			return nil, err
-		}
-		held[number] = reviews
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if cost.readinessReviewFences == nil {
-		cost.readinessReviewFences = make(map[string]map[int]windowReadinessReviewFences)
-	}
-	cost.readinessReviewFences[repo] = held
-	return held, nil
-}
-
-func (f windowReadinessReviewFences) reviewsToVerify(p windowGitHubPull) []windowReadinessReviewProof {
-	var proofs []windowReadinessReviewProof
-	for _, d := range f.dismissals {
-		proofs = append(proofs, windowReadinessReviewProof{d, "DISMISSED"})
-	}
-	for _, w := range f.requests {
-		if w.replacedBy(p.Reviews.Nodes) {
-			continue
-		}
-		d := windowReadinessReviewProof{w.windowReadinessReviewRef, "DISMISSED"}
-		if w.Node != "" && w.Commit != "" && !slices.Contains(proofs, d) {
-			proofs = append(proofs, d)
-		}
-		if w.Replacement != nil {
-			proofs = append(proofs, w.Replacement.proof())
-		}
-	}
-	return proofs
-}
-
-func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo windowRepo, p windowGitHubPull, decision string,
-	proofs []windowReadinessReviewProof, cost *windowPassCost) map[windowReadinessReviewProof]bool {
-	var witnessed map[windowReadinessReviewProof]bool
-	for _, d := range proofs {
-		var data struct {
-			Node *struct {
-				ID     string             `json:"id"`
-				State  string             `json:"state"`
-				Commit windowReadinessOID `json:"commit"`
-				Pull   struct {
-					Number int             `json:"number"`
-					Head   string          `json:"headRefOid"`
-					Review json.RawMessage `json:"reviewDecision"`
-					Repo   struct {
-						Name string `json:"nameWithOwner"`
-					} `json:"repository"`
-				} `json:"pullRequest"`
-			} `json:"node"`
-		}
-		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
-		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
-		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", windowReadFailure{err}, "github_readiness_review")
-			continue
-		}
-		n := data.Node
-		if n != nil && n.ID == d.Node && n.State == d.state &&
-			n.Commit.OID == d.Commit && n.Pull.Number == p.Number && n.Pull.Head == p.Head &&
-			strings.EqualFold(n.Pull.Repo.Name, repo.gitHubName()) && windowReviewDecision(n.Pull.Review) == decision {
-			if witnessed == nil {
-				witnessed = make(map[windowReadinessReviewProof]bool)
-			}
-			witnessed[d] = true
-		}
-	}
-	return witnessed
 }

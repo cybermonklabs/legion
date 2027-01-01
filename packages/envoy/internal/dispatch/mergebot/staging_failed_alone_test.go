@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 // A group of one member, #1 at head-1, fails alone at the group's base: #1 departs as failed_alone.
@@ -74,6 +75,8 @@ func movePullRequestHead(r *stagingRig, number int, head string) {
 		checks.Commit = head
 		readiness.Head, readiness.HeadChecks = head, &checks
 		pr.GitHubReadiness = &readiness
+		// The window's pass asks the git worker again at the new head.
+		mergewindowtest.SetGitClean(pr, readiness.Base)
 	}
 	for i := range r.readiness.Evaluation.Admissions {
 		if r.readiness.Evaluation.Admissions[i].Number == number {

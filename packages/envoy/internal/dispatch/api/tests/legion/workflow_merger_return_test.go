@@ -1155,7 +1155,7 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 	reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
 	apitest.SeedExec(t, f.Database, "record the reviewer's GitHub approval that meets the repository's review rule", `
 		update pull_request_window_facts set github_readiness = github_readiness || jsonb_build_object(
-		    'review', 'APPROVED', 'head_approvals', 1, 'all_approvals_current', true, 'read_at', clock_timestamp(),
+		    'review', 'APPROVED', 'read_at', clock_timestamp(),
 		    'rules', jsonb_build_object('ref', 'main', 'required', '[]'::jsonb,
 		        'checks', jsonb_build_object('read', true), 'reviews', jsonb_build_object('approvals', 1)))
 		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)

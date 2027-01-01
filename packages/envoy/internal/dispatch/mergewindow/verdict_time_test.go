@@ -154,7 +154,10 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.mu.Unlock()
-	if pace > 0 {
+	// The pace is of the push's questions of two pull requests. The pass asks the pushed head's
+	// conflict with main first, in a request of its own, and waits for its answer before it asks
+	// those: the worker answers it at once, or it would hold it for requests the pass never sends.
+	if pace > 0 && !baseRequest(req) {
 		select {
 		case <-w.hold(len(req.Questions)):
 		case <-r.Context().Done():

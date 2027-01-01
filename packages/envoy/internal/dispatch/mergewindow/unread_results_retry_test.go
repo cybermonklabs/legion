@@ -179,23 +179,37 @@ func TestMergeWindowJudgesNoCompletedInputInsideAMintHold(t *testing.T) {
 	}
 }
 
-// TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered: GitHub's answer moves the window's
-// input, so a pass that waits for it alone sets no retry.
-func TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered(t *testing.T) {
+// TestMergeWindowRetriesAConflictResultTheGitWorkerDidNotGive: #1's conflict with main is the git
+// worker's answer, so a pass whose worker gave no verdict for #1 waits for that answer alone and is
+// due again within passRetry's cap: no GitHub event brings the worker's answer. Once the worker
+// answers clean, GitHub's UNKNOWN keeps nothing from #1.
+func TestMergeWindowRetriesAConflictResultTheGitWorkerDidNotGive(t *testing.T) {
 	t.Parallel()
 	r := newStillVerdictRig(t)
 	r.issue("ACME-1", "ACME", 1, "A")
-	r.open(1, "ACME-1", true, "a.txt")
+	head := r.open(1, "ACME-1", true, "a.txt")
 	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+	r.h.AnswerGit(head, conflicts.VerdictError)
 	r.h.Reconcile()
-	next := r.h.Pass()
-	_, snapshot := r.last(t)
-	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0], mergewindow.BaseHeads(snapshot)[snapshot.PullRequests[0].BaseRef])
-	if got.Take || got.Unread != "the mergeable of #1" || got.ResultsUnread {
-		t.Fatalf("precondition: WouldTake = %+v, want #1 to wait for its mergeability alone", got)
+	wouldTake := func() mergewindow.BotTake {
+		t.Helper()
+		_, snapshot := r.last(t)
+		pr := snapshot.PullRequests[0]
+		return r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, mergewindow.BaseHeads(snapshot)[pr.BaseRef])
 	}
-	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {
-		t.Fatalf("a pass that waits for mergeability alone is due again in %s, want no retry", next.Sub(r.h.Clock.Now()))
+	next := r.h.Pass()
+	if got := wouldTake(); got.Take || got.Unread != "the mergeable of #1" || got.ResultsUnread {
+		t.Fatalf("precondition: WouldTake = %+v, want #1 to wait for the git worker's answer alone", got)
+	}
+	if next.IsZero() || next.Sub(r.h.Clock.Now()) > time.Minute {
+		t.Fatalf("a pass the git worker gave no verdict is due again at %s, %s from now; want a retry within a minute", next, next.Sub(r.h.Clock.Now()))
+	}
+
+	r.h.AnswerGit(head, conflicts.VerdictClean)
+	r.h.Clock.Advance(time.Minute)
+	r.h.Pass()
+	if got := wouldTake(); !got.Take || got.Unread != "" || got.ResultsUnread {
+		t.Fatalf("with GitHub UNKNOWN and git clean, WouldTake = %+v, want #1 taken with every fact read", got)
 	}
 }
 
@@ -222,16 +236,17 @@ func TestMergeWindowJudgesPastAKnownRefusalWhileMergeabilityIsUnread(t *testing.
 			r.issue("ACME-1", "ACME", 1, "A")
 			r.issue("ACME-2", "ACME", 2, "M")
 			head := r.open(1, "ACME-1", true, "s.txt")
+			r.h.AnswerGit(head, conflicts.VerdictError)
 			r.open(2, "ACME-2", true, "s.txt")
 			row.refused(r, head)
 			r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
 			r.h.Reconcile()
 			r.h.Pass()
 			if row.free {
-				r.requireFree(t, "with GitHub's conflict result for #1 unread", 2)
+				r.requireFree(t, "with the git worker's conflict result for #1 unread", 2)
 				return
 			}
-			if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged || v.Asked["GitHub's conflict result for #1"] != 1 {
+			if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged || v.Asked["the git worker's conflict result for #1"] != 1 {
 				t.Fatalf("#2's verdict is %+v (judged %t), want not judged, with #1 named as the one that may hold it", v, ok)
 			} else if own, _ := r.verdict(t, 1); !own.AwaitsOnlyItsConflictResult() || v.AwaitsOnlyItsConflictResult() {
 				t.Fatalf("the verdicts of #1 and #2 are %+v and %+v; want #1 alone to wait for its own conflict result and for nothing else", own, v)

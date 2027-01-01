@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
@@ -98,11 +99,20 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 				Name: checknames.MergeBotCheck, App: actionsApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE",
 			})
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeBotCheck}},
-		{"an UNKNOWN mergeable answer", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+		{"GitHub's UNKNOWN mergeable answer where git merges it clean", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "mergeable"}},
-		{"a CONFLICTING mergeable answer", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+		}, mergebot.LeftOut{}},
+		{"GitHub's CONFLICTING mergeable answer where git merges it clean", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
+		}, mergebot.LeftOut{}},
+		{"no answer of the git worker", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.GitConflict = nil
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "mergeable"}},
+		{"git's answer at an older main", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.GitConflict.Base = old
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "mergeable"}},
+		{"a conflict in git with the current main, where GitHub answers MERGEABLE", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			mergewindowtest.SetGitConflict(p, botBaseSHA, "p.txt")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotMergeable}},
 		{"its checks were read at an older head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.HeadChecks.Commit = old
@@ -164,7 +174,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		21: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "REVIEW_REQUIRED" },
 		22: func(p *mergewindow.PullRequest) { removeObservedCheck(p, mergebot.CIOKCheck) },
 		23: func(p *mergewindow.PullRequest) { removeObservedCheck(p, "legion-verdict") },
-		24: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting },
+		24: func(p *mergewindow.PullRequest) { mergewindowtest.SetGitConflict(p, botBaseSHA, "p.txt") },
 		25: func(*mergewindow.PullRequest) {},
 		26: func(p *mergewindow.PullRequest) { p.Draft = true },
 		27: func(*mergewindow.PullRequest) {},
@@ -302,6 +312,7 @@ func TestReadyRefusesAnUnreadDefaultBranch(t *testing.T) {
 		Head: pull.Head, BaseRef: botBranch, Base: botBaseSHA, Review: "APPROVED", Conflict: mergewindow.MergeableYes,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: botBranch, Checks: mergewindow.BranchRules{Read: true}},
 	}
+	mergewindowtest.SetGitClean(&pull, botBaseSHA)
 	if got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, "", botBaseSHA, 0); got.Reason != mergebot.LeftOutFactNotRead || got.Fact != "default_branch" {
 		t.Fatalf("unread default branch: got %+v", got)
 	}
@@ -366,6 +377,7 @@ func observeAfterPush(p *mergewindow.PullRequest) {
 	p.Head = botHead(70)
 	p.GitHubReadiness.Head = p.Head
 	p.GitHubReadiness.HeadChecks.Commit = p.Head
+	p.GitConflict.Head = p.Head
 }
 
 func setRequiredGitHubCheck(p *mergewindow.PullRequest, name, conclusion string) {

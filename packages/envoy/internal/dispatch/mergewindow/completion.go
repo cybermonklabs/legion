@@ -57,7 +57,7 @@ func (w *window) settledDraft(i int) bool {
 }
 
 func (w *window) unstable(i int) bool {
-	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
+	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i]) || QueuePlaceUnread(w.prs[i]) ||
 		w.botUnread(i) != "" || w.stackFact(i)
 }
 
@@ -103,7 +103,9 @@ func (w *window) indexCompletions() completionIndex {
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
 		viable: make([]bool, len(w.prs)), firstSeats: make([]bool, len(w.prs)),
 	}
-	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
+	mayJudge := func(i int) bool {
+		return w.subject(i) || w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i])
+	}
 	var places int
 	for i, p := range w.prs {
 		if w.mayLandOnDefault(i) && !p.Draft && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
@@ -165,7 +167,7 @@ func (w *window) indexCompletions() completionIndex {
 					w.inFlight(i) && !w.inFlight(q) || p.Draft && !slices.Contains(p.Unread, UnreadState) {
 					continue
 				}
-				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
+				if !w.peer[q] && (w.unreadLayer[q].Unread == "" || staleStackFact(w.unreadLayer[q])) && !w.stackFact(q) {
 					continue
 				}
 				if !stacksMove && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
@@ -265,7 +267,7 @@ func (c *factCollector) addPR(i int) {
 	if w.strictQueueUnread[i] {
 		c.addQueue(i)
 	}
-	if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue && !w.readinessNeedsStack(i) {
+	if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue && !w.readinessNeedsStack(i) && !w.staleStackAnswer(i, r) {
 		kind := replayReady
 		if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 			kind = replayState
@@ -279,7 +281,7 @@ func (c *factCollector) addPR(i int) {
 		c.add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 	}
 	offer := w.botUnread(i)
-	if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
+	if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i]) && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
 		if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 			offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 		}
@@ -529,7 +531,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				base := v.bases[p.BaseRef]
 				r := GitHubAdmission(*p, base, v.s.Producer, v.s.Admission)
 				if awaitsAnswer(r) {
-					r = GitHubAdmission(p.withBestAnswers(r), base, v.s.Producer, v.s.Admission)
+					r = GitHubAdmission(p.withBestAnswers(), base, v.s.Producer, v.s.Admission)
 				}
 				v.readiness[i] = r
 			}

@@ -225,12 +225,23 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
 	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
+	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet. Q's
+	// own edit of s.txt now conflicts with main's, as Dispatch's git worker answers, so Q frees P,
+	// and Q's run only takes the summary of a conflict with main, which GitHub holds.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
 	h.ReadGitHubSweep()
+	refreshed := h.Pass()
+	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)), patch(q2))
+	// P's run shows, as information only, its conflict with Q as last read, at the old main. The
+	// refresh after publication reads it again at the new main, where main already holds P's change,
+	// and asks for a pass, which drops that line.
+	if !refreshed.After(h.Clock.Now()) {
+		t.Fatalf("setup: the pass after the push to main asks for its next pass at %v, not after now (%v)", refreshed, h.Clock.Now())
+	}
+	h.Clock.Advance(refreshed.Sub(h.Clock.Now()))
 	h.Pass()
-	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)))
+	w.require(t, "7. the information read again at the new main", patch(x.p))
 
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
 	h.Issue("ACME-3", "ACME", 2, "0039")
@@ -537,6 +548,9 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -716,6 +730,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			// These heads are not commits of the origin, so the git worker's answer that each merges
+			// with main stands in for the real worker's, which cannot fetch them.
+			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
@@ -961,6 +978,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			// These heads are not commits of the origin, so the git worker's answer that each merges
+			// with main stands in for the real worker's, which cannot fetch them.
+			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
@@ -1074,6 +1094,9 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()
 					h := mergewindowtest.NewHarness(t, storetest.Open(t))
+					// These heads are not commits of the origin, so the git worker's answer that each merges
+					// with main stands in for the real worker's, which cannot fetch them.
+					h.AnswerGitForEveryHead(conflicts.VerdictClean)
 					h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 					h.Evaluator.Clock = h.Clock
 					w := &writes{h: h}
@@ -1760,9 +1783,21 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
+// baseRequest is whether req asks only whether each head merges with the request's base itself,
+// Protected being that base: the questions of each pull request's conflict with main, which a pass
+// asks first, in requests of their own (Evaluator.askBase), not questions of two pull requests.
+func baseRequest(req conflicts.Request) bool {
+	for _, q := range req.Questions {
+		if q.Protected != req.Base {
+			return false
+		}
+	}
+	return len(req.Questions) > 0
+}
+
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	conflictCalls, carryCalls, changed := 0, 0, false
+	baseCalls, conflictCalls, carryCalls, changed := 0, 0, 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/forward-merges" {
 			carryCalls++
@@ -1782,7 +1817,11 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		if req.FetchToken != "fake merge-window contents token" {
 			t.Errorf("worker received posting token %q", req.FetchToken)
 		}
-		conflictCalls++
+		if baseRequest(req) {
+			baseCalls++
+		} else {
+			conflictCalls++
+		}
 		out := conflicts.Response{}
 		for _, q := range req.Questions {
 			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion})
@@ -1800,13 +1839,13 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 0 {
-		t.Fatalf("the first pass asked %d conflict and %d carry requests, want 1 and 0", conflictCalls, carryCalls)
+	if baseCalls != 1 || conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("the first pass asked %d requests of the base, %d conflict and %d carry requests, want 1, 1 and 0", baseCalls, conflictCalls, carryCalls)
 	}
 	changed = true
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 0 {
-		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 0 -> %d", conflictCalls, carryCalls)
+	if baseCalls != 1 || conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("unrelated wake repeated answered work: base 1 -> %d, conflicts 1 -> %d, carries 0 -> %d", baseCalls, conflictCalls, carryCalls)
 	}
 }
 
@@ -1842,24 +1881,48 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 }
 
-func TestAKnownBaseConflictAsksTheWorkerNothing(t *testing.T) {
+// The conflict with main is the git worker's answer whatever GitHub answers: the pass asks the
+// worker one question of a pull request GitHub answers CONFLICTING, whether its head merges with
+// main, and a head that conflicts there is not ready, so the pass asks no question of its peers.
+func TestABaseConflictIsTheGitWorkersAnswer(t *testing.T) {
 	t.Parallel()
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
-		p := pull(1, issueAt("ACME", 30), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+		p := pull(1, issueAt("ACME", 30), atHead(head))
 		p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
+		p.GitConflict = nil
 		return window(p), nil
 	}
+	var mu sync.Mutex
+	var asked []conflicts.Question
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("a known conflicting pull request asked the worker %s", r.URL.Path)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		var req conflicts.Request
+		if r.URL.Path != "/v1/conflicts" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			t.Errorf("the pass asked the worker %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, req.Questions...)
+		mu.Unlock()
+		res := conflicts.Response{}
+		for _, q := range req.Questions {
+			res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"p.txt"}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(res)
 	}))
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Pass()
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []conflicts.Question{{Head: head, Protected: "base"}}; !slices.Equal(asked, want) {
+		t.Fatalf("the pass asked the worker %+v; want only whether #1 merges with main, %+v", asked, want)
+	}
 	posts := h.Posted()
 	if len(posts) != 1 || !strings.Contains(posts[0].Summary, "conflicts with main") {
-		t.Fatalf("known conflict: posts=%+v", posts)
+		t.Fatalf("a conflict with main in git: posts=%+v", posts)
 	}
 }
 

@@ -339,6 +339,11 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 						p.Mergeable = mergewindow.MergeableYes
 					}
 				})
+				// The peer's conflict with main is unread where the git worker gives no verdict
+				// for its new head.
+				if name != "real_holder" {
+					r.h.AnswerGit(next, conflicts.VerdictError)
+				}
 				r.pass(true)
 			}
 			if name == "expired" || name == "worker_crosses_bound" {
@@ -356,7 +361,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 						s.BaseSHA = newBase
 						return s, err
 					}
-					worker := conflicts.NewHandler(t.TempDir(), r.h.Origin.URL(), 4)
+					worker := r.h.GitStandIn(conflicts.NewHandler(t.TempDir(), r.h.Origin.URL(), 4))
 					var crossed sync.Once
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 						crossed.Do(func() { r.h.Clock.Advance(2 * time.Second) })
@@ -402,7 +407,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Fatalf("the subject did not get a read refusal: %+v, present %t", take, ok)
 				}
 				v, ok := r.verdict(t, 1)
-				peerFacts := []string{"GitHub's conflict result for #2", "whether the merge bot takes #2"}
+				peerFacts := []string{"the git worker's conflict result for #2", "whether the merge bot takes #2"}
 				if !ok || v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, peerFacts) {
 					t.Fatalf("want the subject judged only on the peer's missing facts %q: %+v, present %t", peerFacts, v, ok)
 				}
@@ -436,6 +441,13 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				r.h.Settle(2, next)
 				r.h.Approve(2, next)
 				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+				r.h.AnswerGit(next, conflicts.VerdictClean)
+				if name == "pending_mergeable" {
+					// The git worker gave no verdict for the peer's new head, so the window asks it
+					// again within a minute (TestMergeWindowRetriesAConflictResultTheGitWorkerDidNotGive):
+					// GitHub's new answer brings no pass, since it counts for nothing.
+					r.h.Clock.Advance(time.Minute)
+				}
 				r.pass(true)
 				r.requireHeld(t, "peer recovered as a confirmed holder", 1, 2)
 			}

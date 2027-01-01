@@ -39,9 +39,6 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 		{name: "check continuation", variables: []string{`{"after":"next","name":"widgets","oid":"head","owner":"acme"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.windowReadinessChecks(ctx, repo, cost, json.RawMessage(`{"commit":{"oid":"head"},"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"__typename":"StatusContext","id":"S1","context":"build","state":"SUCCESS","createdAt":"2026-01-01T00:00:00Z"}]}}`), "head", nil)
 		}},
-		{name: "review identity", variables: []string{`{"id":"review-node"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			r.readVerifiedReadinessReviews(ctx, repo, windowGitHubPull{Number: 7, Head: "head"}, "APPROVED", []windowReadinessReviewProof{{windowReadinessReviewRef: windowReadinessReviewRef{Node: "review-node", Commit: "head"}, state: "APPROVED"}}, cost)
-		}},
 		{name: "readiness census", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","pullRequests":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"number":7,"state":"OPEN","headRefOid":"head","baseRefName":"main"}]}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readReadinessCensus(ctx, windowReadinessRepo{windowRepo: repo}, cost, windowReadinessIdentity, func([]windowGitHubPull, time.Time) error { return nil })
 		}},
@@ -56,9 +53,6 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 		}},
 		{name: "direct batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_ = r.readDirect(ctx, repo, numbers, cost)
-		}},
-		{name: "review page", variables: []string{`{"cursor":"next","name":"widgets","number":7,"owner":"acme"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.nextWindowReviewPage(ctx, repo, 7, "next", "head", cost)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

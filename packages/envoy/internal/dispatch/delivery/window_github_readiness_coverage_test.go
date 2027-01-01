@@ -11,7 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T) {
+// GitHub's own conflict result decides no readiness: the git worker answers the conflict with main
+// and the required checks count at the head. Whatever GitHub answers for mergeability or its test
+// merge commit - UNKNOWN, a test merge on an older base or head, no answer, a malformed one - the
+// sweep covers the pull request with its review, rules and head checks, owes it no read again
+// (no retry in its fence), and leaves its sibling covered too. GitHub's answer is kept as an
+// observation: UNKNOWN where it did not answer MERGEABLE at this head and base.
+func TestGitHubReadinessCoversAPullRequestWhateverGitHubsConflictResult(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"explicit_unknown", "pending_merge", "newer_pending", "stale_test_merge", "stale_test_merge_wrong_head", "omitted_mergeability", "omitted_merge", "missing_parents", "malformed_merge"} {
 		t.Run(kind, func(t *testing.T) {
@@ -21,7 +27,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 			subject["potentialMergeCommit"] = nil
 			sibling := readinessTestPull("MERGEABLE", "base")
 			sibling["number"], sibling["headRefOid"] = 8, "head-8"
-			sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8", "statusCheckRollup": nil,
+			sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8",
 				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-8"}}}}
 			fake.pulls = []map[string]any{subject, sibling}
 			if err := r.Pass(ctx); err != nil {
@@ -59,31 +65,29 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "base")["potentialMergeCommit"]
 			}
 			seeded := seedReadinessCoverage(t, r)
-			err := r.sweepGitHubReadiness(ctx)
-			wantComplete := kind != "stale_test_merge_wrong_head" && kind != "omitted_mergeability" &&
-				kind != "omitted_merge" && kind != "missing_parents" && kind != "malformed_merge"
-			if (err == nil) != wantComplete {
-				t.Errorf("readiness sweep complete = %t, want %t: %v", err == nil, wantComplete, err)
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Errorf("GitHub's conflict result left the readiness sweep incomplete: %v", err)
 			}
-			var pending, ready *mergewindow.GitHubReadiness
+			var subjectFacts, siblingFacts *mergewindow.GitHubReadiness
+			var retry *bool
 			var complete bool
 			if err := r.pool.QueryRow(ctx, `select
 				(select github_readiness from pull_request_window_facts where repo='acme/widgets' and number=7),
 				(select github_readiness from pull_request_window_facts where repo='acme/widgets' and number=8),
+				(select (github_readiness_fence->>'retry')::boolean from pull_request_window_facts where repo='acme/widgets' and number=7),
 				github_readiness_complete_at > $1 from merge_window_repositories where repo='acme/widgets'`, seeded).
-				Scan(&pending, &ready, &complete); err != nil {
+				Scan(&subjectFacts, &siblingFacts, &retry, &complete); err != nil {
 				t.Fatal(err)
 			}
-			if pending == nil || pending.Head != "head-7" || pending.Conflict != "UNKNOWN" || pending.MergeCommit != "" ||
-				pending.MergeabilityPending != wantComplete || pending.MergeChecks != nil || pending.HeadChecks == nil ||
-				pending.Rules == nil || pending.Review != "APPROVED" {
-				t.Fatalf("pending pull request did not retain its independent observations: %+v", pending)
+			if subjectFacts == nil || subjectFacts.Head != "head-7" || subjectFacts.Conflict != "UNKNOWN" || subjectFacts.HeadChecks == nil ||
+				subjectFacts.Rules == nil || subjectFacts.Review != "APPROVED" {
+				t.Fatalf("the pull request did not keep its facts beside GitHub's conflict result: %+v", subjectFacts)
 			}
-			if ready == nil || ready.Head != "head-8" || ready.Conflict != "MERGEABLE" || ready.MergeChecks == nil || !complete && wantComplete {
-				t.Fatalf("the ready sibling or its repository was left uncovered: readiness=%+v complete=%t", ready, complete)
+			if retry != nil && *retry {
+				t.Fatal("GitHub's conflict result owed the pull request another read")
 			}
-			if !wantComplete && complete {
-				t.Fatal("omitted evidence renewed the repository completion clock")
+			if siblingFacts == nil || siblingFacts.Head != "head-8" || siblingFacts.Conflict != "MERGEABLE" || !complete {
+				t.Fatalf("the sibling or its repository was left uncovered: readiness=%+v complete=%t", siblingFacts, complete)
 			}
 		})
 	}
@@ -109,7 +113,9 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 			}
 			churnPage := 2
 			if change == "uncovered_absent_from_confirmation" {
-				delete(fake.pulls[100], "mergeable")
+				// GitHub's answer omits #101's review decision, a fact that counts, so the read leaves
+				// #101 uncovered. (GitHub's conflict result counts for nothing.)
+				delete(fake.pulls[100], "reviewDecision")
 				churnPage = 4
 			}
 			if change == "count_changes_during_confirmation" {

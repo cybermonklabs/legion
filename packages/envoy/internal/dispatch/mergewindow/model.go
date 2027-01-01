@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
@@ -135,6 +136,9 @@ type StackPlace struct {
 // ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
 // set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
 // facts are then its own unread fact, which names that time, and no other pull request's.
+//
+// GitConflict is the git worker's answer whether Head merges with the head of the default branch
+// without a conflict. The loader leaves it nil, and the window's pass sets it (GitConflict).
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -159,10 +163,26 @@ type PullRequest struct {
 	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	ReadinessBeforePush               bool             `json:",omitempty"`
 	Labels                            []string
-	CrossRepository                   bool       `json:",omitempty"`
-	ReadOwedSince                     *time.Time `json:",omitempty"`
-	RequiredCheckStart                time.Time  `json:",omitzero"`
-	RunningHolderEnded                bool       `json:",omitempty"`
+	CrossRepository                   bool         `json:",omitempty"`
+	ReadOwedSince                     *time.Time   `json:",omitempty"`
+	RequiredCheckStart                time.Time    `json:",omitzero"`
+	RunningHolderEnded                bool         `json:",omitempty"`
+	GitConflict                       *GitConflict `json:",omitempty"`
+}
+
+// GitConflict is the answer of Dispatch's git worker for a pull request's head against the head of
+// the default branch, Base, whose name is Branch: the worker merges Head there, on Below, the head of
+// the layer under it where it is a layer of a stack, and reports whether that merge is clean
+// (conflicts.VerdictClean) or conflicts (conflicts.VerdictChangeConflictsBase), with the files it
+// conflicts in. This answer, not GitHub's mergeable field, is the conflict fact of readiness (spec
+// "Readiness facts"): the window's pass asks the worker and sets it before it judges readiness
+// (Evaluator.askBase). An empty Verdict is no answer, and Cause then says why; a nil GitConflict,
+// or one given at another head, is no answer either. Either way the pull request waits.
+type GitConflict struct {
+	Head, Below, Base, Branch string
+	Verdict                   conflicts.Verdict `json:",omitempty"`
+	Files                     []string          `json:",omitempty"`
+	Cause                     string            `json:",omitempty"`
 }
 
 type CommitStatus struct {

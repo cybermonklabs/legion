@@ -53,6 +53,7 @@ type Intake struct {
 	events      *events.Broker
 	windowRepos []string
 	windowCI    CIRecords
+	dispatchApp int64 // Dispatch's own GitHub App (IntakeDeps.DispatchApp; readinessProducer)
 	cancels     []cancel.Entry
 	pushes      PushImports
 	settings    *SettingsCache

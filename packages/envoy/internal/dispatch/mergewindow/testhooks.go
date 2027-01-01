@@ -2,7 +2,13 @@
 
 package mergewindow
 
-import "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
 
 type windowHooks struct {
 	judgedOnly bool
@@ -32,4 +38,26 @@ func (w *window) needed() []conflicts.Question {
 		}
 	}
 	return needed
+}
+
+// LoadAnswered is the repository's snapshot as a pass judges it: Load's, with the answer of
+// Dispatch's git worker for each pull request's conflict with main that the pass asks for
+// (askBase), as a test reads readiness from the same facts as the pass.
+func (e *Evaluator) LoadAnswered(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
+	s, err := e.Load(ctx, repo, now)
+	if err != nil {
+		return s, err
+	}
+	by := e.clock().Now().Add(askTimeout)
+	ctx, cancel := e.clock().WithDeadlineCause(ctx, by, errPassDeadline)
+	defer cancel()
+	fetch := ""
+	if e.Worker != nil && len(s.PullRequests) > 0 && s.BaseSHA != "" {
+		owner, name, _ := strings.Cut(repo, "/")
+		if fetch, err = e.repoToken(ctx, owner, name, repo, &e.fetchTokens, e.GitHub.RepositoryContentsToken); err != nil {
+			return s, err
+		}
+	}
+	s, _, _ = e.askBase(ctx, repo, fetch, by, newWindow(s), &passCost{})
+	return s, nil
 }

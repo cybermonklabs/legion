@@ -369,11 +369,8 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			}
 			r.step(t)
 			if row.merged && len(g.merges()) == 1 {
-				r.readiness.Snapshot.BaseSHA = g.main
-				for i := range r.readiness.Snapshot.PullRequests {
-					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
-				}
-				r.step(t)
+				// The window's pass at the new main: its row, each member's facts and git answer.
+				r.landSteps(t, g, 1)
 			}
 			want := []string{"merge #1 head-1"}
 			if row.merged {

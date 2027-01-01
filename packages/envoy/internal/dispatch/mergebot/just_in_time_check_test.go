@@ -44,20 +44,18 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 
 func TestLandingConflictExceptionKeepsGitHubChecksAndReviews(t *testing.T) {
 	t.Parallel()
-	t.Run("ci-ok passed only on the test merge", func(t *testing.T) {
+	// Dispatch reads no check of GitHub's test merge (v190), so ci-ok absent at the tested head holds
+	// the merge whatever GitHub's test merge shows.
+	t.Run("ci-ok not at the tested head", func(t *testing.T) {
 		w := newWaitingLanding(t, 1)
 		w.noConflictResult(1)
 		p := w.pull(1)
-		check := *observedCheck(p, mergebot.CIOKCheck)
 		removeObservedCheck(p, mergebot.CIOKCheck)
-		o := p.GitHubReadiness
-		o.MergeCommit = "test-merge"
-		o.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: o.MergeCommit, Contexts: []mergewindow.GitHubCheckEvidence{check}}
 
 		w.step(t)
 		w.stepAfter(t, mergebot.MergeCallWait)
 		if got := w.g.merges(); len(got) != 0 || w.g.check(p.Head) == "success" {
-			t.Fatalf("with ci-ok only on the test merge, merges = %v and posts = %v", got, w.g.posts())
+			t.Fatalf("with no ci-ok at the tested head, merges = %v and posts = %v", got, w.g.posts())
 		}
 		if got := departures(t, w.stagingRig, w.staging)[1]; got.reason != mergebot.LeftNotReady || got.test != "member #1 is not ready: ci_ok_not_passed" {
 			t.Fatalf("departure = %+v, want the missing ci-ok on the tested head", got)

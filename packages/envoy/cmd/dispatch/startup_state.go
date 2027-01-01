@@ -168,6 +168,15 @@ type startupState struct {
 	stopping           stopProgress
 }
 
+// dispatchApp is the ID of Dispatch's own GitHub App, from which the merge window posts its check;
+// zero where the server loaded no App.
+func (startup *startupState) dispatchApp() int64 {
+	if startup.appCfg == nil {
+		return 0
+	}
+	return startup.appCfg.ID
+}
+
 type startupWakes struct {
 	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}

@@ -274,8 +274,7 @@ func TestAnUnreadAnswerOfARefusedPullRequestChangesNoOtherVerdict(t *testing.T) 
 					p.Unread = append(p.Unread, mergewindow.UnreadQueue)
 				}
 				if !answered && unread&1 != 0 {
-					p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
-					p.GitHubReadiness.MergeCommit, p.GitHubReadiness.MergeChecks = "", nil
+					p.GitConflict = nil
 				}
 				if !answered && unread&2 != 0 {
 					unreadReview(&p)

@@ -1451,7 +1451,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				checkReadiness := func(result mergebot.IssueResults) mergebot.Readiness {
 					t.Helper()
 					h.Reconcile()
-					snapshot, err := h.Evaluator.Load(t.Context(), repo, h.Clock.Now())
+					snapshot, err := h.Evaluator.LoadAnswered(t.Context(), repo, h.Clock.Now())
 					if err != nil || snapshot.DefaultBranch != "main" || snapshot.BaseSHA != currentBase ||
 						!slices.Contains(snapshot.RequiredChecks, mergebot.CIOKCheck) {
 						t.Fatalf("repository protection at %s: %+v, err=%v, want protected main and ci-ok", currentBase, snapshot, err)
@@ -1981,7 +1981,7 @@ func requireJoinedProtectedReadiness(t *testing.T, h *mergewindowtest.Harness, n
 	h.Settle(number, head)
 	h.Approve(number, head)
 	h.Reconcile()
-	snapshot, err := h.Evaluator.Load(t.Context(), mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := h.Evaluator.LoadAnswered(t.Context(), mergewindowtest.Repo, h.Clock.Now())
 	if err != nil || snapshot.DefaultBranch != "main" || snapshot.BaseSHA != base ||
 		!slices.Contains(snapshot.RequiredChecks, mergebot.CIOKCheck) {
 		t.Fatalf("protected branch readiness has base %s and checks %v, err=%v, want main at %s requiring ci-ok",

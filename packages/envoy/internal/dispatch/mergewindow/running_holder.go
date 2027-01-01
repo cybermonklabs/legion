@@ -87,29 +87,18 @@ func RunningHolder(pr PullRequest, base string, producer AdmissionProducer, poli
 	}
 	settled := *o
 	var running []RunningCheck
-	if o.HeadChecks != nil && o.MergeChecks != nil {
+	if o.HeadChecks != nil {
 		head := &GitHubReadinessChecks{Commit: o.HeadChecks.Commit, Contexts: slices.Clone(o.HeadChecks.Contexts)}
-		merge := &GitHubReadinessChecks{Commit: o.MergeChecks.Commit, Contexts: slices.Clone(o.MergeChecks.Contexts)}
 		for _, name := range o.Rules.Required {
 			pins := o.Rules.Checks.CheckApps[name]
 			if name == checknames.DispatchVerificationCheck && producer.DispatchApp > 0 && !slices.Contains(pins, producer.DispatchApp) {
 				pins = append(slices.Clone(pins), producer.DispatchApp)
 			}
-			own := producer.ownApp(name)
-			sets := []*GitHubReadinessChecks{head}
-			if slices.ContainsFunc(merge.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
-				sets = []*GitHubReadinessChecks{merge}
-				if policy == RequireHeadCIOK && name == contracts.CIOKJob {
-					sets = append(sets, head)
-				}
-			}
-			for _, set := range sets {
-				if check, runs := settleRunningCheck(set, name, pins, own); runs && !slices.ContainsFunc(running, func(c RunningCheck) bool { return c.Name == name }) {
-					running = append(running, check)
-				}
+			if check, runs := settleRunningCheck(head, name, pins, producer.outputApp(name)); runs && !slices.ContainsFunc(running, func(c RunningCheck) bool { return c.Name == name }) {
+				running = append(running, check)
 			}
 		}
-		settled.HeadChecks, settled.MergeChecks = head, merge
+		settled.HeadChecks = head
 	}
 	pr.GitHubReadiness = &settled
 	if !GitHubAdmission(pr, base, producer, policy).Ready {

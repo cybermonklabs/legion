@@ -137,7 +137,20 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		r.issue("ACME-1", "ACME", 1, "0010")
 		r.issue("ACME-2", "ACME", 2, "0020")
 		worker := r.h.Evaluator.Worker
-		down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+		// The worker answers each head's conflict with main, which both merge clean with, and
+		// nothing of two pull requests: the fact missing is #2's conflict with #1.
+		down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
+			var req conflicts.Request
+			if json.NewDecoder(rq.Body).Decode(&req) == nil && baseRequest(req) {
+				out := conflicts.Response{}
+				for _, q := range req.Questions {
+					out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
 		t.Cleanup(down.Close)
 		r.h.Evaluator.Worker = conflicts.NewClient(down.URL, down.Client())
 		top := r.open(1, "ACME-1", true, "s.txt")
