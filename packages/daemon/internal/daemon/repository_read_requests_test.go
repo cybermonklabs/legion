@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -15,14 +18,15 @@ import (
 type repositoryRequests struct{ total, charged int }
 
 var mainRepositoryRequests = map[string]repositoryRequests{
-	"steady hour":                                       {total: 6, charged: 2},
-	"GitHub fails 2 h":                                  {total: 70, charged: 2},
-	"GitHub fails 25 h, then a new issue":               {total: 622, charged: 2},
-	"a name read fails 2 h":                             {total: 54, charged: 18},
-	"an unread repository fails 2 h":                    {total: 43, charged: 3},
-	"an unread repository fails 25 h, then a new issue": {total: 319, charged: 3},
-	"an App is not installed 2 h":                       {total: 38, charged: 2},
-	"a start while GitHub fails, 1 h":                   {total: 40, charged: 0},
+	"steady hour":                                          {total: 6, charged: 2},
+	"GitHub fails 2 h":                                     {total: 70, charged: 2},
+	"GitHub fails 25 h, then a new issue":                  {total: 622, charged: 2},
+	"a name read fails 2 h":                                {total: 54, charged: 18},
+	"an unread repository fails 2 h":                       {total: 43, charged: 3},
+	"an unread repository fails 25 h, then a new issue":    {total: 319, charged: 3},
+	"an App is not installed 2 h":                          {total: 38, charged: 2},
+	"a start while GitHub fails, 1 h":                      {total: 40, charged: 0},
+	"the issue reconcile retries an unread repository 2 h": {total: 73, charged: 3},
 }
 
 type requestHarness struct {
@@ -89,11 +93,52 @@ func newRequestHarness(t *testing.T, before func(h *requestHarness), native bool
 	h.w, h.client, h.installs, _ = repositoryRigWith(t, h.installs, h.refresher.install, func(w *workflowRuntime) {
 		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, url, defaultBranchTTL, h.refresher.Now)
 		if native {
-			w.taskIssues = &taskIssueQueue{work: w}
+			w.taskIssues, w.issueReconcileWake = &taskIssueQueue{work: w}, make(chan struct{}, 1)
 		}
 	})
 	rigHandlers(h.w)
 	return h
+}
+
+var runIssueReconciliationFrame = frameOf((*workflowRuntime).runIssueReconciliation)
+
+func (h *requestHarness) reconcileIdle() bool {
+	if len(h.w.issueReconcileWake) != 0 {
+		return false
+	}
+	frame := runIssueReconciliationFrame + fmt.Sprintf("%p", h.w)
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	for dump := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+		header, frames, _ := strings.Cut(dump, "\n")
+		for strings.HasPrefix(frames, "runtime.") {
+			_, frames, _ = strings.Cut(frames, "\n")
+			_, frames, _ = strings.Cut(frames, "\n")
+		}
+		if strings.HasPrefix(frames, frame) {
+			return strings.Contains(header, " [select")
+		}
+	}
+	return false
+}
+
+func (h *requestHarness) runReconciling(t *testing.T, span time.Duration) {
+	t.Helper()
+	end := h.refresher.Now().Add(span)
+	for {
+		h.refresher.settle(t)
+		testwait.Eventually(t, "the issue reconcile waiting on its wake and its clock with no pass running", h.reconcileIdle)
+		armed := h.refresher.settle(t)
+		if len(armed) == 0 || armed[0].After(end) {
+			break
+		}
+		h.refresher.Set(armed[0])
+	}
+	h.refresher.Set(end)
 }
 
 func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing.T) {
@@ -145,13 +190,20 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			h.refresher.run(t, time.Hour)
 		}, served: []string{"acme/widgets", "zeta/tools"}},
 		{name: "the issue reconcile retries an unread repository 2 h", native: true, run: func(t *testing.T, h *requestHarness) {
+			ancestorFails := func(failing map[string]error) {
+				h.client.mu.Lock()
+				h.client.failing = failing
+				h.client.mu.Unlock()
+			}
 			h.installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
-			h.client.show(issue("LEGION-3690", "orbit/gadgets", "todo", true, "", 1))
-			h.w.wakeIssueReconcile("LEGION-3690")
-			h.refresher.run(t, 2*time.Hour)
+			ancestorFails(map[string]error{"LEGION-3690": &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}})
+			h.client.show(issue("LEGION-3691", "orbit/gadgets", "todo", true, "LEGION-3690", 1))
+			h.w.wakeIssueReconcile("LEGION-3691")
+			h.runReconciling(t, 2*time.Hour)
 			h.installs.setFailing(nil, "implement orbit/gadgets")
-			h.refresher.run(t, 3*time.Hour)
-		}},
+			ancestorFails(nil)
+			h.runReconciling(t, 3*time.Hour)
+		}, served: []string{"orbit/gadgets"}, recorded: map[string]string{"LEGION-3691": "orbit/gadgets"}},
 		{name: "a start while GitHub fails, 1 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, time.Hour)
 		}},
@@ -173,7 +225,11 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 					return issue != nil && issue.Repo == repo
 				})
 			}
-			if bound, measured := mainRepositoryRequests[path.name]; measured && (got.total > bound.total || got.charged > bound.charged) {
+			bound, measured := mainRepositoryRequests[path.name]
+			if !measured {
+				t.Fatalf("%q has no count measured on main to bound it", path.name)
+			}
+			if got.total > bound.total || got.charged > bound.charged {
 				t.Fatalf("%q sent %d requests, %d charged, want at most main's %d, %d charged", path.name, got.total, got.charged, bound.total, bound.charged)
 			}
 		})
