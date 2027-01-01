@@ -31,7 +31,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29 | -build linked|without-fix] [-drop <hold point>]... [-timeout <duration>] [-run <pattern> | -tests <prefix> | -tests <test>/<subtest path>] [-count <n>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29 | -build linked|without-fix] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
   echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <empty dir>" >&2
   exit 2
 }
@@ -40,11 +40,9 @@ module="$envoy"
 server=""
 output=""
 drops=()
-run=""
-count=1
 preparing=""
 prepare=""
-tests=""
+tests=TestForcedOrder
 race=-race
 build_only=""
 binaries=""
@@ -81,22 +79,6 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
-      shift 2
-      ;;
-    -run)
-      [ $# -ge 2 ] || usage
-      [ -n "$2" ] || die "-run '' selects no test: give a pattern that starts with ^TestForcedOrder, or leave -run out for every forced-order test"
-      [[ "$2" =~ ^\^TestForcedOrder[A-Za-z0-9_]*\$?(/.*)?$ ]] ||
-        die "-run $2 does not start with ^TestForcedOrder and the rest of one test name (letters, digits or underscores, an optional \$, then any /<subtest pattern>), so it could select a test that holds nothing"
-      run="$2"
-      shift 2
-      ;;
-    -count)
-      [ $# -ge 2 ] || usage
-      case "$2" in
-        '' | *[!0-9]* | 0*) die "-count '$2' is no whole number of 1 or more" ;;
-      esac
-      count="$2"
       shift 2
       ;;
     -prepare)
@@ -142,18 +124,6 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ -n "$run" ] && [ -n "$tests" ]; then
-  die "-run and -tests both select tests: give one of them"
-fi
-tests="${tests:-TestForcedOrder}"
-ran_test="^$tests"'[^/]*$'
-not_ran="no $tests test of the package ran: each skipped, or none matched"
-if [ -n "$run" ] && [ "$run" != "^$tests" ]; then
-  not_ran="-run $run selected no test of the package that ran"
-  case "$run" in
-    */*) ran_test="^$tests"'[^/]*/' ;;
-  esac
-fi
 if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
   [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
@@ -223,10 +193,6 @@ if [[ $tests == */* ]]; then
     run_pattern+="/^$subtest\$"
   done
 fi
-if [[ $tests == */* ]]; then
-  ran_test="^$tests(/.*)?\$"
-fi
-run="${run:-$run_pattern}"
 timeout="${GO_TEST_TIMEOUT:-10m}"
 deadline_margin=60
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
@@ -283,7 +249,11 @@ follow() {
   {
     "$runner" "$@" |
       tee --output-error=exit "$events" |
-      jq --unbuffered -nRj --arg tests "$tests" --arg ran_test "$ran_test" --arg not_ran "$not_ran" '
+      jq --unbuffered -nRj --arg tests "$tests" '
+        def selected($name):
+          if $tests | contains("/") then $name == $tests or ($name | startswith($tests + "/"))
+          else $name | test("^" + $tests + "[^/]*$") end;
+
         def start_line: if .open_source == null then "" else "\n" end;
 
         # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -308,12 +278,12 @@ follow() {
                 | ($event.Output // "") as $output
                 | if $package == "" then emit($output; $package)
                   elif ($event.Action == "pass" or $event.Action == "fail")
-                    and ($event.Test // "" | test($ran_test)) then
+                    and selected($event.Test // "") then
                     .ran[$package] = true | emit($output; $package)
                   elif $event.Action == "output" and $event.Test == null
                     and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                     .refused += [$package]
-                    | emit("FAIL\t\($package)\t(forced-order.sh: \($not_ran))\n"; null)
+                    | emit("FAIL\t\($package)\t(forced-order.sh: no \($tests) test of the package ran: each skipped, or none matched)\n"; null)
                   else emit($output; $package) end
               end
           end;
@@ -400,7 +370,7 @@ if [ -n "$binaries" ]; then
           code=0
           (cd "${given_dirs[$i]}" &&
             exec "$binaries/test2json" -t -p "${given_imports[$i]}" ${launch[@]+"${launch[@]}"} "${given_binaries[$i]}" \
-              -test.v=test2json -test.paniconexit0 -test.count="$count" -test.timeout="$timeout" -test.run "$run") ||
+              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "$run_pattern") ||
             code=$?
           printf '{"ForcedOrderExit":%d}\n' "$code"
           exit "$code"
@@ -754,7 +724,7 @@ empty="$(awk -v prefix="$top_pattern" '
 [ -z "$empty" ] || die "no $tests test in: $empty"
 
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count="$count" -v -timeout "$timeout" -run "$run" "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "$run_pattern" "$@"
 }
 
 follow run_forced_order_tests "$@"
