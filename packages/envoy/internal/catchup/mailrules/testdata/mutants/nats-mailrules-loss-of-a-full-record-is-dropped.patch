@@ -11,4 +11,4 @@
 +	return open
  }
  
- // AddGap inserts next in noted order, using the fresh joinedID if overflow joins two losses.
+ // AddWentBack is AddGap for a session that is on the old path again, and it always has room. An open gap that says so of
