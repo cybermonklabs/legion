@@ -75,4 +75,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Before a success claim, delivery push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
 - **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Resolve the threads you answer and the threads the reviewer names. Send a finding that needs a new requirement to the architect.
 - **Returned work:** Use `skill://executing-plans` for findings or failed checks. Use the task's existing delivery branch and repeat steps 4 to 6 under “Repeat checks”. If preparation fails, follow “Manual branch recovery”. During an assigned CI fix, you alone push to the delivery branch. Running checkers send their findings to the same fix. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
-- **Legion retro task:** Use `skill://legion-retro`. Record the plan rating and its reason, and reusable lessons for skills. Report defects by the task's route, and report incidental or late defects to the architect for the issue's next change. Leave the workspace, refs and review head alone during the retro. Finish the retro without changing code or sending the task back.
+
+- **Legion retro task:** Use `skill://legion-retro` to route findings and record the plan rating, its reason and reusable lessons.
+  Leave the workspace, refs and review head alone during the retro.
+  Complete the retro without sending work back.

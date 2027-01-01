@@ -1790,7 +1790,7 @@ func (b *liveDispatch) openHistory(key string) {
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
-// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
+// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/issues/workflow_reports.go, bindReportLaunch); a
 // DELETE of the same path retires it.
 type liveRunLaunch struct {
 	number    uint64
