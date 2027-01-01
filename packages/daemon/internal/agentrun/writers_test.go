@@ -172,7 +172,7 @@ func TestEachMessageHasItsWriterAfterARestartAlsoWhenTheEndOfItsTurnCouldNotSave
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				r := limited(t, does(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) }))
+				r := limited(t, begins(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) }))
 				file := filepath.Join(r.dir, "writers.jsonl")
 				var fails atomic.Bool
 				fails.Store(true)
