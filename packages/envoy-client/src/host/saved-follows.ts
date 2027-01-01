@@ -170,7 +170,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       if (isAsk(change)) {
         const { topics = [], asked = [] } = change.added;
         for (const topic of [...topics, ...asked].flatMap(formsOf)) {
-          lastAskAt.set(topic, record.recordedAt);
+          lastAskAt.set(topic, Math.max(lastAskAt.get(topic) ?? 0, record.recordedAt));
         }
       }
       for (const topic of sets.topics) {
@@ -181,6 +181,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
       for (const topic of before?.topics ?? []) {
         if (!sets.topics.has(topic)) askedAt.delete(topic);
+        if (!sets.topics.has(topic)) for (const form of formsOf(topic)) lastAskAt.delete(form);
         if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);

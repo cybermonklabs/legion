@@ -146,6 +146,16 @@ describe("a saved removal by Dispatch", () => {
       left: { topics: both, asked: both },
     },
     {
+      what: "is compared with the newest ask, also where the line of an older one stands after it",
+      lines: [asked(both, 20_000), asked(both, 10_000), removal(15_000)],
+      left: { topics: both, asked: both },
+    },
+    {
+      what: "is not compared with an ask from before the topic was last left",
+      lines: [asked(both, 90_000), ended(30_000, {}), asked(both, 40_000), removal(50_000)],
+      left: gone,
+    },
+    {
       what: "ends one topic of its line and leaves the other, each by its own last ask",
       lines: [asked(both, 1_000), asked([ISSUE], 20_000), removal(10_000)],
       left: { topics: [ISSUE], asked: [ISSUE], unfollowed: [WIDE] },
