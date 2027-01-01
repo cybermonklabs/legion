@@ -145,7 +145,7 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 		}
 		table = append(table, public, internal)
 
-		one := core.RoutesAndEntries([]core.ApiRouteForTest{internal})
+		one := []core.ApiRouteForTest{internal}
 		for what, refused := range map[string][]string{
 			"its sight class":               usecases.SightClassRefusalsForTest(one),
 			"the issue that it targets":     requestkit.MisplacedIssueTargetsForTest(one),
@@ -156,7 +156,7 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 				t.Errorf("%s loses %s at its internal address: %s", name, what, strings.Join(refused, "; "))
 			}
 		}
-		for at, here := range core.RoutesAndEntries([]core.ApiRouteForTest{public}) {
+		for at, here := range []core.ApiRouteForTest{public} {
 			there := one[at]
 			if here.Ref.Entry {
 				name = here.Method + " " + here.Pattern + " as a case of " + row.Method + " " + row.Pattern

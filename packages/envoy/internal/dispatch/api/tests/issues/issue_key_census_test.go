@@ -619,7 +619,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 }
 
 func issueKeyWrites(table []core.ApiRouteForTest) []core.ApiRouteForTest {
-	return slices.DeleteFunc(core.RoutesAndEntries(table), func(route core.ApiRouteForTest) bool {
+	return slices.DeleteFunc(slices.Clone(table), func(route core.ApiRouteForTest) bool {
 		return route.Method == http.MethodGet || route.AtSecondAddress()
 	})
 }

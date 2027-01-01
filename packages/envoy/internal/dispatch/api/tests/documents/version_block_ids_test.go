@@ -129,7 +129,7 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 
 func versionRoutePatterns(table []core.ApiRouteForTest) []string {
 	var patterns []string
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range table {
 		if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}") {
 			patterns = append(patterns, route.Method+" "+route.Pattern)
 		}

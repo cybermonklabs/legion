@@ -30,7 +30,7 @@ func everyEventStreamIsAsked(t *testing.T, routes []core.ApiRouteForTest) {
 
 func eventStreamsOf(routes []core.ApiRouteForTest) []string {
 	declared := map[string]bool{}
-	for _, route := range core.RoutesAndEntries(routes) {
+	for _, route := range routes {
 		if route.Kind == core.KindStreamForTest || slices.Contains(core.ApiRouteShapeForTest(route).OpaqueContentTypes, "text/event-stream") {
 			declared[strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")] = true
 		}

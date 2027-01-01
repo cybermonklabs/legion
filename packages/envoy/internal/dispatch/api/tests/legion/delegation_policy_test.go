@@ -138,7 +138,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	})
 
 	table := apptest.ReadOnlyTable()
-	for index, route := range core.RoutesAndEntries(table) {
+	for index, route := range append([]core.ApiRouteForTest{}, table...) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			outsideRoster := name == apitest.OutsideTaskGrantsReadRow

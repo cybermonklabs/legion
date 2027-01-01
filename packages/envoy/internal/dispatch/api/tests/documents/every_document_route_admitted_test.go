@@ -67,7 +67,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig.table = slices.Concat(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), requestkit.MountRowForTest(onlyACase))
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
-	for _, route := range core.RoutesAndEntries(rig.table) {
+	for _, route := range append([]core.ApiRouteForTest{}, rig.table...) {
 		name := route.Method + " " + route.Pattern
 		switch {
 		case testserver.NamesADocument(route):

@@ -41,7 +41,7 @@ func filteredSightFaults(routes []core.ApiRouteForTest, listed map[string]string
 	served := map[string]bool{}
 	for route := range core.AnsweringRoutes(routes) {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2 || route.Sight != core.SightFilteredForAPI || route.AtSecondAddress() || served[name] {
+		if route.Version != core.ApiV2 || route.Sight != core.SightFilteredForAPI || served[name] {
 			continue
 		}
 		served[name] = true
