@@ -712,11 +712,6 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
     reason:
       "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
   },
-  row_security_switch: {
-    class: "server",
-    reason:
-      "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
-  },
   github_repository_identity_cursor: {
     class: "server",
     reason:
