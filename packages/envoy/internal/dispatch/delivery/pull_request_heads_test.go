@@ -2421,8 +2421,7 @@ func refuseBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (a
 	}
 	return func() {
 		if _, err := pool.Exec(ctx, `drop trigger refuse_branch_commits on branch_commits; drop function refuse_branch_commits()`); err != nil {
-			t.Fatalf("take the rows of branch_commits again: %v", err)
-		}
+			t.Fatalf("take the rows of branch_commits again: %v", err)		}
 	}
 }
 

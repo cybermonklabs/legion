@@ -1,5 +1,0 @@
--- replaces: 20261117025904_artifact_versions_refs_forms_trigger.up.sql sha256:d7dd968ef9a032891ae96a6807482c9d131ed4fb2fa928900a9663a5ad4c943a
--- replaces: 20261117025904_artifact_versions_refs_forms_trigger.up.sql sha256:95b1668005494051b62fb72ac530d10d46fff8e6aaa7746f6c59cc8eb02c4bb8
--- replaces: 20261117025904_artifact_versions_refs_forms_trigger.up.sql sha256:7e4b49cfea9beb16a5563374753045f6ea5b48607f72157179a03657f08b44c6
-create trigger artifact_versions_refs_forms_owed after insert on artifact_versions
-  for each row when (new.markdown is not null) execute function refs_forms_owe_version();
