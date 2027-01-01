@@ -1,17 +1,35 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
-import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
+import { artifactBlocksQuery, issueTimelineQuery } from "../../api/queries";
+import type {
+  Artifact,
+  IssueTimeline,
+  ReferenceTarget,
+  StepRecord,
+  TimelineTask,
+} from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -27,6 +45,14 @@ import {
 import { stepVariant } from "../steps/steps-model";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
+
+const Timeline = lazy(() =>
+  import("../issue-page/timeline/Timeline").then((module) => ({ default: module.Timeline }))
+);
+
+function showsWork(read: IssueTimeline): boolean {
+  return read.tasks.length > 0 || read.outputs.length > 0;
+}
 
 function BlockLink({
   reference,
@@ -215,24 +241,88 @@ function Task({
   );
 }
 
+interface PlanChartState {
+  readonly box: (element: HTMLDivElement | null) => void;
+  readonly pending: boolean;
+  readonly shown: boolean;
+}
+
+function usePlanChart(issueKey: string): PlanChartState {
+  const timeline = useQuery(issueTimelineQuery(issueKey));
+  const shown = timeline.data === undefined ? timeline.isError : showsWork(timeline.data);
+  const [drawn, setDrawn] = useState(false);
+  const box = useCallback((element: HTMLDivElement | null) => {
+    if (element !== null) setDrawn(true);
+  }, []);
+  const pending = shown ? !drawn : timeline.data === undefined && !timeline.isError;
+  return { box, pending, shown };
+}
+
+function PlanChart({
+  artifact,
+  box,
+  issueKey,
+  onOpenStep,
+}: {
+  artifact: Artifact | undefined;
+  box: PlanChartState["box"];
+  issueKey: string;
+  onOpenStep: ((stepId: string) => void) | undefined;
+}): ReactNode {
+  const blocks = useQuery({
+    ...artifactBlocksQuery(artifact?.id ?? ""),
+    enabled: artifact !== undefined,
+  });
+  const data = blocks.isError ? undefined : blocks.data;
+  const order = useMemo(() => planTasks(artifact, data).map((task) => task.id), [artifact, data]);
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  const openRow = (row: TimelineTask): void => {
+    if (onOpenStep !== undefined && order.includes(row.key)) {
+      onOpenStep(row.key);
+      return;
+    }
+    const address = new URLSearchParams(keptConversationSwitch(search));
+    address.set("task", row.key);
+    navigate(`${buildIssuePath({ key: issueKey, kind: "plan" })}?${address}`);
+  };
+  return (
+    <Suspense fallback={null}>
+      <div data-testid="plan-timeline" ref={box}>
+        <Timeline
+          issueKey={issueKey}
+          onEnterRow={openRow}
+          onPressRow={openRow}
+          order={order}
+          pageKeys={false}
+        />
+      </div>
+    </Suspense>
+  );
+}
+
 function Tasks({
   active,
   addressed,
   addressPosition,
   artifact,
+  chart,
   issueKey,
   documentPending = false,
   legacy,
   markEmpty,
+  onOpenStep,
 }: {
   active: boolean;
   addressed: string | undefined;
   addressPosition: RunAddress | undefined;
   artifact: Artifact | undefined;
+  chart: PlanChartState;
   issueKey: string;
   documentPending?: boolean;
   legacy: boolean;
   markEmpty: boolean;
+  onOpenStep: ((stepId: string) => void) | undefined;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
   const query = useStepRecords(
@@ -300,9 +390,14 @@ function Tasks({
     legacy && artifact !== undefined && target === undefined && query.data === undefined;
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
-  // The editor above the cards can gain its height after the runs arrive.
+
+  // The editor and the chart above the cards can gain their height after the runs arrive.
   const placement = (addressed: boolean) =>
-    loadingRuns ? "loading" : addressed && documentPending ? "before-text" : "ready";
+    loadingRuns
+      ? "loading"
+      : addressed && (documentPending || chart.pending)
+        ? "before-text"
+        : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
@@ -379,6 +474,14 @@ function Tasks({
 
   return (
     <>
+      {chart.shown ? (
+        <PlanChart
+          artifact={artifact}
+          box={chart.box}
+          issueKey={issueKey}
+          onOpenStep={onOpenStep}
+        />
+      ) : null}
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
       {cards}
@@ -393,6 +496,7 @@ export function PlanTab({
   children,
   documentHasWords,
   issueKey,
+  onOpenStep,
 }: RoleDocumentTabProps): ReactNode {
   const { key, pathname, search } = useLocation();
   const legacy = pathname.endsWith("/steps");
@@ -408,6 +512,7 @@ export function PlanTab({
       addressPosition.readerMoved = true;
     });
   }, [addressPosition]);
+  const chart = usePlanChart(issueKey);
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
@@ -424,9 +529,11 @@ export function PlanTab({
           addressed={addressed}
           addressPosition={addressPosition}
           artifact={artifact}
+          chart={chart}
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
+          onOpenStep={onOpenStep}
         />
       </div>
     );
@@ -443,10 +550,12 @@ export function PlanTab({
         addressed={addressed}
         addressPosition={addressPosition}
         artifact={artifact}
+        chart={chart}
         documentPending={documentHasWords === undefined}
         issueKey={issueKey}
         legacy={legacy}
         markEmpty={documentHasWords === false}
+        onOpenStep={onOpenStep}
       />
     </section>
   );

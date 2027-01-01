@@ -7,6 +7,7 @@ import type {
   GraphReferences,
   IssueCoverage,
   IssueReferences,
+  IssueTimeline,
 } from "../api/types";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
@@ -43,6 +44,16 @@ export function answerIssuePageReads(
         node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
       } satisfies GraphReferences);
     }),
+    http.get("/api/v2/issues/:key/timeline", ({ params }) =>
+      Response.json({
+        as_of: "2026-09-09T00:00:00Z",
+        closed_at: null,
+        due_date: null,
+        issue_key: String(params.key),
+        outputs: [],
+        tasks: [],
+      } satisfies IssueTimeline)
+    ),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/artifacts/:id/text", () =>
       Response.json({
