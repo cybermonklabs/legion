@@ -325,8 +325,4 @@ create or replace trigger zz_row_security_stamp_unfilled before update on public
 create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
 -- A document that was removed before this table existed has left its event alone.
-insert into public.question_document_removals (artifact_id)
-  select distinct removed.id
-    from (select (case when (payload -> 'artifact' ->> 'id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (payload -> 'artifact' ->> 'id')::uuid end) as id from public.events where type = 'artifact.removed') removed
-   where removed.id is not null
-  on conflict (artifact_id) do nothing;
+select 1;
