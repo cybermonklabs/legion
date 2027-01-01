@@ -21,6 +21,7 @@ keep() {
   "$here/overload.sh" report || true
   "$here/overload.sh" stop >/dev/null 2>&1 || true
   cp "$ov"/{report.md,state.json,rows.tsv,left-out.txt,plan.json,search-plan.json,copy.json,pods-events.jsonl,samples.jsonl} "$out/" 2>/dev/null || true
+  cat "$LOADTEST_ROOT"/pg/log/* 2>/dev/null | gzip >"$out/postgres-log.gz" || true
   cp "$ov"/*.log "$LOADTEST_ROOT"/logs/*.out "$out/" 2>/dev/null || true
   gzip -c "$ov/pools.jsonl" >"$out/pools.jsonl.gz" 2>/dev/null || true
   for dir in "$ov"/runs/*/; do

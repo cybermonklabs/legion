@@ -42,6 +42,7 @@
 #   OVERLOAD_FIRST_RATE    the search's first rate (default 6)
 #   OVERLOAD_PG_MEMORY     directory in memory that holds Postgres's data and log (default /dev/shm/overload-pg)
 #   OVERLOAD_PG_BUFFERS    shared_buffers (default 8GB)
+#   OVERLOAD_PG_SETTINGS   more lines for postgresql.conf, for a run that asks what Postgres did
 #   OVERLOAD_DELIVERIES    GitHub's deliveries a second in the listener part (default 117: a tenth of
 #                          the 4.2 million an hour of the test at ten times)
 #   OVERLOAD_LISTENER_GONE seconds between the listener's end and its next start (default 0)
@@ -233,6 +234,8 @@ shared_buffers = ${OVERLOAD_PG_BUFFERS:-8GB}
 effective_cache_size = ${OVERLOAD_PG_BUFFERS:-8GB}
 max_wal_size = 16GB
 checkpoint_timeout = 15min
+log_autovacuum_min_duration = 0
+${OVERLOAD_PG_SETTINGS:-}
 EOF
 }
 
