@@ -169,7 +169,7 @@ type unnamedResults struct {
 	multi  *pgconn.MultiResultReader
 	queued []*pgx.QueuedQuery
 	next   int
-	rows   *unnamedRows
+	rows   *tracedRows
 	err    error
 	closed bool
 }
@@ -220,7 +220,9 @@ func (r *unnamedResults) Query() (pgx.Rows, error) {
 		rows, _ := pgx.FailedBatchResults(&pgx.Batch{}, err).Query()
 		return rows, err
 	}
-	r.rows = &unnamedRows{Rows: pgx.RowsFromResultReader(r.conn.TypeMap(), reader), results: r, queued: queued, started: started}
+	r.rows = &tracedRows{Rows: pgx.RowsFromResultReader(r.conn.TypeMap(), reader), conn: r.conn, end: func(tag pgconn.CommandTag, err error) {
+		r.trace(queued, started, tag, err)
+	}}
 	return r.rows, nil
 }
 
@@ -277,26 +279,25 @@ func (r *unnamedResults) trace(queued *pgx.QueuedQuery, started time.Time, tag p
 	}
 }
 
-type unnamedRows struct {
+type tracedRows struct {
 	pgx.Rows
-	results *unnamedResults
-	queued  *pgx.QueuedQuery
-	started time.Time
-	closed  bool
+	conn   *pgx.Conn
+	end    func(tag pgconn.CommandTag, err error)
+	closed bool
 }
 
-func (r *unnamedRows) Conn() *pgx.Conn { return r.results.conn }
+func (r *tracedRows) Conn() *pgx.Conn { return r.conn }
 
-func (r *unnamedRows) Close() {
+func (r *tracedRows) Close() {
 	if r.closed {
 		return
 	}
 	r.closed = true
 	r.Rows.Close()
-	r.results.trace(r.queued, r.started, r.CommandTag(), r.Err())
+	r.end(r.CommandTag(), r.Err())
 }
 
-func (r *unnamedRows) Next() bool {
+func (r *tracedRows) Next() bool {
 	if r.Rows.Next() {
 		return true
 	}
@@ -304,7 +305,7 @@ func (r *unnamedRows) Next() bool {
 	return false
 }
 
-func (r *unnamedRows) Scan(dest ...any) error {
+func (r *tracedRows) Scan(dest ...any) error {
 	if err := r.Rows.Scan(dest...); err != nil {
 		r.Close()
 		return err
@@ -312,7 +313,7 @@ func (r *unnamedRows) Scan(dest ...any) error {
 	return nil
 }
 
-func (r *unnamedRows) Values() ([]any, error) {
+func (r *tracedRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
 	if err != nil {
 		r.Close()

@@ -161,6 +161,20 @@ var countedBuild struct {
 }
 
 func TestMain(m *testing.M) {
+	_, noDiffBase := os.LookupEnv("PMDOC_DIFF_NO_BASE")
+	var children []string
+	if !noDiffBase && os.Getenv("PMDOC_DIFF_BASE") == "" {
+		children = append(children, "TestDifferentialCompare")
+	}
+	if os.Getenv("PMDOC_DIFF_OUT") == "" {
+		children = append(children, "TestDifferentialDump")
+	}
+	if os.Getenv(countedModeEnv) == "" {
+		children = append(children, "TestHeavyBodiesCountedHelper")
+	}
+	if len(children) > 0 {
+		testwait.SkipChildTests(children...)
+	}
 	code := testwait.Run(m)
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
