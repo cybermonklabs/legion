@@ -44,8 +44,6 @@ func (r *rig) wantCompaction(done <-chan compacted, want bool, reason string) {
 	}
 }
 
-// compacts plays Claude Code's own command as the real program showed it: the updates, and an answer
-// that says end_turn whatever became of the compaction.
 func compacts(statuses ...string) func(*agentruntest.Turn) agentruntest.Outcome {
 	return func(turn *agentruntest.Turn) agentruntest.Outcome {
 		if !strings.HasPrefix(turn.Text(), "/compact") {
@@ -212,7 +210,6 @@ func TestCancelThatTheProgramIgnoresIsNotKnown(t *testing.T) {
 		if cancelled, err := r.daemon.orders().CancelTurn(t.Context(), r.opened, r.running()); cancelled || !errors.Is(err, agentrun.ErrNotKnown) {
 			t.Fatalf("got %v, %v, want not known", cancelled, err)
 		}
-		// The daemon waits 30 seconds for the answer.
 		if waited := time.Since(asked); waited >= 30*time.Second {
 			t.Fatalf("the answer came after %s, when the daemon had stopped waiting", waited)
 		}

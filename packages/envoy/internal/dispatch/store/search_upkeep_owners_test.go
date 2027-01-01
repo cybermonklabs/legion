@@ -142,7 +142,7 @@ func openBeforeTheSearchUpkeepsOwners(t *testing.T) (*Store, *pgx.Conn) {
 	execFixture(t, t.Context(), database, "make the table that only the owner writes, and one process of the search upkeep", `
 		create table owner_only (written_by text not null);
 		insert into server_process_search_upkeep (instance) values ('00000000-0000-4000-8000-000000000001')`)
-	execFixture(t, t.Context(), database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	execScript(t, t.Context(), database, "let the reader make temporary tables", readerMakesTemporaryTables)
 	return database, connectForTest(t, t.Context(), database)
 }
 
@@ -241,7 +241,7 @@ func TestTheSearchUpkeepsOwnersMigrationRefusesARightToExecuteATriggerFunction(t
 		}
 	}
 	before := publicFunctionRights(t, database, `true`)
-	_, err := database.Pool.Exec(ctx, text)
+	err := runScript(ctx, database, text)
 	requireMigrationRefused(t, database, searchUpkeepOwnersVersion, err, pgerrcode.ObjectNotInPrerequisiteState, before, open...)
 	if got := strings.Count(err.Error(), "PUBLIC may execute"); got != len(open) || got == 0 {
 		t.Errorf("the refusal names %d functions that PUBLIC may execute, want the %d trigger functions that the migration gives to their owner: %v", got, len(open), err)

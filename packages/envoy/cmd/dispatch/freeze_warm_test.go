@@ -86,7 +86,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"},
+	})
 	process.waitHealthy(t)
 
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -231,8 +232,12 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	has, err := holds(ctx, js, rigStreams[2])
-	if err != nil || has.Msgs < 10 || has.Msgs < uint64(stored) || has.FirstSeq != 1 || has.NumDeleted != 0 || has.Bytes > 64<<10 {
+	var has jetstream.StreamState
+	testwait.Eventually(t, "the bucket to hold the rows that were on their way at the refusal", func() bool {
+		has, err = holds(ctx, js, rigStreams[2])
+		return err != nil || has.Msgs >= 10
+	})
+	if err != nil || has.Msgs < uint64(stored) || has.FirstSeq != 1 || has.NumDeleted != 0 || has.Bytes > 64<<10 {
 		t.Fatalf("%d rows were answered, and the bucket holds %d in %d bytes, from %d on and without %d, %v; want each row that it took, within the cap", stored, has.Msgs, has.Bytes, has.FirstSeq, has.NumDeleted, err)
 	}
 }

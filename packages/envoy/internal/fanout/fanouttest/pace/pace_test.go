@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -119,10 +120,10 @@ func (c containerReplica) wait(ctx context.Context, replica testcontainers.Conta
 		return run, fmt.Errorf("open the test's Docker: %w", err)
 	}
 	defer docker.Close()
-	ended, failed := docker.ContainerWait(ctx, replica.GetContainerID(), container.WaitConditionNotRunning)
+	waited := docker.ContainerWait(ctx, replica.GetContainerID(), client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 	select {
-	case <-ended:
-	case err := <-failed:
+	case <-waited.Result:
+	case err := <-waited.Error:
 		return run, fmt.Errorf("wait for the replica: %w", err)
 	}
 	c.r.Replica.WallSeconds = time.Since(began).Seconds()

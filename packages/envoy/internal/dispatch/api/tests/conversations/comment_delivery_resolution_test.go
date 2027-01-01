@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -258,6 +259,16 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	}
 }
 
+// strandUntried leaves the intents of comment as a relay does that stopped after it had read the target and
+// before it marked its try.
+func strandUntried(t *testing.T, database *store.Store, comment string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = null where post_id = $1`, comment); err != nil {
+		t.Fatalf("take the mark of the try back: %v", err)
+	}
+	apitest.StrandIntentsOf(t, database, comment)
+}
+
 // A resend of a pending role mention's attempt keeps the holder its create-time resolution pinned:
 // the relay rechecks that pinned session alone when it sends (mentionResolutionFor) - never the role
 // again, so a holder that changed meanwhile is not sent that attempt.
@@ -285,7 +296,7 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 		`, comment.ID); err != nil {
 			t.Fatalf("restore the pending role delivery: %v", err)
 		}
-		apitest.StrandIntentsOf(t, database, comment.ID)
+		strandUntried(t, database, comment.ID)
 	}
 
 	registry.update(func(state *roleMentionRegistry) { state.holder, state.sent, state.sessionReads = "s2", nil, 0 })
@@ -578,7 +589,7 @@ func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	}
 	roleAvailable = true
 	sends = 0
-	apitest.StrandIntentsOf(t, database, comment.ID)
+	strandUntried(t, database, comment.ID)
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
 		t.Fatalf("the comment's attempts = %#v, want its one", settled)

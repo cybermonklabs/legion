@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -234,7 +236,7 @@ func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
 	}
 	architect := f.Worker(t, "session-default-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 	finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 	after := ready()
 	roles := make([]string, 0, len(after))
@@ -469,13 +471,16 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 		name         string
 		siblingFirst bool
 		failLast     bool
+		laterFirst   bool
 	}{
 		{name: "the input merges first"},
 		{name: "the sibling merges first", siblingFirst: true},
+		{name: "the input merges first and only the later merge reports", laterFirst: true},
+		{name: "the sibling merges first and only the later merge reports", siblingFirst: true, laterFirst: true},
 		{name: "a defect belongs to its own delivery", failLast: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if found := checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast, ""); found != "" {
+			if found := checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast, tc.laterFirst, ""); found != "" {
 				t.Fatalf("healthy delivery reported fault %q", found)
 			}
 		})
@@ -499,14 +504,18 @@ func TestSeparateDeliveryVerificationControls(t *testing.T) {
 		creditProductionTwice, prematureClose, holdUnrelatedStart,
 	} {
 		t.Run(string(fault), func(t *testing.T) {
-			if found := checkProductionFollowsEachProtectedMerge(t, false, false, fault); found != fault {
+			if found := checkProductionFollowsEachProtectedMerge(t, false, false, false, fault); found != fault {
 				t.Fatalf("damaged delivery reported %q, want %q", found, fault)
 			}
 		})
 	}
 }
 
-func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast bool, fault separateDeliveryFault) separateDeliveryFault {
+// checkProductionFollowsEachProtectedMerge delivers two tasks at two protected merges, the earlier
+// merge (first) and the later one (second). With laterFirst, only the later merge's production
+// check reports at first, and the earlier merge's still holds the close; otherwise the earlier
+// merge's reports first, and the later merge's holds the close.
+func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast, laterFirst bool, fault separateDeliveryFault) separateDeliveryFault {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -532,6 +541,9 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
 		t.Fatal(err)
 	}
+	// The Verification configures work after the merge from the start, so a production duty that is
+	// not offered before protected delivery is the store's answer, not the Verification's.
+	listAfterMergeCheck(t, f)
 	type mergeCase struct {
 		task, head, landed string
 		number             int
@@ -703,7 +715,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
 			apicode.ClosePullRequestOpen, "still open")
 		state := close.CloseState(t, close.Daemon)
-		if !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+		if !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseDeliveryMissing.Name() && slices.Contains(blocker.Keys, second.task)
 		}) {
 			t.Fatalf("the open reviewer-only task did not hold delivery and close: %+v", state)
@@ -757,7 +769,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		slices.Sort(keys)
 		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, keys...)
 		state := close.CloseState(t, close.Daemon)
-		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Equal(slices.Sorted(slices.Values(blocker.Keys)), keys)
 		}) {
 			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
@@ -771,24 +783,54 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if !f.Workflow(t).Open || close.Events(t, "issue.closed") != 0 {
 		return prematureClose
 	}
+	// d1 passes at the later merge, which holds the earlier one. Both merges carry the fixture's
+	// one merge time, so the stored ancestry is what makes the later merge the default branch's
+	// merge of the issue, in either order.
+	apitest.SeedExec(t, f.Database, "the later merge holds the earlier one", `insert into commit_holds
+		(repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, true, now())`,
+		apitest.SettlementRepo, second.landed, first.landed)
+	passAfterMerge(t, f, "d1", second.landed)
 	requireProductionHold(firstSlot.Key, secondSlot.Key)
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
+	var secondCheck, secondBinding string
+	var secondWorker testserver.TourCaller
+	takeSecond := func() {
+		t.Helper()
+		secondCheck = testserver.TakeGeneratedRolesTask(t, f, secondSlot)
+		secondWorker = f.Worker(t, "session-production-second")
+		secondBinding = uuid.NewString()
+		apitest.WantStatus(t, "confirm the second production check at its exact merge",
+			f.Call(t, http.MethodPut, "/runs/"+secondCheck+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+				"team_run": f.Team, "session": secondWorker.Token, "binding_id": secondBinding,
+				"repository": apitest.SettlementRepo, "pull_request": second.number, "revision": second.landed,
+				"readiness_revision": f.LaunchRevision(t, secondCheck),
+			}), http.StatusOK)
+	}
+	if laterFirst {
+		takeSecond()
+		f.ReportFor(t, secondCheck, secondBinding, secondWorker, report.Facts{
+			Summary: "Check of the later protected delivery", Body: "{}", Commit: second.landed, Verdict: "pass",
+		})
+		if result := apitest.TaskAttemptIn(t, f.Workflow(t), secondCheck); !result.PassStands || result.Decision != "pass" {
+			t.Fatalf("the later merge's exact production result did not stand: %+v", result)
+		}
+		requireProductionHold(firstSlot.Key)
+	}
 	apitest.WantStatus(t, "refuse a production report on the pull request head", f.Submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	facts.Commit = first.landed
 	firstReceipt := f.ReportFor(t, attempt, binding, worker, facts)
 	if result := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !result.PassStands || result.Decision != "pass" {
 		t.Fatalf("the exact protected-delivery result did not stand: %+v", result)
 	}
+	if laterFirst {
+		testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+		if state := close.CloseState(t, close.Daemon); state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" || close.Events(t, "issue.closed") != 1 {
+			t.Fatalf("the close did not verify once each merge's production check passed: %+v", state)
+		}
+		return ""
+	}
 	requireProductionHold(secondSlot.Key)
-	secondCheck := testserver.TakeGeneratedRolesTask(t, f, secondSlot)
-	secondWorker := f.Worker(t, "session-production-second")
-	secondBinding := uuid.NewString()
-	apitest.WantStatus(t, "confirm the second production check at its exact merge",
-		f.Call(t, http.MethodPut, "/runs/"+secondCheck+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
-			"team_run": f.Team, "session": secondWorker.Token, "binding_id": secondBinding,
-			"repository": apitest.SettlementRepo, "pull_request": second.number, "revision": second.landed,
-			"readiness_revision": f.LaunchRevision(t, secondCheck),
-		}), http.StatusOK)
+	takeSecond()
 	if !failLast {
 		if fault == creditProductionTwice {
 			apitest.WantStatus(t, "refuse crediting the first delivery's pass to the second",
@@ -1162,7 +1204,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	confirm(review, f.Worker(t, "session-forward-reviewer"), checked)
 	owner := f.Worker(t, "session-forward-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	accept := f.Take(t, "accept", f.Team)
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "confirm the acceptance on the shared revision without a pull assignment", f.Call(t, http.MethodPut,

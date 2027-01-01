@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -44,9 +45,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (wide, " +
-			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
+			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (one-wide, " +
+			"the one keyword list read from the index over every kind, one-narrow, made of each kind's best " +
+			strconv.Itoa(contracts.SearchKindDepth) + " in the kind's own index, or one-author, as one-narrow but from the items of the author the search " +
+			"names for each kind of which at most " + strconv.Itoa(core.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
+			"server keeps a list for each kind, wide, each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			strconv.Itoa(searchkit.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
 			strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
@@ -58,14 +62,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
 			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
-			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
+			strconv.Itoa(searchkit.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each of documents and comments whose count pass ended in a search filtered by status, author or a written time that " +
 			"held the process's extended-budget place, and one for a list that a search with one of these filters, holding that place or not, made first of the issues, asks or messages " +
 			"that the filter keeps (of its lists the one whose outcome comes last in the order below, or the slowest where they ended alike), holds path besides (document, comment, issue, ask or message), its us the time of the pass or list, " +
 			"and its outcome ok (a complete count or list), " +
 			"row_bound (it read past its row bound), timed_out (its time bound ended it) or indexes_missing (one of its indexes was not " +
 			"valid, ready and live). " +
-			"Each search also holds statement_count (its separate capped keyword count at the present), " +
+			"Each search also holds statement_count (its separate capped keyword count at the present, absent where the scan of bm25_read counted the matches), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
 			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
@@ -77,8 +81,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
 			"which stays the whole time less bm25_read, words_read and embed_wait. Add neither the parts nor the maxima to statement. " +
-			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
-			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
+			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
+			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
 			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
@@ -107,7 +111,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue keeps only the project of a number, and names none - only to a caller who sees that project " +
 			"where it keeps one, and only to a caller that is not a restricted member where it keeps none, and, " +
 			"once any project is private, only to the one who made it or to a caller who sees every " +
-			"project; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
+			"project; and the record of a search of issues that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
 			") only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
@@ -133,7 +137,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
-			core.SearchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
+			searchkit.SearchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
 			"should end that window at least the search's own time plus that long before now." +
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
 			contracts.DispatchAsOfTokenNotServed + ".",

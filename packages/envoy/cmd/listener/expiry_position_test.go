@@ -428,7 +428,17 @@ func (r *expiryRig) judgeStop(t testing.TB) {
 	t.Helper()
 	evidence := r.relays.watchStop(r.sessionID)
 	defer evidence.release()
-	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+	r.saveAtStop(t, evidence)
+}
+
+func (r *expiryRig) saveAtStop(t testing.TB, evidence *stopEvidence) {
+	t.Helper()
+	gone := func(context.Context, string) (session.SessionEntry, error) {
+		return session.SessionEntry{}, natsgo.ErrKeyNotFound
+	}
+	if registered, err := r.deps.consumers.keepSettledPosition(testwait.Context(t), gone, r.sessionID, evidence); registered || err != nil {
+		t.Errorf("the save of a session with no entry found one: %t, %v", registered, err)
+	}
 }
 
 // A machine can sleep between what its listener knows of a session and the write of it. The session's mail grows old
@@ -518,7 +528,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			}
 			testwait.Eventually(t, "the listener's copy of the record to hold the open set", func() bool {
 				record, _ := rig.deps.known.Get(rig.sessionID)
-				return expiryPending(record.Expiry)
+				return expiryPending(record.Expiry, nil)
 			})
 			if row.before {
 				sleep(t)

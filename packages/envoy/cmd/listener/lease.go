@@ -196,6 +196,7 @@ type lease struct {
 	bucketCreated  time.Time
 	lastRead       time.Time
 	claim          *leaseClaim
+	releasing      bool
 	forsaken       string
 	released       leaseRecord
 	releasedRev    uint64
@@ -543,11 +544,12 @@ func (l *lease) Successor() (taken, receiving bool, err error) {
 // Release stops the lease and marks this process's record released, so a standby takes it at its next
 // poll with no TTL wait. It returns nil only once the record is released or shown to be another
 // pod's: a record whose release failed, or a take whose answer never came, stays owed, and the next
-// Release tries it again. The released record keeps the flags and former_boots as they stand. It
-// writes ack_wait_owed when the term still owes its successor an ack wait (leaseTerm.ackWaitOwed) or
-// when this process no longer holds a valid term as it releases, and a term whose validity had run
-// out leaves it unsettled too. No write outlives ctx: once it has ended Release returns its error, and
-// a standby takes the record as an expired one.
+// Release tries it again. A Release during another one leaves the record to that one and returns nil
+// at once. The released record keeps the flags and former_boots as they stand. It writes
+// ack_wait_owed when the term still owes its successor an ack wait (leaseTerm.ackWaitOwed) or when
+// this process no longer holds a valid term as it releases, and a term whose validity had run out
+// leaves it unsettled too. No write outlives ctx: once it has ended Release returns its error, and a
+// standby takes the record as an expired one.
 //
 // A release that gives up on the loop records the term's ack-wait debt before it returns, so any
 // later release of that term writes ack_wait_owed (letGo). The caller's stop goes on without the
@@ -597,6 +599,12 @@ func (l *lease) Disconnect() <-chan struct{} {
 	return closed
 }
 
+func (l *lease) releasedWithStaleBinding() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releasedRev != 0 && l.released.StaleBinding
+}
+
 func (l *lease) clearDrained(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
 	defer cancel()
@@ -633,8 +641,9 @@ func (l *lease) clearDrained(ctx context.Context) error {
 func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 	l.mu.Lock()
 	wasHeld, holding := l.held, l.holdingLocked()
-	owed := l.claim != nil
-	if claim := l.claim; claim != nil {
+	owed := l.claim != nil && !l.releasing
+	if claim := l.claim; owed {
+		l.releasing = true
 		if claim.term != 0 && (receiveLost || !holding) {
 			claim.record.Unsettled = true
 		}
@@ -650,7 +659,11 @@ func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 	if !owed {
 		return 0, nil
 	}
-	return l.finishRelease(ctx, holding)
+	rev, err := l.finishRelease(ctx, holding)
+	l.mu.Lock()
+	l.releasing = false
+	l.mu.Unlock()
+	return rev, err
 }
 
 func (l *lease) finishRelease(ctx context.Context, holding bool) (uint64, error) {

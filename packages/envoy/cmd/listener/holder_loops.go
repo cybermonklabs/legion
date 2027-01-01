@@ -53,8 +53,7 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			DeleteConsumer:      d.consumers.deleteReaped(d, h.relays.termContext),
 		}),
 		d.registry.StartInterestMarkerCollector(ctx, d.client.JS, 5*time.Minute),
-		startKeptRoleSweep(ctx, keptSweepConfig(*d.delivery, h.relays), roleWakeInterval,
-			sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)),
+		startKeptRoleSweep(ctx, keptSweepConfig(*d.delivery, h.relays)),
 		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep,
 			h.sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), h.sessionConsumerSweepInterval)),
 	}

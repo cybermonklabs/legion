@@ -39,6 +39,7 @@ const (
 	handBackClearWait         = 250 * time.Millisecond
 	handBackReadWait          = 250 * time.Millisecond
 	handBackMarkWait          = handBackClearWait
+	handBackReadEvery         = 20 * time.Millisecond
 	receiveFlushWait          = time.Second
 	handBackMax               = inflightGrace + inflightCancelWait +
 		max(lingerMax, receiveFlushWait+handBackRelayWritesWait+handBackReleaseWait+lingerUntaken+lingerPoll) +
@@ -64,6 +65,7 @@ type receiveConfig struct {
 	lingerPoll        time.Duration
 	lingerMax         time.Duration
 	lingerUntaken     time.Duration
+	handBackRead      time.Duration
 }
 
 func productionReceiveConfig() receiveConfig {
@@ -81,6 +83,7 @@ func productionReceiveConfig() receiveConfig {
 		lingerPoll:        lingerPoll,
 		lingerMax:         lingerMax,
 		lingerUntaken:     lingerUntaken,
+		handBackRead:      handBackReadWait,
 	}
 }
 

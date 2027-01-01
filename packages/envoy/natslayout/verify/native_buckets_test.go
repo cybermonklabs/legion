@@ -67,7 +67,7 @@ func TestEveryNativeBucketHasAStoreRow(t *testing.T) {
 	require.NoError(t, err)
 	t.Run("head", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, ""), l)
-		require.Contains(t, read, "KV_envoy_fanout")
+		require.Contains(t, read, "KV_envoy_transfers")
 		require.NotContains(t, read, "KV_bucket_lost")
 		require.Equal(t, []string{"KV_envoy_session_positions"}, missing)
 	})

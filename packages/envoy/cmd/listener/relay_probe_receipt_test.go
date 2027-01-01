@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -299,4 +300,31 @@ func TestARetainedProbeAnsweredDoneLeavesItsFrameWhenTheReceiptFailsPastTheHandO
 	if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 0 || naks != 0 {
 		t.Fatalf("the probe's frame got %d acknowledgements and %d refusals, want none: its receipt failed past the hand-over, so the frame is the next relay's", acks, naks)
 	}
+}
+
+// NATS stores a message whose header nobody can decode, and nats.go delivers it without a header.
+func TestASessionPausedOnAMessageWithABrokenHeaderAnswersItsProbe(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_probe_broken_header"
+	rig, fake := newRelayRigOnFakeClock(t)
+	session := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	subject := contracts.LegacyAgentSubject(sessionID)
+	item := listenerTestEnvelope(subject, "probe-broken-header")
+	testnats.PublishHeaderBlock(t, rig.url, "", subject, []byte("NATS/1.0\r\nName value\r\n\r\n"), marshalListenerEnvelope(t, item))
+	first := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{first}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	fake.Set(expireReceiptWaitIntoPause(t, fake, relayPauseFirst))
+	probe := session.receive(t, 1)[0]
+	want := maps.Clone(first.msg.Header)
+	want.Set(relayHeaderSending, "2")
+	if probe.msg.Reply != first.msg.Reply || string(probe.msg.Data) != string(first.msg.Data) || !maps.EqualFunc(probe.msg.Header, want, slices.Equal) {
+		t.Fatalf("the probe is %+v on %s with %s, want the first frame again: %+v on %s with %s",
+			probe.msg.Header, probe.msg.Reply, probe.msg.Data, want, first.msg.Reply, first.msg.Data)
+	}
+	session.reply(probe, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, first.seq)
+	rig.noneThroughMarker(t, session, sessionID)
+	requireRewinds(t, rig, sessionID, "reply")
 }

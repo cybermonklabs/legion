@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -64,8 +65,8 @@ var errNotListed = errors.New("the private-projects bucket does not hold the pro
 // may own one. A pass first repairs each project that no other transaction holds. Then it tries each
 // other one again, with an equal share of two seconds as the longest wait for any one lock, and the
 // next pass follows at once while one is still held: a project that somebody holds must not keep
-// another one open. It also follows at once where another process wrote a key first, so that the
-// list this one knows holds that key.
+// another one open. It also follows at once where another process wrote a key or the completion marker
+// first, so that the list this one knows holds what stands there.
 //
 // Compared, where it is set, has room for one value and is sent one: nil once a pass has read both
 // stores and stored its repairs, or the error of the first pass that NATS refused the bucket or
@@ -88,6 +89,7 @@ type Writer struct {
 	missingLine pace.Repeat
 	state       outcome
 	unowned     map[string]bool
+	refused     []string
 	locked      bool
 	overtaken   bool
 	lockWait    time.Duration
@@ -108,6 +110,7 @@ const (
 	missing
 	refused
 	failed
+	incomplete
 )
 
 // Run runs passes until ctx ends: one at once, one at each wake, and one each Interval with no
@@ -153,10 +156,10 @@ func (w *Writer) pass(ctx context.Context) {
 	}
 	err = errors.Join(err, unrepaired)
 	if repaired && err == nil {
-		_, err = w.sync(ctx)
+		synced, err = w.sync(ctx)
 	}
 	if ctx.Err() == nil {
-		w.report(outcomeOf(err), err)
+		w.report(outcomeOf(synced, err), err)
 	}
 }
 
@@ -177,20 +180,41 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		return projects, nil
 	})
 	w.overtaken = result.Overtaken
-	for _, entry := range result.Foreign {
-		w.logger().Warn("dispatch: the private-projects bucket held an entry that Dispatch did not write, and what the database says took its place", "key", entry.Key, "found", entry.Found)
-	}
 	for _, key := range result.Put {
 		listed[key] = projects[key].Newest
-		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}
-	for _, key := range result.Deleted {
-		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
-	}
+	w.logKeys(result)
 	if err == nil && result.Marked {
 		w.tellListed(listed)
 	}
 	return result, err
+}
+
+func (w *Writer) logKeys(result envoybus.PrivateProjectsSync) {
+	for _, entry := range result.Foreign {
+		w.logger().Warn("dispatch: the private-projects bucket held an entry that Dispatch did not write, and what the database says took its place", "key", entry.Key, "found", entry.Found)
+	}
+	for _, key := range result.Put {
+		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
+	}
+	for _, key := range result.NoProject {
+		w.logger().Warn("dispatch: wrote a project's key in the private-projects bucket again, since its deletion is not Dispatch's and the database does not have the project; the next pass makes the project as a private one", "project", key)
+	}
+	for _, key := range result.Deleted {
+		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
+	}
+	for _, key := range result.Rewritten {
+		w.logger().Info("dispatch: wrote a project's entry in the private-projects bucket again as it stood, since the leader of the bucket's stream did not give it or Dispatch had not written its deletion", "project", key)
+	}
+	if !result.Compared {
+		return
+	}
+	for _, key := range result.Refused {
+		if !slices.Contains(w.refused, key) {
+			w.logger().Warn("dispatch: the leader of the private-projects bucket's stream refused a write over an entry, since it finds no number for it; the entry stays as it is, and each pass tries again", "key", key)
+		}
+	}
+	w.refused = result.Refused
 }
 
 // AwaitListed waits until every listener has had 3 seconds to read project's newest switch to
@@ -218,8 +242,8 @@ func (w *Writer) AwaitListed(ctx context.Context, project string) (visibility st
 		if !says.Private {
 			return model.ProjectPublic, nil
 		}
-		revision, ok := listed[project]
-		stands, end := ok && revision == says.Newest, giveUp
+		revision := listed[project]
+		stands, end := revision != 0 && revision == says.Newest, giveUp
 		switch {
 		case !stands:
 			held = 0
@@ -357,7 +381,7 @@ func (w *Writer) report(state outcome, err error) {
 	} else {
 		w.missingLine.End()
 	}
-	if state == w.state && !repeat {
+	if state == unreported || state == w.state && !repeat {
 		return
 	}
 	w.state = state
@@ -372,15 +396,21 @@ func (w *Writer) report(state outcome, err error) {
 		w.logger().Info("dispatch: the private-projects bucket waits for topology provisioning", "error", err)
 	case failed:
 		w.logger().Warn("dispatch: the private-projects bucket was not brought up to date; the next pass tries again", "error", err)
+	case incomplete:
+		w.logger().Warn("dispatch: the private-projects bucket does not hold the whole list of private projects; the next pass tries again")
 	}
 }
 
 func (w *Writer) logger() *slog.Logger { return cmp.Or(w.Logger, slog.Default()) }
 
-func outcomeOf(err error) outcome {
+func outcomeOf(result envoybus.PrivateProjectsSync, err error) outcome {
 	switch {
-	case err == nil:
+	case err == nil && result.Complete:
 		return synced
+	case err == nil && result.Overtaken:
+		return unreported
+	case err == nil:
+		return incomplete
 	case errors.Is(err, envoybus.ErrReconnecting):
 		return waitingForNATS
 	case errors.Is(err, envoybus.ErrRefused):

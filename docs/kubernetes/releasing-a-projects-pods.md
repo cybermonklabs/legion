@@ -218,11 +218,7 @@ The boot then starts each claim the release stopped that still carries the mark,
 
 - a claim whose turn the bound cut is sent the task of that turn again, which it kept;
 
-- the role of an open production-check look gets that look's start again, which gives the look's own id and no new task, so the look's task it kept, which gives the same id, is sent at that start; a start of that look already queued with that id is its one start;
-
 - the agent of an issue's open retro after its close gets that retro's start again, with no new task: the retro's task it kept is sent at that start where no turn had taken that task before the release or where the release cut the turn that held it, and a task a turn took and ended is not sent again;
-
-- a claim that is both the role of an open production-check look and the agent of its issue's open retro after its close gets both of those starts, each unless one of its own is already queued, so it is still started where the look ends before the look's start runs; the boot's own starts carry no task, so one of them that runs second finds the claim already started and gives it nothing, while a start the release held keeps its own task and delivers it when it runs, first or second;
 
 - the architect of a closed tree's root, while its tree takes a retro's wake (a retro after a close in the tree is open, or the last one ended within the hour), gets that wake's start again, with no new task;
 
@@ -243,7 +239,7 @@ Each new pod builds its workspace from the issue's pushed branch.
 The daemon keeps no copy of a workspace, so a new pod restores none.
 A delivery that waited reaches its claim after the start.
 Six deliveries wait until the new session holds the claim's role again: a notice, a role message, a phase-ended message, a hook prompt, a kept prompt to an agent of a task and a merge-queue removal message (`bootStartComing`, `packages/daemon/internal/daemon/projectrelease_mark.go`).
-A role message published while nobody holds the role would end undelivered, and a phase-ended message, a hook prompt or a kept prompt to an agent of a task would be refused by a listener that keeps nothing for a publish naming no sender session, or kept by an earlier listener for an hour that could lapse before the session is back, so none of the four is published before then.
+A role message published while nobody holds the role would end undelivered, and a phase-ended message, a hook prompt or a kept prompt to an agent of a task would be refused by a listener that keeps nothing for a publish naming no sender session, or kept, for a daemon that presents its broker token or by an earlier listener, for an hour that could lapse before the session is back, so none of the four is published before then.
 The hour that the row of a phase-ended message, a hook prompt or a kept prompt to an agent of a task waits for a session does not run while the release holds the row or while the row waits for the start, and runs from the started session's ready after it ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds), the item on the daemon's kept messages).
 One for a claim that failed, or whose mark a later end or launch cleared, is handled as any delivery for a role nobody holds, and so is one for a claim of an issue that left the workflow which the boot leaves stopped, except that a phase-ended message, a hook prompt or a kept prompt ends without a send there.
 So is one for a claim of a tree that lingers or waits in the line, which the boot leaves to the re-admission or the promotion that starts it, or of a tree whose root has no record.

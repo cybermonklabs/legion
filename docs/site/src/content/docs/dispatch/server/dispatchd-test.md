@@ -26,6 +26,8 @@ Each `dispatchd-test` process holds one more Postgres connection outside the sha
 Pass `-tags testhooks` to the module's test and vet commands (the "Tests" section of [`packages/envoy/cmd/dispatch/README.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/README.md#tests)).
 CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the tests that it refuses each test setting and serves no hook (`//packages/envoy/cmd/dispatch:dispatch_production_build_test`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
 The untagged vet fails if a file names a tag-only symbol without the tag, and the same target vets the files of each Linux tag, `testhooks` among them.
+An in-process test that builds the OIDC readers from a `bootConfig` calls `giveUpOIDCAt` instead of naming `DISPATCH_TEST_OIDC_GIVE_UP`, as `iapBoot` does: only a file with the `testhooks` tag can name the field `OIDCGiveUp`.
+In a build without the tag `giveUpOIDCAt` does nothing, so a test file without the tag compiles in both builds.
 
 ## Older builds
 

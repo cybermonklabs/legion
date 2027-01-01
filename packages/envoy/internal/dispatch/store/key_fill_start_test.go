@@ -298,11 +298,11 @@ func TestAKeyFillWaitsForNoTransactionOfAnotherDatabase(t *testing.T) {
 					t.Skip("Postgres has prepared transactions disabled")
 				}
 				name := fmt.Sprintf("key_fill_neighbour_%d", pid)
-				if _, err := holder.Exec(ctx, `prepare transaction '`+name+`'`); err != nil {
+				if _, err := pgxConnOf(holder).Exec(ctx, `prepare transaction '`+name+`'`); err != nil {
 					t.Fatal(err)
 				}
 				end = sync.OnceFunc(func() {
-					execFixture(t, context.Background(), neighbour, "end the prepared transaction", `rollback prepared '`+name+`'`)
+					execScript(t, context.Background(), neighbour, "end the prepared transaction", `rollback prepared '`+name+`'`)
 				})
 				t.Cleanup(end)
 			}

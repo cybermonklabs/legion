@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var errEndedHandlerWait = errors.New("waiting for the ended term's handler to finish")
@@ -151,11 +153,11 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.mu.Unlock()
 	drained := r.drainComplete(t)
 	if drained {
-		readCtx, cancel := context.WithTimeout(budget, handBackReadWait)
-		info, readErr := listenerDurable(readCtx, r.client, r.consumer)
+		readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
+		unbound := r.readsUnbound(readCtx, l.releasedWithStaleBinding())
 		cancel()
 		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
-		if err := l.Drained(clearCtx, readErr == nil && (info == nil || !info.PushBound)); err != nil {
+		if err := l.Drained(clearCtx, unbound); err != nil {
 			r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
 		}
 		cancel()
@@ -243,6 +245,21 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 			return time.Since(start), lingerEndUntaken
 		}
 		<-poll.C
+	}
+}
+
+func (r *durableReceiver) readsUnbound(ctx context.Context, again bool) bool {
+	for {
+		info, err := listenerDurable(ctx, r.client, r.consumer)
+		if err != nil {
+			return false
+		}
+		if info == nil || !info.PushBound {
+			return true
+		}
+		if !again || clock.Real().Sleep(ctx, handBackReadEvery) != nil {
+			return false
+		}
 	}
 }
 

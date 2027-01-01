@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -98,7 +99,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 	}
 	var steps, counted []string
 	for _, step := range got.record.Steps {
-		if step.Name == core.SearchStepFilteredPassForTest || step.Name == core.SearchStepColdDroppedForTest {
+		if step.Name == searchkit.SearchStepFilteredPassForTest || step.Name == searchkit.SearchStepColdDroppedForTest {
 			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
 		}
 	}
@@ -130,9 +131,9 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
-			named.set = func(p *core.SearchParameters) {
+			named.set = func(p *searchkit.SearchParameters) {
 				filter.set(p)
-				(*core.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
+				(*searchkit.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
 			}
 			for _, scope := range []struct {
 				name   string
@@ -236,7 +237,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				got := subject.marksOf(t, want.of, row.login)
 				compared++
-				if strings.Contains(want.marks, core.SearchCauseFilterBudget) {
+				if strings.Contains(want.marks, searchkit.SearchCauseFilterBudget) {
 					marked++
 				}
 				if got == want.marks {
@@ -248,12 +249,12 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 			}
 			if marked == 0 || marked == compared {
-				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, core.SearchCauseFilterBudget)
+				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, searchkit.SearchCauseFilterBudget)
 			}
 			if row.seen && differed == 0 {
 				t.Errorf("rows that %s may read changed the marks of none of %d searches", row.login, compared)
 			}
-			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, core.SearchCauseFilterBudget, differed)
+			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, searchkit.SearchCauseFilterBudget, differed)
 		})
 	}
 }

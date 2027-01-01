@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
-import { holdHandOff } from "../../components/focus-place";
+import { focusLossOwnerOf, holdHandOff } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -680,6 +680,24 @@ test("a layer that closes after a write removed its opener hands the focus to th
       expect(document.body).toHaveFocus();
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the loss of a layer's opener is the keeper's own from the moment the opener goes until the reader is back on the page", async () => {
+  const view = render(<LayerRegion loadMore />);
+  try {
+    await onFakeClock(async () => {
+      const owns = focusLossOwnerOf(button("Opener"));
+      await openLayer();
+      expect(owns?.(), "the opener still stands").toBe(false);
+      view.rerender(<LayerRegion loadMore opener={false} />);
+      await jump(1);
+      expect(owns?.(), "the opener is gone and its layer is open").toBe(true);
+      act(() => button("Load more").focus());
+      expect(owns?.(), "the reader is back on the page").toBe(false);
     });
   } finally {
     view.unmount();

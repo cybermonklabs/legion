@@ -442,8 +442,8 @@ type Deps struct {
 	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
 	TaskStartDue func(c Claim)
 	// PodRoundWanted asks the daemon to decide the update round of the issue's pod now rather than at its next
-	// sweep: a start of the claim waits for that round, or the claim answered it. It runs on the machine, so it
-	// must not wait for the decision. Nil leaves rounds to the sweep.
+	// sweep: a start of the claim waits for that round, the round opened on the claim, or the claim answered it.
+	// It runs after the write of that ask lands and the machine's lock is free. Nil leaves rounds to the sweep.
 	PodRoundWanted           func(issue string)
 	RetireBoundReports       func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart     func(context.Context, Claim) (StartWork, error)
@@ -658,6 +658,8 @@ type Machine struct {
 	stopRow               int64
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
+	podRoundWakeOwed      bool
+	podRoundWakeIssue     string
 	awaitsPod             *podRoundWait
 	credentialWaits       int
 	credentialSince       time.Time
@@ -1270,11 +1272,11 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) {
 		m.claim.State = StateQueued
-		if unwritten := m.persist(starting); unwritten != nil {
-			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
-		}
 		if freshPodWait {
 			m.wantPodRound()
+		}
+		if unwritten := m.persist(starting); unwritten != nil {
+			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
 	}
@@ -1967,7 +1969,7 @@ func (m *Machine) stoppingProcess() func() {
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
 		m.section = ""
-		m.mu.Unlock()
+		m.unlockAndWakePodRound()
 		return
 	}
 	if m.refusal != nil {
@@ -1986,9 +1988,18 @@ func (m *Machine) unlock() {
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
-	m.mu.Unlock()
+	m.unlockAndWakePodRound()
 	if callback != nil {
 		callback(m)
+	}
+}
+
+func (m *Machine) unlockAndWakePodRound() {
+	issue := m.podRoundWakeIssue
+	m.podRoundWakeIssue = ""
+	m.mu.Unlock()
+	if issue != "" {
+		m.deps.PodRoundWanted(issue)
 	}
 }
 
@@ -2976,12 +2987,10 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.podRoundWaiting = true
-	fresh := m.recordAwaitedPod(cause)
-	written := m.persist(ctx)
-	if fresh && written == nil {
+	if m.recordAwaitedPod(cause) {
 		m.wantPodRound()
 	}
-	return errors.Join(err, written)
+	return errors.Join(err, m.persist(ctx))
 }
 
 // recordAwaitedPod records the pod whose update round the start waits for, and says whether that wait is new.
@@ -3001,11 +3010,19 @@ func (m *Machine) recordAwaitedPod(cause error) bool {
 	return !kept
 }
 
-// wantPodRound asks for the decision of the issue's pod update round now, once the claim's wait for it is
-// written, so that the decision reads that wait.
+// wantPodRound asks for the decision of the issue's pod update round once the claim's next whole write lands
+// and the lock is free, so that the decision reads that write and finds no decision of the claim running.
 func (m *Machine) wantPodRound() {
-	if want := m.deps.PodRoundWanted; want != nil && m.claim.Issue != "" {
-		want(m.claim.Issue)
+	if m.deps.PodRoundWanted != nil && m.claim.Issue != "" {
+		m.podRoundWakeOwed = true
+	}
+}
+
+func (m *Machine) rowWritten(state ClaimState) {
+	m.rowState = state
+	if m.podRoundWakeOwed {
+		m.podRoundWakeOwed = false
+		m.podRoundWakeIssue = m.claim.Issue
 	}
 }
 
@@ -4250,7 +4267,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
-		m.rowState = c.State
+		m.rowWritten(c.State)
 	}
 	m.publishAnswered(err)
 	if err == nil {
@@ -4317,7 +4334,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState = c.State
+	m.rowWritten(c.State)
 	return nil
 }
 

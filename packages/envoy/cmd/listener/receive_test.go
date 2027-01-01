@@ -45,6 +45,7 @@ func testReceiveTiming() receiveConfig {
 		lingerPoll:        50 * time.Millisecond,
 		lingerMax:         lingerMax,
 		lingerUntaken:     250 * time.Millisecond,
+		handBackRead:      handBackReadWait,
 	}
 }
 
