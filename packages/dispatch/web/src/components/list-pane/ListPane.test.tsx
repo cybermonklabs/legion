@@ -27,8 +27,8 @@ import {
   type Placement,
   type ReadingItem,
   type RowFacts,
-  type SendHoldInput,
-} from ".";
+} from "./ListPane";
+import type { SendHoldInput } from "./own-send-landing";
 
 const NEW_THREAD = "new-thread";
 

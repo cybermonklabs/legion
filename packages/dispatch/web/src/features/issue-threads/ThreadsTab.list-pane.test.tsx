@@ -21,6 +21,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { Ask, AskRead, CommentRead, IssueDetails } from "../../api/types";
+import { PanelShown } from "../../components/KeptPanel";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { outsideAskCard } from "../inbox/ask-card";
 import askBody from "../issue-page/threads/fixtures/ask.json";
@@ -29,7 +30,6 @@ import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
-import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import ThreadsTab from "./ThreadsTab";
