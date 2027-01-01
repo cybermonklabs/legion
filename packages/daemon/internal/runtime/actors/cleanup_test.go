@@ -10,6 +10,8 @@ import (
 	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/legion/atefake"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -175,13 +177,55 @@ func TestAnActorWhoseLauncherIsNotConnectedIsHeld(t *testing.T) {
 	g.requireKept(owner, paths, "a rescued delete of an actor with no launcher link")
 }
 
-// A rescued delete that stops after Agent Substrate deleted the actor, with its owner record intended
-// deleted and not closed, is finished by the next call. Once the record is closed the issue has no
-// actor and no volume, and a call returns runtime.ErrNoActor, as for an issue that never had one.
+// A delete that Agent Substrate stopped halfway leaves the actor in DELETING, perhaps with its
+// volume, and the owner record intended deleted and not closed. The next DeleteRescuedIssueActor
+// sends DeleteActor again, which finishes it, and closes the record. Once the record is closed the
+// issue has no actor, and a call returns runtime.ErrNoActor, as for an issue that never had one.
 //
 // Control: a DeleteRescuedIssueActor that takes no live record as nothing to delete returns nil for
 // the issue with neither.
 func TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := spawned(t)
+	if err := g.ate.SetNodeError("local", status.Error(codes.Unavailable, "the node does not answer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil || !strings.Contains(err.Error(), "the node does not answer") {
+		t.Fatalf("DeleteRescuedIssueActor whose delete stopped halfway = %v, want that error", err)
+	}
+	if actor, held := g.actorState(owner); !held || actor.State != substrate.StateDeleting {
+		t.Fatalf("Agent Substrate's actor after the halfway delete = %+v (held %t), want it held in DELETING", actor, held)
+	}
+	if _, err := os.Stat(paths.Volume); err != nil {
+		t.Fatalf("the volume of the actor in DELETING %s: %v, want it still there", paths.Volume, err)
+	}
+	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
+		t.Fatalf("the record of %s after the halfway delete = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+
+	if err := g.ate.SetNodeError("local", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("the next DeleteRescuedIssueActor = %v, want it to finish the delete", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+
+	for _, issue := range []string{testIssue, "LEGION-999"} {
+		if err := g.r.DeleteRescuedIssueActor(g.ctx, issue); !errors.Is(err, runtime.ErrNoActor) {
+			t.Errorf("DeleteRescuedIssueActor(%s) with no actor and no volume = %v, want runtime.ErrNoActor", issue, err)
+		}
+	}
+}
+
+// A delete whose reply was lost after Agent Substrate committed it leaves the record intended
+// deleted and the actor gone. The next DeleteRescuedIssueActor sends DeleteActor again, which
+// answers NotFound for the record's UID; the call closes the record all the same, so the issue's
+// next actor can be reserved.
+//
+// Control: a delete that leaves the record open when DeleteActor answers NotFound. The issue can
+// then never have an actor again, since each reserve answers ErrOwnerDeleting.
+func TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone(t *testing.T) {
 	t.Parallel()
 	g, owner, paths := spawned(t)
 	g.loseDelete.Store(true)
@@ -192,18 +236,29 @@ func TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway(t *testing.T) {
 		t.Fatal("Agent Substrate still holds the actor whose delete committed")
 	}
 	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
-		t.Fatalf("the record of %s after the halfway delete = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+		t.Fatalf("the record of %s after the lost reply = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+	if err := g.client.DeleteActor(g.ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}); !errors.Is(err, substrate.ErrGone) {
+		t.Fatalf("DeleteActor of uid %s after the committed delete = %v, want NotFound (substrate.ErrGone)", owner.UID, err)
 	}
 
 	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
-		t.Fatalf("the next DeleteRescuedIssueActor = %v, want it to finish the delete", err)
+		t.Fatalf("the next DeleteRescuedIssueActor, whose DeleteActor answers NotFound = %v, want it to close the record", err)
 	}
 	g.requireDeleted(owner, paths, DeleteRescued)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.Is(err, runtime.ErrNoActor) {
+		t.Errorf("DeleteRescuedIssueActor(%s) after its record closed = %v, want runtime.ErrNoActor", testIssue, err)
+	}
 
-	for _, issue := range []string{testIssue, "LEGION-999"} {
-		if err := g.r.DeleteRescuedIssueActor(g.ctx, issue); !errors.Is(err, runtime.ErrNoActor) {
-			t.Errorf("DeleteRescuedIssueActor(%s) with no actor and no volume = %v, want runtime.ErrNoActor", issue, err)
-		}
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatalf("spawn of the issue's next actor = %v, want its record reserved and the actor started", err)
+	}
+	next := g.owner(testIssue)
+	if next.UID == "" || next.UID == owner.UID || next.Deleting() {
+		t.Fatalf("the issue's next record = %+v, want the live record of a new actor (the old uid was %s)", next, owner.UID)
+	}
+	if _, held := g.actorState(next); !held {
+		t.Fatalf("Agent Substrate holds no actor of the issue's next record %+v", next)
 	}
 }
 

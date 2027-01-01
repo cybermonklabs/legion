@@ -9,6 +9,7 @@
     "TestAnActorWhoseLauncherIsNotConnectedIsHeld",
     "TestTheAtespaceOfAProjectIsLegionAndItsKeyInLowercase",
     "TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway",
+    "TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone",
     "TestAnIssueActorIsHeldFromASuspendWhileAnAgentWaitsForItsOwnJob",
     "TestTheOperatorsVariablesReachEachRolesStartInItsActor"
   ],

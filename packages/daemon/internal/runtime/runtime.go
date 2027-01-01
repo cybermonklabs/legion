@@ -84,9 +84,9 @@ type RepositoryCacheGate interface {
 // the issue's work is rescued (`legion actor delete --issue KEY --rescued`). It deletes nothing while
 // the actor holds a saved report with no final answer, or a saved request it cannot read, and
 // returns *ActorHeldError then. It checks and deletes one actor, named by its UID, so a new actor of
-// the issue that starts between the check and the delete stays. An issue with no actor and no
-// volume returns an error that wraps ErrNoActor. A second call finishes a delete that stopped
-// halfway, with the actor gone and its volume left.
+// the issue that starts between the check and the delete stays. An issue with no actor returns an
+// error that wraps ErrNoActor. A second call finishes a delete that stopped halfway, which leaves
+// the actor in DELETING, perhaps with its volume.
 type ActorDeleter interface {
 	DeleteRescuedIssueActor(ctx context.Context, issue string) error
 }
