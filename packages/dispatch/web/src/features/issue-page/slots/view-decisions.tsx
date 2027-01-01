@@ -1,66 +1,25 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
-import { useLocation } from "react-router-dom";
+import { type ReactNode, useEffect } from "react";
 
-import { primarySpec } from "../../../api/issue-cache";
-import { whoAmIQuery } from "../../../api/queries";
-import { EVENT_FRESH } from "../../refs/reference-target";
-import { useAddressTarget } from "../address-target";
-import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
-import { issueAddress } from "../issue-address";
-import { artifactsBySlug } from "../issue-artifacts";
-import { NoTooltips } from "../NoTooltips";
-import { useOutlineReads } from "../outline-reads";
-import { useOutlineRequest } from "../outline-request";
-import { EMPTY_STATE_LINES } from "../page-words";
-import { presetView } from "../presets";
-import { useTellsAddressDrawn } from "./refused-reads";
+import { DecisionsPanel } from "../../issue/DecisionsPanel";
 import type { ViewSlotProps } from "./stage";
+import { TreeViewPart, useIssueConversationPage } from "./tree-view";
 
-export function ViewDecisionsSlot({
-  acts,
-  issue,
-  onAddressDrawn,
-  route,
-}: ViewSlotProps): ReactNode {
-  const { hash, search } = useLocation();
-  const specSlug = primarySpec(issue)?.slug;
-  const address = issueAddress(route, search, hash, specSlug);
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const { named, reveal } = useAddressTarget(root, address);
-  const tells = useTellsAddressDrawn(
-    failed,
-    readsSettled,
-    ["issue-decisions", "asks"],
-    onAddressDrawn
-  );
-  const view = useMemo(
-    () => presetView(root, "decisions", address.filter, named),
-    [address.filter, named, root]
-  );
-  const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
-  const request = useOutlineRequest();
+export function ViewDecisionsSlot({ issue, onAddressDrawn }: ViewSlotProps): ReactNode {
+  const { views } = useIssueConversationPage(issue);
+  useEffect(() => onAddressDrawn(true), [onAddressDrawn]);
   return (
-    <NoTooltips>
-      <DecisionsFilterBody
-        {...(acts === undefined ? {} : { addressActs: acts })}
-        artifacts={artifacts}
-        emptyLine={
-          address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
-        }
-        holdsEscape
-        isClosed={issue.closed_at !== null}
-        issue={issue}
-        namesLine={names}
-        {...(tells ? { onRevealDrawn: onAddressDrawn } : {})}
-        published={published}
-        reader={viewer}
-        request={request}
-        reveal={reveal?.at(-1)?.id}
-        root={root}
-        view={view.root}
-      />
-    </NoTooltips>
+    <div className="space-y-6" data-view-decisions="">
+      {views === "tree" || views === "both" ? (
+        <TreeViewPart issue={issue} view="decisions" />
+      ) : null}
+      {views === "wait" ? null : (
+        <DecisionsPanel
+          artifacts={issue.artifacts ?? []}
+          besideTree={views !== "today"}
+          isClosed={issue.closed_at !== null}
+          issueKey={issue.key}
+        />
+      )}
+    </div>
   );
 }
