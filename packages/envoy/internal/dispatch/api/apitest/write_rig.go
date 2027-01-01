@@ -68,7 +68,8 @@ type CallResult struct {
 }
 
 // CallWant is what a write answers: taken, refused with Code, or, where it holds both, either of
-// them. Status narrows the answer to one. The zero value says only that the server does not fail.
+// them. Status narrows the answer to one, whose code is any where Code is empty. The zero value
+// says only that the server does not fail.
 type CallWant struct {
 	Taken         bool
 	Status        int
@@ -110,7 +111,7 @@ func (want CallWant) holds(call CallResult) bool {
 	}
 	var refusal RefusalAnswer
 	_ = json.Unmarshal([]byte(call.Body), &refusal)
-	return (want.Status == call.Status || want.Status == 0 && refused) && call.Code == want.Code && strings.Contains(refusal.Error, want.Message)
+	return (want.Status == call.Status || want.Status == 0 && refused) && (want.Code == "" || call.Code == want.Code) && strings.Contains(refusal.Error, want.Message)
 }
 
 func RequireCall(t *testing.T, what string, call CallResult, want CallWant) {

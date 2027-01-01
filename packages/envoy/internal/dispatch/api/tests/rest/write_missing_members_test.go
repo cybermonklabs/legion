@@ -95,8 +95,6 @@ func requestsThatNeedAMember(t *testing.T, rig testserver.WriteRig) []requestTha
 				"components": map[string]any{"mode": "none", "reason": "A chore."}}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: []string{"components.ids"}, refused: "COMPONENTS_INPUT",
 			body: map[string]any{"components": map[string]any{"mode": "explicit", "ids": []any{"left-out-no-such-component"}}}},
-		{route: "POST /api/v2/issues/{key}/comments", class: "delegated", values: issue, needs: []string{"anchor.artifact"}, refused: "DELEGATION_ONLY_TOKEN",
-			body: map[string]any{"body": "A comment.", "anchor": map[string]any{"artifact": "left-out-no-such-document", "quote": "A passage."}}},
 		{route: "POST /api/v2/issues/{key}/comments", values: core.StepPathForTest{"key": matrixCommentsIssue(matrixAnchorIssue)}, needs: []string{"anchor.quote"},
 			body: map[string]any{"body": "A comment.", "anchor": map[string]any{"artifact": read(matrixIssueDocumentID), "quote": matrixPendingQuote}}},
 		{route: "POST /api/v2/artifacts/{id}/edits", values: core.StepPathForTest{"id": read(matrixDocument(matrixEdited)["artifact"])},

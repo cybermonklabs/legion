@@ -98,17 +98,8 @@ func TestAWriteThatChangesNothingIsTakenAgain(t *testing.T) {
 			t.Parallel()
 			familyName := map[string]string{"dispatch_resolve_comment": "comments", "dispatch_resolve_ask": "asks", "dispatch_result": "records"}[noOp.tool]
 			family := writeMatrixFamilies[familyName]
-			var options testserver.TestServerOptions
-			if family.options != nil {
-				options = family.options(t)
-			}
 			issuer := apitest.NewServiceTokenIssuer(t)
-			options.Store = storetest.OpenFilled(t, writeMatrixFixture(t))
-			options.Oidc = issuer.Verifier(t)
-			served := testserver.NewWriteServingRig(t, options, apitest.ServeDelegationForTest)
-			rig := testserver.WriteRig{BrokerTokenRig: served}
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnreadableRowRestricted, string(model.MemberRestricted), "")
+			rig := testserver.WriteRig{BrokerTokenRig: newUnreadableStateRig(t, writeMatrixFixture(t), family, issuer)}
 			var readers []unreadableStateCaller
 			for _, caller := range unreadableStateOtherCallers(t, rig.BrokerTokenRig, issuer) {
 				if caller.readsOnlyItsConversations {

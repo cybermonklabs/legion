@@ -31,7 +31,7 @@ func TestAStatusChangeOutsideTheRulesProjects(t *testing.T) {
 				t.Fatalf("file %s under %s: %d %s", apitest.WriteIssuePriorityTwo, apitest.WriteIssueTitled, response.Code, response.Body)
 			}
 			call := rig.MakeCall(t, writer, "dispatch_issue_update", map[string]any{"issue": apitest.WriteIssueTitled, "status": "done", "include_children": true}, nil)
-			apitest.RequireCall(t, row.name, call, apitest.CallRefused("PARENT_STATUS_CONFLICT"))
+			apitest.RequireCall(t, row.name, call, apitest.CallTaken())
 		})
 	}
 }

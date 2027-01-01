@@ -165,7 +165,7 @@ func TestEachRequestTheCommandSends(t *testing.T) {
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? ")}}},
 		{name: "an ask that the line of its reference takes past the bound", class: person, want: apitest.CallRefused("CAP_EXCEEDED"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which way? ") + "\n\nRef: dispatch://" + anchors}}},
-		{name: "an ask that the line of a picture takes past the bound", class: person, want: apitest.CallAnswers(http.StatusBadRequest, ""),
+		{name: "an ask that the line of a picture takes past the bound", class: person, want: apitest.CallRefused("CAP_EXCEEDED"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which picture? ") + "\n\n" + pictureOf(commented)}}},
 		{name: "a quote of a document by its file name", class: person, want: apitest.CallAnswers(http.StatusCreated, ""),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",

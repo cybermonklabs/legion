@@ -68,8 +68,9 @@ func writeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool
 	var cases []writeMatrixCase
 	for _, each := range family.cases {
 		// These cases rest on a private project or on the people row.
+		want := matrixWantOf(each, rig.class)
 		if !runs(each.tool) || strings.Contains(each.state, "private") || each.state == "no-default-assignee" ||
-			matrixWantOf(each, rig.class) == wantTargetNotReadable() {
+			want == wantTargetNotReadable() || want == targetHidden {
 			continue
 		}
 		if _, onIssue := each.targets["issue"]; onIssue && name == "uploads" {

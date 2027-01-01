@@ -395,7 +395,7 @@ var writeMatrixAsksCases = []writeMatrixCase{
 	{tool: "dispatch_ask", state: "anchor-of-another-document",
 		lookup:    matrixAskedArtifact(matrixAskedDocument),
 		arguments: map[string]any{"question": "Which passage of the other document?", "anchor": map[string]any{"artifact": "matrix-another-document", "quote": "A passage"}},
-		want:      matrixIssuesWant(apitest.CallTakenOr("TARGET_NOT_FOUND"), nil)},
+		want:      matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil)},
 	{tool: "dispatch_ask", state: "on-an-issue-document",
 		lookup: matrixAskedSpec, arguments: map[string]any{"question": "Which way does the issue's spec go?"},
 		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_LINKED"), nil)},

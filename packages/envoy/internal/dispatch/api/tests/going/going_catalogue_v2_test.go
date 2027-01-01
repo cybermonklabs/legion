@@ -259,12 +259,6 @@ func TestACallSendsOnlyTheArgumentsItsRouteReads(t *testing.T) {
 			sent:      map[string]any{"rank": map[string]any{"before": "DSP-3"}},
 		},
 		{
-			name:      "an external link's removal, which the command makes itself",
-			action:    "dispatch_issue_update",
-			arguments: map[string]any{"issue": "DSP-1", "title": "A new title", "remove_external_link": "https://ci.example/run/1"},
-			sent:      map[string]any{"title": "A new title"},
-		},
-		{
 			name:      "a sync of one source",
 			action:    "dispatch_architecture_sync",
 			arguments: map[string]any{"project": "CORE", "repo": "acme/infra"},

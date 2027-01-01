@@ -945,7 +945,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_result", state: "carry-a-check-its-private-parent-shares",
 		targets:   map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		arguments: map[string]any{"check": "k1", "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
-		want:      matrixRecordsWant(apitest.CallTakenOr("CHECK_PROVED_BY_CI"), map[string]apitest.CallWant{"browser": apitest.CallRefused("CHECK_AMBIGUOUS")})},
+		want:      matrixRecordsWant(apitest.CallRefused("CARRY_SOURCE_NOT_IN_PULL_REQUEST"), map[string]apitest.CallWant{"browser": apitest.CallRefused("CHECK_AMBIGUOUS")})},
 	{tool: "dispatch_result", state: "carry-an-unknown-check",
 		targets:   map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		arguments: map[string]any{"check": "k9", "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
