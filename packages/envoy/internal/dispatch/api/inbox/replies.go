@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -323,7 +324,7 @@ func (s *Server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func noteInboxRead(ctx context.Context, state string, past bool, rows []displaymodel.MyReplyRow) {

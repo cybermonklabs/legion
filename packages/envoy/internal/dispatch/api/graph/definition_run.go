@@ -31,9 +31,14 @@ func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	r = core.ObserveAndClearAuthTime(r)
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: graphkit.Of(s.Server).DefineBound(), Clock: s.Clock()}
-	statement := `
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	statement := graphkit.ReadingAs("$3") + `
 		select draft, ` + graphkit.PendingDefinition + `, (` + graphkit.PendingDefinition + ` and ` + conversationkit.StoppedRun("d", options.Bound) + `)
-		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")
+		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", graphkit.ReadingViewer)
 	var claimed chan error
 	draftstream.Serve(w, r, options, s.WhileCallerStands(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		select {
@@ -46,12 +51,7 @@ func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		var draft json.RawMessage
 		var pending, stopped bool
-		viewer, err := s.ViewerOf(ctx, caller)
-		if err != nil {
-			return nil, false, err
-		}
-		err = s.Deps.Store.Pool.QueryRow(ctx, statement,
-			id, person.ID, access.VisibilityArgument(viewer)).Scan(&draft, &pending, &stopped)
+		err := s.Deps.Store.Pool.QueryRow(ctx, statement, id, person.ID, credential).Scan(&draft, &pending, &stopped)
 		if err != nil || !pending {
 			return nil, !pending, err
 		}

@@ -165,8 +165,8 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(number || ' ' || reason, ', ' order by number), '') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
 		t.Fatalf("read the repairs owed: %v", err)
 	}
-	if facts != 0 || owed != "7 mergeable, 8 marker" {
-		t.Errorf("after the marker of #8: %d facts rows of #8 and repairs owed %q, want none and a mergeable read of #7 for its push and one read of #8 for its marker", facts, owed)
+	if facts != 0 || owed != "8 marker" {
+		t.Errorf("after the marker of #8: %d facts rows of #8 and repairs owed %q, want none and one read of #8 for its marker", facts, owed)
 	}
 	if got := fake.requests.Load(); got != requests {
 		t.Errorf("the events made %d requests to GitHub, want none", got-requests)

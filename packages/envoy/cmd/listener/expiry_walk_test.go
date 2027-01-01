@@ -465,11 +465,13 @@ func (r *expiryRig) awaitStartJudged(t *testing.T) {
 
 func (r *expiryRig) awaitStartsJudged(t *testing.T, sessions int) {
 	t.Helper()
-	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool {
-		r.relays.runs.mu.Lock()
-		defer r.relays.runs.mu.Unlock()
-		return r.relays.runs.n == sessions
-	})
+	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool { return r.startsJudged(sessions) })
+}
+
+func (r *expiryRig) startsJudged(sessions int) bool {
+	r.relays.runs.mu.Lock()
+	defer r.relays.runs.mu.Unlock()
+	return r.relays.runs.n == sessions
 }
 
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
@@ -2142,7 +2144,7 @@ func TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference(t *te
 			reference := storeCIEnvelope(t, js, ciReference(t, copied, item, place))
 			dropCICopies(t, js)
 			if row.closed {
-				rig.closeRecords(t)
+				closeRecords(t, rig.deps.known)
 			}
 			if !row.expired {
 				rig.store(t, rig.inbox())
@@ -2184,7 +2186,7 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 		}, true},
 		{"the records are not open", both, both, func(t *testing.T, rig *expiryRig) {
 			t.Helper()
-			rig.closeRecords(t)
+			closeRecords(t, rig.deps.known)
 		}, true},
 		{"the listener has no store of records", both, both, func(_ *testing.T, rig *expiryRig) { rig.serve(nil) }, true},
 	} {

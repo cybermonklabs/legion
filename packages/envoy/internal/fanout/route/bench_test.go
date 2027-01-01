@@ -25,14 +25,15 @@ func sliceOf(id string) int {
 // messages, with 20,000 sessions of mixed topics, 1 in 8 of them the slice's own.
 func BenchmarkApplyForOneSliceOfTwentyThousandSessions(b *testing.B) {
 	const sessions = 20_000
-	s := New(fakeLists{}, wholeVisibility{}, InstructionsFrom(start))
-	s.Owns(func(id string) bool { return sliceOf(id) == 0 })
+	own := func(id string) bool { return sliceOf(id) == 0 }
+	s := New(fakeLists{}, wholeVisibility{}, InstructionsFrom(start), TopicsOf(own))
+	s.Owns(own)
 	var seq uint64
 	at := start.UnixNano()
 	next := func(subject string, data []byte) Message {
 		seq++
 		at += 3_000_000
-		return Message{LogID: "log-a", Seq: seq, StoredAt: at, Subject: subject, Header: map[string][]string{"Nats-Msg-Id": {fmt.Sprint("msg-", seq)}}, Data: data}
+		return Message{LogID: "log-a", Seq: seq, StoredAt: at, Subject: subject, First: subject, Header: map[string][]string{"Nats-Msg-Id": {fmt.Sprint("msg-", seq)}}, Data: data}
 	}
 	for i := range sessions {
 		id := fmt.Sprintf("ses_%05d", i)

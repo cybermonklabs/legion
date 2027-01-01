@@ -136,6 +136,17 @@ func TestALostNumberGoesByNumberAndAge(t *testing.T) {
 			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, MustAsk: []uint64{6, 8}, Expired: []uint64{6, 8}}},
 		{"behind_an_entry_that_stands", lossFacts{Run: ofOld(8, 6, 9), Index: upToNine, Store: old},
 			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(6, 8)}, Expired: []uint64{8}}},
+
+		{"no_server_has_any_of_them", lossFacts{Run: ofOld(8, 0, 1, linked(9, 8)), Index: upToNine, Store: old, Nowhere: []uint64{6, 8}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, MustAsk: []uint64{}, Found: []lists.Case{CopyDamaged}}},
+		{"one_is_still_open", lossFacts{Run: ofOld(8, 0, 1), Index: upToNine, Nowhere: []uint64{8}},
+			lossVerdict{EndsBefore: 8, MustAsk: []uint64{6}, Found: []lists.Case{ServerNotAsked}}},
+		{"the_open_one_waits_for_ten_minutes", lossFacts{Run: ofOld(8, 0, 1), Index: upToNine, Nowhere: []uint64{8}, MustAsk: asksSince(waited, 6)},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, MustAsk: []uint64{6}, Found: []lists.Case{CopyDamaged}}},
+		{"no_server_has_what_nothing_shows_the_age_of", lossFacts{Run: ofOld(8, 0, 9), Index: upToNine, Row: row, Store: young, Nowhere: []uint64{6, 8}},
+			lossVerdict{Losses: []mailrules.MailboxLoss{lostOpenly(0, 8)}, MustAsk: []uint64{}, Expired: []uint64{6, 8}, Found: []lists.Case{CopyTooYoung}}},
+		{"no_server_has_the_newest_number_that_is_young", lossFacts{Run: ofOld(9, 0, 10), Index: upToNine, Row: youngRow, Store: young, Nowhere: []uint64{6, 8, 9}},
+			lossVerdict{EndsBefore: 9, Found: []lists.Case{CopyTooYoung}}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			got, read := judged(t, each.f, nil)

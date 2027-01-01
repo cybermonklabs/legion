@@ -508,7 +508,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `using-dispatch` skill."
+      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the `using-dispatch` skill."
     );
     expect(result.details["advice"]).toEqual(rawAdvice);
   });
@@ -525,7 +525,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the \`using-dispatch\` skill.`
     );
   });
 

@@ -92,8 +92,8 @@ const markWriteText = "issue: each field replaces the stored " +
 	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
-func v2MarkIDs() *core.IdRoute {
-	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+func v2MarkIDs() *routing.IDRoute {
+	return &routing.IDRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
 }
 
 type markStaleV2 struct {
@@ -223,8 +223,16 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
-	defer core.AuthTimeOf(r.Context()).Span()()
-	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
+	stop := core.AuthTimeOf(r.Context()).Span()
+	held, err := conversationkit.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
+	stop()
+	if err == nil && !held {
+		err = missing
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -276,7 +284,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		marks, total = append(marks, page...), total+held
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
 }
 
 func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +301,7 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +317,7 @@ func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +340,7 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	routing.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
 }
 
 type markWrite struct {
@@ -464,7 +472,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 			steps = append(steps, step)
 		}
 	}
-	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
+	updated, events, committed, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
 		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
@@ -476,7 +484,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
-	s.Publish(r.Context(), events...)
+	s.PublishAt(r.Context(), committed, events...)
 	return updated, true
 }
 
@@ -505,7 +513,7 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	return apiaccess.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
-func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
+func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, time.Time, error) {
 	var updated, dismissed int
 	var events []model.Event
 	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -514,24 +522,25 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		return err
 	})
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, err
 		}
 		appended = append(appended, written)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
+	committed := s.Deps.Events.CommitReturned()
 	if dismissals.dismiss.named() || dismissals.restore.named() {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
-	return updated, appended, nil
+	return updated, appended, committed, nil
 }
 
 func (s *Server) prepareMarksIn(
@@ -869,17 +878,18 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 	}
 	var changed int
 	var events []model.Event
+	var committed time.Time
 	switch {
 	case set.ReadThrough != nil && set.DismissedThrough == nil && set.Dismissed == nil:
 		if !checked("read_through", set.ReadThrough) {
 			return 0, false
 		}
-		changed, events, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
+		changed, events, committed, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
 	case set.ReadThrough == nil && set.DismissedThrough != nil && (set.Dismissed == nil || *set.Dismissed):
 		if !checked("dismissed_through", set.DismissedThrough) {
 			return 0, false
 		}
-		changed, events, err = s.dismissInboxThreads(r, actor,
+		changed, events, committed, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
@@ -889,7 +899,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			}
 			through = *set.DismissedThrough
 		}
-		changed, events, err = s.dismissInboxThreads(r, actor,
+		changed, events, committed, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
 		core.WriteError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
@@ -900,7 +910,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
-	s.Publish(r.Context(), events...)
+	s.PublishAt(r.Context(), committed, events...)
 	return changed, true
 }
 

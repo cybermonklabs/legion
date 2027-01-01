@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -32,7 +33,9 @@ type AskKit struct {
 
 func (k AskKit) Decode(r *http.Request, input any) error { return core.DecodeJSON(r, input) }
 
-func (k AskKit) Answer(w http.ResponseWriter, status int, body any) { core.WriteJSON(w, status, body) }
+func (k AskKit) Answer(w http.ResponseWriter, status int, body any) {
+	routing.WriteJSON(w, status, body)
+}
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
@@ -109,7 +112,7 @@ func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 }
 
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
-	return k.RequireCallerReads(w, r, missing, core.ProjectPathAskForAPI)
+	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
 }
 
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {
@@ -120,8 +123,8 @@ func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
 
-func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, events ...model.Event) {
-	k.Publish(ctx, events...)
+func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event) {
+	k.PublishAt(ctx, committed, events...)
 	graphkit.Of(k.Server).StoreDisplayTrees(ctx, askID, texts...)
 }
 
@@ -178,9 +181,9 @@ func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
 	return worker, nil
 }
 
-func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
+func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model) {
 	if run := requested.Run; run != nil {
-		k.Publish(ctx, requested.Events...)
+		k.PublishAt(ctx, requested.CommittedAt, requested.Events...)
 		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
@@ -188,7 +191,7 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		}
 		worker.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
 	}
-	Of(k.server).recordRewriteRequest(person, requested.Project, route)
+	Of(k.server).recordRewriteRequest(person, requested.Project, method, route)
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +248,11 @@ func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	owner := s.askIssue(r)
 	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
 	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+}
+
+func (s *Server) putAskRewrite(w http.ResponseWriter, r *http.Request) {
+	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
+	s.AskRoutes().PutRewrite(w, r, input, body, core.UndeclaredMembers(&input, body))
 }
 
 func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -220,13 +221,13 @@ func (s *Server) markInboxReadUnder(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	marked, events, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
+	marked, events, committed, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
+	s.PublishAt(r.Context(), committed, events...)
+	routing.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 
 // markInboxReadThreads marks the threads that its first try finds. Its transaction takes their
@@ -419,11 +420,11 @@ func (s *Server) markInboxReadUnder(
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *Server) markInboxReadThreads(
 	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
-) (int, []model.Event, error) {
+) (int, []model.Event, time.Time, error) {
 	ctx := r.Context()
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
@@ -437,7 +438,7 @@ func (s *Server) markInboxReadThreads(
 		return events, err
 	})
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	return s.commitInboxMarks(ctx, tx, marked, events)
@@ -511,22 +512,23 @@ func (s *Server) markInboxReadThreadsIn(
 
 func (s *Server) commitInboxMarks(
 	ctx context.Context, tx pgx.Tx, changed int, events []model.Event,
-) (int, []model.Event, error) {
+) (int, []model.Event, time.Time, error) {
 	if len(events) == 0 {
-		return 0, nil, tx.Rollback(ctx)
+		return 0, nil, time.Time{}, tx.Rollback(ctx)
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, err
 		}
 		appended = append(appended, written)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
-	return changed, appended, nil
+	committed := s.Deps.Events.CommitReturned()
+	return changed, appended, committed, nil
 }
 
 func readInboxReadThreads(

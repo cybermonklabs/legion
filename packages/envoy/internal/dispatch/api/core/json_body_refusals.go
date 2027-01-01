@@ -2,9 +2,15 @@ package core
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+var (
+	JSONBodyInvalidRefusal  = apicode.Refusal{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON}
+	JSONBodyHoldsNULRefusal = apicode.Refusal{Condition: apicode.JSONBodyHoldsNUL, Code: apicode.NULCharacter}
+)
+
 var HandlerJSONBodyRefusals = []apicode.Refusal{
 	{Condition: apicode.JSONBodyNotJSON, Code: apicode.JSONContentType},
-	{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
-	{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
-	{Condition: apicode.JSONBodyHoldsNUL, Code: apicode.NULCharacter},
+	JSONBodyInvalidRefusal,
+	{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
+	JSONBodyHoldsNULRefusal,
+	{Condition: apicode.JSONBodyUnreadable, Code: apicode.RequestBodyUnreadable},
 }

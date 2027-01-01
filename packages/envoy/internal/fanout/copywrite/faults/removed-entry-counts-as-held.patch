@@ -1,11 +1,12 @@
---- a/packages/envoy/internal/fanout/copywrite/copywrite.go
-+++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -606,7 +606,7 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
+--- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
++++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
+@@ -66,7 +66,7 @@
  		switch {
  		case stateErr != nil:
  			return nil, stateErr
 -		case !held:
-+		case !held && seq == 0:
++		case !held && what == "":
  			return nil, nats.ErrMsgNotFound
  		case again:
- 			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
+ 			return nil, fmt.Errorf("copywrite: the server holds %s and cannot read it: %w", what, bus.ErrUnreadableSubject)
