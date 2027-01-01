@@ -321,7 +321,7 @@ test("a document opened at a comment draws its diagram and shows the comment's w
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    for (const { anchor, id } of roots) {
+    for (const { anchor, body, id } of roots) {
       for (const address of [
         inboxAt(replyRowId(id)),
         `/issues/${issue.key}/threads/${id}?threads=1`,
@@ -337,7 +337,8 @@ test("a document opened at a comment draws its diagram and shows the comment's w
         await expect(block).toBeVisible();
         await expect(
           block.locator("xpath=following-sibling::*[1]").locator("[data-inbox-thread-body]")
-        ).toContainText(ANCHORED_REPLY);
+        ).toContainText(body);
+        await expect(pane.locator("[data-held-foot]")).toContainText(ANCHORED_REPLY);
         await restingColumn(page);
         await expect(
           pane.locator(`[data-id="${anchor?.mark_id}"] .dispatch-mark-active`).first()
@@ -794,7 +795,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     expect((await listedThread(agent))?.unread, "alice's Agent row").toBe(true);
     await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Green.", { exact: true })).toBeVisible();
-    const comment = pane.getByRole("textbox", { name: "Comment" });
+    const comment = pane.getByRole("textbox", { name: "Reply" });
     await comment.fill("Hold the mirror for an hour.");
     await expect(comment).toHaveValue("Hold the mirror for an hour.");
     await pane.getByRole("button", { name: "Send" }).click();
@@ -850,6 +851,7 @@ test("a reply the session takes as its own turn says it is not yet confirmed unt
       .poll(async () => (await listedThread(root))?.unread, { message: "alice's Agent row" })
       .toBe(false);
     await selectRow(page, agentRowId(root));
+    await openFootConversation(inboxPane(page));
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();
     await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(

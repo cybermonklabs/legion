@@ -12,7 +12,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
+import { openDisplayMenu, pickDisplay, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, openFootConversation, readingView, selectRow } from "./inbox-pane";
 import {
@@ -709,7 +709,7 @@ for (const kind of ["approval", "thread"] as const) {
     ] as const) {
       await scrollReplies(card, Math.round(opened.spare / 2));
       const menu = await openDisplayMenu(page);
-      await displayChoice(menu, "Thread order", order).click();
+      await pickDisplay(menu, "Thread order", order);
       await expect
         .poll(async () => labelled(await drawnReplies(card)), {
           message: `the replies stand ${order} first`,
