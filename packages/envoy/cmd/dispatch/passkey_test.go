@@ -749,7 +749,7 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 }
 
 func passkeyLinkPath(email string) string {
-	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-links"
+	return "/api/v2/people/" + url.PathEscape(email) + "/passkey-links"
 }
 
 func (h *passkeyHarness) credentials(t *testing.T, email string) [][]byte {

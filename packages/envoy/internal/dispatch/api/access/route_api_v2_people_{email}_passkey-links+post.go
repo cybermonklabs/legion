@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const passkeyLinkPattern = "/members/{email}/passkey-links"
+const passkeyLinkPattern = "/people/{email}/passkey-links"
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{

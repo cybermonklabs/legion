@@ -29,7 +29,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
-	"POST /api/v2/members/{email}/passkey-links":      nil,
+	"POST /api/v2/people/{email}/passkey-links":       nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 

@@ -29,11 +29,11 @@ import (
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
-	"POST /api/v2/members/{email}/passkey-links": {
+	"POST /api/v2/people/{email}/passkey-links": {
 		{Name: "an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
 	},
-	"DELETE /api/v2/members/{email}/passkey-set": {
+	"DELETE /api/v2/people/{email}/passkey-set": {
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
 	},
 	"POST /api/v2/going-runs": {

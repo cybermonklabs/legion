@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodDelete, Pattern: "/people/{email}/passkey-set", Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Delete an email's passkeys as an administrator and clear its passkey confirmation. " +
 			"When either existed, end every browser session of the person in the same transaction. " +

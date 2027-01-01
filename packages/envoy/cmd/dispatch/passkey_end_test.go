@@ -466,7 +466,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 }
 
 func passkeysPath(email string) string {
-	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-set"
+	return "/api/v2/people/" + url.PathEscape(email) + "/passkey-set"
 }
 
 func (h *passkeyHarness) requireEnded(t *testing.T, email string, generation int64) {

@@ -2601,7 +2601,7 @@ export class DispatchApiClient {
   }
 
   createPasskeyLink(email: string, bounds: WriteBounds) {
-    return this.post("/api/v2/members/{email}/passkey-links", { email }, undefined, bounds);
+    return this.post("/api/v2/people/{email}/passkey-links", { email }, undefined, bounds);
   }
 
   private passkeyStep<T>(path: string, body: unknown): Promise<T> {

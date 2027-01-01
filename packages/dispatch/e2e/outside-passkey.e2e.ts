@@ -157,7 +157,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       const requestLink = async (email: string) => {
         await emailField.fill(email);
         const [answer] = await Promise.all([
-          postAnswer(adminPage, `/api/v2/members/${email}/passkey-links`),
+          postAnswer(adminPage, `/api/v2/people/${email}/passkey-links`),
           createLink.click(),
         ]);
         return answer;
@@ -294,7 +294,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
 
       await test.step("admin deletion ends the session and refuses the old passkey", async () => {
         const answer = await adminPage.request.delete(
-          `/api/v2/members/${encodeURIComponent(outsider)}/passkey-set`,
+          `/api/v2/people/${encodeURIComponent(outsider)}/passkey-set`,
           { headers: { Origin: baseURL }, maxRedirects: 0 }
         );
         expect(answer.status(), "delete the invited member's passkeys").toBe(204);

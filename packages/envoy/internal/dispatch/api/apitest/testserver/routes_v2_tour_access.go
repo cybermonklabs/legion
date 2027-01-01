@@ -60,7 +60,7 @@ func accessTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/members/{email}/passkey-links", Status: http.StatusCreated,
+			Method: http.MethodPost, Pattern: "/people/{email}/passkey-links", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := tour.Project(t)
 				response := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+key+"/access/persons/"+listed, nil, "alice")
@@ -71,7 +71,7 @@ func accessTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Status: http.StatusNoContent,
+			Method: http.MethodDelete, Pattern: "/people/{email}/passkey-set", Status: http.StatusNoContent,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{As: alice, Path: map[string]string{"email": listed}}
 			},
