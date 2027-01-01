@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -122,8 +123,10 @@ func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture) boundMe
 }
 
 func TestGeneratedMergerConfirmationRequiresTheOriginalPullIdentity(t *testing.T) {
+	t.Parallel()
 	for _, changed := range []string{"missing original observation identity", "replacement at the same name"} {
 		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
 			m := takeUnconfirmedMergerAt(t, apitest.TaskWorkflowHead, "")
 			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 			setIdentity := func(repoID, prID any) {
@@ -256,6 +259,7 @@ func (m boundMergerFixture) requireOneReturn(t *testing.T, receipt string) workf
 // distinct defect, and the engine returns the task once from that report. A replay returns the
 // same answer with no other effect, and the defect opens no next change.
 func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
+	t.Parallel()
 	m := newBoundMergerFixture(t)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
@@ -295,6 +299,7 @@ func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
 // merged work's unchanged head. It refuses every other caller or cause with its code and reason,
 // and returns nothing.
 func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
+	t.Parallel()
 	m := newBoundMergerFixture(t)
 	type refusal struct {
 		Code  string `json:"code"`
@@ -339,6 +344,7 @@ func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 // R7a, R52: a merger launch retired without a report no longer holds the failure, so the failure
 // starts its one fix, and a late return from that launch returns nothing more.
 func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
+	t.Parallel()
 	m := newBoundMergerFixture(t)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
@@ -385,13 +391,18 @@ func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
 // closes the task and opens it with the end proof of each launch, as at an ordinary stop of the
 // issue. The released task keeps the pass as its result, and its team holds no attempt. The failed
 // check still starts the work's one fix, which the release leaves to the next take: the task is
-// ready, the pass no longer stands, and the team takes the task again.
+// ready, and the pass no longer stands. While the work owes that fix, its merger does not launch:
+// two writers must not work on one branch. The team then takes the work's task, and the new
+// attempt is the fix: it has the failed check and the findings of the released fix, the failure
+// names it, and it is the round's member. When it passes at a new head where the check passes, the
+// round ends.
 //
 // A generated or a converted merger holds the failure while its launch is live (R7a). The daemon
 // releases the work's task and the merger's task in either order, or it releases the work's task
 // alone and then ends the merger's launch. With no merger, the check fails after the release, or
-// while the task is closed. The control is work whose team holds its task: the failure starts the
-// fix at once.
+// while the task is closed, or the team holds the fix that the failure started and the daemon
+// releases the task with that fix. The control is work whose team holds its task: the failure
+// starts the fix at once, and the fix's pass ends the round.
 func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ merger, order string }{
@@ -403,14 +414,16 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 		{merger: "generated", order: "the work's task alone, then the merger's launch ends"},
 		{merger: "none", order: "released before the failure"},
 		{merger: "none", order: "closed at the failure"},
+		{merger: "none", order: "its fix held, then closed and opened"},
 		{merger: "none", order: "held by its team"},
 	} {
 		t.Run(tc.merger+"/"+tc.order, func(t *testing.T) {
 			t.Parallel()
 			var m boundMergerFixture
+			var mergerTask string
 			switch tc.merger {
 			case "converted":
-				m, _ = heldConvertedMerger(t, nil)
+				m, mergerTask = heldConvertedMerger(t, nil)
 			case "generated":
 				m = newBoundMergerFixture(t)
 			default:
@@ -443,15 +456,56 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 				closed := m.closeTask(t, m.work)
 				m.publish("no", "fail", "failure")
 				m.requireNoFix(t, "while the work's task is closed")
+				before := m.lastSeq(t)
 				m.openTask(t, closed)
+				if changed := m.taskChangedSince(t, before, "work"); changed != 1 {
+					t.Fatalf("the open of the work's task appended %d task changed events for it, want one", changed)
+				}
+			case "its fix held, then closed and opened":
+				m.publish("no", "fail", "failure")
+				m.requireOneFixStarted(t)
+				m.openTask(t, m.closeTask(t, apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt))
 			case "held by its team":
 				m.publish("no", "fail", "failure")
 				m.requireOneFixStarted(t)
+				m.requireFixPassEndsItsRound(t, apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt)
 				return
 			}
-			m.requireReadyForOneFix(t)
+			released := m.requireReadyForOneFix(t)
+			var merger, number string
+			if tc.merger != "none" {
+				merger, number = m.requireMergerWaits(t, mergerTask)
+			}
+			taken := m.Take(t, "work", m.Team)
+			m.requireTakeHoldsTheFix(t, released, taken)
+			m.requireFixPassEndsItsRound(t, taken)
+			if tc.merger == "converted" {
+				m.RequireLaunchReady(t, merger, true)
+				apitest.WantStatus(t, "launch "+number+" of the converted merger after its producer's fix passed",
+					m.launchMergerAt(t, merger, number, apitest.LifecycleNextHead), http.StatusOK)
+			}
 		})
 	}
+}
+
+func (m boundMergerFixture) lastSeq(t *testing.T) int64 {
+	t.Helper()
+	var seq int64
+	if err := m.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, m.Issue.Key).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	return seq
+}
+
+func (m boundMergerFixture) taskChangedSince(t *testing.T, seq int64, task string) int {
+	t.Helper()
+	var changed int
+	if err := m.Database.Pool.QueryRow(t.Context(), `select count(*) from events
+		where issue_key = $1 and seq > $2 and type = $3 and payload->>'task' = $4`,
+		m.Issue.Key, seq, report.TaskChangedEvent, task).Scan(&changed); err != nil {
+		t.Fatal(err)
+	}
+	return changed
 }
 
 func (m boundMergerFixture) requireNoFix(t *testing.T, when string) {
@@ -462,7 +516,7 @@ func (m boundMergerFixture) requireNoFix(t *testing.T, when string) {
 	}
 }
 
-func (m boundMergerFixture) requireReadyForOneFix(t *testing.T) {
+func (m boundMergerFixture) requireReadyForOneFix(t *testing.T) workflowstore.TaskAttempt {
 	t.Helper()
 	w := m.Workflow(t)
 	var fixes []workflowstore.TaskAttempt
@@ -486,10 +540,89 @@ func (m boundMergerFixture) requireReadyForOneFix(t *testing.T) {
 	if apitest.TaskAttemptIn(t, w, m.work).PassStands {
 		t.Fatalf("the released work's pass still stands after its required check failed")
 	}
-	m.Take(t, "work", m.Team)
+	return fix
+}
+
+func (m boundMergerFixture) requireMergerWaits(t *testing.T, convertedTask string) (string, string) {
+	t.Helper()
+	w := m.Workflow(t)
+	key := apitest.TaskAttemptIn(t, w, m.merger).TaskKey
+	at := slices.IndexFunc(w.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Key == key })
+	if at < 0 && convertedTask == "" {
+		return "", ""
+	}
+	if at < 0 {
+		t.Fatalf("no slot holds the converted merger's task %s", key)
+	}
+	slot := w.Tasks[at]
+	attempt, number := slot.Attempt, "1"
+	switch {
+	case attempt == m.merger:
+		number = "2"
+	case attempt != "":
+		t.Fatalf("the merger's task %s holds another attempt %s", key, attempt)
+	case convertedTask == "":
+		if slot.Ready {
+			t.Fatalf("the generated merger's task %s is ready while the work owes its fix: %+v", key, slot)
+		}
+		return "", ""
+	case !slot.Ready:
+		t.Fatalf("the converted merger's released task %s is not ready: %+v", key, slot)
+	default:
+		attempt = m.Take(t, convertedTask, m.Team)
+	}
+	m.RequireLaunchReady(t, attempt, false)
+	apitest.WantStatus(t, "launch "+number+" of the merger while the work owes its fix",
+		m.launchMergerAt(t, attempt, number, apitest.TaskWorkflowHead), http.StatusConflict)
+	return attempt, number
+}
+
+func (m boundMergerFixture) launchMergerAt(t *testing.T, attempt, number, head string) *httptest.ResponseRecorder {
+	t.Helper()
+	worker := m.Worker(t, "session-merger-"+number+"-"+head[:8])
+	return m.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/"+number+apitest.DurableReportBind, m.Daemon, report.Binding{
+		TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+		Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: head,
+		ReadinessRevision: m.LaunchRevision(t, attempt),
+	})
+}
+
+func (m boundMergerFixture) requireTakeHoldsTheFix(t *testing.T, released workflowstore.TaskAttempt, taken string) {
+	t.Helper()
+	w := m.Workflow(t)
+	fix := apitest.TaskAttemptIn(t, w, taken)
+	if len(w.CIFailures) != 1 {
+		t.Fatalf("the take of the released fix left CI failures %+v, want one", w.CIFailures)
+	}
+	failure := w.CIFailures[0]
+	member := slices.ContainsFunc(w.FailureRounds, func(round workflowstore.TaskFailureRound) bool {
+		return round.ID == failure.Round && slices.Contains(round.Members, taken) && !slices.Contains(round.Released, taken) &&
+			!slices.Contains(round.Members, released.ID)
+	})
+	if fix.FixCheck != released.FixCheck || len(fix.Findings) == 0 || !slices.Equal(fix.Findings, released.Findings) ||
+		failure.Fix != taken || !member {
+		t.Fatalf("the take %+v did not take over the released fix %+v: failure=%+v rounds=%+v", fix, released, failure, w.FailureRounds)
+	}
+}
+
+func (m boundMergerFixture) requireFixPassEndsItsRound(t *testing.T, fix string) {
+	t.Helper()
+	head := apitest.LifecycleNextHead
+	m.observeHead(t, head)
+	implementer := m.Worker(t, "session-released-fix")
+	binding := m.ConfirmAt(t, fix, implementer, head)
+	m.ReportFor(t, fix, binding, implementer, report.Facts{Summary: "Repaired the startup banner", Commit: head, Body: "{}"})
+	m.publishHead(head, "yes", "", "success")
+	w := m.Workflow(t)
+	if slices.ContainsFunc(w.FailureRounds, func(round workflowstore.TaskFailureRound) bool {
+		return slices.Contains(round.Members, fix) || slices.Contains(round.Failed, m.work)
+	}) {
+		t.Fatalf("the fix %s passed and its failure round is still open: %+v", fix, w.FailureRounds)
+	}
 }
 
 func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) {
+	t.Parallel()
 	const currentBase = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const staleBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
@@ -512,6 +645,7 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 		{name: "renamed original disagrees on state at the same time", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "renamed tied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			launchHead := apitest.TaskWorkflowHead
 			if tc.observation == "carried" {
 				launchHead = apitest.LifecycleNextHead
@@ -670,12 +804,14 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 // while the one retro keeps its attempt, running or reported. The retry merges the fix with the
 // retro still unreported, and the delivery starts no second retro.
 func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
+	t.Parallel()
 	for _, retroReports := range []bool{false, true} {
 		name := "retro running"
 		if retroReports {
 			name = "retro reported"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newBoundMergerFixture(t)
 			apitest.SeedExec(t, m.Database, "record the protected default branch", `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -911,11 +1047,25 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 
 func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
 	t.Parallel()
+	for name, launch := range map[string]int{"the next launch": 2, "the launch after one that Dispatch never got": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testAMergerRelaunchedAtAMovedHead(t, launch)
+		})
+	}
+}
+
+func testAMergerRelaunchedAtAMovedHead(t *testing.T, launch int) {
+	t.Helper()
 	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	m.observeHead(t, apitest.TaskWorkflowHead)
 	m.publish("yes", "", "success")
 	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,
 		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	for sealed := 2; sealed < launch; sealed++ {
+		apitest.WantStatus(t, "seal the launch that Dispatch never got", m.Call(t, http.MethodDelete,
+			fmt.Sprintf("/runs/%s/launches/%d?downgrade=true", m.merger, sealed), m.Daemon, nil), http.StatusOK)
+	}
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 	relaunch := func(storedPullID int64) *httptest.ResponseRecorder {
 		t.Helper()
@@ -923,15 +1073,15 @@ func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
 			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
 			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
 		worker := m.Worker(t, "session-relaunched-merger")
-		return m.Call(t, http.MethodPut, "/runs/"+m.merger+"/launches/2"+apitest.DurableReportBind, m.Daemon, report.Binding{
+		return m.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", m.merger, launch)+apitest.DurableReportBind, m.Daemon, report.Binding{
 			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
 			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
 			ReadinessRevision: m.LaunchRevision(t, m.merger),
 		})
 	}
-	apitest.WantStatus(t, "launch 2 on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
-	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch 2 on the delivery's own pull request", relaunch(pullID), http.StatusOK))
+	apitest.WantStatus(t, "relaunch on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "relaunch on the delivery's own pull request", relaunch(pullID), http.StatusOK))
 	if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
-		t.Fatalf("the merger's launch 2 is placed at %+v, want IDs %d/%d at %s", p, repositoryID, pullID, apitest.TaskWorkflowHead)
+		t.Fatalf("the merger's launch %d is placed at %+v, want IDs %d/%d at %s", launch, p, repositoryID, pullID, apitest.TaskWorkflowHead)
 	}
 }

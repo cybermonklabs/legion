@@ -47,7 +47,7 @@ func newReaderRig(t *testing.T) *readerRig {
 
 func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
+	reader, err := cistore.OpenReader(r.t.Context(), r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}

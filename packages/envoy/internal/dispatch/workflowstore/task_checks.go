@@ -665,6 +665,11 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 	return changed, nil
 }
 
+// SettleProducerCI starts the one fix of source's work for each required check that failed at the
+// head of its reported open pull request (R7a), unless a merger or a checker holds that work
+// (mergerHolds). A released task keeps a pass as its result, and its team holds no attempt
+// (OpenTask): a check that failed at that result's head still starts the fix, and the release then
+// leaves the fix to the next take, as the open of a task whose team held the fix does.
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
 	if !PlanTask(source.Definition).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered ||
 		w.mergerHolds(source) {
@@ -678,11 +683,7 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
 		return nil
 	}
-	// A released task keeps a pass as its result, and its team holds no attempt (OpenTask). A
-	// required check that failed at that result's head still starts the one fix, and the release
-	// then leaves that fix to the next take, as the open of a task whose team held the fix does.
-	result := w.TaskResultAttempt(slot)
-	kept := !source.Current && slot.Attempt == "" && result != nil && result.ID == source.ID
+	kept := w.keptResult(slot, source)
 	set, ids, known := w.producerCIChecks(pull)
 	if !known {
 		return nil
@@ -695,25 +696,19 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		if !failedTaskCI(check) {
 			continue
 		}
-		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check, facts.ci[check.ID], set.Serial, kept); err != nil {
+		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check, facts.ci[check.ID], set.Serial); err != nil {
 			return err
 		}
 	}
-	if !kept || slot.Attempt == "" {
-		return nil
+	if kept && slot.Attempt != "" {
+		return w.releaseSlot(ctx, tx, slot, "")
 	}
-	fix := slot.Attempt
-	if _, err := tx.Exec(ctx, `update workflow_task_slots set attempt = null where issue_key = $1 and task_key = $2`,
-		w.Issue, slot.Key); err != nil {
-		return err
-	}
-	if err := w.releaseRoundMember(ctx, tx, fix); err != nil {
-		return err
-	}
-	slot.Attempt = ""
-	w.Attempt(fix).Current = false
-	w.setSlotResultAttempt(slot, "")
 	return nil
+}
+
+func (w *TaskWorkflow) keptResult(slot *TaskSlot, source *TaskAttempt) bool {
+	result := w.TaskResultAttempt(slot)
+	return slot.Attempt == "" && result != nil && result.ID == source.ID
 }
 
 func (w *TaskWorkflow) producerCIChecks(pull *TaskPull) (*TaskCheckSet, []string, bool) {
@@ -727,7 +722,7 @@ func failedTaskCI(check TaskCheck) bool {
 		check.Reason == model.PassSubjectReasonFail && cicase.Ended(check.CI)
 }
 
-func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, ci taskCIObservation, serial int64, kept bool) error {
+func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, ci taskCIObservation, serial int64) error {
 	for _, failure := range w.CIFailures {
 		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check.ID &&
 			w.Attempt(failure.Source).TaskKey == source.TaskKey {
@@ -749,7 +744,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		break
 	}
 	if fix == "" {
-		if !source.Current && (!kept || slot.Attempt != "") {
+		if !source.Current && !w.keptResult(slot, source) {
 			return nil
 		}
 		task := w.PlanTask(slot.ID)

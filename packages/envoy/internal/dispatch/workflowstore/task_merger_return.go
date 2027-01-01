@@ -240,7 +240,7 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	sourceID, mergerID := source.ID, merger.ID
 	for _, check := range checks {
 		// recordCIFailure may grow w.Attempts, so each pass reads the source again.
-		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial, false); err != nil {
+		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial); err != nil {
 			return err
 		}
 	}
@@ -255,25 +255,18 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	return nil
 }
 
-// SettleHeldCI settles the CI, as SettleProducerCI does, of the work that a write can have
-// released: the work each generated or converted merger merges (MergedWork), and the kept result
-// of each task whose team holds no attempt (TaskResultAttempt). A required check that failed while
-// a merger held that work (mergerHolds), or at the head of a released task's kept result, then
-// starts its one fix (R7a). Each write that can end such a hold calls it: the retirement of a
-// merger's launch, the record of its end, the open of a closed task, a plan write, a merger's
-// report, and the reopen of its issue. It returns the slug of each task whose fix started.
+// SettleHeldCI settles the CI, as SettleProducerCI does, of each task's result (TaskResultAttempt):
+// the attempt its team holds, or the result a released task keeps. A required check that failed
+// while a merger held that work (mergerHolds), while the issue was closed, or at the head of a
+// released task's kept result, then starts its one fix (R7a). A write that can release held work
+// calls it: the retirement of a merger's launch, the record of its end, the open of a closed task,
+// a plan write, a merger's report, and the reopen of its issue. It returns the slug of each task
+// whose fix started.
 func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var ids []string
-	for i := range w.Attempts {
-		if source := w.MergedWork(&w.Attempts[i]); source != nil {
-			ids = unionTaskIDs(ids, []string{source.ID})
-		}
-	}
 	for i := range w.Tasks {
-		if slot := &w.Tasks[i]; slot.Attempt == "" {
-			if kept := w.TaskResultAttempt(slot); kept != nil {
-				ids = unionTaskIDs(ids, []string{kept.ID})
-			}
+		if result := w.TaskResultAttempt(&w.Tasks[i]); result != nil {
+			ids = append(ids, result.ID)
 		}
 	}
 	var tasks, slots []string

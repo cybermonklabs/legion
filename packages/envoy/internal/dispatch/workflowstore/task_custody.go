@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -121,8 +122,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	fix := ""
 	replacingUnreported := previous != nil && previous.Report == nil
+	released := w.releasedFix(slot)
 	if replacingUnreported {
 		fix = previous.FixCheck
+	} else if released != nil {
+		fix = released.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
@@ -150,6 +154,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	if replacingUnreported {
 		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
+			return report.TaskGrant{}, false, err
+		}
+	}
+	if released != nil {
+		if err := w.adoptReleasedFix(ctx, tx, released, id); err != nil {
 			return report.TaskGrant{}, false, err
 		}
 	}
@@ -251,6 +260,43 @@ func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.
 	return nil
 }
 
+func (w *TaskWorkflow) releasedFix(slot *TaskSlot) *TaskAttempt {
+	if slot.Attempt != "" {
+		return nil
+	}
+	owner := w.ReleaseOwner(slot)
+	if owner == nil || owner.Report != nil || owner.FixCheck == "" || w.byAttempt[owner.ID].round == "" ||
+		!slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
+			return slices.Contains(r.Members, owner.ID) && slices.Contains(r.Released, owner.ID)
+		}) {
+		return nil
+	}
+	return owner
+}
+
+func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released *TaskAttempt, next string) error {
+	if err := w.linkRound(ctx, tx, next, w.byAttempt[released.ID].round); err != nil {
+		return err
+	}
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		member := slices.Index(r.Members, released.ID)
+		if member < 0 || !slices.Contains(r.Released, released.ID) {
+			continue
+		}
+		r.Members[member] = next
+		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == released.ID })
+		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
+			where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, released.ID, next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
 		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
@@ -322,8 +368,6 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
 		return w.retroMayLaunch(a)
 	}
-	// A converted merger launches only while its producer's pass stands and no task whose result
-	// binds its pull request was taken again: two writers must not work on one branch.
 	if ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
 		return false
 	}
@@ -642,15 +686,9 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
 		kept = held.ID
 	}
-	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
-		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
+	if err := w.releaseSlot(ctx, tx, slot, kept); err != nil {
 		return result, false, err
 	}
-	if err := w.releaseRoundMember(ctx, tx, slot.Attempt); err != nil {
-		return result, false, err
-	}
-	slot.Attempt, slot.ClosedAt = "", nil
-	w.setSlotResultAttempt(slot, kept)
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
@@ -658,16 +696,25 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
-func (w *TaskWorkflow) releaseRoundMember(ctx context.Context, tx pgx.Tx, attempt string) error {
+func (w *TaskWorkflow) releaseSlot(ctx context.Context, tx pgx.Tx, slot *TaskSlot, kept string) error {
+	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
+		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
+		return err
+	}
 	for i := range w.FailureRounds {
 		r := &w.FailureRounds[i]
-		if slices.Contains(r.Members, attempt) && !slices.Contains(r.Released, attempt) {
-			r.Released = append(r.Released, attempt)
+		if slices.Contains(r.Members, slot.Attempt) && !slices.Contains(r.Released, slot.Attempt) {
+			r.Released = append(r.Released, slot.Attempt)
 			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
 				return err
 			}
 		}
 	}
+	if held := w.Attempt(slot.Attempt); held != nil {
+		held.Current = false
+	}
+	slot.Attempt, slot.ClosedAt = "", nil
+	w.setSlotResultAttempt(slot, kept)
 	return nil
 }
 
@@ -856,6 +903,36 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
 	return subject
 }
 
+// LaunchTurn is where a launch number stands among the launches of a task attempt. A seal consumes its
+// number, so a launch after sealed numbers stands where the first of them would have stood.
+type LaunchTurn struct {
+	Number int64
+	// First is the attempt's first launch, confirmed already or not.
+	First bool
+	// Next is a launch that the attempt does not hold yet and that comes right after its latest one, or is its first.
+	Next bool
+}
+
+// LaunchTurn reads where a launch number stands among the launches and the sealed numbers of an attempt.
+func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskAttempt, number int64) (LaunchTurn, error) {
+	turn := LaunchTurn{Number: number}
+	latest, want := a.LatestLaunch(), int64(1)
+	if latest != nil {
+		if number <= latest.Number {
+			turn.First = number == a.Launches[0].Number
+			return turn, nil
+		}
+		want = latest.Number + 1
+	}
+	err := q.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
+			and not coalesce(bool_or(launch = $4), false)
+		from workflow_run_launch_seals
+		where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
+		w.Issue, a.ID, want, number).Scan(&turn.Next)
+	turn.First = turn.Next && latest == nil
+	return turn, err
+}
+
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
@@ -870,27 +947,11 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		want := int64(1)
-		if latest != nil {
-			want = latest.Number + 1
-			if !latest.Retired {
-				return report.Confirmation{}, ErrTaskStale
-			}
-		}
-		if launch.Number < want {
-			return report.Confirmation{}, ErrTaskStale
-		}
-		// A seal consumes its exact number. Every number before the requested one must be accounted for.
-		var available bool
-		err := tx.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
-				and not coalesce(bool_or(launch = $4), false)
-			from workflow_run_launch_seals
-			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
-			w.Issue, a.ID, want, launch.Number).Scan(&available)
+		turn, err := w.LaunchTurn(ctx, tx, a, launch.Number)
 		if err != nil {
 			return report.Confirmation{}, err
 		}
-		if !available {
+		if !turn.Next || latest != nil && !latest.Retired {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string

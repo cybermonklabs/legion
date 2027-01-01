@@ -282,7 +282,7 @@ func TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen(t *tes
 // stops the issue as it does: it closes every task the team holds, the producer's and the
 // merger's, and opens each with the end proof of its launch after a person reopens the issue. Each
 // row closes and opens the two tasks in one order. The failure the merger held is not lost: it
-// starts the work's one fix, which the release leaves to the next take (requireReadyForOneFix).
+// starts the work's one fix, which the release leaves to the next take, and that take runs it.
 func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"producer", "merger"} {
@@ -308,7 +308,7 @@ func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.
 			for _, closed := range releases {
 				m.openTask(t, closed)
 			}
-			m.requireReadyForOneFix(t)
+			m.requireNextTakeRunsTheFix(t)
 		})
 	}
 }
@@ -320,9 +320,9 @@ func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.
 // the failure then starts the work's one fix:
 //   - the producer's team holds its task across the close and the reopen: the fix starts at once;
 //   - the daemon released the producer's task before the close: its kept result's fix waits for the
-//     next take (requireReadyForOneFix);
+//     next take, and that take runs it;
 //   - the daemon closes the producer's task while the issue is closed and opens it after the reopen:
-//     the open starts the fix, which waits for the next take.
+//     the open starts the fix, which waits for the next take, and that take runs it.
 //
 // The control fails the check while the issue is open: the fix starts at once.
 func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testing.T) {
@@ -366,11 +366,11 @@ func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testin
 			case "the team holds the task":
 				m.requireOneFixStarted(t)
 			case "the task was released before the close":
-				m.requireReadyForOneFix(t)
+				m.requireNextTakeRunsTheFix(t)
 			default:
 				m.requireNoFix(t, "while the producer's task is closed")
 				m.openTask(t, closed)
-				m.requireReadyForOneFix(t)
+				m.requireNextTakeRunsTheFix(t)
 			}
 		})
 	}
@@ -386,4 +386,10 @@ func (m boundMergerFixture) requireFailedCheck(t *testing.T) {
 	}) {
 		t.Fatalf("UNKNOWN: the required failure is not recorded at the producer's head: %+v", w.Checks)
 	}
+}
+
+func (m boundMergerFixture) requireNextTakeRunsTheFix(t *testing.T) {
+	t.Helper()
+	released := m.requireReadyForOneFix(t)
+	m.requireTakeHoldsTheFix(t, released, m.Take(t, "work", m.Team))
 }
