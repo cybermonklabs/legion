@@ -17,7 +17,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { installResizeObserver, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   type AskSnoozeMark,
   answerAskAnswers,
@@ -1295,6 +1295,31 @@ test("on a phone the card holds its Approve, and its item draws no approval stat
   } finally {
     view.unmount();
     read.resolve(phoneSpec("approved"));
+  }
+});
+
+test("an approval's document keeps the floor of its tallest draw while it is read, and another request starts the floor afresh", async () => {
+  getArtifact.mockReturnValue(new Promise<never>(() => {}));
+  const sizes = installResizeObserver();
+  const { rerender, view } = renderPane({ ask: approvalAsk(undefined, { id: "ask-floor-1" }) });
+  const drawnAt = (height: number): string => {
+    const drawn = approvalItem().firstElementChild;
+    if (!(drawn instanceof HTMLElement)) throw new Error("the floor holds no drawn document");
+    drawn.getBoundingClientRect = () => new DOMRect(0, 0, 600, height);
+    sizes.resize(drawn);
+    return approvalItem().style.minHeight;
+  };
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    expect(drawnAt(480)).toBe("480px");
+    expect(drawnAt(300)).toBe("480px");
+    rerender(approvalAsk(undefined, { id: "ask-floor-1" }));
+    expect(drawnAt(300)).toBe("480px");
+    rerender(approvalAsk(undefined, { id: "ask-floor-2" }));
+    expect(drawnAt(300)).toBe("300px");
+  } finally {
+    view.unmount();
+    sizes.restore();
   }
 });
 

@@ -2,15 +2,12 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 
 export function ApprovalDocumentFloor({
   children,
-  per,
   settled,
 }: {
   children: ReactNode;
-  per: string;
   settled: boolean;
 }): ReactNode {
   const boxRef = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is the trigger: another request starts the floor afresh, and the effect reads the document's height from the box
   useLayoutEffect(() => {
     const box = boxRef.current;
     const drawn = box?.firstElementChild;
@@ -51,7 +48,7 @@ export function ApprovalDocumentFloor({
       cancelAnimationFrame(lowering);
       watching.disconnect();
     };
-  }, [per, settled]);
+  }, [settled]);
   return (
     <div className="min-w-0" data-approval-held="" ref={boxRef}>
       <div>{children}</div>
