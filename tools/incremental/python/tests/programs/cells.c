@@ -119,9 +119,9 @@ static long spawned_by_fd(int search, const char *path) {
     return answer ? (errno = answer, -1) : end.si_status;
 }
 
-static long opened2(int dir, const char *p, int flags, int mode) {
-    struct open_how how = {.flags = flags, .mode = mode};
-    return openat2 ? openat2(dir, p, &how, sizeof how) : syscall(SYS_openat2, dir, p, &how, sizeof how);
+static long opened2(int by_syscall, int dir, const char *p, int resolve) {
+    struct open_how how = {.flags = O_RDONLY, .resolve = resolve};
+    return openat2 && !by_syscall ? openat2(dir, p, &how, sizeof how) : syscall(SYS_openat2, dir, p, &how, sizeof how);
 }
 
 static long walked(const char *p, int big) {
@@ -315,7 +315,7 @@ int main(int count, char **a) {
     LOOK(open64, "", open64(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(openat, "", openat(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(openat64, "", openat64(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
-    LOOK(openat2, "", opened2(AT_FDCWD, P, O_RDONLY, 0) < 0 ? -1 : 0)
+    LOOK(openat2, "", opened2(0, AT_FDCWD, P, 0) < 0 ? -1 : 0)
     LOOK(__open_2, "", __open_2(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(__open64_2, "", __open64_2(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(__openat_2, "", __openat_2(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
@@ -328,7 +328,10 @@ int main(int count, char **a) {
     LOOK(freopen64, "", freopen64(P, "r", stdin) ? 0 : -1)
     LOOK(syscall, "-open", syscall(SYS_open, P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(syscall, "-openat", syscall(SYS_openat, AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
-    LOOK(syscall, "-openat2", syscall(SYS_openat2, AT_FDCWD, P, &(struct open_how){.flags = O_RDONLY}, sizeof(struct open_how)) < 0 ? -1 : 0)
+    LOOK(syscall, "-openat2", opened2(1, AT_FDCWD, P, 0) < 0 ? -1 : 0)
+    CELL(openat2, "-in-root", yes, opened2(0, open(".", O_PATH), "/file", RESOLVE_IN_ROOT) < 0 ? -1 : 0)
+    CELL(openat2, "-in-root", no, opened2(0, open(".", O_PATH), "/absent", RESOLVE_IN_ROOT))
+    CELL(syscall, "-openat2-in-root", yes, opened2(1, open(".", O_PATH), "/file", RESOLVE_IN_ROOT) < 0 ? -1 : 0)
     LOOK(open, "-path", open(P, O_PATH) < 0 ? -1 : 0)
     LOOK(mmap, "", mapped(P))
     LOOK(posix_spawn_file_actions_addopen, "", ({

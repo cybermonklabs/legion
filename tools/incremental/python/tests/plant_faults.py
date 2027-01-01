@@ -287,6 +287,11 @@ FAULTS = {
         "|| (0 && from)) return;",
         "what_python_announces_are_not",
     ),
+    "a file below a root of its own counts as the one that the path names": (
+        "if (!(how->resolve & RESOLVE_IN_ROOT)) return opened(",
+        "return opened(",
+        "cell_of_the_table and in-root",
+    ),
     "a walk with FTW_CHDIR names its whole path from the directory of the moment": (
         "*at = goes_there ? path + f->base : path;",
         "*at = path;",
@@ -815,7 +820,7 @@ FAULTS = {
         "cell_of_the_table and mktemp",
     ),
     "a program that uses io_uring is not named": (
-        "case RING: if (answer >= 0) name_ring(); break;",
+        "case RING: if (answer >= 0) name_this_program(THROUGH_RING); break;",
         "case RING: break;",
         "cell_of_the_table and io_uring",
     ),

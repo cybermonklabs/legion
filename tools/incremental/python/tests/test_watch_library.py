@@ -2908,6 +2908,8 @@ for row in (
 
 READS = "open open64 openat openat64 openat2 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
+cell("openat2-in-root syscall-openat2-in-root", "yes", Note("U", "*/cells"))
+cell("openat2-in-root", "no", Note("U", "*/cells"))
 cell(READS, "yes", Note("rb", "file"))
 cell(READS, "no", asks("absent"))
 cell(READS, "error", RIGHTS)

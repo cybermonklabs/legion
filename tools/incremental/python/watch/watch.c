@@ -2401,10 +2401,16 @@ OUT int openat64(int d, const char *p, int flags, ...) {
     MODE(d) REAL(openat64, -1);
     return (int)opened(real_(d, p, flags, mode), flags, d, p, FROM);
 }
+#define IN_A_ROOT "it opens files in a root of its own, and this library does not hear which"
+static void name_this_program(const char *why);
 // What an openat2 found. The kernel refuses a question that it does not understand before it looks for the file.
 static long opened_how(long answer, const struct open_how *how, int dir, const char *p, const void *from) {
-    if (answer < 0 && (errno == EFAULT || errno == EINVAL || errno == E2BIG)) return answer;
-    return opened(answer, (int)how->flags, dir, p, from);
+    int error = errno;
+    if (answer < 0 && (error == EFAULT || error == EINVAL || error == E2BIG)) return answer;
+    if (!(how->resolve & RESOLVE_IN_ROOT)) return opened(answer, (int)how->flags, dir, p, from);
+    name_this_program(IN_A_ROOT);
+    look_is_over(from);
+    return errno = error, answer;
 }
 static long kernel_answer(long answer);
 
@@ -2910,10 +2916,12 @@ enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
     NUMBER(io_uring_setup, SYS_io_uring_setup, N, N, RING)
 
 #define THROUGH_RING "it reads and writes through io_uring, which this library does not hear"
-static void name_ring(void) {
-    char *room = listening() ? take_room() : NULL;
+static void name_this_program(const char *why) {
+    if (!listening() || seen_before(hash_of(1469598103934665603u ^ 'U', why, strlen(why)))) return;
+    char *room = take_room();
     long size = room ? K4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", room, PATH_MAX - 1) : -1;
-    if (size > 0) room[size] = 0, say_whole('U', (struct part){"", 0}, AT_FDCWD, room, THROUGH_RING);
+    if (size > 0) room[size] = 0, say_whole('U', (struct part){"", 0}, AT_FDCWD, room, why);
+    else lose();
     give_room(room);
 }
 
@@ -2934,7 +2942,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
         else not_changed(error, 0, 0, dir, path, from);
         break;
     case NAME: if (answer && path && *path) failed_at(ENOENT, 0, 0, dir, path, from); break;
-    case RING: if (answer >= 0) name_ring(); break;
+    case RING: if (answer >= 0) name_this_program(THROUGH_RING); break;
     }
     look_is_over(from);
     errno = error;
