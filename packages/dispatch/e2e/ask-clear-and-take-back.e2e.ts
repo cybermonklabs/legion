@@ -252,8 +252,8 @@ for (const width of WIDTHS) {
           await expect(field).toBeFocused();
         } else {
           await expect(option).toBeFocused();
-          await expect(reopened.getByText("Answer taken back")).toBeVisible();
         }
+        await expect(reopened.getByText("Answer taken back")).toBeVisible();
         await testInfo.attach(`taken-back-${where}-${width}`, {
           body: await page.screenshot(),
           contentType: "image/png",
