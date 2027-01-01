@@ -3,7 +3,7 @@
 # must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack/a_machine_login
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -388,7 +388,11 @@
+@@ -409,7 +409,11 @@
  	if held == nil {
  		asking = projectaccess.OrKeptPublic(ctx)
  	}
