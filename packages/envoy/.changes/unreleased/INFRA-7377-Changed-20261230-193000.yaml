@@ -8,8 +8,11 @@ body: |-
   `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` changes that rate. It logs `dispatch: the keyword fill wrote the ends of
   the versions stored before them` when it is done. Until then, such a search takes as long as before.
   A search of one project at a past time tests a phrase only on the documents of that project.
-  A search at a past time sends each of its reads in one round trip. Its record no longer has the
-  step `asks_at_cut`: that read is part of the step `post_marks`.
+  A search at a past time that reads on one connection sends each of its reads in one round trip,
+  with the settings that the read needs. Where it has a second connection, the reads that PostgreSQL
+  plans ahead (the nearest messages, the nearest issues and asks, and the page) still send their
+  time limit first. The record of a search no longer has the step `asks_at_cut`: that read is part
+  of the step `post_marks`.
 time: 2026-12-30T19:30:00Z
 custom:
   Issue: INFRA-7377

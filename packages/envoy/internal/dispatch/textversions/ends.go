@@ -25,11 +25,11 @@ const (
 )
 
 const (
-	endsLogPlaceQuery = `select pg_current_wal_insert_lsn()::text, ` + giveWaySQL
-	endsLoggedQuery   = `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`
-	endsBoundsQuery   = `select set_config(name, 'off', true)
-	  from unnest(array['enable_seqscan', 'enable_bitmapscan', 'enable_hashjoin', 'enable_mergejoin']) as setting (name)`
-	writeEndsQuery = `
+	endsBoundsQuery = `select ` + giveWaySQL + `, set_config('enable_seqscan', 'off', true),
+	  set_config('enable_bitmapscan', 'off', true), set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true)`
+	endsPlaceQuery  = `select ends_written, pg_current_wal_insert_lsn()::text from public.search_text_versions_fill where id = 1`
+	endsLoggedQuery = `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`
+	writeEndsQuery  = `
 	with taken as materialized (
 	  select v.kind, v.id, v.event_seq, v.started_at, v.ended_at, pg_column_size(v.search) as bytes
 	    from public.search_text_versions v
@@ -156,8 +156,14 @@ func (r *runner) restBeforeEnds(held context.Context, rested time.Time, safe int
 	if !until.IsZero() {
 		wait = min(wait, until.Sub(now))
 	}
-	if wait > 0 && !r.await(held, safe, wait, until, true) {
-		return false, held.Err()
+	if wait > 0 {
+		live, event := r.await(held, safe, wait, until, true)
+		if !live {
+			return false, held.Err()
+		}
+		if event {
+			return true, nil
+		}
 	}
 	if r.signalled(held, safe, until) {
 		return true, nil
@@ -194,20 +200,24 @@ func (f *filler) endsBatch(ctx context.Context, before versionKey, share int) (e
 	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return endsResult{}, fmt.Errorf("keyword version ends: bound the batch: %w", err)
 	}
-	if _, err := tx.Exec(ctx, endsBoundsQuery); err != nil {
-		return endsResult{}, fmt.Errorf("keyword version ends: keep the batch on the primary key: %w", err)
-	}
 	cursor, err := f.lockCursor(ctx, tx)
 	if err != nil {
 		return endsResult{}, err
 	}
 	_, reset, err := f.checkHoldAndLog(ctx, tx, cursor, "keyword version ends")
-	if err != nil || reset || cursor.endsWritten {
-		return endsResult{reset: reset, done: cursor.endsWritten, last: before}, err
+	if err != nil || reset {
+		return endsResult{reset: reset, last: before}, err
 	}
+	var written bool
 	var logPlace string
-	if err := tx.QueryRow(ctx, endsLogPlaceQuery).Scan(&logPlace, nil); err != nil {
+	if err := tx.QueryRow(ctx, endsPlaceQuery).Scan(&written, &logPlace); err != nil {
 		return endsResult{}, fmt.Errorf("keyword version ends: read the log's place before the batch: %w", err)
+	}
+	if written {
+		return endsResult{done: true, last: before}, nil
+	}
+	if _, err := tx.Exec(ctx, endsBoundsQuery); err != nil {
+		return endsResult{}, fmt.Errorf("keyword version ends: keep the batch on the primary key: %w", err)
 	}
 	limit := f.endsVersionsOf(share)
 	result, last := endsResult{last: before}, &versionKey{}
