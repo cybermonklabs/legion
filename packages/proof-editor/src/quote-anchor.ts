@@ -1,4 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { blockIdOf } from "./editor/schema/block-ids";
 
 export interface QuoteAnchor {
   readonly occurrence: number;
@@ -82,4 +83,48 @@ export function quoteAnchor(
     occurrence += 1;
   }
   return { occurrence, quote };
+}
+
+export interface BlockQuoteRange {
+  readonly block_id: string;
+  readonly from: number;
+  readonly to: number;
+  readonly quote: string;
+}
+
+export function blockQuoteRange(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+  selectedContent?: { from: number; to: number }
+): BlockQuoteRange | undefined {
+  let start = doc.resolve(from);
+  let end = doc.resolve(to);
+  const inTextblock = start.sameParent(end) && start.parent.isTextblock;
+  if (!inTextblock && selectedContent !== undefined) {
+    const first = doc.resolve(selectedContent.from);
+    const last = doc.resolve(selectedContent.to);
+    if (!first.sameParent(last) || !first.parent.isTextblock) return undefined;
+    start = doc.resolve(Math.max(from, first.start()));
+    end = doc.resolve(Math.min(to, last.end()));
+  }
+  if (!start.sameParent(end) || start.pos >= end.pos) return undefined;
+  const { parent: block, parentOffset: localFrom } = start;
+  const localTo = end.parentOffset;
+  const blockType = block.type.name;
+  if (blockType !== "paragraph" && blockType !== "heading" && blockType !== "code_block") {
+    return undefined;
+  }
+  const id = blockIdOf(block);
+  if (id === null) return undefined;
+  const { positions, text: quote } = indexedQuoteText(block.cut(localFrom, localTo));
+  if (
+    positions[0] !== 0 ||
+    positions.at(-1) !== localTo - localFrom - 1 ||
+    quote.trim() === "" ||
+    /\p{Surrogate}/u.test(quote)
+  ) {
+    return undefined;
+  }
+  return { block_id: id, from: localFrom, to: localTo, quote };
 }

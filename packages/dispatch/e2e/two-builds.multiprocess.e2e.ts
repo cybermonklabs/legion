@@ -691,6 +691,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       after: async (page) => {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        const draft = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        await draft.fill(`[@${session.title}](dispatch://agent/${session.session_id})`);
+        try {
+          await expect(composer.getByRole("list", { name: "Mention targets" })).toHaveText(
+            `session:${session.session_id}`
+          );
+        } finally {
+          await draft.clear();
+        }
         if (!drawsDatePicker) return;
         const field = commentField(page);
         await field.pressSequentially("@date");
