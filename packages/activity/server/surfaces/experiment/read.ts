@@ -390,19 +390,24 @@ export function readExperimentWithCost(
   // The scoped sessions, each with its Legion role and issue, are built once into a temporary
   // table for every statement of this read; as a CTE, each statement derived them again (about
   // 90 ms each, ten times a read). `memberships` is keyed by issue, so one grouped pass over it
-  // gives each session its role and issue. A read that failed midway leaves the table, so the
-  // next read drops it first.
-  db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
-  db.query(
-    `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (
+  // gives each session its role and issue. The connection makes the table once, with the
+  // columns `CREATE TABLE ... AS` gave it from this select, and each read empties and fills it:
+  // dropping and making it again changes the schema, after which SQLite prepares every statement
+  // the connection has cached again. A read that failed midway leaves its rows, so the next read
+  // empties the table first.
+  db.run(`CREATE TEMP TABLE IF NOT EXISTS experiment_read_sessions (
+    host TEXT, session_id TEXT, from_at INT, to_at INT, title TEXT, role, issue_key
+  )`);
+  const scopedSessions = `WITH ${members}, legion AS (
       SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
       WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
       GROUP BY host, session_id
     )
     SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
       coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
-    FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
-  ).run(bindings);
+    FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`;
+  db.run("DELETE FROM temp.experiment_read_sessions");
+  db.query(`INSERT INTO temp.experiment_read_sessions ${scopedSessions}`).run(bindings);
   const sessions = "WITH sessions AS (SELECT * FROM temp.experiment_read_sessions)";
   const counts = new Map(
     db
@@ -979,7 +984,7 @@ export function readExperimentWithCost(
       };
     })
   );
-  db.run("DROP TABLE temp.experiment_read_sessions");
+  db.run("DELETE FROM temp.experiment_read_sessions");
   const workReason = workGapText(totalWorkGaps);
   const totalWork: Total =
     workReason !== null
