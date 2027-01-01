@@ -603,14 +603,20 @@ test("a Stop before the server has named the run keeps the card and offers Conti
 
 const SENT_ROW_PLAN = changePlan([planRow(0, { state: "approved" })], { mode: "auto_review" });
 
-for (const [whose, atStop, landed] of [
+const STOPPED_UNNAMED: readonly (readonly [
+  string,
+  Partial<ChangeRun>,
+  Partial<ChangeRun> | undefined,
+])[] = [
   ["the change it made", { undoable: true }, undefined],
   [
     "a change whose row was sent and had no outcome yet when the stop answered",
     { plan: SENT_ROW_PLAN },
     { plan: { ...SENT_ROW_PLAN, rows: [planRow(0, { state: "done" })] }, undoable: true },
   ],
-] as const) {
+];
+
+for (const [whose, atStop, landed] of STOPPED_UNNAMED) {
   test(`a Stop before the server has named the run shows the run's own state once it is named, with ${whose}`, async () => {
     const bar = openBar();
     const starts = bar.answers.get("POST /api/v2/going-runs");
