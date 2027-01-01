@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "a step record"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: fmt.Sprintf("Write the rating of a retro's run, a bearer naming its session in actor: rating, %d to %d, is how well "+
 			"the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its "+
 			"reason, not blank and at most %d characters counted as Unicode code points. The Legion daemon writes it under the id of the "+

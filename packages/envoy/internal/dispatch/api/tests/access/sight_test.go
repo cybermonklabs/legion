@@ -50,6 +50,10 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 	return false
 }
 
+func closedToLimitedMembers(route core.ApiRouteForTest, login string) bool {
+	return route.FullMembersOnly && login == apitest.SightRestricted && !refusesEveryBrowser(route.Caller)
+}
+
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
 	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
@@ -126,6 +130,13 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					visits.Add(served)
+					if closedToLimitedMembers(route, login) {
+						if runs != 0 || response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+							t.Errorf("%s (%s, full members only) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String())
+						}
+						continue
+					}
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -415,6 +426,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightPathForTest,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: core.OnlyV2ForTest})[0]
 	}
+	fullMembersOnly := func(route core.ApiRouteForTest) core.ApiRouteForTest {
+		route.FullMembersOnly = true
+		return route
+	}
 	privacyReach := func(method, pattern string, caller core.CallerKindForTest) core.ApiRouteForTest {
 		return requestkit.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: caller}, Sight: core.SightPathForTest,
 			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
@@ -443,6 +458,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightPathForTest)), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest),
 			row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest), "which sightFiltered serves"},
+		{"a row for full members alone states it once", fullMembersOnly(row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightOpenOnlyForTest)),
+			fullMembersOnly(row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest)), "FullMembersOnly repeats what sightOpenOnly says"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
