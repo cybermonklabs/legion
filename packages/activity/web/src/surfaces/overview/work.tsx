@@ -459,6 +459,11 @@ export function WorkCards({
   );
 }
 
+/** The chart's accessible name, which ends with the latest point's counts. */
+export function completionsLabel({ done, total }: CompletionPoint) {
+  return `Recorded issue states across the window, ending with ${formatCount(done)} known done of ${formatCount(total)}.`;
+}
+
 function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
   const latest = points.at(-1);
   if (!latest) return <NoRows label="No completion history for this selection" />;
@@ -470,18 +475,15 @@ function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
         {latest.unknown > 0 && ` State unknown for ${formatCount(latest.unknown)}.`}
       </p>
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
-        <CompletionsPlot
-          points={points}
-          label={`Recorded issue states across the window, ending with ${latest.done} known done of ${latest.total}.`}
-        />
+        <CompletionsPlot points={points} label={completionsLabel(latest)} />
       </Suspense>
       <details className="overview-muted">
         <summary>Read chart values</summary>
         <ul data-chart-values>
           {points.map(({ at, total, done, unknown }) => (
             <li key={at}>
-              <Timestamp at={at} />: {done} done of {total}
-              {unknown > 0 && ` · ${unknown} unknown`}
+              <Timestamp at={at} />: {formatCount(done)} done of {formatCount(total)}
+              {unknown > 0 && ` · ${formatCount(unknown)} unknown`}
             </li>
           ))}
         </ul>

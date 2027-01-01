@@ -78,6 +78,7 @@ const { render, fireEvent, waitFor, within } = await registerDom("http://activit
 // React DOM checks for a document when it loads, so the components load after the registration.
 const { OverviewPage } = await import("./page");
 const { PagedRows } = await import("./pages");
+const { completionsLabel } = await import("./work");
 
 function show({ overview, checkin, selection, since }: Page) {
   const { container } = render(
@@ -163,8 +164,16 @@ test("the production card is unknown and the merge row dates its recorded build 
   expect(times(row)).toContain(iso(fixtureCut.observedAt));
 });
 
-// Fails if a merge row counts one affected program in the plural.
-test("a merge row counts one affected program in the singular", () => {
+// Fails if a merge row counts one affected program in the plural, or writes a count of 1,000 or
+// more without the thousands separator that the count beside it has.
+test.each([
+  { deployed: 1, affected: 1, said: "contain this merge for 1 of 1 affected program in that read" },
+  {
+    deployed: 1_234,
+    affected: 2_345,
+    said: "contain this merge for 1,234 of 2,345 affected programs in that read",
+  },
+])("a merge row agrees with $deployed of $affected", ({ deployed, affected, said }) => {
   const { checkin } = pages.ready;
   const doneByIssue = checkin.doneByIssue ?? expect.unreachable();
   const container = show({
@@ -177,14 +186,14 @@ test("a merge row counts one affected program in the singular", () => {
           ...issue,
           pulls: issue.pulls.map((pull) => ({
             ...pull,
-            production: pull.production && { ...pull.production, deployed: 1, affected: 1 },
+            production: pull.production && { ...pull.production, deployed, affected },
           })),
         })),
       },
     },
   });
   const row = container.querySelector("[data-merged-pull]") ?? expect.unreachable();
-  expect(row.textContent).toContain("contain this merge for 1 of 1 affected program in that read");
+  expect(row.textContent).toContain(said);
 });
 
 // Fails if the forecast's test details put a plural noun or verb after a count of one, or write a
@@ -1201,6 +1210,31 @@ test("a Done figure whose counts are both unknown shows no period, so the window
     checkin.checkpoint.at,
     checkin.asOf,
   ]);
+});
+
+// Fails if the chart's values or its accessible name write a count of 1,000 or more without the
+// thousands separator that the line above the chart has.
+test("the chart's values and its name format counts of 1,000 or more", () => {
+  const { overview } = pages.ready;
+  const history = overview.work.history ?? expect.unreachable();
+  const points = history.points.map((point) => ({
+    ...point,
+    done: 1_234,
+    total: 2_345,
+    unknown: 1_001,
+  }));
+  const container = show({
+    ...pages.ready,
+    overview: { ...overview, work: { ...overview.work, history: { ...history, points } } },
+  });
+  const values = [...container.querySelectorAll("[data-chart-values] li")].map(
+    (item) => item.textContent ?? ""
+  );
+  expect(values).toHaveLength(points.length);
+  for (const value of values) expect(value).toEndWith(": 1,234 done of 2,345 · 1,001 unknown");
+  expect(completionsLabel(points.at(-1) ?? expect.unreachable())).toBe(
+    "Recorded issue states across the window, ending with 1,234 known done of 2,345."
+  );
 });
 
 test("the chart's values give each point's time to the minute with its full time as the title", () => {
