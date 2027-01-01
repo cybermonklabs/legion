@@ -1497,49 +1497,144 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 	return nil
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, storedTopics, sent, false); err != nil {
+type interestMutation struct {
+	sent           bus.Sent
+	mayHaveWritten atomic.Bool
+}
+
+func (m *interestMutation) Inc(labels ...[2]string) {
+	m.mayHaveWritten.Store(true)
+	if m.sent != nil {
+		m.sent.Inc(labels...)
+	}
+}
+
+func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
+	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, removal, err, mutation))
+	return err
+}
+
+func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation) error {
+	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
+		return nil
+	}
+	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
+}
+
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
+}
+
+func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
+	if err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, read topicsReader, sent bus.Sent, refusal bool) error {
-	var entry session.SessionEntry
-	if !refusal {
-		var err error
-		entry, err = d.sessions.Get(sessionID)
-		if err != nil {
-			return nil
+func removalChangedRow(removal store.InterestRemoval) bool {
+	return removal.TookTopic || len(removal.Removed) > 0
+}
+
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
+	entry, _ := d.sessions.Get(sessionID)
+	if len(restored) > 0 {
+		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
+			entry = stored
 		}
 	}
-	topics, _, err := read(ctx, d.registry, sessionID)
-	if errors.Is(err, errInterestRowMissing) {
-		var judged rebuildRead
-		var cause, delivery string
-		topics, _, judged, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+	judged := false
+	readRow := func(ctx context.Context) ([]string, bool, error) {
+		judged = true
+		row, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
 		switch {
-		case judged == rebuildSessionGone:
-			return nil
-		case judged == rebuildHeld:
-			err = &interestRowHeldError{cause: cause, delivery: delivery}
+		case err == nil:
+			return row.Topics, true, nil
+		case !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, store.ErrMalformedInterest):
+			return nil, false, fmt.Errorf("read the session's interests: %w", err)
 		}
+		topics, _, read, cause, delivery, err := d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		switch {
+		case err != nil:
+			return nil, false, fmt.Errorf("read the session's interests: %w", err)
+		case read == rebuildSessionGone:
+			return nil, false, nil
+		case read == rebuildHeld:
+			return nil, false, fmt.Errorf("read the session's interests: %w", &interestRowHeldError{cause: cause, delivery: delivery})
+		}
+		return topics, true, nil
 	}
-	if err != nil {
-		return fmt.Errorf("read the session's interests: %w", err)
+	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
+	if err == nil && !judged {
+		_, _, err = readRow(ctx)
 	}
-	if refusal {
-		entry, err = d.sessions.Get(sessionID)
+	return err
+}
+
+var (
+	errRecordOriginUnfenced       = errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
+	errRecordDoesNotEstablish     = errors.New("the leader's full known-session record does not establish this registration")
+	errRecordTopicsNotEstablished = errors.New("the leader's full known-session record does not establish the requested topics")
+)
+
+func registrationCompletionCode(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished):
+		return listenerwire.CodeStoreConflict
+	case storeAnswered(ctx, err):
+		return storeAnswerCode(err)
+	default:
+		return listenerwire.CodeBusUnanswered
+	}
+}
+
+func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested session.KnownSession, admission session.Admission, prove, admissionAfterRow bool, sent bus.Sent) error {
+	var rowTopics []string
+	judged := false
+	readRow := func(ctx context.Context) ([]string, bool, error) {
+		judged = true
+		row, _, err := d.registry.RefreshAtLeader(ctx, requested.SessionID)
 		if err != nil {
-			return nil
+			return nil, false, fmt.Errorf("read the session's interest row from the bucket's leader: %w", err)
+		}
+		rowTopics = row.Topics
+		return rowTopics, true, nil
+	}
+	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent); err != nil {
+		return err
+	}
+	if !judged {
+		if _, _, err := readRow(ctx); err != nil {
+			return err
 		}
 	}
-	return d.known.RecordWithin(ctx, session.KnownSession{
-		SessionID:    sessionID,
-		Title:        entry.Title,
-		Capabilities: entry.Capabilities,
-		Topics:       topics,
-	}, sent)
+	if !prove {
+		return nil
+	}
+	if !admissionAfterRow {
+		return errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
+	}
+	held, _, origin, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
+	if err != nil {
+		return err
+	}
+	if origin <= admission.Revision() {
+		return errRecordOriginUnfenced
+	}
+	brokerToken, _ := requested.ScopeCredential()
+	projects := session.TokenProjects{Named: requested.ScopeProjects(), Refused: requested.ScopeRefusedProjects()}
+	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || !held.ScopeHolds(projects, brokerToken, requested.KeyThumbprint) {
+		return errRecordDoesNotEstablish
+	}
+	if _, _, err := readRow(ctx); err != nil {
+		return err
+	}
+	for _, topic := range requested.Topics {
+		if slices.Contains(rowTopics, topic) && !slices.Contains(held.Topics, topic) {
+			return errRecordTopicsNotEstablished
+		}
+	}
+	return nil
 }
 
 type sessionLocks struct {

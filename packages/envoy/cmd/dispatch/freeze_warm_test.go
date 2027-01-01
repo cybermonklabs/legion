@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -102,6 +103,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 		return done, done
 	})
+	upkeepWaitFor(t, database, "the server to switch to search upkeep", `select public.search_upkeep_has_switched()`)
 	record := func(label string, value any) error {
 		t.Logf("%s: %+v", label, value)
 		return nil
@@ -120,18 +122,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	if err := step.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, step, issuers{}, nil)
-	p := freezetest.Process{URL: serviceDescServer(t, handler)}
+	p := freezeWarmProcess(t, database, step)
 	if err := h.Warm(ctx, p, "handler-baseline"); err != nil {
 		t.Fatalf("warm against the real health handler: %v", err)
-	}
-
-	readyProbes := []string{
-		"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
-		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
-		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
-		"window_membership_repaired",
 	}
 
 	if !t.Run("window_membership_repair", func(t *testing.T) {
@@ -149,7 +142,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			if err := h.Warm(probeCtx, p, label); !errors.Is(err, context.Canceled) {
 				t.Fatalf("Warm returned %v before the membership repair completed; want cancellation after observing not-ready", err)
 			}
-			for _, key := range readyProbes {
+			for _, key := range freezeWarmProbes {
 				want := key != "window_membership_repaired"
 				if sample[key] != want {
 					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
@@ -199,14 +192,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
-	for _, row := range []struct {
-		name      string
-		id        string
-		probe     string
-		owe       string
-		clear     string
-		wantReady bool
-	}{
+	for _, row := range []freezeWarmDebt{
 		{
 			name:  "document_missing_index",
 			id:    document,
@@ -317,48 +303,16 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
 		},
+		{
+			name:      "coverage_deltas_after_the_switch",
+			id:        issue,
+			probe:     "refs_and_search_queues_empty",
+			owe:       oweCoverageDelta,
+			clear:     clearCoverageDelta,
+			wantReady: true,
+		},
 	} {
-		if !t.Run(row.name, func(t *testing.T) {
-			changed, err := database.Pool.Exec(ctx, row.owe, row.id)
-			if err != nil || changed.RowsAffected() != 1 {
-				t.Fatalf("owe the fixture's work: changed %d rows: %v", changed.RowsAffected(), err)
-			}
-			probeCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			var sample map[string]any
-			h.Record = func(label string, value any) error {
-				sample = value.(map[string]any)
-				t.Logf("%s: %+v", label, sample)
-				cancel()
-				return nil
-			}
-			err = h.Warm(probeCtx, p, row.name)
-			if row.wantReady {
-				if err != nil {
-					t.Fatalf("Warm blocked on debt this build does not owe: %v", err)
-				}
-			} else if !errors.Is(err, context.Canceled) {
-				t.Fatalf("Warm returned %v with persisted debt; want cancellation after observing not-ready", err)
-			}
-			for _, key := range readyProbes {
-				want := key != row.probe || row.wantReady
-				if sample[key] != want {
-					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
-				}
-			}
-			decisions, ok := sample["decisions_step_owed"].(*int64)
-			if !ok || decisions == nil || *decisions != 0 {
-				t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
-			}
-			changed, err = database.Pool.Exec(ctx, row.clear, row.id)
-			if err != nil || changed.RowsAffected() != 1 {
-				t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
-			}
-			h.Record = record
-			if err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
-				t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
-			}
-		}) {
+		if !t.Run(row.name, func(t *testing.T) { requireFreezeWarmDebt(t, ctx, h, p, row) }) {
 			return
 		}
 	}
@@ -380,7 +334,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := h.Warm(probeCtx, p, "missing-search-index"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Warm returned %v with search index %s missing; want cancellation after observing not-ready", err, index.Name)
 		}
-		for _, key := range readyProbes {
+		for _, key := range freezeWarmProbes {
 			want := key != "search_indexes"
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
@@ -432,7 +386,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := h.Warm(probeCtx, p, "missing-meaning-vector-graph"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Warm returned %v with %s's graph missing; want cancellation after observing not-ready", err, partition)
 		}
-		for _, key := range readyProbes {
+		for _, key := range freezeWarmProbes {
 			want := key != "meaning_vector_graphs"
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
@@ -447,4 +401,108 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			t.Fatalf("Warm did not become ready after building the missing graph: %v", err)
 		}
 	})
+}
+
+func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `with seeded as (update refs_one_source_seed_cursor set done_at = now()),
+			repaired as (update embedding_window_membership_repair set writers_drained_at = now(), seed_kind = 4, completed_at = now())
+		insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, pmdoc.DisplayTreeVersionNow()); err != nil {
+		t.Fatalf("record the passes over the empty database: %v", err)
+	}
+	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
+	if err := step.Boot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p := freezeWarmProcess(t, database, step)
+	h := freezetest.Harness{DB: database, Record: func(label string, value any) error {
+		t.Logf("%s: %+v", label, value)
+		return nil
+	}}
+	if err := h.Warm(ctx, p, "before-switch-baseline"); err != nil {
+		t.Fatalf("warm the database from before the switch: %v", err)
+	}
+	requireFreezeWarmDebt(t, ctx, h, p, freezeWarmDebt{
+		name:  "coverage_deltas_before_the_switch",
+		id:    "waiting",
+		probe: "refs_and_search_queues_empty",
+		owe:   oweCoverageDelta,
+		clear: clearCoverageDelta,
+	})
+}
+
+const (
+	oweCoverageDelta   = `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', $1, false, false, 1)`
+	clearCoverageDelta = `delete from search_coverage_deltas where model = $1`
+)
+
+var freezeWarmProbes = []string{
+	"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
+	"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
+	"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
+	"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+	"window_membership_repaired",
+}
+
+type freezeWarmDebt struct {
+	name      string
+	id        string
+	probe     string
+	owe       string
+	clear     string
+	wantReady bool
+}
+
+func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harness, p freezetest.Process, row freezeWarmDebt) {
+	t.Helper()
+	changed, err := h.DB.Pool.Exec(ctx, row.owe, row.id)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("owe the fixture's work: changed %d rows: %v", changed.RowsAffected(), err)
+	}
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var sample map[string]any
+	observed := h
+	observed.Record = func(label string, value any) error {
+		sample = value.(map[string]any)
+		t.Logf("%s: %+v", label, sample)
+		cancel()
+		return nil
+	}
+	err = observed.Warm(probeCtx, p, row.name)
+	if row.wantReady {
+		if err != nil {
+			t.Fatalf("Warm blocked on debt this build does not owe: %v", err)
+		}
+	} else if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Warm returned %v with persisted debt; want cancellation after observing not-ready", err)
+	}
+	for _, key := range freezeWarmProbes {
+		want := key != row.probe || row.wantReady
+		if sample[key] != want {
+			t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+		}
+	}
+	decisions, ok := sample["decisions_step_owed"].(*int64)
+	if !ok || decisions == nil || *decisions != 0 {
+		t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
+	}
+	changed, err = h.DB.Pool.Exec(ctx, row.clear, row.id)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
+	}
+	if err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
+		t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
+	}
+}
+
+func freezeWarmProcess(t *testing.T, database *store.Store, step *docs.DecisionStep) freezetest.Process {
+	t.Helper()
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, step, issuers{}, nil)
+	return freezetest.Process{URL: serviceDescServer(t, handler)}
 }

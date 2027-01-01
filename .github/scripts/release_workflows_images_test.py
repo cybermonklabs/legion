@@ -1,3 +1,4 @@
+import copy
 import fnmatch
 import hashlib
 import json
@@ -6,7 +7,9 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+from unittest import mock
 
+import release_workflows_test
 from release_workflows_test import (
     CLAUDE_GROUPS,
     ENVOY_GROUPS,
@@ -27,9 +30,11 @@ from release_workflows_test import (
     expected_effects,
     load_workflow,
     rendered,
+    run_job,
     string,
     truthy,
     version_args,
+    workflow_on,
 )
 
 
@@ -181,6 +186,48 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         for row in run.ledger("image-input"):
             self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
 
+    def test_a_called_image_job_holds_no_more_than_its_caller_grants(self):
+        world = self.world("called-grant")
+
+        def setting(*path, value):
+            def plant(document):
+                node = document
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = value
+            return plant
+
+        def require_secret(document):
+            workflow_on(document)["workflow_call"]["secrets"] = {"KEY": {"required": True}}
+
+        def run(name, plants):
+            def load(filename):
+                document = copy.deepcopy(load_workflow(filename))
+                for plant in plants.get(filename, ()):
+                    plant(document)
+                return document
+            with mock.patch.object(release_workflows_test, "load_workflow", load):
+                return WorkflowRun(name, world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+
+        with self.subTest(case="caller cache-mode write"):
+            writable = run("caller-cache-write", {"release.yaml": [setting("jobs", "envoy_image_test", "cache-mode", value="write")]})
+            self.assertEqual(writable.ledger("exposed"), [("exposed", "envoy_image_test/image", "writable cache")])
+        called = "release-envoy-image.yaml job image"
+        for case, plants, refusal in (
+            ("called job packages write", {"release-envoy-image.yaml": [setting("jobs", "image", "permissions", value={"contents": "read", "packages": "write"})]},
+             f"{called}: requests ['packages'] beyond its caller's permissions {{'contents': 'read'}}; GitHub refuses the run"),
+            ("called job cache-mode write", {"release-envoy-image.yaml": [setting("jobs", "image", "cache-mode", value="write")]},
+             f"{called}: cache-mode 'write' exceeds its caller's 'read'; GitHub refuses the run"),
+            ("call passes an undeclared secret", {"release.yaml": [setting("jobs", "envoy_image_test", "secrets", value={"KEY": "${{ secrets.DEPLOY_KEY }}"})]},
+             "envoy_image_test: passes secrets ['KEY'] that release-envoy-image.yaml does not declare; GitHub refuses the run"),
+            ("call omits a required secret", {"release-envoy-image.yaml": [require_secret]},
+             "envoy_image_test: omits the secrets ['KEY'] that release-envoy-image.yaml requires; GitHub refuses the run"),
+        ):
+            with self.subTest(case=case):
+                with self.assertRaises(AssertionError) as refused:
+                    run(case.replace(" ", "-"), plants)
+                self.assertIn(refusal, str(refused.exception))
+
     def test_a_dispatch_run_refuses_the_id_of_a_tag(self):
         repo = self.work / "tagged"
         def git(*args):
@@ -190,9 +237,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         git("commit", "-q", "--allow-empty", "-m", "source")
         git("tag", "-a", "-m", "tag", "annotated")
         commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
-        jobs = load_workflow("release.yaml")["jobs"]
         for name in ("envoy_image_test", "merge_window_docker"):
-            step, = [step for step in jobs[name]["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
+            step, = [step for step in run_job("release.yaml", name)["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
             for selected, refused in ((commit, False), (tag, True)):
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
                                         capture_output=True, text=True)
@@ -239,7 +285,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
     def test_listener_contract_generation_uses_the_selected_sources_script(self):
-        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        job = run_job("release.yaml", "envoy_image_build")
         [step] = [s for s in job["steps"] if s.get("name") == "Generate Go contracts"]
         old, web, fails = "printf 'old\\n' >> generated", "printf 'web\\n' >> generated", "; exit 23"
         for name, scripts, status, generated in (
@@ -453,8 +499,10 @@ esac
                 self.assertEqual(len(writes.read_text().splitlines()), 1)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
-        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        job = run_job("release.yaml", "envoy_image_build")
         matrix = job["strategy"]["matrix"]["include"]
+        # packages/envoy/cmd/merge-bot-check/README.md: each legion-envoy release holds
+        # merge-bot-check-amd64.tar.gz and merge-bot-check-arm64.tar.gz (INFRA-7964).
         self.assertEqual(sorted(row["arch"] for row in matrix), ["amd64", "arm64"])
         for row in matrix:
             self.assertEqual(row["runner"].endswith("-arm"), row["arch"] == "arm64")
