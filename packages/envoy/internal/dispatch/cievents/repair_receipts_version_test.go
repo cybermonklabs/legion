@@ -1146,7 +1146,8 @@ func TestTwoReceiptsOfADeliveryAppliedAtOnceLeaveOneRowWithBoth(t *testing.T) {
 // loss range, and a copy-first listener stores no receipt for such a copy. The status that a recorded gap
 // holds is read once after the gap, by need 12, as it is read where no receipt stands, and the reads end.
 // An answer that holds the receipt's status version settles the receipt, so the status is whole; an answer
-// older than that version leaves the context at ci_copy_not_applied, with no second read. Mutants: need 12
+// older than that version, or one of the receipt's own second with no status id (a GraphQL answer names
+// none), leaves the context at ci_copy_not_applied, with no second read. Mutants: need 12
 // leaves out the context of every uncovered receipt (no read; fails); the reads owe a receipt by its lower
 // bound (they never end; fails); need 12's answer settles no receipt ("the answer holds the receipt's
 // version" fails).
@@ -1159,6 +1160,7 @@ func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T
 	}{
 		{"the answer holds the receipt's version", time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), true},
 		{"the answer is older than the receipt's version", time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC), false},
+		{"the answer is of the receipt's own second, with no id", time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

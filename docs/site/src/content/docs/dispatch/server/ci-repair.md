@@ -142,6 +142,7 @@ A receipt whose copy the stream has not accepted (`copy_seq` 0) has no exact cop
 A copy-first listener stores its receipt only once the stream accepts the copy, so it stores none for a copy that the stream never accepts, and the read after a recorded lane gap (`need` 12) reads the status that the gap holds.
 Such a receipt leaves that read as it is: need 12 leaves out only a context whose uncovered receipt has an exact copy sequence, and the reads after a gap wait only for the copy of such a receipt.
 An answer of that read that holds the status version the receipt names, or a newer one, settles the receipt, as no boundary can reach a copy that never entered the stream.
+An answer of the receipt's own second names no status ID, so, as for every status receipt, it does not settle the receipt: the context reads `ci_copy_not_applied` until a redelivery or an operator's `ci-backfill --statuses-only` run settles it.
 The loss pass reads a receipt-first row as soon as its range is ready, as it reads every other row.
 It does not wait for the copy intake to apply a copy that the stream still holds: such an early read costs at most one more request.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
