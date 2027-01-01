@@ -532,6 +532,25 @@ test("waiting lines of another page outlive a failed start of the line before th
   }
 });
 
+test("after a failed start, Try again keeps the page it was sent from, and new words go with the page open when they are typed", async () => {
+  const shell = openShell();
+  try {
+    shell.answers.set("POST /api/v2/going-runs", () => {
+      throw new ApiError(500, { code: "INTERNAL", error: "down" });
+    });
+    await askAtTheSide();
+    await toAnotherPage(shell);
+    await shell.user.click(within(panel()).getByRole("button", { name: /^(Retry|Try again)$/u }));
+    await flush();
+    expect((startsSent(shell).at(-1) as Started).context.issue).toBe("DEMO-1");
+    await followUp(shell, "what holds this up");
+    const last = startsSent(shell).at(-1) as Started;
+    expect([last.words, last.context.issue]).toEqual(["what holds this up", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Close leaves the page with no panel", async () => {
   const shell = openShell();
   try {
