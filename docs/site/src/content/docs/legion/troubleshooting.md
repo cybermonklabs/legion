@@ -969,7 +969,9 @@ failure. A child architect's notice goes to its current parent and is dropped if
 first. A root architect's notice waits on its own issue for the architect that starts next. No copy
 goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
-`worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
+`worker-died` for each attempt that failed. A worker that has finished its step, or works another
+one than the issue stands in, is not started again and its architect is not told: the daemon's log
+says `a claim that does not work the issue's phase failed` with the cause. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
 however far apart, whatever ended them and whether or not the agent reached ready in between, it
 starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So

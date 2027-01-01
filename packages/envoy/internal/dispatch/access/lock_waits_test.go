@@ -153,6 +153,8 @@ type signInBeforeTheRead struct {
 	signIn func()
 }
 
+func (tx *signInBeforeTheRead) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *signInBeforeTheRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if strings.HasPrefix(sql, "select member_kind from people") {
 		tx.signIn()

@@ -44,6 +44,7 @@ import {
   mergeInterestSources,
 } from "../../envoy-client/src/transport"
 import { realZodSchemaApi } from "../../envoy-client/src/zod-schema-api"
+import { deliveryIdentity, relayDeliveryKey } from "./channel-topics"
 
 export type { AcpContentBlock, LauncherDeliveryOutcome, StopAnswer }
 export { LAUNCHER_SOCKET_VARIABLE }
@@ -600,12 +601,8 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       reply: string,
       streamSeq: number,
     ): Promise<void> => {
-      let messageId: string | undefined
-      try {
-        const parsed = JSON.parse(data) as Record<string, unknown>
-        const id = parsed["event_id"] ?? parsed["dedupe_key"]
-        messageId = typeof id === "string" && id !== "" ? id : undefined
-      } catch {}
+      const identity = deliveryIdentity(data)
+      const messageId = identity?.event_id ?? relayDeliveryKey(identity, subject)
 
       if (messageId === undefined) {
         options.warn(

@@ -1,7 +1,7 @@
+import { Button } from "@legion/design/ui";
 import type { MouseEvent, ReactNode } from "react";
 
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
 import { awayKey } from "./ComposerKeptDrafts";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";
@@ -66,13 +66,17 @@ export function ComposerRefusalRow({
   return (
     <div className="flex flex-wrap items-center gap-3">
       {children}
-      {discardLabel === undefined ? null : (
+      {discardLabel === undefined ? null : outline === undefined ? (
+        <div className="flex items-center any-pointer-coarse:min-h-11">
+          <Button onClick={onDiscard} variant="link-danger" wrap>
+            {discardLabel}
+          </Button>
+        </div>
+      ) : (
         <button
-          className={`text-sm font-medium underline ${
-            outline === undefined ? dangerText : `${pageFailedText} ${pageComposerControl}`
-          }`}
+          className={`text-sm font-medium underline ${pageFailedText} ${pageComposerControl}`}
           onClick={onDiscard}
-          onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
+          onMouseDown={keepFocusOnPress}
           type="button"
         >
           {discardLabel}

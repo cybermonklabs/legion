@@ -27,6 +27,7 @@ type ProjectsDeps struct {
 	// SessionMoveConsumers are the service accounts that may consume or record a session move
 	// assignment, each a subject bound to its issuer. Empty refuses every caller.
 	SessionMoveConsumers   []ServiceSubject
+	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// WorkspaceAddress reports which addresses must sign in through the configured Google domain.
 	WorkspaceAddress func(email string) bool

@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	corev1 "k8s.io/api/core/v1"
 )
 
 const (
-	TreeRoot           = "/legion"
+	TreeRoot           = rolestart.TreeRoot
 	SessionsSubPath    = "sessions"
 	CacheRoot          = "/legion/cache"
 	LauncherDir        = launcher.FixedRoot + "/" + launcher.RoleLauncherDir
@@ -78,7 +79,6 @@ const (
 	defaultAgent    = "/opt/omp/bin/omp"
 	claudeBun       = "/usr/local/bin/bun"
 	claudePluginDir = "/opt/legion/claude-envoy"
-	claudeCodePin   = "/opt/legion/claude-code"
 	envoyPlugin     = "/opt/legion/pi-envoy"
 	legionPlugin    = launcher.PiLegionRoot
 	initTempDir     = "/tmp"

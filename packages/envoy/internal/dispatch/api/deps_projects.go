@@ -19,6 +19,7 @@ type ProjectsDepsInput struct {
 	ProjectRepositoryReaders []core.ServiceSubject
 	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
 	SessionMoveConsumers   []core.ServiceSubject
+	SessionMoveLegacy      core.SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	WorkspaceAddress       func(email string) bool
 	PasskeyLinksAvailable  bool

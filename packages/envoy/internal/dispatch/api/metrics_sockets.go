@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -10,6 +11,7 @@ func (s *server) registerInstruments(registry *metrics.Registry) {
 	if registry == nil {
 		return
 	}
+	s.GitHubSnippetWaitSeconds = github.RegisterSnippetWaitSeconds(registry)
 	registry.NewGaugeSetFunc(socketsGauge,
 		"Open WebSocket connections by kind: live, the GET /ws/live sockets from their upgrade to their close, a refused one waiting for its page's close reply included; document, the document sockets from their upgrade to their close, a refused one included",
 		s.openSockets)

@@ -21,7 +21,7 @@ func GitHubReaderReadKey(key githubauthority.ReaderKey) string {
 }
 
 func (c *GitHubSnippetFiles) WaitForClaim(ctx context.Context, key string) error {
-	c.beforeClaimWait(key)
+	c.hooks.beforeClaimWait(key)
 	return clock.Real().Sleep(ctx, 25*time.Millisecond)
 }
 
