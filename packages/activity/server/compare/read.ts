@@ -101,6 +101,8 @@ export interface ItemNumbers {
     points: { added: number | null; reason: string | null };
     functions: { added: number | null; reason: string | null };
   };
+  /** The merged pull requests of the experiment's repositories over the window, and why unknown. */
+  merged_pulls: { merges: number | null; reason: string | null };
   total: {
     open_ms: number | ExactMs | null;
     open_ms_unknown: string | null;
@@ -172,6 +174,8 @@ export interface WindowAnswer {
   points_reason: string | null;
   functions: number | null;
   functions_reason: string | null;
+  merges: number | null;
+  merges_reason: string | null;
   work_ms: number | ExactMs | null;
   work_ms_reason: string | null;
   usd: number | null;
@@ -307,6 +311,7 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   const sessions = behind(sources.sessions, to, "session records");
   const calls = behind(sources.calls, to, "model calls");
   const record = behind(sources.record, to, "record readings");
+  const mergeFacts = behind(sources.merges, to, "merge facts");
   const partReason = (part: string) => total.parts_unknown.find((u) => u.part === part)?.reason;
   const partOf = (part: string) =>
     Object.hasOwn(total.parts, part) ? total.parts[part] : undefined;
@@ -375,6 +380,14 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       ),
       short: record,
     },
+    merges: {
+      ...routeNumber(
+        answer.merged_pulls.merges,
+        answer.merged_pulls.reason,
+        "merged pull requests"
+      ),
+      short: mergeFacts,
+    },
     usd: {
       ...measuredUsd,
       short: calls,
@@ -400,6 +413,8 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     points_reason: reasonOf(measured.points, "the grader's point theorems"),
     functions: measured.functions.value,
     functions_reason: reasonOf(measured.functions, "the grader's proved functions"),
+    merges: measured.merges.value,
+    merges_reason: reasonOf(measured.merges, "merged pull requests"),
     work_ms: shownMs(partOf("work"), work),
     work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
     usd: rounded?.displayed ?? usd.value,

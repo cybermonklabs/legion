@@ -1,489 +1,1033 @@
 [
   {
-    "measure": "part_share:waiting",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "before_after",
     "hours": 4,
     "multiplier": null,
-    "false_alarm": {
-      "events": 4,
-      "total": 19
-    },
-    "detection": {
-      "events": 20,
-      "total": 64
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-a",
+        "judged_pairs": 19
+      },
+      {
+        "experiment": "run-b",
+        "judged_pairs": 1
+      },
+      {
+        "experiment": "run-c",
+        "judged_pairs": 11
+      },
+      {
+        "experiment": "run-d",
+        "judged_pairs": 27
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 42
+      }
+    ]
   },
   {
-    "measure": "part_share:waiting",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "before_after",
     "hours": 8,
     "multiplier": null,
-    "false_alarm": {
-      "events": 3,
-      "total": 14
-    },
-    "detection": {
-      "events": 7,
-      "total": 44
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-a",
+        "judged_pairs": 14
+      },
+      {
+        "experiment": "run-b",
+        "judged_pairs": 0
+      },
+      {
+        "experiment": "run-c",
+        "judged_pairs": 15
+      },
+      {
+        "experiment": "run-d",
+        "judged_pairs": 25
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 38
+      }
+    ]
   },
   {
-    "measure": "part_share:waiting",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "before_after",
     "hours": 12,
     "multiplier": null,
-    "false_alarm": {
-      "events": 17,
-      "total": 17
-    },
-    "detection": {
-      "events": 17,
-      "total": 23
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-a",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "run-c",
+        "judged_pairs": 21
+      },
+      {
+        "experiment": "run-d",
+        "judged_pairs": 17
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 30
+      }
+    ]
   },
   {
-    "measure": "part_share:waiting",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "before_after",
     "hours": 16,
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-c",
+        "judged_pairs": 29
+      },
+      {
+        "experiment": "run-d",
+        "judged_pairs": 9
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 22
+      }
+    ]
   },
   {
-    "measure": "part_share:waiting",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "before_after",
     "hours": 20,
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-c",
+        "judged_pairs": 36
+      },
+      {
+        "experiment": "run-d",
+        "judged_pairs": 1
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 14
+      }
+    ]
   },
   {
-    "measure": "part_share:waiting",
+    "measure": "merged_pulls_per_agent_hour",
+    "form": "before_after",
+    "hours": 24,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-c",
+        "judged_pairs": 41
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 6
+      }
+    ]
+  },
+  {
+    "measure": "merged_pulls_per_agent_hour",
     "form": "two_selections",
     "hours": 4,
     "multiplier": null,
     "false_alarm": {
-      "events": 42,
-      "total": 190
-    },
-    "detection": {
-      "events": 131,
-      "total": 822
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:waiting",
-    "form": "two_selections",
-    "hours": 8,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 25,
-      "total": 105
-    },
-    "detection": {
-      "events": 84,
-      "total": 439
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:waiting",
-    "form": "two_selections",
-    "hours": 12,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 153,
-      "total": 153
-    },
-    "detection": {
-      "events": 153,
-      "total": 174
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:waiting",
-    "form": "two_selections",
-    "hours": 16,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "part_share:waiting",
-    "form": "two_selections",
-    "hours": 20,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "before_after",
-    "hours": 4,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 4,
-      "total": 19
-    },
-    "detection": {
-      "events": 17,
-      "total": 64
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "before_after",
-    "hours": 8,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 3,
-      "total": 14
-    },
-    "detection": {
-      "events": 11,
-      "total": 44
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "before_after",
-    "hours": 12,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 17,
-      "total": 17
+      "events": 18,
+      "total": 250
     },
     "detection": {
       "events": 18,
-      "total": 23
+      "total": 2191
     },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit.",
+    "unjudged_experiments": []
   },
   {
-    "measure": "part_share:work",
-    "form": "before_after",
-    "hours": 16,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "before_after",
-    "hours": 20,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "two_selections",
-    "hours": 4,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 53,
-      "total": 190
-    },
-    "detection": {
-      "events": 87,
-      "total": 822
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:work",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "two_selections",
     "hours": 8,
     "multiplier": null,
     "false_alarm": {
-      "events": 38,
+      "events": 0,
       "total": 105
     },
     "detection": {
-      "events": 42,
-      "total": 439
+      "events": 0,
+      "total": 1659
     },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": []
   },
   {
-    "measure": "part_share:work",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "two_selections",
     "hours": 12,
     "multiplier": null,
     "false_alarm": {
-      "events": 153,
-      "total": 153
-    },
-    "detection": {
-      "events": 126,
-      "total": 174
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "two_selections",
-    "hours": 16,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "part_share:work",
-    "form": "two_selections",
-    "hours": 20,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "before_after",
-    "hours": 4,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 4,
-      "total": 19
-    },
-    "detection": {
-      "events": 22,
-      "total": 64
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "before_after",
-    "hours": 8,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 3,
-      "total": 14
-    },
-    "detection": {
-      "events": 14,
-      "total": 44
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "before_after",
-    "hours": 12,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 6,
-      "total": 6
-    },
-    "detection": {
-      "events": 6,
-      "total": 23
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "before_after",
-    "hours": 16,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "before_after",
-    "hours": 20,
-    "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "two_selections",
-    "hours": 4,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 78,
-      "total": 190
-    },
-    "detection": {
-      "events": 190,
-      "total": 822
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "two_selections",
-    "hours": 8,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 72,
-      "total": 105
-    },
-    "detection": {
-      "events": 105,
-      "total": 439
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
-  },
-  {
-    "measure": "role_share:implementer",
-    "form": "two_selections",
-    "hours": 12,
-    "multiplier": null,
-    "false_alarm": {
-      "events": 17,
+      "events": 0,
       "total": 21
     },
     "detection": {
-      "events": 21,
-      "total": 174
+      "events": 0,
+      "total": 1290
     },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": []
   },
   {
-    "measure": "role_share:implementer",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "two_selections",
     "hours": 16,
     "multiplier": null,
-    "false_alarm": null,
-    "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "false_alarm": {
+      "events": 0,
+      "total": 890
+    },
+    "detection": {
+      "events": 0,
+      "total": 1188
+    },
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": []
   },
   {
-    "measure": "role_share:implementer",
+    "measure": "merged_pulls_per_agent_hour",
     "form": "two_selections",
     "hours": 20,
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-c",
+        "judged_pairs": 823
+      },
+      {
+        "experiment": "run-d",
+        "judged_pairs": 1
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 105
+      }
+    ]
   },
   {
-    "measure": "tool_share:tool:eval",
+    "measure": "merged_pulls_per_agent_hour",
+    "form": "two_selections",
+    "hours": 24,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "run-c",
+        "judged_pairs": 821
+      },
+      {
+        "experiment": "run-e",
+        "judged_pairs": 21
+      }
+    ]
+  },
+  {
+    "measure": "part_share:waiting",
     "form": "before_after",
     "hours": 4,
     "multiplier": null,
-    "false_alarm": {
-      "events": 2,
-      "total": 19
-    },
-    "detection": {
-      "events": 13,
-      "total": 64
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 19
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 10
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 33
+      }
+    ]
   },
   {
-    "measure": "tool_share:tool:eval",
+    "measure": "part_share:waiting",
     "form": "before_after",
     "hours": 8,
     "multiplier": null,
-    "false_alarm": {
-      "events": 3,
-      "total": 14
-    },
-    "detection": {
-      "events": 3,
-      "total": 44
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 14
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 25
+      }
+    ]
   },
   {
-    "measure": "tool_share:tool:eval",
+    "measure": "part_share:waiting",
     "form": "before_after",
     "hours": 12,
     "multiplier": null,
-    "false_alarm": {
-      "events": 14,
-      "total": 17
-    },
-    "detection": {
-      "events": 17,
-      "total": 23
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 17
+      }
+    ]
   },
   {
-    "measure": "tool_share:tool:eval",
+    "measure": "part_share:waiting",
     "form": "before_after",
     "hours": 16,
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 9
+      }
+    ]
   },
   {
-    "measure": "tool_share:tool:eval",
+    "measure": "part_share:waiting",
     "form": "before_after",
     "hours": 20,
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
   },
   {
-    "measure": "tool_share:tool:eval",
+    "measure": "part_share:waiting",
     "form": "two_selections",
     "hours": 4,
     "multiplier": null,
     "false_alarm": {
-      "events": 37,
+      "events": 0,
       "total": 190
     },
     "detection": {
-      "events": 54,
-      "total": 822
+      "events": 0,
+      "total": 806
     },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 16
+      }
+    ]
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 105
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 325
+      }
+    ]
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 21
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 153
+      }
+    ]
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 45
+      }
+    ]
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 19
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 10
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 33
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 14
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 25
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 17
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 9
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 0,
+      "total": 190
+    },
+    "detection": {
+      "events": 0,
+      "total": 806
+    },
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 16
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 105
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 325
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 21
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 153
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 45
+      }
+    ]
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 19
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 10
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 33
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 14
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 25
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 17
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 9
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 0,
+      "total": 190
+    },
+    "detection": {
+      "events": 0,
+      "total": 806
+    },
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 16
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 105
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 325
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 21
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 153
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 45
+      }
+    ]
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 19
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 10
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 33
+      }
+    ]
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 14
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 2
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 25
+      }
+    ]
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 17
+      }
+    ]
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 9
+      }
+    ]
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 0,
+      "total": 190
+    },
+    "detection": {
+      "events": 0,
+      "total": 806
+    },
+    "reason": "The held-out calibration detected fewer than half of the doubled values.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 16
+      }
+    ]
   },
   {
     "measure": "tool_share:tool:eval",
     "form": "two_selections",
     "hours": 8,
     "multiplier": null,
-    "false_alarm": {
-      "events": 39,
-      "total": 105
-    },
-    "detection": {
-      "events": 27,
-      "total": 439
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 105
+      },
+      {
+        "experiment": "exp-b",
+        "judged_pairs": 6
+      },
+      {
+        "experiment": "exp-c",
+        "judged_pairs": 3
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 325
+      }
+    ]
   },
   {
     "measure": "tool_share:tool:eval",
     "form": "two_selections",
     "hours": 12,
     "multiplier": null,
-    "false_alarm": {
-      "events": 137,
-      "total": 153
-    },
-    "detection": {
-      "events": 153,
-      "total": 174
-    },
-    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+    "false_alarm": null,
+    "detection": null,
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-a",
+        "judged_pairs": 21
+      },
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 153
+      }
+    ]
   },
   {
     "measure": "tool_share:tool:eval",
@@ -492,7 +1036,13 @@
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 45
+      }
+    ]
   },
   {
     "measure": "tool_share:tool:eval",
@@ -501,6 +1051,12 @@
     "multiplier": null,
     "false_alarm": null,
     "detection": null,
-    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+    "reason": "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
+    "unjudged_experiments": [
+      {
+        "experiment": "exp-d",
+        "judged_pairs": 1
+      }
+    ]
   }
 ]

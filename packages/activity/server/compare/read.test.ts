@@ -35,6 +35,7 @@ const proofRates = [
   "functions_per_agent_hour",
   "functions_per_dollar",
 ];
+const mergeRate = "merged_pulls_per_agent_hour";
 /** The grader's counts as the item route gives them: twice as many proved functions as points. */
 const graded = (points: number | null, reason: string | null = null): ItemNumbers["proofs"] => ({
   points: { added: points, reason },
@@ -73,19 +74,29 @@ function sources(over: Partial<ItemSources> = {}): ItemSources {
  * functions, as the grader counts them; 10 h of agent time open; work 8 + 0.2f h, of it model
  * work 5 + 0.1f h; waiting 2 - 0.2f h; bash calls open 4 + 0.2f h with 2 + 0.1f h of tool work,
  * and edit calls open 3 h with 1 h of tool work; the implementer's work 6 + 0.2f h and the
- * reviewer's 2 h; $100 + 10f. Build waits are null, and each other part of the 20 parts of the API
- * design is 0, so the work and the waiting fill the agent time open. A whole 4-hour selection
- * holds 20 point theorems and 40 proved functions, 40 h open, 32 h of work (20 h model work), 8 h
- * of waiting, bash work 8 h (16 h open), edit work 4 h (12 h open), the implementer 24 h, the
- * reviewer 8 h, and $400.
+ * reviewer's 2 h; $100 + 10f; 2 + f merged pull requests. Build waits are null, and each other part
+ * of the 20 parts of the API design is 0, so the work and the waiting fill the agent time open. A
+ * whole 4-hour selection holds 20 point theorems and 40 proved functions, 8 merged pull requests,
+ * 40 h open, 32 h of work (20 h model work), 8 h of waiting, bash work 8 h (16 h open), edit work
+ * 4 h (12 h open), the implementer 24 h, the reviewer 8 h, and $400.
  */
 function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNumbers {
-  const sum = { points: 0, work: 0, model: 0, waiting: 0, bash: 0, implementer: 0, usd: 0 };
+  const sum = {
+    points: 0,
+    merges: 0,
+    work: 0,
+    model: 0,
+    waiting: 0,
+    bash: 0,
+    implementer: 0,
+    usd: 0,
+  };
   const hours = (to - from) / hour;
   for (let start = from; start < to; start += hour) {
     const h = Math.round((start - t0) / hour);
     const f = [-1, 0, 0, 1][((h % 4) + 4) % 4] as number;
     sum.points += 5 + f;
+    sum.merges += 2 + f;
     sum.work += 8 + 0.2 * f;
     sum.model += 5 + 0.1 * f;
     sum.waiting += 2 - 0.2 * f;
@@ -95,6 +106,7 @@ function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNu
   }
   return {
     proofs: graded(sum.points, null),
+    merged_pulls: { merges: sum.merges, reason: null },
     total: {
       open_ms: 10 * hour * hours,
       open_ms_unknown: null,
@@ -249,6 +261,7 @@ describe("readComparison", () => {
           false_alarm: { events: 1, total: 20 },
           detection: { events: 15, total: 25 },
           reason: null,
+          unjudged_experiments: [],
         },
         {
           measure: "part_share:waiting",
@@ -258,6 +271,7 @@ describe("readComparison", () => {
           false_alarm: { events: 1, total: 40 },
           detection: { events: 12, total: 24 },
           reason: null,
+          unjudged_experiments: [],
         },
       ],
     };
@@ -366,6 +380,7 @@ describe("readComparison", () => {
           false_alarm: { events: 1, total: 20 },
           detection: { events: 10, total: 20 },
           reason: null,
+          unjudged_experiments: [],
         },
       ],
     };
@@ -457,6 +472,7 @@ describe("readComparison", () => {
             false_alarm: { events: 1, total: 20 },
             detection: { events: 10, total: 20 },
             reason: null,
+            unjudged_experiments: [],
           },
         ],
       }
@@ -721,7 +737,9 @@ describe("readComparison", () => {
     );
     // Each of the 20 parts, the 2 tool classes and the 2 roles, each with no minimum.
     expect(answer.method.smallest_open_hours).toEqual(noMinimum);
-    const shares = answer.measures.filter((m) => !proofRates.includes(m.measure));
+    const shares = answer.measures.filter(
+      (m) => !proofRates.includes(m.measure) && m.measure !== mergeRate
+    );
     expect(shares).toHaveLength(24);
     const reasons: Record<string, string> = {
       "part_share:build_wait": "No build wait facts yet.",
@@ -745,6 +763,18 @@ describe("readComparison", () => {
       baseline: 0.05,
       verdict: "not_verifiable",
       reason: noGraderMinimum,
+    });
+    // 1, 2, 2 and 3 merged pull requests in 7.8, 8, 8 and 8.2 h of work in each selection: 8 in
+    // 32 h (0.25) in both wholes, and in the before periods a range of 3/8.2 - 1/7.8 = 380/1599.
+    // With no calibration record, the merge rate has no spread threshold and no verdict.
+    expect(find(answer, mergeRate)).toMatchObject({
+      baseline: 0.25,
+      compared: 0.25,
+      difference: 0,
+      spread: expect.closeTo(380 / 1599, 12),
+      spread_threshold: null,
+      verdict: "not_verifiable",
+      reason: noCalibration,
     });
   });
 
@@ -1457,7 +1487,10 @@ describe("readComparison", () => {
       expect(method.periods).toBe(4);
       expect(method.rule).toContain("issue-assigned shares");
       expect(method.rule).toContain("5% false-alarm limit in every held-out experiment");
-      expect(method.rule).toContain("at least half of the doubled shares");
+      expect(method.rule).toContain(
+        "merged pull requests per agent hour is real when its absolute value exceeds the calibrated multiplier times the spread"
+      );
+      expect(method.rule).toContain("at least half of the doubled values");
       expect(method.rule).toContain("crosses the change");
     }
     expect(before.method.rule).toContain("four equal periods of the before selection");
@@ -1824,29 +1857,88 @@ describe("readComparison", () => {
     ]);
   });
 
-  test("the grade facts and the merge facts read short, or never read, change no number, reason or verdict", async () => {
-    // API design, `sources`: `calls` gives the cost, `record` the grader's counts and `sessions`
-    // the agent time, the parts, the tools and the roles; `grades` and `merges` give no number of
-    // the comparison. Each window shows its sources as read.
-    const late = sources({
-      grades: source(t0 + hour, "GRADES-SHORT"),
-      merges: source(null, "MERGES-NEVER"),
-    });
+  test("the grade facts read short change no number, reason or verdict, and the merge facts never read change only the merges' reasons and the merge rate", async () => {
+    // API design, `sources`: `calls` gives the cost, `record` the grader's counts, `merges` the
+    // merged pull requests, and `sessions` the agent time, the parts, the tools and the roles;
+    // `grades` gives no number of the comparison. Each window shows its sources as read.
+    const gradesLate = sources({ grades: source(t0 + hour, "GRADES-SHORT") });
+    const unmerged = sources({ merges: source(null, "MERGES-NEVER") });
     const read = (given: ItemSources) =>
       readComparison(
         (_ref, from, to) => Promise.resolve(item(from, to, { sources: given })),
         beforeAfter,
         met
       );
-    const [short, all] = [await read(late), await read(sources())];
+    const [grades, merges, all] = [
+      await read(gradesLate),
+      await read(unmerged),
+      await read(sources()),
+    ];
     const withoutSources = (answer: ComparisonAnswer) =>
       answer.selections.map(({ sources: _s, periods, ...s }) => ({
         ...s,
         periods: periods.map(({ sources: _p, ...p }) => p),
       }));
-    expect(withoutSources(short)).toEqual(withoutSources(all));
-    expect(short.measures).toEqual(all.measures);
-    for (const w of windowsOf(short)) expect(w.sources).toEqual(late);
+    expect(withoutSources(grades)).toEqual(withoutSources(all));
+    expect(grades.measures).toEqual(all.measures);
+    for (const w of windowsOf(grades)) expect(w.sources).toEqual(gradesLate);
+    // Each window keeps its merges as read, with the merge facts' reason beside them, and every
+    // other number and reason as with each source read through the window's end.
+    const never = "The merge facts are never read: MERGES-NEVER.";
+    const withoutMergeReasons = (answer: ComparisonAnswer) =>
+      withoutSources(answer).map(({ merges_reason: _s, periods, ...s }) => ({
+        ...s,
+        periods: periods.map(({ merges_reason: _p, ...p }) => p),
+      }));
+    expect(withoutMergeReasons(merges)).toEqual(withoutMergeReasons(all));
+    expect(windowsOf(merges).map((w) => [w.merges, w.merges_reason])).toEqual([
+      [8, never],
+      [1, never],
+      [2, never],
+      [2, never],
+      [3, never],
+      [8, never],
+      [1, never],
+      [2, never],
+      [2, never],
+      [3, never],
+    ]);
+    expect(windowsOf(all).map((w) => w.merges_reason)).toEqual(Array(10).fill(null));
+    for (const w of windowsOf(merges)) expect(w.sources).toEqual(unmerged);
+    // The merge rate reads the merges, so it has no value in any window, and its baseline's reason
+    // decides its verdict. Every other measure is as with each source read through its window's end.
+    const others = (answer: ComparisonAnswer) =>
+      answer.measures.filter((m) => m.measure !== mergeRate);
+    expect(others(merges)).toEqual(others(all));
+    expect(find(merges, mergeRate)).toEqual({
+      measure: mergeRate,
+      baseline: null,
+      baseline_reason: never,
+      compared: null,
+      compared_reason: never,
+      difference: null,
+      spread: null,
+      spread_reason: `The spread is unknown: the period from 2026-12-27T00:00:00Z to 2026-12-27T01:00:00Z has no value (${never}).`,
+      issue_difference: null,
+      issue_threshold: null,
+      spread_threshold: null,
+      false_alarm_rate: null,
+      false_alarm_rate_reason: "The false-alarm rate has not been measured.",
+      detection_rate: null,
+      detection_rate_reason: "The detection rate has not been measured.",
+      unjudged_experiments: [],
+      verdict: "not_verifiable",
+      reason: never,
+    });
+    // The control: read through each window's end, the merge rate has its values.
+    expect(find(all, mergeRate)).toMatchObject({
+      baseline: 0.25,
+      baseline_reason: null,
+      compared: 0.25,
+      compared_reason: null,
+      spread_reason: null,
+      reason: noCalibration,
+    });
   });
 
   test("a source behind gives its reason before the item route's tool reasons, and keeps both", async () => {
@@ -2170,6 +2262,18 @@ describe("readComparison", () => {
           cost: { ...one.cost, usd_unknown: "a note beside a known cost" },
         }),
       },
+      {
+        field: "merges",
+        reasonField: "merges_reason",
+        unknown: (one: ItemNumbers, reason: string | null): ItemNumbers => ({
+          ...one,
+          merged_pulls: { merges: null, reason },
+        }),
+        noted: (one: ItemNumbers): ItemNumbers => ({
+          ...one,
+          merged_pulls: { ...one.merged_pulls, reason: "a note beside a known count" },
+        }),
+      },
     ] as const;
 
     for (const { field, reasonField, unknown, noted } of fields) {
@@ -2273,6 +2377,14 @@ describe("readComparison", () => {
         measures: ["functions_per_agent_hour", "functions_per_dollar"],
       },
       {
+        source: "merges",
+        names: "merge",
+        field: "merges",
+        reasonField: "merges_reason",
+        asRead: (one: ItemNumbers) => one.merged_pulls.merges,
+        measures: ["merged_pulls_per_agent_hour"],
+      },
+      {
         source: "calls",
         names: "model",
         field: "usd",
@@ -2289,6 +2401,7 @@ describe("readComparison", () => {
         measures: [
           "points_per_agent_hour",
           "functions_per_agent_hour",
+          "merged_pulls_per_agent_hour",
           "part_share:work",
           "tool_share:bash",
           "role_share:reviewer",
@@ -2358,7 +2471,7 @@ describe("readComparison", () => {
       // The framework, "The verdict": the session records give the time, the model calls the cost,
       // and the experiment's record the grader's counts. The API design: a short read of the model
       // cost alone touches none of the agent time, the parts and the tools; each number stays as
-      // read. The merge facts and the grade facts give no number.
+      // read. The merge facts give the merged pull requests, and the grade facts give no number.
       const feeds = {
         record: {
           reasons: ["points_reason", "functions_reason"],
@@ -2375,7 +2488,11 @@ describe("readComparison", () => {
           roles: true,
           uses: (name: string) => !name.endsWith("_per_dollar"),
         },
-        merges: { reasons: [], roles: false, uses: (_name: string) => false },
+        merges: {
+          reasons: ["merges_reason"],
+          roles: false,
+          uses: (name: string) => name === mergeRate,
+        },
         grades: { reasons: [], roles: false, uses: (_name: string) => false },
       } as const;
       const read = (over: Partial<ItemSources>) =>
@@ -2388,6 +2505,7 @@ describe("readComparison", () => {
       const reasonFields = [
         "points_reason",
         "functions_reason",
+        "merges_reason",
         "work_ms_reason",
         "usd_reason",
         "open_ms_reason",
@@ -2412,6 +2530,7 @@ describe("readComparison", () => {
           const numbers = (x: WindowAnswer) => [
             x.points,
             x.functions,
+            x.merges,
             x.work_ms,
             x.usd,
             x.open_ms,
@@ -2509,6 +2628,13 @@ describe("readComparison", () => {
         measures: [...proofRates],
       },
       {
+        number: "the merged pull requests",
+        source: "merges",
+        route: (one) => ({ ...one, merged_pulls: { merges: null, reason: "ROUTE-REASON" } }),
+        shown: (w) => [w.merges_reason],
+        measures: [mergeRate],
+      },
+      {
         number: "the model cost",
         source: "calls",
         route: (one) => ({ ...one, cost: { usd: null, usd_unknown: "ROUTE-REASON" } }),
@@ -2539,7 +2665,7 @@ describe("readComparison", () => {
           },
         }),
         shown: (w) => [w.work_ms_reason],
-        measures: ["points_per_agent_hour", "part_share:work"],
+        measures: ["points_per_agent_hour", mergeRate, "part_share:work"],
       },
       {
         number: "a part",
@@ -2637,17 +2763,19 @@ describe("readComparison", () => {
         [null, null, null, null, null],
         [shortRead, null, null, shortRead, shortRead],
       ]);
-      // The grader's counts come from the record, and the agent time, the parts, the tools and
-      // each role's work from the session records: no other reason of any window names the calls.
+      // The grader's counts come from the record, the merged pull requests from the merge facts,
+      // and the agent time, the parts, the tools and each role's work from the session records: no
+      // other reason of any window names the calls.
       for (const w of windowsOf(short)) {
         expect([
           w.points_reason,
           w.functions_reason,
+          w.merges_reason,
           w.work_ms_reason,
           w.open_ms_reason,
           w.parts_reason,
           w.tools_reason,
-        ]).toEqual([null, null, null, null, null, null]);
+        ]).toEqual([null, null, null, null, null, null, null]);
         expect(w.roles.map((r) => r.work_ms_reason)).toEqual([null, null]);
       }
       const perDollar = ["points_per_dollar", "functions_per_dollar"];
@@ -2799,6 +2927,8 @@ describe("readComparison", () => {
         "points_reason",
         "functions",
         "functions_reason",
+        "merges",
+        "merges_reason",
         "work_ms",
         "work_ms_reason",
         "usd",
@@ -2837,8 +2967,9 @@ describe("readComparison", () => {
         for (const s of Object.values(w.sources))
           expect(keys(s)).toEqual(["observed_at", "published_at", "reason", "version"]);
       }
-      // 4 proof rates, and the shares of the 20 parts, the 2 tool classes and the 2 roles.
-      expect(shown.measures).toHaveLength(28);
+      // 4 proof rates, the merge rate, and the shares of the 20 parts, the 2 tool classes and the 2
+      // roles.
+      expect(shown.measures).toHaveLength(29);
       for (const m of shown.measures)
         expect(keys(m)).toEqual([
           "baseline",
@@ -2856,6 +2987,8 @@ describe("readComparison", () => {
           "reason",
           "spread",
           "spread_reason",
+          "spread_threshold",
+          "unjudged_experiments",
           "verdict",
         ]);
     });
@@ -2873,7 +3006,12 @@ describe("readComparison", () => {
         (_ref, from, to) =>
           Promise.resolve(
             item(from, to, {
-              sources: sources({ sessions: atEnd(to), calls: atEnd(to), record: atEnd(to) }),
+              sources: sources({
+                sessions: atEnd(to),
+                calls: atEnd(to),
+                merges: atEnd(to),
+                record: atEnd(to),
+              }),
             })
           ),
         beforeAfter
@@ -2882,15 +3020,17 @@ describe("readComparison", () => {
         expect([
           w.points_reason,
           w.functions_reason,
+          w.merges_reason,
           w.work_ms_reason,
           w.usd_reason,
           w.open_ms_reason,
           w.parts_reason,
           w.tools_reason,
-        ]).toEqual([null, null, null, null, null, null, null]);
+        ]).toEqual([null, null, null, null, null, null, null, null]);
       expect(find(answer, "points_per_agent_hour").baseline).toBe(0.625);
       expect(find(answer, "points_per_dollar").baseline).toBe(0.05);
       expect(find(answer, "functions_per_agent_hour").baseline).toBe(1.25);
+      expect(find(answer, mergeRate).baseline).toBe(0.25);
     });
 
     describe("a source read short gives its reason in the framework's words, with its note after a colon", () => {
@@ -2950,6 +3090,7 @@ describe("readComparison", () => {
       const feeds = [
         ["sessions", "session records", (w: WindowAnswer) => w.open_ms_reason],
         ["calls", "model calls", (w: WindowAnswer) => w.usd_reason],
+        ["merges", "merge facts", (w: WindowAnswer) => w.merges_reason],
         ["record", "record readings", (w: WindowAnswer) => w.points_reason],
       ] as const;
       for (const [form, state] of forms)
@@ -3059,10 +3200,12 @@ describe("readComparison", () => {
 
       test("an impossible date in one source makes only the numbers from that source unknown", async () => {
         // The session records give the agent time and the work; the model calls the cost; the
-        // record the grader's counts. Each time-split measure has a minimum the windows meet.
+        // merge facts the merged pull requests; the record the grader's counts. Each time-split
+        // measure has a minimum the windows meet.
         const cases = [
-          ["sessions", "session records", ["points_per_agent_hour", "part_share:work"]],
+          ["sessions", "session records", ["points_per_agent_hour", mergeRate, "part_share:work"]],
           ["calls", "model calls", ["points_per_dollar"]],
+          ["merges", "merge facts", [mergeRate]],
           ["record", "record readings", ["points_per_agent_hour", "points_per_dollar"]],
         ] as const;
         for (const [name, what, dependents] of cases) {
@@ -3072,7 +3215,12 @@ describe("readComparison", () => {
             beforeAfterAt,
             met
           );
-          for (const measure of ["points_per_agent_hour", "points_per_dollar", "part_share:work"]) {
+          for (const measure of [
+            "points_per_agent_hour",
+            "points_per_dollar",
+            mergeRate,
+            "part_share:work",
+          ]) {
             const m = find(answer, measure);
             const affected = (dependents as readonly string[]).includes(measure);
             expect([name, measure, m.baseline_reason, m.compared_reason]).toEqual([
@@ -4500,7 +4648,7 @@ describe("readComparison", () => {
           [60 * hour, [15 * hour, 15 * hour, 15 * hour, 15 * hour]],
           [60 * hour, [15 * hour, 15 * hour, 15 * hour, 15 * hour]],
         ]);
-        expect(answer.measures).toHaveLength(28);
+        expect(answer.measures).toHaveLength(29);
       }
     });
 

@@ -99,13 +99,13 @@ While the refresh could not read the store's session invalidations, `notes` hold
 
 A `change_at` that breaks this order is not refused: the answer is 200 and every measure is `not_verifiable`, with the reason.
 
-`selections` holds the baseline and the compared selection, each with its numbers and its 4 equal `periods`. `measures` has one entry for each measure: the proof rates `points_per_agent_hour`, `points_per_dollar`, `functions_per_agent_hour` and `functions_per_dollar`, `part_share:<part>` for each part, and `tool_share:<class>` and `role_share:<role>` for each tool class and role that a selection or period lists. Each entry gives `baseline`, `compared`, `difference` (compared minus baseline), `spread` and a `verdict`:
+`selections` holds the baseline and the compared selection, each with its numbers and its 4 equal `periods`. `measures` has one entry for each measure: the proof rates `points_per_agent_hour`, `points_per_dollar`, `functions_per_agent_hour` and `functions_per_dollar`, the merge rate `merged_pulls_per_agent_hour` (merged pull requests per agent hour; a merged pull request is not a proof), `part_share:<part>` for each part, and `tool_share:<class>` and `role_share:<role>` for each tool class and role that a selection or period lists. Each entry gives `baseline`, `compared`, `difference` (compared minus baseline), `spread` and a `verdict`:
 
-- `real`: the difference in issue-assigned shares, `issue_difference`, has an absolute value larger than `issue_threshold`. Report it with `false_alarm_rate` and `detection_rate`, the rates it was decided under. They are fractions, not percentages.
+- `real`: for a share, the difference in issue-assigned shares, `issue_difference`, has an absolute value larger than `issue_threshold`; for the merge rate, `difference` has an absolute value larger than `spread_threshold`, the calibrated multiplier times `spread`. Report it with `false_alarm_rate` and `detection_rate`, the rates it was decided under. They are fractions, not percentages. Also report each entry of `unjudged_experiments`, a calibration experiment with its `judged_pairs` that the calibration could not judge: those rates do not cover it.
 - `too_small_to_tell`: report that the comparison cannot tell, not that nothing changed.
-- `not_verifiable`: report its `reason`. Each proof rate is always `not_verifiable`: no minimum sample of a grader count is measured, so its `reason` is "There is no measured minimum for grader counts.", or the reason of a change time that breaks the order.
+- `not_verifiable`: report its `reason`. Each proof rate is always `not_verifiable`: no minimum sample of a grader count is measured, so its `reason` is "There is no measured minimum for grader counts.", or the reason of a change time that breaks the order. A measure whose calibration does not qualify is `not_verifiable` with the calibration's reason, and its `baseline`, `compared` and `difference` are still given.
 
-`method` gives the rule and the smallest open hours that a time-split verdict needs. Do not use `method.margin`: each measure's `issue_threshold` is the threshold in force.
+`method` gives the rule and the smallest open hours that a time-split verdict needs. Do not use `method.margin`: each measure's `issue_threshold` or `spread_threshold` is the threshold in force.
 
 ### The window
 
@@ -122,13 +122,13 @@ Each duration is the exact decimal of its whole nanoseconds, so `0.000001` is on
 A number that these routes do not know is null, never 0 and never left out, and a member beside it says why. Show that text where the number would be. The reason is in:
 
 - a `*_unknown` member: `sessions_unknown`, `hours_unknown`, `open_ms_unknown`, `calls_unknown` for the call counts, `usd_unknown`, `tools_work_unknown` for each `work_ms` in `tools`, and `total_unknown`. `total_unknown` and a role's `sessions_unknown` are objects: show `detail`, and read `reason` as a code.
-- a `*_reason` member: `work_ms_reason` and `usd_reason`; in a comparison selection or period, `points_reason` and `functions_reason`; and in a measure, `baseline_reason`, `compared_reason`, `spread_reason`, `false_alarm_rate_reason` and `detection_rate_reason`. A null `difference` has the reasons of the null `baseline` or `compared`.
+- a `*_reason` member: `work_ms_reason` and `usd_reason`; in a comparison selection or period, `points_reason`, `functions_reason` and `merges_reason`; and in a measure, `baseline_reason`, `compared_reason`, `spread_reason`, `false_alarm_rate_reason` and `detection_rate_reason`. A null `difference` has the reasons of the null `baseline` or `compared`.
 - `parts_unknown`, which gives each null part of `parts` with its reason.
 - `reason`, for an object whose numbers share one cause: `merged_pulls`, each count in `proofs`, `grades` and each source in `sources`.
 
-A `not_verifiable` measure's `reason` says why it has no verdict, and its `issue_difference` and `issue_threshold` can then be null.
+A `not_verifiable` measure's `reason` says why it has no verdict, and its `issue_difference`, `issue_threshold` and `spread_threshold` can then be null.
 
-A reason can also stand beside a known number, so report both. `tools_unknown` says that the tool list misses some or all sessions' calls, so a class that the list leaves out is not known to be 0. `parts_may_include` names a known part that may hold time the server could not place, with the reason. In a comparison selection or period, a `*_reason` beside a known number names a source read only up to a time before the window's end. Some nulls are not unknown numbers: the ID route's `label` does not apply, and a pull request's `number` is null when two pull requests share the merge commit.
+A reason can also stand beside a known number, so report both. `tools_unknown` says that the tool list misses some or all sessions' calls, so a class that the list leaves out is not known to be 0. `parts_may_include` names a known part that may hold time the server could not place, with the reason. In a comparison selection or period, a `*_reason` beside a known number names a source read only up to a time before the window's end. Some nulls are not unknown numbers: the ID route's `label` does not apply, and a pull request's `number` is null when two pull requests share the merge commit. In a comparison measure, `spread_threshold` does not apply to a share or a proof rate, and `issue_difference` and `issue_threshold` do not apply to the merge rate, so they are always null there and have no reason.
 
 ### Refusals
 

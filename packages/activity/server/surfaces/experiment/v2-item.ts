@@ -513,6 +513,7 @@ export function itemNumbers(facts: ItemFacts) {
   return {
     window: windowText(facts.window),
     proofs: facts.proofs,
+    merged_pulls: { merges: facts.merged_pulls.merges, reason: facts.merged_pulls.reason },
     total: { ...total, tools_unknown: total.tools_unknown ?? notices.tools ?? null },
     roles: "reason" in read || provesNoSession(read) ? [] : read.roles,
     cost: { usd: usd.value, usd_unknown: usd.reason ?? notices.usd ?? null },
