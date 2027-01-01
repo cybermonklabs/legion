@@ -1,0 +1,16 @@
+# nats-loss-trade-ends-a-sign-in-without-its-locks: a trade that ends a sign-in with no recorded account locks the sign-in's tokens, then its login and then the login's tokens, so it and a loss, or the retiring of the login, can wait for each other.
+# package: ./internal/cipher/enroll/
+# must fail: TestTheEndOfASignInAndAnotherEndNeverBlockEachOther/a_trade_ends_it_beside_a_loss
+# must fail: TestTheEndOfASignInAndAnotherEndNeverBlockEachOther/a_trade_ends_it_beside_the_retiring_of_its_login
+--- a/packages/envoy/internal/cipher/store/person_signin.go
++++ b/packages/envoy/internal/cipher/store/person_signin.go
+@@ -66,9 +66,6 @@
+ 	if state.Ended {
+ 		// The trade makes a login with this key once it has ended the old one.
+ 		if err := oauthstore.LockKey(ctx, tx, in.Thumbprint); err != nil {
+-			return SignInState{}, err
+-		}
+-		if err := lockSignInEnds(ctx, tx, in.Person, in.Thumbprint, &in.CredentialSubject); err != nil {
+ 			return SignInState{}, err
+ 		}
+ 		if _, err := tx.Exec(ctx, endSignInTokensSQL, in.Person, in.Thumbprint); err != nil {

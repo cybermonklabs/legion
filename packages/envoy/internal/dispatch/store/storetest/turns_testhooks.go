@@ -5,6 +5,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,19 +16,19 @@ import (
 )
 
 var watchTurns = sync.OnceFunc(func() {
-	outside := map[string]bool{}
-	for _, opener := range OutsideTurn() {
-		outside[opener] = true
-	}
+	outside, unfenced := OutsideTurn(), OutsideFence()
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
 		if see, asked := turnReaders.Load(seen.Database); asked {
 			see.(func(store.TurnSighting))(seen)
 		}
-		if outside[seen.Opener] != seen.InTurn {
+		if seen.Unchecked && slices.Contains(unfenced, seen.Opener) || !seen.Unchecked && slices.Contains(outside, seen.Opener) != seen.InTurn {
 			return
 		}
 		fault := seen.What + ": a write opens its transaction with store.Pool.BeginInTurn and locks its owners in the opening"
-		if seen.InTurn {
+		switch {
+		case seen.Unchecked:
+			fault = "commits in a step of docs.UnderTransactionSchema without its fence: open the transaction through docs.FenceTransactionSchema, or name it in outside_fence.txt when it stands whatever the step does"
+		case seen.InTurn:
 			fault = "opens its transaction with store.Pool.BeginInTurn: take it off outside_turn.txt"
 		}
 		turnFaults.Lock()
