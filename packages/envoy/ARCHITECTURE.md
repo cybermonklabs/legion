@@ -1782,6 +1782,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Each of these writes leaves a database mark until a publisher records the new scope:
   a pull request's head, its former heads while it is open, its fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
   A writer that only updates verdicts cannot clear that mark, and an older publisher that does not record scope cannot clear it either.
+  While a mark stands, no check set of the issue counts as current, so in an issue with a task workflow the settle that clears it decides the waiting tasks of every head again.
+  It writes only the heads that changed, and one quiet event where it appended no other, since the Legion daemon reads an issue again only on an event.
 
 - A check state is published from an answer, never from a failure to get one.
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
@@ -2201,8 +2203,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hub move with a writer running: a restore whose snapshot lacks the copy leads the relay to treat the copy body as gone while only the source hub holds the copy; the move stops every writer first ([the same users](infra/docs/nats-hub.md#the-same-users)).
   The same-epoch paths: in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
-- A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below) and for `recordMeaningGraphFirstTry`.
-  That one records the first try of a graph of the meaning vectors on the session that leads the builds of graphs, and waits there for the project for at most 500 ms; the list cannot name it, since its test sees only the transactions that a `store.Pool` opens.
+- A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below).
   The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
   A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
   Writers that share a lock hold each other up only where one of them stands at that lock.
@@ -2217,11 +2218,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  Six steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices`, `tester-wait-notices` and `meaning-vector-attach`.
-  A stopped step saves nothing and its next try does the same work again, so with a limit an issue with much to write would never be done.
+  Two steps have no such limit: `check-states` and `meaning-vector-attach`.
+  A stopped step saves nothing and its next try does the same work again, so with a limit an issue with a task workflow and many heads would never be settled.
+  The largest project would never get its partition of the meaning vectors, since the attach reads the whole table that the vectors leave; it holds the project, once, and no issue.
   Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
+  The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
   The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
   A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
   A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.

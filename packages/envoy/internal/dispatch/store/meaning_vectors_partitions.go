@@ -321,6 +321,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
 		return attachMeaningVectors, err
 	}
+	if _, err := tx.Exec(ctx, meaningVectorBatchSettings); err != nil {
+		return attachMeaningVectors, err
+	}
 	var left int
 	if err := tx.QueryRow(ctx, `with waiting as materialized (
 			select ctid as at from public.meaning_vectors_default where project_key >= $1 and project_key <= $1 order by project_key, kind, id limit $2 + 1
