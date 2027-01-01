@@ -74,6 +74,7 @@ export interface CodexCallFacts {
   readonly startedAt?: number
   readonly endedAt?: number
   readonly exitCode?: number
+  readonly ran?: boolean
   readonly diff?: AgentStreamDiff
 }
 
@@ -184,6 +185,7 @@ export class CodexToolFacts {
     const diff = event.changes === undefined ? undefined : changeDiff(event.changes)
     this.#calls.set(event.callId, {
       ...known,
+      ran: event.exitCode !== CODEX_ENDED_IT,
       ...(event.startedAt === undefined ? {} : { startedAt: event.startedAt }),
       ...(event.endedAt === undefined ? {} : { endedAt: event.endedAt }),
       ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
@@ -291,6 +293,8 @@ function resultView(
   }
 }
 
+const CODEX_ENDED_IT = -1
+
 const STOPPED_OUTPUT =
   /^(?:aborted by user after \d+\.\ds|Wall time: \d+\.\d seconds\naborted by user|aborted before dispatch)$/
 
@@ -311,8 +315,9 @@ export function codexToolDescriber(
     },
     result: ({ content, isError, toolCallId, toolName }) => {
       const output = Array.isArray(content) && content.length === 1 ? content[0] : undefined
-      const stopped = STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
       const found = facts(toolCallId, toolName)
+      const stopped =
+        found?.ran !== true && STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
       const view =
         found === undefined
           ? undefined

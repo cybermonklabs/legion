@@ -745,6 +745,19 @@ describe("a Codex call whose turn ended with no result", () => {
       line("response_item", { call_id: callId, output: text, type: "function_call_output" })
     const started = (turn: string): string =>
       line("event_msg", { turn_id: turn, type: "task_started" })
+    const ran = (callId: string, exitCode: number, words: string): string =>
+      line("event_msg", {
+        item: {
+          aggregated_output: words,
+          command: ["printf", "%s", words],
+          exit_code: exitCode,
+          id: callId,
+          source: "unified_exec_startup",
+          status: exitCode === 0 ? "completed" : "failed",
+          type: "CommandExecution",
+        },
+        type: "item_completed",
+      })
     const aborted = (turn: string): string =>
       line("event_msg", { reason: "interrupted", turn_id: turn, type: "turn_aborted" })
     const user = (id: string): string =>
@@ -765,6 +778,11 @@ describe("a Codex call whose turn ended with no result", () => {
       output("stopped_wall", "Wall time: 0.1 seconds\naborted by user"),
       call("stopped_before"),
       output("stopped_before", "aborted before dispatch"),
+      call("stopped_then_ended"),
+      output("stopped_then_ended", "Wall time: 0.1 seconds\naborted by user"),
+      ran("stopped_then_ended", -1, ""),
+      ran("printed_the_words", 0, "aborted before dispatch"),
+      ran("printed_and_failed", 1, "aborted before dispatch"),
       call("done"),
       output("done", "Process exited with code 0\nOutput:\n"),
       line("event_msg", { turn_id: "turn-stopped", type: "task_complete" }),
@@ -800,8 +818,11 @@ describe("a Codex call whose turn ended with no result", () => {
     cut: "incomplete",
     done: "completed",
     killed: "incomplete",
+    printed_and_failed: "failed",
+    printed_the_words: "completed",
     stopped_after: "incomplete",
     stopped_before: "incomplete",
+    stopped_then_ended: "incomplete",
     stopped_wall: "incomplete",
   }
 
