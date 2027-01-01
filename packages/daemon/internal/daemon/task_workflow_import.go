@@ -982,6 +982,12 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 	}
 	receipt, err := client.ContinueTaskWorkflow(ctx, issue, stage.PendingRequest)
 	if err != nil {
+		var refused *dispatch.Error
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == "RUN_REPORT_CONFLICT" {
+			if told := w.tellOfStaleContinuation(ctx, issue, stage, next, refused); told != nil {
+				return errors.Join(err, told)
+			}
+		}
 		return err
 	}
 	if receipt.ID != next.ID || receipt.Plan != next.Plan || receipt.Run != next.Attempt.ID {
@@ -992,6 +998,45 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 		return err
 	}
 	return store.CompleteTaskContinuation(ctx, w.pool, issue, stage, process, body)
+}
+
+type workflowSnapshotClient interface {
+	WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+}
+
+func (w *workflowRuntime) tellOfStaleContinuation(ctx context.Context, issue string, stage store.TaskWorkflowImportStage, next dispatch.TaskImportContinuation, refused *dispatch.Error) error {
+	describe := func(ctx context.Context) string {
+		reason := fmt.Sprintf("The task workflow import of %s cannot continue task %s (attempt %s), which the release before started: "+
+			"Dispatch refuses it as stale (%s: %s), and the daemon tries again.", issue, next.Attempt.Task, next.Attempt.ID, refused.Code, refused.Message)
+		client, ok := w.dispatch.(workflowSnapshotClient)
+		if !ok || len(next.Attempt.Inputs) == 0 {
+			return reason
+		}
+		snapshot, err := client.WorkflowSnapshot(ctx, issue)
+		if err != nil {
+			return reason + fmt.Sprintf(" Dispatch's workflow of %s could not be read: %v.", issue, err)
+		}
+		var start string
+		if n := len(next.Attempt.Launches); n > 0 && next.Attempt.Launches[n-1].Placement != nil {
+			start = next.Attempt.Launches[n-1].Placement.Revision
+		}
+		for _, input := range next.Attempt.Inputs {
+			i := slices.IndexFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == input.Attempt })
+			switch {
+			case i < 0:
+				reason += fmt.Sprintf(" Dispatch holds no attempt %s, an input of the run.", input.Attempt)
+			case snapshot.Attempts[i].Report == nil:
+				reason += fmt.Sprintf(" Task %s (attempt %s), an input of the run, has no report in Dispatch.", snapshot.Attempts[i].Task, input.Attempt)
+			default:
+				facts := snapshot.Attempts[i].Report.Facts
+				reason += fmt.Sprintf(" Task %s (attempt %s), an input of the run, reported %q at commit %q, and the run starts at %q.",
+					snapshot.Attempts[i].Task, input.Attempt, facts.Verdict, facts.Commit, start)
+			}
+		}
+		return reason
+	}
+	return api.KeepStaleContinuationNotice(ctx, w.pool, w.records, issue, stage.PendingRun, stage.ID+"/"+stage.PendingRun+"/continuation",
+		describe, w.clockNow())
 }
 
 func (w *workflowRuntime) forwardEndedImportedRuns(ctx context.Context, issue string, stage store.TaskWorkflowImportStage) error {

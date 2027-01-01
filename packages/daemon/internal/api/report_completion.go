@@ -177,6 +177,51 @@ func KeepImportNotice(ctx context.Context, pool store.TxPool, records record.Sto
 	return keepReportNotice(ctx, pool, records, "task-workflow-import-notice", issue, key, reason, at)
 }
 
+// KeepStaleContinuationNotice queues a notice for the architect of the issue that Dispatch refused the
+// continuation of run, a run the release before started, as stale. The first refusal of a kept
+// request only marks the key, so a refusal that the next try of the same request gets past tells
+// nothing. From the second refusal on, one notice for the key is queued, with the reason describe
+// gives, read outside any transaction. Each transaction first checks that the continuation is still
+// owed (store.ContinuationOwed): a refusal after the run ended, the issue moved to another
+// generation or the task moved away from the run's place marks nothing and queues nothing.
+func KeepStaleContinuationNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, run, key string,
+	describe func(context.Context) string, at time.Time) error {
+	const source = "task-workflow-import-notice"
+	var due bool
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		due = false
+		owed, err := store.ContinuationOwed(ctx, tx, issue, run)
+		if err != nil || !owed {
+			return err
+		}
+		first, err := records.MarkProcessed(ctx, tx, source, key+"/refused")
+		if err != nil || first {
+			return err
+		}
+		told, err := records.Processed(ctx, tx, source, key)
+		due = !told
+		return err
+	}); err != nil || !due {
+		return err
+	}
+	reason := describe(ctx)
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		owed, err := store.ContinuationOwed(ctx, tx, issue, run)
+		if err != nil || !owed {
+			return err
+		}
+		fresh, err := records.MarkProcessed(ctx, tx, source, key)
+		if err != nil || !fresh {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason}, at.UTC())
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	})
+}
+
 func keepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, source, issue, key, reason string, at time.Time) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := records.MarkProcessed(ctx, tx, source, key)

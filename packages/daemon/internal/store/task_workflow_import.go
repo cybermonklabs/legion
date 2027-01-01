@@ -1566,6 +1566,20 @@ func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage 
 	return kept, err
 }
 
+// ContinuationOwed reports, in tx, whether the continuation of run in the task workflow import of the
+// issue is still owed: Dispatch has given it no receipt, the run is still open, the issue stands at
+// the run's generation, and the run's task still runs a step at the run's place.
+func ContinuationOwed(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+	var owed bool
+	err := tx.QueryRow(ctx, `select exists (select from task_workflow_continuations c
+		join step_starts r on r.issue = c.issue and r.record->>'id' = c.run::text
+		join issues i on i.key = r.issue and i.generation = r.generation
+		join plan_tasks t on t.issue = r.issue and t.generation = r.generation and t.task = r.task
+		where c.issue = $1 and c.run = $2::uuid and c.receipt is null and r.kind = 'step' and r.run = 'open'
+			and t.state = 'running' and t.running_kind = 'step' and (t.progress).position = (r.attempt).place)`, issue, run).Scan(&owed)
+	return owed, err
+}
+
 // CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
 func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
