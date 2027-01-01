@@ -948,6 +948,45 @@ func TestInitializeIndexRefusesMissingIndexWithSeedReceipt(t *testing.T) {
 	}
 }
 
+// A failed seed receipt listing is no evidence that a bucket without an index holds no seed receipt
+// (ruling 104). InitializeIndex refuses that bucket with the listing error, writes nothing there and
+// leaves the index missing.
+func TestInitializeIndexRefusesUnlistableSeedReceipts(t *testing.T) {
+	const denial = "seed receipt listing denied"
+	fake, store := newObjectTestStore(t)
+	listingPath := "/storage/v1/b/" + objectTestBucket + "/o"
+	listings := 0
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != listingPath {
+			return false
+		}
+		fake.mu.Lock()
+		listings++
+		fake.mu.Unlock()
+		storageTestHTTPError(w, http.StatusForbidden, denial)
+		return true
+	}
+	err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine())
+	fake.mu.Lock()
+	denied := listings
+	fake.mu.Unlock()
+	if denied == 0 {
+		t.Fatalf("InitializeIndex never listed the seed receipts, so the listing failure was never injected: %v", err)
+	}
+	var apiErr *googleapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden || !strings.Contains(err.Error(), denial) || !strings.Contains(err.Error(), objectTestBucket) {
+		t.Errorf("InitializeIndex whose seed receipts could not be listed = %v; want a refusal of %s that wraps the HTTP %d listing error %q", err, objectTestBucket, http.StatusForbidden, denial)
+	}
+	for _, request := range fake.history() {
+		if request.kind == "upload" {
+			t.Errorf("InitializeIndex wrote %s although the seed receipts could not be listed", request.name)
+		}
+	}
+	if _, _, readErr := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash); !errors.Is(readErr, storage.ErrObjectNotExist) {
+		t.Errorf("index after the refused initialization: %v, want it missing", readErr)
+	}
+}
+
 // InitializeIndex accepts an existing index only for the registered engine row.
 func TestInitializeIndexRefusesAnotherEngineRow(t *testing.T) {
 	fake, store := newObjectTestStore(t)
