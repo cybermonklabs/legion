@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -376,7 +376,7 @@
+@@ -373,7 +373,7 @@
  	if err != nil {
  		return err
  	}
