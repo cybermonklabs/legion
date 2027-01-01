@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -79,7 +79,7 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	t.Parallel()
 	served := &api.ServerForTest{Server: &core.Server{}}
 	(*api.ServerPublisherRefusalForTest(served)) = api.LegionPublisherRefusalForForTest(api.ServerRoutesForTest(served))
-	judgeService, publisherService := oauthwire.DispatchJudge, "legion-full-suite-publisher"
+	judgeService, publisherService := cipheroauth.DispatchJudge, "legion-full-suite-publisher"
 	dispatchJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
 		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone}}
 	writingJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,

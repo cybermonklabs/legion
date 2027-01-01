@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -175,7 +175,7 @@ func capabilityLiveDelegated(rig *e2eRig) openAPILiveCredential {
 	rig.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Subject: session, Session: session, Person: e2ePerson,
 		ProjectScope: ciphertoken.ProjectScopeDelegated, Projects: []string{capabilityLiveProject},
-		Act:       &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + capabilityLiveProject},
+		Act:       &cipheroauth.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + capabilityLiveProject},
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 	})
 	return openAPILiveCredential{name: "delegated", headers: func(t *testing.T, method, path string) http.Header {

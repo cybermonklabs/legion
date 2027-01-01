@@ -17,7 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -96,7 +96,7 @@ func specRowOf(t *testing.T, project, check, commit string) specresults.Row {
 	workflow := ".github/workflows/ci-results.yaml"
 	return specresults.Row{
 		Project: project, Check: check, ProcedureDigest: specCheckDigest(t, check), Job: "go-checks", Verdict: "pass",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/main", SHA: commit, JobWorkflowSHA: commit, EventName: "push", RunnerEnvironment: "github-hosted",
 			Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,

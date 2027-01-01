@@ -20,9 +20,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -594,7 +594,7 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		{"an answer naming no validity", func(answer *ciphertoken.Introspection) { answer.ValidFor = nil },
 			http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer whose not-held deadline passed", func(answer *ciphertoken.Introspection) {
-			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+			answer.NotHeldUntil, answer.ValidFor = cipheroauth.NotHeldUntilPassed, new(int64(0))
 		}, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer holding for no time before its token's expiry", func(answer *ciphertoken.Introspection) { answer.ValidFor = new(int64(0)) },
 			http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
@@ -824,8 +824,7 @@ func proofJTI(t *testing.T, proof string) string {
 // because the key set of that token's issuer could not be read. Dispatch answers 503
 // BROKER_UNAVAILABLE asking for that wait, a wait past a minute included, so its caller does not
 // send again sooner than the broker asked; a broker that answers nothing names no wait, and the
-// 503 carries no Retry-After, as it did before. The stub replays the broker's own answer, captured
-// from its server (unreadablekeysettest).
+// 503 carries no Retry-After.
 func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	const presented = "a-token-the-broker-could-not-check-its-caller-for"
@@ -840,7 +839,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	}
 	for _, asking := range []string{"5", "90"} {
 		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(asking)
+			outage := cipherfake.KeySetOutage(asking)
 			rig := testserver.NewBrokerTokenRig(t)
 			rig.Broker.Answers(presented, outage.Write)
 			unavailable(t, rig, asking)

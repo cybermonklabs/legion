@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -206,7 +206,7 @@ func CredentialClasses(t *testing.T, issuer *apitest.ServiceTokenIssuer, cut aso
 	delegated := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	delegated.Subject, delegated.Scope = apitest.BrokerTestSession, ""
 	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{apitest.BrokerTestProject}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + apitest.BrokerTestProject}
+	delegated.Act = &cipheroauth.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + apitest.BrokerTestProject}
 	return []apitest.CredentialClass{
 		{Name: "browser", Request: browser},
 		broker("person-broker", "person", apitest.PersonScopedTokenAnswer(caller.Jkt)),

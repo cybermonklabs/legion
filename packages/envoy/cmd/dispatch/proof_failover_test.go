@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
@@ -252,70 +251,12 @@ func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	return primary, standby
 }
 
-var failoverBroker struct {
-	once   sync.Once
-	server *failoverServer
-	err    error
-}
-
-func startFailoverBrokerServer() (*failoverServer, string, error) {
-	placed, err := testtmp.Place(failoverLockFile)
-	if err != nil {
-		return nil, placed.Fallback, err
-	}
-	dir := placed.Dir
-	server := &failoverServer{
-		name:    "broker",
-		data:    filepath.Join(dir, "data"),
-		sockets: dir,
-		log:     filepath.Join(dir, "server.log"),
-	}
-	stopFailoverBroker = func() error {
-		err := server.stopIfRunning()
-		if removeErr := os.RemoveAll(dir); err == nil {
-			err = removeErr
-		}
-		return err
-	}
-	if err := server.initdb(); err != nil {
-		return server, placed.Fallback, err
-	}
-	return server, placed.Fallback, server.launch()
-}
-
-func startFailoverBroker(t *testing.T) *ciphertest.Rig {
-	t.Helper()
-	first, fallback := false, ""
-	failoverBroker.once.Do(func() {
-		first = true
-		failoverBroker.server, fallback, failoverBroker.err = startFailoverBrokerServer()
-	})
-	server, err := failoverBroker.server, failoverBroker.err
-	if err != nil && !first {
-		t.Fatalf("the broker server of this test binary failed to start in an earlier test: %v", err)
-	}
-	if fallback != "" {
-		t.Log(fallback)
-	}
-	if server != nil {
-		t.Cleanup(func() { server.logIfFailed(t) })
-	}
-	if err != nil {
-		t.Fatalf("start the broker server of this test binary: %v", err)
-	}
-	if first {
-		t.Logf("the broker server of this test binary runs from %s until TestMain stops it", server.data)
-	}
-	t.Setenv("BROKER_TEST_DATABASE_URL", server.url())
-	return ciphertest.NewRig(t)
-}
-
-func failoverDispatchOptions(t *testing.T, rig *ciphertest.Rig) dispatchOptions {
+func failoverDispatchOptions(t *testing.T, rig *brokerRig) dispatchOptions {
 	t.Helper()
 	return dispatchOptions{Env: map[string]string{
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", rig.UIToken),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", brokerAccountToken),
 	}}
 }
 
@@ -417,10 +358,10 @@ func reportFailover(t *testing.T, what string, answer failoverAnswer, problems [
 	}
 }
 
-//nolint:paralleltest // it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
+//nolint:paralleltest // the replay must arrive before its proof's window ends, so no other test runs beside the failover.
 func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	primary, standby := startFailoverPair(t)
-	rig := startFailoverBroker(t)
+	rig := newBrokerRig(t)
 	options := failoverDispatchOptions(t, rig)
 	options.Env["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	before := startDispatchProcessWith(t, primary.url(), options)
@@ -457,11 +398,11 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.T) {
+	t.Parallel()
 	database := newFailoverServer(t, "dispatch")
 	database.start(t)
-	rig := startFailoverBroker(t)
+	rig := newBrokerRig(t)
 	process := startDispatchProcessWith(t, database.url(), failoverDispatchOptions(t, rig))
 	process.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

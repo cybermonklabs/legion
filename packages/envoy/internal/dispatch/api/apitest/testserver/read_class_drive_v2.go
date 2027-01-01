@@ -46,6 +46,7 @@ func init() {
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
+	copyRead("/credential-requests/waiting-count", "/credential-requests", "/credential-requests/waiting-count")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
 	copyRead("/going-actions", strings.TrimPrefix(going.GoingCataloguePathForTest, "/api/v1"), "/going-actions")
@@ -184,13 +185,10 @@ func init() {
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]
 	pods.Target = strings.Replace(pods.Target, "/api/v1", "/api/v2", 1)
 	apitest.GetWriteDrives["GET /api/v2/agents/pods"] = pods
-	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
+	for _, pattern := range []string{"/credential-grants", "/credential-requests", "/credential-requests/waiting-count"} {
 		key := "GET /api/v2" + pattern
 		drive := ReadRowDrives[key]
-		drive.Target = "/api/v2" + pattern
-		if pattern == "/credential-requests" {
-			drive.Status = http.StatusNotFound
-		}
+		drive.Target, drive.Status = "/api/v2"+pattern, http.StatusNotFound
 		ReadRowDrives[key] = drive
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -32,7 +32,7 @@ const (
 	BrokerTestAddress = "203.0.113.9:40001"
 )
 
-func longestValidFor() *int64 { return new(int64(oauthwire.MaxValidFor / time.Second)) }
+func longestValidFor() *int64 { return new(int64(cipheroauth.MaxValidFor / time.Second)) }
 
 func LiveNamedToken(jkt string) ciphertoken.Introspection {
 	return LiveNamedTokenAt(jkt, time.Now())

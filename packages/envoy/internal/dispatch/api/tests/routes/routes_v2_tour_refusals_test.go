@@ -325,6 +325,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/credential-requests": {
 		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
 	},
+	"GET /api/v2/credential-requests/waiting-count": {
+		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/pending/count", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
+	},
 	"PUT /api/v2/credential-requests/{id}/state": {
 		{Name: "a denial that names scopes", Change: credentialStateWithScopes("denied"), Code: apicode.InvalidBody},
 		{Name: "a dismissal that names scopes", Change: credentialStateWithScopes("dismissed"), Code: apicode.InvalidBody},

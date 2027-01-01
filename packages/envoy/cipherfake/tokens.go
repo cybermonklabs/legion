@@ -117,6 +117,19 @@ func (b *Broker) mint(token Token) string {
 	return accessToken
 }
 
+// MintDelegatedToken returns the access token that a Legion daemon's trade gives for the registered
+// session as.Session, in the daemon's own project: daemonToken is the daemon's live access token, and
+// as names the session's person or service.
+func (b *Broker) MintDelegatedToken(daemonToken string, as Token) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	daemon, live := b.live(daemonToken)
+	if !live || len(daemon.Projects) != 1 {
+		panic("cipherfake: the daemon's token is not live, or is not for one project")
+	}
+	return b.mint(delegated(daemon, as))
+}
+
 // RevokeToken ends an access token.
 func (b *Broker) RevokeToken(accessToken string) {
 	b.mu.Lock()
@@ -383,11 +396,17 @@ func (b *Broker) delegate(r *http.Request) (Token, *OAuthError) {
 	case b.held[fold.Login(token.Person)]:
 		return Token{}, delegationRefused("DELEGATION_SUBJECT_HELD", "Dispatch holds the session's person")
 	}
-	token.Session, token.Subject, token.Thumbprint = session, session, actor.Thumbprint
-	token.ProjectScope, token.Projects, token.Scope = projectScopeDelegated, actor.Projects, ""
-	set(&token.Act).Subject = actor.Session
-	token.Authority = authorityOf(token, "legion-"+legionclaim.ProjectToken(actor.Projects[0]))
-	return token, nil
+	token.Session = session
+	return delegated(actor, token), nil
+}
+
+// delegated is the token of the registered session token.Session, held with the key of the daemon.
+func delegated(daemon, token Token) Token {
+	token.Subject, token.Thumbprint = token.Session, daemon.Thumbprint
+	token.ProjectScope, token.Projects, token.Scope = projectScopeDelegated, daemon.Projects, ""
+	token.Act = &cipheroauth.Actor{Subject: daemon.Session}
+	token.Authority = authorityOf(token, "legion-"+legionclaim.ProjectToken(daemon.Projects[0]))
+	return token
 }
 
 func (b *Broker) refresh(name, thumbprint string) (map[string]any, *OAuthError) {
