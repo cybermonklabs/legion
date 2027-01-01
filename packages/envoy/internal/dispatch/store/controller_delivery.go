@@ -3,7 +3,10 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -38,6 +41,17 @@ var ErrControllerClaimCompleted = errors.New("controller claim change is already
 
 // ErrControllerClaimReservations means the claim still owes terminal broker evidence for at least one permit.
 var ErrControllerClaimReservations = errors.New("controller claim change has unresolved delivery reservations")
+
+// ErrControllerProjectionInstalled means a first-install-only request met an installed projection.
+var ErrControllerProjectionInstalled = errors.New("controller delivery projection is already installed")
+
+// ErrControllerProjectionReleased means a worker's outbox release is recorded, so no worker may
+// replace the controller memberships any more.
+var ErrControllerProjectionReleased = errors.New("controller delivery projection cannot be replaced: a worker outbox release is recorded")
+
+// ErrControllerProjectionBusy means a claim change, or a reservation of a session whose membership
+// the replacement changes, is unresolved. Ask again once it is settled.
+var ErrControllerProjectionBusy = errors.New("controller delivery projection cannot be replaced while a claim change or a reservation of a changed session is unresolved")
 
 // ControllerDeliveryGate orders routine deliveries and role changes. Its write transactions lock
 // one row until commit. The broker calls run after commit, while durable rows record their obligations.
@@ -100,6 +114,205 @@ func (g *ControllerDeliveryGate) Initialize(ctx context.Context, holders map[str
 			return err
 		}
 		_, err = tx.Exec(ctx, `update public.controller_delivery_projection set initialized = true where singleton`)
+		return err
+	})
+}
+
+// ReplaceResult names the sessions whose controller membership a Replace changed, sorted, and the
+// ControllerMembershipDigest of the memberships that it left.
+type ReplaceResult struct {
+	ChangedSessions  []string
+	MembershipDigest string
+}
+
+// Replace makes holders (role to session) the controller memberships in one transaction that holds
+// the projection's row lock, the lock that Reserve and BeginClaimChange wait for. It installs an
+// uninitialized projection as Initialize does. It replaces an installed one only when
+// firstInstallOnly is false, no worker outbox release is recorded, no claim change is pending and no
+// session whose membership changes holds an unresolved reservation. The epoch of each changed
+// session then rises, so a permit reserved before the replacement is stale after it. stillCurrent
+// runs under the lock just before the write, and its error refuses the replacement with nothing
+// written.
+func (g *ControllerDeliveryGate) Replace(ctx context.Context, holders map[string]string, firstInstallOnly bool, stillCurrent func(context.Context) error) (ReplaceResult, error) {
+	wanted := make(map[string]string, len(holders))
+	for role, holder := range holders {
+		if role == "" {
+			return ReplaceResult{}, ErrControllerClaimConflict
+		}
+		if holder != "" {
+			wanted[role] = holder
+		}
+	}
+	var result ReplaceResult
+	err := pgx.BeginTxFunc(ctx, g.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var ready, released bool
+		err := tx.QueryRow(ctx, `
+			select initialized, outbox_released_at is not null from public.controller_delivery_projection where singleton for update
+		`).Scan(&ready, &released)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrControllerDeliveryUninitialized
+		}
+		if err != nil {
+			return err
+		}
+		current := map[string]string{}
+		if ready {
+			if current, err = refuseControllerProjectionReplace(ctx, tx, firstInstallOnly, released); err != nil {
+				return err
+			}
+		}
+		changed := changedControllerSessions(current, wanted)
+		if ready && len(changed) > 0 {
+			var unresolved bool
+			if err := tx.QueryRow(ctx, `select exists (select `+unresolvedControllerReservations+`)`, changed).Scan(&unresolved); err != nil {
+				return err
+			}
+			if unresolved {
+				return ErrControllerProjectionBusy
+			}
+		}
+		if err := stillCurrent(ctx); err != nil {
+			return err
+		}
+		if !ready || len(changed) > 0 {
+			if err := writeControllerMemberships(ctx, tx, wanted); err != nil {
+				return err
+			}
+		}
+		if ready {
+			if err := bumpControllerEpochs(ctx, tx, changed); err != nil {
+				return err
+			}
+		} else if _, err := tx.Exec(ctx, `update public.controller_delivery_projection set initialized = true where singleton`); err != nil {
+			return err
+		}
+		stored, err := readControllerMemberships(ctx, tx)
+		if err != nil {
+			return err
+		}
+		result = ReplaceResult{ChangedSessions: changed, MembershipDigest: ControllerMembershipDigest(stored)}
+		return nil
+	})
+	if err != nil {
+		return ReplaceResult{}, err
+	}
+	return result, nil
+}
+
+func refuseControllerProjectionReplace(ctx context.Context, tx pgx.Tx, firstInstallOnly, released bool) (map[string]string, error) {
+	switch {
+	case firstInstallOnly:
+		return nil, ErrControllerProjectionInstalled
+	case released:
+		return nil, ErrControllerProjectionReleased
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select from public.controller_delivery_claim_changes where observed_holder is null)`).Scan(&pending); err != nil {
+		return nil, err
+	}
+	if pending {
+		return nil, ErrControllerProjectionBusy
+	}
+	return readControllerMemberships(ctx, tx)
+}
+
+func changedControllerSessions(current, wanted map[string]string) []string {
+	changed := []string{}
+	for _, memberships := range []map[string]string{current, wanted} {
+		for role := range memberships {
+			if current[role] == wanted[role] {
+				continue
+			}
+			for _, session := range []string{current[role], wanted[role]} {
+				if session != "" && !slices.Contains(changed, session) {
+					changed = append(changed, session)
+				}
+			}
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+func writeControllerMemberships(ctx context.Context, tx pgx.Tx, holders map[string]string) error {
+	if _, err := tx.Exec(ctx, `delete from public.controller_delivery_memberships`); err != nil {
+		return err
+	}
+	roles := make([]string, 0, len(holders))
+	sessions := make([]string, 0, len(holders))
+	for role, holder := range holders {
+		roles = append(roles, role)
+		sessions = append(sessions, holder)
+	}
+	_, err := tx.Exec(ctx, `
+		insert into public.controller_delivery_memberships (role, session_id)
+		select * from unnest($1::text[], $2::text[])
+	`, roles, sessions)
+	return err
+}
+
+type controllerMembershipReader interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func readControllerMemberships(ctx context.Context, reader controllerMembershipReader) (map[string]string, error) {
+	rows, err := reader.Query(ctx, `select role, session_id from public.controller_delivery_memberships`)
+	if err != nil {
+		return nil, err
+	}
+	memberships := map[string]string{}
+	var role, session string
+	if _, err := pgx.ForEachRow(rows, []any{&role, &session}, func() error {
+		memberships[role] = session
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return memberships, nil
+}
+
+// MembershipDigest is the ControllerMembershipDigest of the stored controller memberships.
+func (g *ControllerDeliveryGate) MembershipDigest(ctx context.Context) (string, error) {
+	memberships, err := readControllerMemberships(ctx, g.pool)
+	if err != nil {
+		return "", err
+	}
+	return ControllerMembershipDigest(memberships), nil
+}
+
+// ControllerMembershipDigest is the hex SHA-256 of the lines "role=session\n", sorted, of each role
+// in holders that has a session. A census and the stored memberships agree when their digests do.
+func ControllerMembershipDigest(holders map[string]string) string {
+	lines := make([]string, 0, len(holders))
+	for role, session := range holders {
+		if session != "" {
+			lines = append(lines, role+"="+session+"\n")
+		}
+	}
+	slices.Sort(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "")))
+	return hex.EncodeToString(sum[:])
+}
+
+// RecordOutboxRelease stores that workerID released its outbox at req's witness, once for every
+// worker: a later release keeps the first time, worker and session. It refuses unless the state of
+// req's session, read under the projection's row lock, is still req.Expected.
+func (g *ControllerDeliveryGate) RecordOutboxRelease(ctx context.Context, workerID string, req bus.WorkerOutboxReleaseRequest) error {
+	return g.write(ctx, func(tx pgx.Tx) error {
+		state, err := scanControllerDeliveryState(tx.QueryRow(ctx, controllerDeliveryStateSQL, req.SessionID))
+		if err != nil {
+			return err
+		}
+		if state != req.Expected {
+			return fmt.Errorf("controller delivery state changed to epoch %d, controller %t, pending %t", state.Epoch, state.Controller, state.Pending)
+		}
+		_, err = tx.Exec(ctx, `
+			update public.controller_delivery_projection set
+				outbox_released_at = coalesce(outbox_released_at, now()),
+				outbox_released_worker = coalesce(outbox_released_worker, $1),
+				outbox_released_session = coalesce(outbox_released_session, $2)
+			where singleton
+		`, workerID, req.SessionID)
 		return err
 	})
 }
@@ -553,6 +766,10 @@ func projectControllerClaimChange(ctx context.Context, tx pgx.Tx, role, holder s
 			return err
 		}
 	}
+	return bumpControllerEpochs(ctx, tx, affected)
+}
+
+func bumpControllerEpochs(ctx context.Context, tx pgx.Tx, affected []string) error {
 	_, err := tx.Exec(ctx, `
 		insert into public.controller_delivery_epochs as epochs (session_id, epoch)
 		select session_id, 2 from unnest($1::text[]) as affected(session_id)

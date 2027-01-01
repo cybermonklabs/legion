@@ -83,7 +83,8 @@ An absent metric sample or an unreadable queue means the backlog is unknown.
    Admit the compatible listener with the delivery gate on, then confirm the same state through `GET /v1/registry/<session>/controller-delivery`.
    Compare the HTTP decimal epoch string to the NATS epoch without rounding, and keep the original NATS state for the release request.
    Read each held worker's `process` identifier from its `dispatch: worker outbox held` log.
-   Use the same authenticated NATS caller and reply subject family to request `envoy.dispatch.controller-delivery.release-outbox-<process>` with `{"session_id":"<session>","expected":<state>}`.
+   As the `ControllerCutoverOperator` identity, request `envoy.dispatch.controller-projection.release-outbox-<process>` with `{"session_id":"<session>","expected":<state>}` and a reply subject under `envoy.dispatch.controller-projection-reply.`.
+   A request on the old `envoy.dispatch.controller-delivery.` subject is refused.
    Confirm the returned `worker_id` and `state` match the verified process and membership.
    Repeating the same release for that process returns `already_released: true` with the first release's state.
    A restarted worker with the hold setting on starts held again and reads the existing durable membership projection.

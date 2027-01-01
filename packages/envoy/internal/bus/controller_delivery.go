@@ -87,8 +87,34 @@ const (
 	ControllerDeliveryBeginClaimOperation    = "begin-claim"
 	ControllerDeliveryPendingClaimsOperation = "pending-claims"
 	ControllerDeliveryCompleteOperation      = "complete-claim"
-	ControllerDeliveryInitializeOperation    = "initialize"
 )
+
+// ControllerProjectionInstallOperationPrefix addresses one worker's install-projection under
+// ControllerProjectionOperatorPrefix by its process ID.
+const ControllerProjectionInstallOperationPrefix = "install-projection-"
+
+// ControllerProjectionVerifyOperationPrefix addresses one worker's verify-projection under
+// ControllerProjectionOperatorPrefix by its process ID.
+const ControllerProjectionVerifyOperationPrefix = "verify-projection-"
+
+// ErrOutboxReleaseMoved answers a release sent on the old subject under ControllerDeliveryServicePrefix.
+var ErrOutboxReleaseMoved = errors.New("release-outbox moved to " + ControllerProjectionOperatorPrefix + "; only the cutover operator may release")
+
+// ControllerProjectionInstallReceipt names the worker that replaced the controller memberships, the
+// sessions whose membership changed and the digest of the memberships it left.
+type ControllerProjectionInstallReceipt struct {
+	WorkerID         string   `json:"worker_id"`
+	ChangedSessions  []string `json:"changed_sessions"`
+	MembershipDigest string   `json:"membership_digest"`
+}
+
+// ControllerProjectionVerification compares the digest of a fresh census of the role bucket with the
+// digest of the stored controller memberships, and counts the pending claim changes.
+type ControllerProjectionVerification struct {
+	CensusDigest        string `json:"census_digest"`
+	MembershipDigest    string `json:"membership_digest"`
+	PendingClaimChanges int    `json:"pending_claim_changes"`
+}
 
 // ErrAutomaticDeliveryIneligible reports that a session currently holds a controller role.
 var ErrAutomaticDeliveryIneligible = errors.New("the recipient holds a controller role")
@@ -137,6 +163,14 @@ type ControllerDeliveryCompleteRequest struct {
 // ControllerDeliveryRequest invokes a typed operation on the durable reservation authority.
 func ControllerDeliveryRequest[T any](ctx context.Context, client *Client, operation string, request any) (T, error) {
 	answer, err := client.CallControllerDelivery(ctx, operation, request)
+	return decodeControllerDeliveryAnswer[T](operation, answer, err)
+}
+
+// ControllerProjectionRequest sends one cutover operator request to
+// ControllerProjectionOperatorPrefix+operation, with a reply under ControllerProjectionReplyPrefix,
+// once, and decodes its answer as ControllerDeliveryRequest does.
+func ControllerProjectionRequest[T any](ctx context.Context, client *Client, operation string, request any) (T, error) {
+	answer, err := client.RequestControllerDeliveryRPC(ctx, ControllerProjectionOperatorPrefix+operation, ControllerProjectionReplyPrefix, request)
 	return decodeControllerDeliveryAnswer[T](operation, answer, err)
 }
 
