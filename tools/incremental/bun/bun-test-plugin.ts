@@ -3,6 +3,7 @@
 //
 //   bun bun-test-plugin.ts [--in <dir>] [--memory <dir>] [--] [<argument of bun test>...] [<directory or file>...]
 //
+// A report that you ask for (`--reporter`) isn't written: it would hold only the files that ran. The store has what each test file said.
 // `--in` is the directory in which `bun test` runs, and `--memory` one that is there again next time: it only makes the next run faster.
 // The engine needs `--watch --accept plug-in`.
 //
@@ -33,9 +34,10 @@ const WITH_VALUE = new Set([
 /** With these, a run does more than to say how its tests end, so none is kept. */
 const DOES_MORE = /^(?:-u|--update-snapshots|--coverage(?:-.*)?|--inspect(?:-.*)?|--watch|--hot|--changed)(?:=|$)/;
 /** These don't change how a test file ends. */
-const SAYS_ONLY_HOW = /^(?:--parallel|--parallel-delay|--timings|--dots|--only-failures)(?:=|$)/;
+const SAYS_ONLY_HOW = /^(?:--parallel|--parallel-delay|--timings|--dots|--only-failures|--reporter|--reporter-outfile)(?:=|$)/;
 const TEST_FILE = /[._](?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
-/** The engine gives out the first test files while it still decides about others. Once it was silent for so long, all that run are there. */
+/** The engine gives out the first test files while it still decides about others, and nothing says which are the last. So they wait until the
+ *  engine was silent for so long, and for twice its longest pause before. A file that comes later costs a second `bun test`, and no wrong result. */
 const SILENT_MS = 400;
 
 const args = process.argv.slice(2);
@@ -288,7 +290,7 @@ function startFlags(to: string): string[] {
   const { preload, ...kept } = test;
   const isTaken = preload !== undefined;
   if (isTaken) writeFileSync(to, Bun.TOML.stringify({ ...others, test: kept }) ?? "");
-  const own = new Set([...PRELOAD, "--parallel", ...(isTaken ? ["-c", "--config"] : [])]);
+  const own = new Set([...PRELOAD, "--parallel", "--reporter", "--reporter-outfile", ...(isTaken ? ["-c", "--config"] : [])]);
   const rest = flags.filter(([flag = ""]) => !own.has(flag.replace(/=.*$/s, "")));
   const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap((name) => ["--preload", name]);
   return [...rest.flat(), ...(isTaken ? [`--config=${to}`] : []), ...loads];
@@ -369,14 +371,16 @@ async function run(id: number, units: string[]) {
 }
 
 const waiting: Request[] = [];
-let heard = 0;
+/** When the engine or this program said something last, and the longest pause between an answer of ours and the engine's next word. */
+let spoke = performance.now();
+let pause = 0;
 let isBusy = false;
 /** Runs all that waits in one `bun test`. */
 async function work() {
   if (isBusy) return;
   isBusy = true;
   while (waiting.length) {
-    while (performance.now() - heard < SILENT_MS) await Bun.sleep(SILENT_MS / 4);
+    while (performance.now() - spoke < Math.max(SILENT_MS, Math.min(2 * pause, 10 * SILENT_MS))) await Bun.sleep(SILENT_MS / 4);
     const requests = waiting.splice(0);
     await run(requests[0]!.id, requests.flatMap(({ units }) => units.map(({ unit }) => unit)));
     for (const { id } of requests) send({ done: id });
@@ -388,9 +392,10 @@ send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `3 ${FACTS_VERS
 for await (const line of console) {
   if (!line.trim()) continue;
   const message: Message = JSON.parse(line);
-  heard = performance.now();
+  if (!running.size) pause = Math.max(pause, performance.now() - spoke);
   if (message.answer) send({ answers: answerAll(message.answer.questions) });
-  else if (message.run) {
+  spoke = performance.now();
+  if (message.run) {
     waiting.push(message.run);
     void work();
   }
