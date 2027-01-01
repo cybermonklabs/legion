@@ -126,6 +126,37 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 	}
 }
 
+func TestEachKeptToolServesTodaysInputSchemaWithItsDescriptions(t *testing.T) {
+	var today struct {
+		Source  string                     `json:"source"`
+		Schemas map[string]json.RawMessage `json:"schemas"`
+	}
+	readFixture(t, "today/input-schemas.json", &today)
+	if today.Source == "" || len(today.Schemas) == 0 {
+		t.Fatal("testdata/today/input-schemas.json gives no source or no schema: UNKNOWN")
+	}
+	listed, err := open(t, envoyopstest.New(t)).ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compared := 0
+	for _, tool := range listed.Tools {
+		want, kept := today.Schemas[tool.Name]
+		if !kept {
+			continue
+		}
+		got, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameJSON(t, tool.Name+" input schema, against today-captures-r5/01-catalogue.json", string(got), string(want))
+		compared++
+	}
+	if compared != len(today.Schemas) {
+		t.Errorf("compared the input schemas of %d tools; today's server has %d, so the server lists too few of them", compared, len(today.Schemas))
+	}
+}
+
 func todaysDescriptionsWithTheRowsChanges(t *testing.T) map[string]string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "today", "descriptions.json"))
