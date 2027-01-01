@@ -109,6 +109,10 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End) er
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
+	var stopped bool
+	if err := tx.QueryRow(ctx, `select exists (select from going_runs o, going_runs r where r.id = $1::uuid and o.author_login = r.author_login and o.id <> r.id and o.state = 'stopped')`, id).Scan(&stopped); err == nil && stopped && end.State == "done" {
+		end.State = "stopped"
+	}
 	return commitEnd(ctx, tx, id, end)
 }
 

@@ -444,7 +444,7 @@ func ending(err error) (state, reason string) {
 	case errors.As(err, &fault) && fault.Fault == agentloop.FaultLength:
 		return agentwire.StateStopped, codeOutputTokens
 	case errors.As(err, &fault) && fault.Fault == agentloop.FaultTime:
-		return agentwire.StateStopped, codeModelCallTime
+		return agentwire.StateFailed, codeModelCallTime
 	case errors.As(err, &fault):
 		return agentwire.StateFailed, faultCode(fault.Fault)
 	case !errors.As(err, &refusal):
