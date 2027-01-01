@@ -364,6 +364,40 @@ describe("a message that nobody holds any more is read again", () => {
   });
 
   test.each([
+    { where: "another replaced session's mailbox", session: E },
+    { where: "the own mailbox", session: C },
+  ])(
+    "SU3: where the host refuses it once its session runs again, and it lies in $where too",
+    async ({ session }) => {
+      const bench = new Bench();
+      for (const one of [A, E]) bench.service.predecessor(one, "ended", RIGHTS);
+      bench.store(1);
+      bench.onGive = () => {
+        bench.hold = bench.seen.at(-1) === "m1" ? "session" : undefined;
+      };
+      const storeAll = () => {
+        for (let n = 1; n <= 41; n++)
+          bench.service.store(session, { id: id(n), body: envelopeText(`m${n}`), project: "ACME" });
+      };
+      if (session === E) storeAll();
+      const opening = bench.opening(C);
+      const replaced = [{ session: A }, { session: E }];
+      const mail = openSessionMail({ ...opening, start: { ...opening.start, replaced } });
+      await bench.run(1_000);
+      if (session === C) storeAll();
+      await bench.run(1_000);
+      bench.service.predecessor(A, "live", RIGHTS);
+      await bench.run(130_000);
+      bench.answer("m1", "never");
+      await bench.run(130_000);
+      expect(bench.seen).toEqual(texts(1, 41));
+      expect(bench.calls("refuse")).toHaveLength(1);
+      expect(lastPlaces(bench).get(session)?.seq).toBe(42n);
+      await mail.close(0);
+    }
+  );
+
+  test.each([
     { word: "not-now", shown: ["m1", "m1"], refusals: 0 },
     { word: "never", shown: ["m1"], refusals: 1 },
   ] as const)(

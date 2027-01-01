@@ -21,6 +21,7 @@ import {
   shownAt,
 } from "./mailbox";
 import {
+  allOf,
   boxOfCopy,
   inEach,
   isAnyRead,
@@ -50,7 +51,7 @@ import { awaitsText } from "./session-ci";
 import { hearRemovals, isOfLost } from "./session-lost";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
-import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
+import { refusalOf, remember, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 const openCalls = (state: Session): number =>
@@ -108,14 +109,12 @@ function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  const { mailbox } = turn.state;
-  let refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
-  if (mailboxOf(turn.state, store) === undefined) {
-    refusals = restoreRefusals(refusals, mailbox.store ?? "", turn.now);
-    if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
-      refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
-  }
-  const isRefused = (id: string): boolean => id === mail.message_id;
+  const { message_id: id } = mail;
+  const isRead = mailboxOf(turn.state, store) !== undefined;
+  const other = allOf(turn.state).find((one) => shownAt(one, id) !== undefined);
+  const present = isRead ? store : other?.store;
+  const refusals = remember(turn.state.refusals, id, present, reason, turn.now);
+  const isRefused = (one: string): boolean => one === id;
   update(turn, {
     refusals,
     ...inEach(turn.state, (one) => leavePassedNumbers(one, isRefused)),
