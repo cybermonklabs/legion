@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -68,6 +69,10 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
 		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
 			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			if runtime.Of(spec.Backend) == runtime.BackendOmp {
+				return runtime.Locator{}, fmt.Errorf("resume %s: the session database does not have its Oh My Pi conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
+					spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
+			}
 			return runtime.Locator{}, runtime.ErrSessionFileMissing
 		}
 	}
@@ -444,10 +449,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	trades := l.trades(r)
-	if r.captureSessionEvidence && !trades && l.runsOMP() {
+	if r.captureSessionEvidence && !trades && l.runsOMPBridge() {
 		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
 	}
-	if !trades {
+	if !trades && l.runsOMPBridge() {
 		l.omp = ompInputs{}
 	}
 	if err := l.ompResumeRefusal(); err != nil {
@@ -1045,7 +1050,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.resumesOMP() {
+	if !l.resumesOMP() || l.spec.AgentProgram != "" {
 		return nil
 	}
 	mismatch := r.workerImageDrift(pod)

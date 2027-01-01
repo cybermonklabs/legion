@@ -699,21 +699,34 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 
 type agentWay struct{ program, oldPod string }
 
-func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
-	if moves == nil || !moves(role) {
+func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
+	return func(role claim.Role) string {
+		if role == claim.RoleController || moves == nil || !moves(role) {
+			return ""
+		}
+		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
+	}
+}
+
+func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
+	if programOf == nil {
+		return agentWay{}
+	}
+	program := programOf(role)
+	if program == "" {
 		return agentWay{}
 	}
 	if pods, ok := rt.(runtime.IssuePodPrograms); ok {
-		if pod, lacks := pods.PodLacksProgram(token, shimwire.AgentProgramClaudeCode); lacks {
+		if pod, lacks := pods.PodLacksProgram(token, program); lacks {
 			return agentWay{oldPod: pod}
 		}
 	}
-	return agentWay{program: shimwire.AgentProgramClaudeCode}
+	return agentWay{program: program}
 }
 
-func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
+func taskByCommand(programOf func(claim.Role) string, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		way := nextAgentWay(moves, rt, c.Token, c.Role)
+		way := nextAgentWay(programOf, rt, c.Token, c.Role)
 		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
 	}
 }
@@ -733,7 +746,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
-	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
+	w.agentRuns, w.agentProgramOf = p.agentRuns, p.agentProgramOf
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()

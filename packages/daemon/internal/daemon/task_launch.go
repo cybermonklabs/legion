@@ -528,7 +528,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
-	moves := w.agentProgramRole != nil && w.agentProgramRole(role)
+	moves := w.agentProgramOf != nil && w.agentProgramOf(role) != ""
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
@@ -944,7 +944,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if adoptQueued {
 		serving.Pending = nil
 	}
-	way := nextAgentWay(w.agentProgramRole, sup.deps.Runtime, c.Token, role)
+	way := nextAgentWay(w.agentProgramOf, sup.deps.Runtime, c.Token, role)
 	byCommand := supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	noDelivery := byCommand
 	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
@@ -1036,7 +1036,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() ||
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
-				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
+				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramOf != nil && w.agentProgramOf(c.Role) != "" {
 				err := m.StartTaskProcess(ctx, "", nil)
 				if w.waitsForFailedPod(snapshot, err) {
 					return nil
