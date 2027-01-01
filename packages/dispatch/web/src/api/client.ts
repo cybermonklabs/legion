@@ -20,7 +20,6 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
-  RecordResponse,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -78,6 +77,7 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  RecordResponse,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
