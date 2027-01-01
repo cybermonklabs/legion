@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"net/url"
 	"reflect"
 )
 
@@ -50,12 +51,12 @@ const RefusalProblem RefusalForm = 1
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
-// the /api/v2 decoder reads, Queries holds each whole query the judge may send, as url.Values
-// encodes what the decoder read of it and "" for none. The judge is answered 401 on any other
-// query there, because a query key can name another document or ask for more of an issue or an ask.
+// the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
+// answered 401 on any other query there, because a query key can name another document or ask for
+// more of an issue or an ask.
 type JudgeAdmission struct {
 	Slug    string
-	Queries []string
+	Queries []url.Values
 }
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -352,6 +353,7 @@ const (
 
 const (
 	OnlyV2 Versions = iota + 1
+	OnlyInternal
 )
 
 const (
@@ -435,6 +437,7 @@ const WriteRecipientAnswerDescription = "The optional write_recipients member na
 	"It leaves out the events of a project that the caller does not see. The report of an unsubscribe request is the exception: it names its own event. " +
 	"It leaves out each session, and each role of a project, that the caller does not see. " +
 	"One that the caller's own comment or message is addressed to stays, with the state of its delivery. " +
+	"For a role of a project that the caller does not see, that state is queued, whether or not a session holds the role. " +
 	"No session_id names a session that the caller does not see, and a role on the route that such a session holds reads as one that nobody holds. " +
 	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
 	"An event-bearing write by a limited member never claims the audience is complete. " +

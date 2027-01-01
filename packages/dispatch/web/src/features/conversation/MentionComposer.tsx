@@ -60,7 +60,11 @@ import {
   primaryButtonBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
+import {
+  DraftUploadStatus,
+  namesTheVersionThatStands,
+  uploadFailureNote,
+} from "../artifacts/ArtifactUpload";
 import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
@@ -82,14 +86,13 @@ import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
   endedWithoutVerdict,
-  mayStandUnderAnotherKey,
-  retriesUnderItsKey,
+  retryEffect,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
+import { KEY_HOURS, lastAnswerText, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -120,6 +123,8 @@ import {
   type AskOptionDraft,
   type Draft,
   openingSeeds,
+  prefillMentions,
+  replyPrefill,
   type SeededMention,
   seededDraft,
   seedHostedDraft,
@@ -356,6 +361,7 @@ export interface OutlineAnswers {
     readonly unconfirmed: { readonly after: string; readonly before: string };
   };
   readonly upload: {
+    readonly gone: string;
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
     readonly stopped: {
@@ -404,15 +410,20 @@ function outlineRefusalMessage(
 function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
   if (error !== null && endedWithoutVerdict(error)) {
     const { doubted, expired, unconfirmed } = words.stopped;
-    if (mayStandUnderAnotherKey(error)) return doubted;
-    if (retriesUnderItsKey(error)) return `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`;
-    return error instanceof SendStoppedError ? expired : doubted;
+    const said = {
+      expired,
+      once: `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`,
+      twice: doubted,
+    }[retryEffect(error)];
+    return error instanceof ApiError ? `${said} ${lastAnswerText(error.message)}` : said;
   }
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
   ) {
-    return words.refused[error.code];
+    return error.code === "PRECONDITION_FAILED" && !namesTheVersionThatStands(error)
+      ? words.gone
+      : words.refused[error.code];
   }
   return words.other;
 }
@@ -538,6 +549,7 @@ interface MentionComposerProps {
   readonly closed?: boolean;
   readonly docked?: boolean;
   readonly finishing?: boolean;
+  readonly focusOnReply?: boolean;
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
   readonly hostDraft?: HostDraft;
@@ -556,6 +568,7 @@ interface MentionComposerProps {
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
   readonly palette?: keyof typeof TONES;
+  readonly readPending?: boolean;
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   readonly replyParent?: ReplyParent;
@@ -576,6 +589,7 @@ export function MentionComposer({
   closed = false,
   docked = false,
   finishing = false,
+  focusOnReply = true,
   frame,
   edit: hostEdit,
   heldSend = false,
@@ -595,6 +609,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  readPending = false,
   replyKept = false,
   replyParent,
   replyTo = null,
@@ -837,12 +852,15 @@ export function MentionComposer({
     focusAddedOption
   );
   const holdsSend = outgoing.held !== undefined;
+  const keepsReplySeeds =
+    outlined || (box === "margin-thread-reply" && replyTo?.mentions !== undefined);
   useReplyPrefill({
     composerName,
     field,
+    focusOnReply,
     holdsSend,
     mountedHeldRef: mountedHeld,
-    outlined,
+    keepsReplySeeds,
     prefilledRef: prefilled,
     previousBody,
     previousReplyRef: previousReply,
@@ -935,7 +953,7 @@ export function MentionComposer({
     replaceDraft,
     replyTo,
     seedMentions,
-    seeds: outlined ? replySeeds : undefined,
+    seeds: keepsReplySeeds ? replySeeds : undefined,
     standing,
     statement,
     stoppedAside,
@@ -1031,6 +1049,7 @@ export function MentionComposer({
     replacement,
     preparedRefusal: preparedComment?.refusal,
     refusalWords,
+    readPending,
   });
   const footId = useId();
   const canSubmit = canSubmitComposer(
@@ -1047,7 +1066,14 @@ export function MentionComposer({
   );
   const { heldFieldset, landed } = createHeldSend({
     client: queryClient,
-    clearDraft,
+    clearDraft: () => {
+      clearDraft();
+      if (box !== "margin-thread-reply" || replyTo?.mentions === undefined) return;
+      const prefill = replyPrefill(replyTo);
+      replySeeds.current = prefillMentions(replyTo);
+      prefilled.current = prefill.body;
+      replaceDraft(prefill);
+    },
     finishingRetry,
     formRef,
     inline,

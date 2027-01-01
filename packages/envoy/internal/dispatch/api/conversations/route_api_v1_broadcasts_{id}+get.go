@@ -13,8 +13,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightOpenOnly,
 	Description: "One broadcast with the delivery attempts and replies of every recipient whose copy the caller may read, recipients in the order the send named them; a broadcast from before that order was stored falls back to created_at, id.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getBroadcast(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getBroadcast(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/broadcasts/{id}"),
 	ID:        &routing.IDRoute{Reason: "a broadcast id: one send to many sessions"},

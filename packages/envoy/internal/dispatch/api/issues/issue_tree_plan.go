@@ -53,7 +53,11 @@ func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	if err := source.PlanWords(ctx, plan.Nodes[start:end]); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
+	owed, err := source.PlanIndexOwed(ctx, plan.Nodes[start:end])
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}, IndexOwed: owed}
 	continuation := func(offset int) *string {
 		return (TreeCursor{Issue: key, View: "plan", Reader: query.Reader, Snapshot: snapshot, Offset: offset}).Encode(nil)
 	}

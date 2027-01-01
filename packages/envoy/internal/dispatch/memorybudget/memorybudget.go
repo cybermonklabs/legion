@@ -15,6 +15,9 @@ const Divisor = 16
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
 
 func Limit() int64 {
+	if limit, set := limitForTest(); set {
+		return limit
+	}
 	return limitOf(debug.SetMemoryLimit(-1), func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -143,7 +144,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					(&memberPanic{path: escaped, value: recovered, stack: debug.Stack()}).holdIn(&panicked)
+					_, route, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+					(&memberPanic{path: logform.Path(route, escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
 			answers[index] = s.ReferenceRead(ctx, w, r, read)
@@ -164,6 +166,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
 	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	accesslog.NoteMemberRoute(ctx, route)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {
@@ -173,7 +176,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 			s.ReferenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
 			if !json.Valid(answer.body.Bytes()) {
 				answer = &readAnswer{header: http.Header{}, request: w}
-				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", route))
 			}
 		}
 		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())

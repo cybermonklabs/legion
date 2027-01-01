@@ -31,6 +31,7 @@ agent	GET /api/v1/events/log	[].payload.deleted_by.id
 agent	GET /api/v1/events/log	[].payload.edited_by.id
 agent	GET /api/v1/events/log	[].payload.resolution.actor.id
 agent	GET /api/v1/events/log	[].payload.resolved_by.id
+agent	GET /api/v1/events/log	[].payload.session_id
 agent	GET /api/v1/events/log	[].payload.target
 agent	GET /api/v1/events/log	[].payload.thread_target
 agent	GET /api/v1/events/log	[].payload.version.authors[].id
@@ -72,6 +73,7 @@ agent	GET /api/v1/issues/{key}/events	[].payload.deleted_by.id
 agent	GET /api/v1/issues/{key}/events	[].payload.edited_by.id
 agent	GET /api/v1/issues/{key}/events	[].payload.resolution.actor.id
 agent	GET /api/v1/issues/{key}/events	[].payload.resolved_by.id
+agent	GET /api/v1/issues/{key}/events	[].payload.session_id
 agent	GET /api/v1/issues/{key}/events	[].payload.target
 agent	GET /api/v1/issues/{key}/events	[].payload.thread_target
 agent	GET /api/v1/issues/{key}/events	[].payload.version.authors[].id
@@ -153,6 +155,7 @@ agent	GET /api/v2/events	items[].payload.deleted_by.id
 agent	GET /api/v2/events	items[].payload.edited_by.id
 agent	GET /api/v2/events	items[].payload.resolution.actor.id
 agent	GET /api/v2/events	items[].payload.resolved_by.id
+agent	GET /api/v2/events	items[].payload.session_id
 agent	GET /api/v2/events	items[].payload.target
 agent	GET /api/v2/events	items[].payload.thread_target
 agent	GET /api/v2/events	items[].payload.version.authors[].id
@@ -199,6 +202,7 @@ agent	GET /api/v2/issues/{key}/events	items[].payload.deleted_by.id
 agent	GET /api/v2/issues/{key}/events	items[].payload.edited_by.id
 agent	GET /api/v2/issues/{key}/events	items[].payload.resolution.actor.id
 agent	GET /api/v2/issues/{key}/events	items[].payload.resolved_by.id
+agent	GET /api/v2/issues/{key}/events	items[].payload.session_id
 agent	GET /api/v2/issues/{key}/events	items[].payload.target
 agent	GET /api/v2/issues/{key}/events	items[].payload.thread_target
 agent	GET /api/v2/issues/{key}/events	items[].payload.version.authors[].id

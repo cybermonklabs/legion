@@ -32,7 +32,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		parent := root
 		putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: "member", Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status,
-			Rank: "B", LastDispatchSeq: 1})
+			Rank: "B", LastDispatchSeq: 4})
 	}
 
 	hasRun := func(t *testing.T, pool *pgxpool.Pool, key string, roles ...claim.Role) []claim.Token {
@@ -154,8 +154,8 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 			Reason: "a review asked for changes, while these Dispatch children of LEGION-209 were open: LEGION-210 (backlog)", Since: waited}
 		putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: "member", Tree: root, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress",
-			DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited})
-		seedMirrorChild(t, pool, "LEGION-210", "backlog", member)
+			DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 4, ChildrenWait: &held, ChildrenWaitedAt: &waited})
+		seedMirrorChildAt(t, pool, "LEGION-210", "backlog", member, 2)
 		tokens := hasRun(t, pool, member, claim.Roles...)
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())

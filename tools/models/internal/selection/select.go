@@ -27,6 +27,7 @@ type Options struct {
 
 type Model struct {
 	manifest.Model
+	Unfiltered    manifest.Model
 	Stages        []string
 	Leg           manifest.Leg
 	usesPinnedBun bool
@@ -146,11 +147,12 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				props = append(props, p)
 			}
 		}
+		unfiltered := m
 		m.Properties = props
 		m = leg.Select(m)
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel || leg.SeparateObligation()) {
-			candidate := Model{Model: m, Stages: stages, Leg: leg}
+			candidate := Model{Model: m, Unfiltered: unfiltered, Stages: stages, Leg: leg}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

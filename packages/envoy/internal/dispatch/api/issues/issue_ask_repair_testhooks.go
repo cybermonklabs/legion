@@ -5,6 +5,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -20,7 +21,7 @@ func (s *Server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var opened []string
-	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(r.Context(), key, &opened); err != nil {
+	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(core.WithRestoredAsks(r.Context(), &opened), key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

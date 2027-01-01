@@ -129,6 +129,8 @@ func AnchorRefusalAnswers() []routing.StatusBody {
 
 var (
 	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
+
+	PointerIndexOwedRefusal = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
 )
 
 var (

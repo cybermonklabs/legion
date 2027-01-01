@@ -21,7 +21,8 @@ var RoutePostV1IssuesKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		"update rebuilds the stored history and applies the edit, or is 413 CAP_EXCEEDED. An unanswered or " +
 		"refused room question returns 409 DOCUMENT_LIVE. These refusals give the cause and the next step " +
 		"and write nothing, as POST /api/v1/artifacts/{id}/edits answers them. " +
-		core.PlanDocumentWriteText("An edit of"),
+		core.PlanDocumentWriteText("An edit of") + " " +
+		core.PointerIndexOwedDescription,
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
 	Successor:     core.DeletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    routing.ScopeProject,

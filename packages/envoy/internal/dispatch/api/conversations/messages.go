@@ -66,10 +66,9 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.postIssueMessage(w, r, actor, human, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.postIssueMessage(w, r, actor, human, input)
+	}) {
 		return
 	}
 	var err error
@@ -137,10 +136,9 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.sendAgentMessage(w, r, actor, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.sendAgentMessage(w, r, actor, input)
+	}) {
 		return
 	}
 	session := r.PathValue("session_id")
@@ -699,6 +697,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 	if err != nil {
 		return nil, 0, err
 	}
+	access.KeepReader(ctx, viewer)
 	statements := everyAgentConversation
 	if !access.SeesEveryRow(viewer) {
 		statements = seenAgentConversations
@@ -898,8 +897,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q core.Queryer, see
 	var seedID string
 	var seed bool
 	var body, block *string
+	var reader []byte
 	for rows.Next() {
-		message, err := conversationkit.ScanMessage(rows, &seedID, &seed, &body, &block)
+		message, err := conversationkit.ScanMessage(rows, &seedID, &seed, &body, &block, &reader)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -914,6 +914,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q core.Queryer, see
 		return nil, nil, err
 	}
 	rows.Close()
+	if err := access.KeepArgument(ctx, reader); err != nil {
+		return nil, nil, err
+	}
 	deliveries, err := s.LoadMessageDeliveries(ctx, q, replyIDs)
 	if err != nil {
 		return nil, nil, err
@@ -949,7 +952,8 @@ var messageReplyChainsQuery = `
 		reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select ` + conversationkit.MessageColumns + `, seed_id::text, seed,
 		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
-		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
+		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `,
+		       ` + core.ReplyVisibility + `
 		from listed
 		where seed or not ` + access.ViewerFlag(core.ReplyVisibility, "private") + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
 		order by created_at, id

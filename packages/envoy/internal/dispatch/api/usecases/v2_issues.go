@@ -147,6 +147,11 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	owed, err := (&apiissues.Server{Server: s.Server}).DecisionsIndexOwed(r.Context(), s.RequestReader(r), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	readDecisions := (&apiissues.Server{Server: s.Server}).DecisionEntries
 	if query.View != "" {
@@ -163,7 +168,7 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.Resolve()
-	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
+	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
 	if slices.Contains(query.Include, "entries") {
 		answer.Entries = &entries
 	}

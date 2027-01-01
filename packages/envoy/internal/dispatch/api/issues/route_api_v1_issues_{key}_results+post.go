@@ -34,7 +34,10 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"attempt_id and ran, and its result.recorded is the payload of the release before.\n\n" +
 		"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
 		"If the pin matches but the block index still holds different words after one retry, the request " +
-		"returns 409 BLOCK_INDEX_OWED and records nothing.\n\n" +
+		"returns 409 BLOCK_INDEX_OWED and records nothing. " +
+		"A check named without a version gets the same answer while the index does not hold its words in the newest " +
+		"version. Send it again as a new request. While this server cannot read the newest version of a document in scope, " +
+		"a check named by its block id alone gets that answer too: name it with its document.\n\n" +
 		"A closed issue answers 409 ISSUE_CLOSED for a before_merge check before Dispatch asks a pass " +
 		"for its negative_control. A row stored with an empty negative_control reads back as it was stored.\n\n" +
 		"For a fresh result, Dispatch reads the CI evidence before it opens the transaction. Inside the transaction, " +
@@ -128,8 +131,8 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"or nothing remain, before the cut or after that second judging, it says The reading holds only words this " +
 		"line leaves out. If there is no observation it says The role recorded no reading. Dispatch does not store the " +
 		"line. It builds it on demand using the projects it holds then.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).recordCheckResult(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).recordCheckResult(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/results"),
 	WriteClass: routing.ScopeProject,

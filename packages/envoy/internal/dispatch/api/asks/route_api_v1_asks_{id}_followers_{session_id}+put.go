@@ -9,12 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var RoutePutV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      routing.Caller{Kind: routing.CallerFollower},
 	Sight:       routing.SightPath,
-	Description: "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+	Description: "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
 	Handler:     askRoute((*askroutes.Routes).Follow),
 	Successor:   core.SuccessorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  routing.ScopeProject,

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func withoutSuggestions(t *testing.T, response *httptest.ResponseRecorder) (answer map[string]any, suggestions map[string]any) {
@@ -38,6 +39,7 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE").Key
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n").ID
+	holder := apitest.CreateIssue(t, handler, map[string]string{"project": "CORE", "title": "Where the rollout order was argued"}, "alice").Key
 	for _, create := range []struct {
 		name, route string
 		body        map[string]any
@@ -49,6 +51,7 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", map[string]any{"question": "Which page goes first?"}, false},
 	} {
 		t.Run(create.name, func(t *testing.T) {
+			apitest.CreateThreadComment(t, handler, holder, map[string]any{"body": create.body["question"].(string) + " The one with the most load."}, "alice")
 			key := uuid.NewString()
 			send := func() *httptest.ResponseRecorder {
 				return apitest.KeyedRequest(t, handler, http.MethodPost, create.route, create.body, "alice", key)
@@ -57,7 +60,11 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 			if first.Code != http.StatusCreated || apitest.Replayed(first) {
 				t.Fatalf("first: status=%d replayed=%v body=%s, want 201 run fresh", first.Code, apitest.Replayed(first), first.Body.String())
 			}
-			want, _ := withoutSuggestions(t, first)
+			want, offered := withoutSuggestions(t, first)
+			listed, _ := offered["related"].([]any)
+			if len(listed) == 0 {
+				t.Fatalf("the first answer suggests no related item: %s, want one, so the repeat's check can fail", first.Body.String())
+			}
 			if id, _ := want["id"].(string); id == "" {
 				t.Fatalf("the first answer names no ask: %s", first.Body.String())
 			}
@@ -93,8 +100,15 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 			if t.Failed() {
 				t.FailNow()
 			}
-			if suggestions["outcome"] != "not_made" || suggestions["missing"] == "" {
-				t.Fatalf("the repeat's suggestions = %v, want not_made with the reason in missing", suggestions)
+			if related, made := suggestions["related"].([]any); !made || len(related) != 0 ||
+				suggestions["outcome"] != searchkit.RelatedNotMade || suggestions["missing"] != searchkit.ReplayedSuggestions().Missing {
+				t.Fatalf("the repeat's suggestions = %v, want no related item, %s, and why none was made: %q",
+					suggestions, searchkit.RelatedNotMade, searchkit.ReplayedSuggestions().Missing)
+			}
+			for _, item := range listed {
+				if id, _ := item.(map[string]any)["id"].(string); id == "" || strings.Contains(again.Body.String(), id) {
+					t.Fatalf("the repeat names the related item %v of the first answer, whose check nothing keeps: %s", item, again.Body.String())
+				}
 			}
 			if rows := apitest.CountRows(t, database, `select count(*) from asks where question = $1`, create.body["question"]); rows != 1 {
 				t.Fatalf("the store holds %d asks of the question, want 1", rows)
