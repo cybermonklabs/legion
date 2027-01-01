@@ -65,11 +65,9 @@ export interface HandedTurn extends StoppedFrame {
   readonly claim: TurnClaim;
   readonly via: "card" | "text" | "typed";
   readonly isCommand?: boolean;
-  readonly isFromRelay?: true;
 }
 
 interface UnwrittenTurn extends HandedTurn {
-  readonly ended: PromiseWithResolvers<HandledOutcome>;
   handedAt: number | undefined;
   typeAgain: (() => Promise<unknown>) | undefined;
   stop: StopState;
@@ -231,42 +229,13 @@ export class UnwrittenFrames {
   }
 
   awaitTurn(messageID: string, turn: HandedTurn): void {
-    const ended = Promise.withResolvers<HandledOutcome>();
-    ended.promise.catch(() => undefined);
-    const claim: TurnClaim = {
-      settle: (outcome) => {
-        ended.resolve(outcome);
-        return turn.claim.settle(outcome);
-      },
-      reopen: () => turn.claim.reopen(),
-      release: () => {
-        ended.reject(new Error("Oh My Pi gave the message back before its line was saved"));
-        turn.claim.release();
-      },
-    };
     this.#turns.set(messageID, {
       ...turn,
-      claim,
-      ended,
       handedAt: turn.via === "text" ? this.#moments : undefined,
       typeAgain: undefined,
       stop: undefined,
     });
     this.#syncHandBack();
-  }
-
-  relaysTurn(address: {
-    readonly session_id: string;
-    readonly message_id: string;
-    readonly attempt: number;
-  }): Promise<HandledOutcome> | undefined {
-    const turn = this.#turns.get(address.message_id);
-    const isRelays =
-      turn?.isFromRelay === true &&
-      turn.isCommand !== true &&
-      turn.sessionID === address.session_id &&
-      turn.delivery.attempt === address.attempt;
-    return isRelays ? turn.ended.promise : undefined;
   }
 
   taggedTurns(sessionID: string): ReadonlyMap<string, HandedTurn> {
@@ -759,13 +728,8 @@ export class UnwrittenFrames {
   }
 
   async #settleTurn(turn: UnwrittenTurn): Promise<void> {
-    try {
-      if (turn.via === "text") await turn.claim.settle(TEXT_TURN_RAN);
-      else await this.#settleWritten(turn);
-    } catch (error) {
-      turn.ended.reject(error);
-      throw error;
-    }
+    if (turn.via === "text") await turn.claim.settle(TEXT_TURN_RAN);
+    else await this.#settleWritten(turn);
   }
 
   async #settleWritten({ identity, claim }: Unwritten): Promise<void> {

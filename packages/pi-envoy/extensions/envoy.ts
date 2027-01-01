@@ -2866,7 +2866,7 @@ function installPersonTurns(
   };
   const stillHandling = (address: CommandAddress): Promise<HandledOutcome> | undefined => {
     const key = answerKey(address);
-    return answers.get(key) ?? typedCommands.get(key) ?? unwritten.relaysTurn(address);
+    return answers.get(key) ?? typedCommands.get(key);
   };
 
   const refuseCommand = (
@@ -2993,9 +2993,7 @@ function installPersonTurns(
     let isLate = false;
     const wait = { since: Date.now(), waitedMs: 0 };
     const startAfterMove = async (error: unknown): Promise<void> => {
-      const wasLate = error instanceof Error && error.name === "CommandLateError";
-      const isFinal = error instanceof StartRefusedError || wasLate;
-      if (isFinal || closed() !== undefined || !hasMoved()) throw error;
+      if (error instanceof StartRefusedError || closed() !== undefined || !hasMoved()) throw error;
       await records.save("command-state", { identity, command: line, state: "started" });
       isLate = isStartLate(records.hold, wait);
     };
@@ -4777,7 +4775,6 @@ function* handPersonTurn(
       via: "text",
       delivery: accepted.delivery,
       mayBeRepeat,
-      isFromRelay: true,
     });
   } else {
     unwritten.awaitTurn(turn.messageId, {
@@ -4788,7 +4785,6 @@ function* handPersonTurn(
       delivery: accepted.delivery,
       mayBeRepeat,
       isCommand,
-      isFromRelay: true,
     });
     runTypedInput(
       owner,
