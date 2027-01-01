@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -174,7 +175,7 @@ func (l *landing) advance(ctx context.Context) error {
 	if lastMerge == "" {
 		return l.endWithNoMerge(ctx)
 	}
-	return l.finish(ctx, lastMerge, seen.snapshot.DefaultBranch)
+	return l.finish(ctx, lastMerge)
 }
 
 func (l *landing) remainingMembers(ctx context.Context) ([]Member, error) {
@@ -326,10 +327,6 @@ const (
 
 func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, []PullRequestState, error) {
 	if a, confirmed := confirmedIn(merges, unit); confirmed {
-		if parent := a.Layers[0].Parent; parent != "" && parent != a.Main {
-			return unitStopped, "", nil, l.fail(ctx, fmt.Sprintf("main moved under the merge of #%d: squash parent is %s, not %s",
-				a.top().Number, parent, a.Main))
-		}
 		return unitLanded, a.top().Commit, nil, nil
 	}
 	var journal MergeAction
@@ -365,7 +362,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if action.RefusedKind == RefusedMergedOutside {
 		return unitStopped, "", nil, l.fail(ctx, action.Refused)
 	}
-	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers, parent)
+	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers)
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
@@ -484,7 +481,7 @@ func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, co
 	return "", nil
 }
 
-func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, layers []MergeLayer, parent string) (int, []Commit, string, error) {
+func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, layers []MergeLayer) (int, []Commit, string, error) {
 	run := 0
 	for run < len(unit) && pulls[run].Merged {
 		run++
@@ -494,7 +491,7 @@ func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullReque
 			return 0, nil, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head), nil
 		}
 	}
-	commits, reason, err := readChain(ctx, l.reads, l.s.Repo, parent, layers[:run])
+	commits, reason, err := readChain(ctx, l.reads, l.s.Repo, layers[:run])
 	if err != nil || reason != "" {
 		return 0, nil, reason, err
 	}
@@ -523,8 +520,11 @@ func mergeParent(merges []MergeAction, unit []Member, mainAt string) (string, Me
 	return mainAt, MergeAction{}
 }
 
-func readChain(ctx context.Context, reads LandReads, repo, parent string, layers []MergeLayer) ([]Commit, string, error) {
+// readChain reads the squash commit of each layer, each one commit on the layer below it. The first
+// layer may be on any commit: a change of main during or after the test stops nothing (spec R6).
+func readChain(ctx context.Context, reads LandReads, repo string, layers []MergeLayer) ([]Commit, string, error) {
 	commits := make([]Commit, 0, len(layers))
+	parent := ""
 	for _, layer := range layers {
 		read, reason, err := squashOn(ctx, reads, repo, parent, layer.Number, layer.Commit)
 		if err != nil || reason != "" {
@@ -536,13 +536,15 @@ func readChain(ctx context.Context, reads LandReads, repo, parent string, layers
 	return commits, "", nil
 }
 
+// squashOn reads commit, the merge of #number, and answers why it is not one commit on parent, or on
+// one commit where parent is "".
 func squashOn(ctx context.Context, reads LandReads, repo, parent string, number int, commit string) (Commit, string, error) {
 	read, err := reads.Commit(ctx, repo, commit)
 	if err != nil {
 		return Commit{}, "", err
 	}
-	if len(read.Parents) != 1 || read.Parents[0] != parent {
-		return read, fmt.Sprintf("#%d's merge %s is not one commit on %s", number, commit, parent), nil
+	if len(read.Parents) != 1 || parent != "" && read.Parents[0] != parent {
+		return read, fmt.Sprintf("#%d's merge %s is not one commit on %s", number, commit, cmp.Or(parent, "one parent")), nil
 	}
 	if read.Tree == "" {
 		return read, fmt.Sprintf("#%d's merge %s has no readable tree", number, commit), nil
@@ -585,15 +587,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", gitHubWait(m, factLayerBase, fmt.Sprintf("GitHub does not show the tested head of #%d as the base of #%d", unit[i-1].Number, m.Number), nil)
 		}
 	}
-	if !first && mainAt != seen.snapshot.BaseSHA {
+	if mainAt != seen.snapshot.BaseSHA {
 		head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 		if err != nil {
 			return false, "", err
 		}
-		if head != mainAt {
-			return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
+		if head != seen.snapshot.BaseSHA {
+			return false, "", baseNotJudged(head)
 		}
-		return false, "", baseNotJudged(mainAt)
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	targets := make([]memberGroupTargets, 0, len(rest))
@@ -630,19 +631,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil {
 		return false, "", err
 	}
-	if head != mainAt {
-		same, err := l.sameTree(ctx, head, mainAt, first)
-		if err != nil {
-			return false, "", err
-		}
-		if !same {
-			return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
-		}
-		mainAt = head
-	}
 	if head != seen.snapshot.BaseSHA {
 		return false, "", baseNotJudged(head)
 	}
+	mainAt = head
 	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
 	if err != nil {
 		return false, "", err
@@ -749,7 +741,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err := l.store.RecordDirectMerge(ctx, id, commit); err != nil {
 		return false, "", err
 	}
-	squash, reason, err := squashOn(ctx, l.reads, l.s.Repo, mainAt, top.Number, commit)
+	squash, reason, err := squashOn(ctx, l.reads, l.s.Repo, "", top.Number, commit)
 	if err != nil {
 		return false, "", err
 	}
@@ -771,12 +763,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.fail(ctx, trailerReason)
 	}
 	bindLayerCommits(layers, []Commit{squash})
-	if reason != "" {
-		reason = fmt.Sprintf("main moved under the merge of #%d: %s", top.Number, reason)
-		if err := l.store.ConfirmMergeAndStop(ctx, l.s.Repo, l.s.ID, id, layers, reason); err != nil {
-			return false, "", err
-		}
-		return false, "", l.fail(ctx, reason)
+	if parent := squash.Parents[0]; parent != mainAt {
+		l.b.log().Info("dispatch: merge bot: main moved under a squash; the merge at the tested head counts",
+			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "commit", commit, "parent", parent, "main", mainAt)
 	}
 	if err := l.store.ConfirmMerge(ctx, id, layers, false); err != nil {
 		return false, "", err
@@ -858,21 +847,6 @@ func landRun(s Staging) string {
 		return ""
 	}
 	return strconv.FormatInt(run, 10)
-}
-
-func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool) (bool, error) {
-	if !first {
-		return false, nil
-	}
-	now, err := l.reads.Commit(ctx, l.s.Repo, head)
-	if err != nil {
-		return false, err
-	}
-	base, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
-	if err != nil {
-		return false, err
-	}
-	return now.Tree == base.Tree, nil
 }
 
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
@@ -1113,7 +1087,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				}
 				continue
 			}
-			commits, reason, err := readChain(ctx, reads, repo, a.Main, layers)
+			commits, reason, err := readChain(ctx, reads, repo, layers)
 			if err != nil {
 				return settlement{}, err
 			}
@@ -1347,7 +1321,7 @@ func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAc
 	if merged == 0 {
 		return nil
 	}
-	commits, reason, err := readChain(ctx, reads, repo, a.Main, a.Layers[:merged])
+	commits, reason, err := readChain(ctx, reads, repo, a.Layers[:merged])
 	if err != nil {
 		layer := a.Layers[merged-1]
 		wait := memberWait(Member{Number: layer.Number, Head: layer.Head}, fmt.Sprintf("GitHub does not answer the merge bot's read of the merge of #%d", layer.Number), err)
@@ -1407,14 +1381,7 @@ func (l *landing) endWithNoMerge(ctx context.Context) error {
 	return err
 }
 
-func (l *landing) finish(ctx context.Context, lastMerge, branch string) error {
-	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
-	if err != nil {
-		return err
-	}
-	if head != lastMerge {
-		return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, lastMerge))
-	}
+func (l *landing) finish(ctx context.Context, lastMerge string) error {
 	commit, err := l.reads.Commit(ctx, l.s.Repo, lastMerge)
 	if err != nil {
 		return err
@@ -1465,7 +1432,11 @@ func (l *landing) leave(ctx context.Context, member Member, head, reason, test s
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, reason, run, test, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", "repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", reason, "reason", test)
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", reason, "reason", test}
+	if reason == LeftConflict {
+		attrs = append(attrs, "cause", fmt.Sprintf("#%d conflicts with main: git cannot merge its tested head into main as it stands", member.Number))
+	}
+	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", attrs...)
 	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, run))
 }
 
@@ -1534,17 +1505,15 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if len(units) == 0 {
 		return false, nil
 	}
-	mainAt := l.s.BaseSHA
 	for i, unit := range units {
-		if action, confirmed := confirmedIn(merges, unit); confirmed {
-			mainAt = action.top().Commit
+		if _, confirmed := confirmedIn(merges, unit); confirmed {
 			continue
 		}
 		if i != len(units)-1 {
 			return false, nil
 		}
 		at := slices.IndexFunc(merges, func(a MergeAction) bool {
-			return a.of(unit) && a.Action == MergeSuccessPosted && a.Refused == "" && a.Main == mainAt
+			return a.of(unit) && a.Action == MergeSuccessPosted && a.Refused == ""
 		})
 		if at < 0 {
 			return false, nil
@@ -1554,7 +1523,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err != nil || len(unmerged) != 0 {
 			return false, err
 		}
-		commits, reason, err := readChain(ctx, l.reads, l.s.Repo, mainAt, layers)
+		commits, reason, err := readChain(ctx, l.reads, l.s.Repo, layers)
 		if err != nil || reason != "" {
 			return false, err
 		}

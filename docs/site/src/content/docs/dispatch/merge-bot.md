@@ -787,8 +787,10 @@ each unit not merged yet it:
    change list that cannot be read makes the landing wait for the next step before a new merge; a
    merge GitHub already applied is still counted.
 2. Rereads readiness, issue acceptance, `before_merge` results, the design gate and own `ci`
-   for every remaining member before each unit. After the first unit, the bot waits for a
-   window read at the new base. A read that fails or stays unread stops the unit.
+   for every remaining member before each unit.
+   The bot merges only onto a default branch head that the merge window judged:
+   after the group's last merge, or after a push from outside the bot, it waits for a window read of the head it finds.
+   A read that fails or stays unread stops the unit.
    Before the step's first merge, it also proves the staging's test: for a Build Service staging,
    its accepted result with complete reports; for a GitHub-tested staging, the required checks at
    the staging commit (spec R21, see "Stops and the `merge-bot` failure").
@@ -799,11 +801,11 @@ each unit not merged yet it:
    If only conflict-worker answers are missing, or only another pull request's facts are missing
    within the read bound, the passed staging stays intact for the next judgment. The bot posts
    no success and starts no merge for that unit while it waits.
-3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
-   or a commit that holds the same tree; before each later merge, the commit the group's last
-   merge made.
-   If the observed facts use an older base or the recorded window input changed, the bot waits
-   for a new evaluation. It posts no success in that step.
+3. Reads the default branch's head.
+   `main` may have moved since the test or between merges, by the bot's own merge or by a push from outside it.
+   The bot starts no new test for that, and lands on `main` as it finds it (spec R6).
+   If the merge window's last judgment is of another head, or the recorded window input changed,
+   the bot waits for a new evaluation. It posts no success in that step.
    Then the conflict worker merges the unit's tested heads into that head of the default branch, with
    no push. A member that it finds in conflict leaves before its merge call (see "Members that
    leave"). GitHub's own conflict result decides nothing here: where the worker merges cleanly, the
@@ -848,11 +850,11 @@ each unit not merged yet it:
    `commit_message`, logs that, and GitHub writes the message from the repository's squash
    setting.
    The title follows the repository's squash setting. GitHub squashes onto the branch as it
-   stands at the call, so the bot reads its squash commit's parent. Where it differs from the
-   commit the bot read and the squash carries the unit's trailers (below), the merge is still the
-   bot's own, and the landing stops there. The bot records that merge and the stop together, also
-   after it lost the lease, so no later pass merges the next unit on that commit. A GitHub
-   stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its
+   stands at the call, so the bot reads its squash commit's parent.
+   Where it differs from the commit the bot read and the squash carries the unit's trailers (below),
+   `main` moved under the call.
+   The merge is still the bot's own: the bot logs the move, and the landing goes on from that merge.
+   A GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its
    top layer, squashed and pinned the same way, with no `merge_action`. The shared commit message
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
    `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
@@ -873,9 +875,10 @@ each unit not merged yet it:
    as `not_ready`, with `stack_not_proven` as the reason, before the bot posts success on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
-`GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
-merged, the default branch's head must still be the commit of that merge; the staging then ends as
-landed, and with any other head it does not count as landed.
+`GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240.
+After the last unit merged, the bot checks that the commit of that merge is a squash with one parent,
+and the staging ends as landed.
+A default branch that moved past that merge stops nothing.
 
 After each merge the bot compares the tree of that squash with the tree of the staging's commit for
 the same pull request.
@@ -932,9 +935,10 @@ first staging is therefore built at land's N.
 
 Before it merges a unit, the bot reads whether the unit's pull requests merged already. A unit
 counts as the bot's own merge when every layer merged at its tested head and each squash commit
-has one parent: for the first layer, the commit the bot journalled before its post (or, where it
-posted none, the commit where the group's last merge left the branch), and for each later layer,
-the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
+has one parent:
+for the first layer any commit, since `main` may have moved under the merge,
+and for each later layer the commit of the layer below.
+This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
 request that is merged already, and the bot then applies the same rule. The journal confirms the
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
@@ -946,13 +950,15 @@ If a squash found done carries any `Train-*` trailer, it must carry exactly the 
 run and ordered members. The same rule applies when the bot settles the journal after a restart.
 If only the lowest layers merged at their tested heads on that commit chain, they count as the
 bot's merges and keep their checks. The landing stops and the unmerged layers go back for another
-test. A merge at another head or on another parent does not count as the bot's.
+test. A merge at another head does not count as the bot's.
 
 ### Stops and the `merge-bot` failure
 
-A default branch that moved, a member that merged outside the landing, a GitHub-tested staging
-without its required checks, and a stack that GitHub merged only in part can each stop the landing.
-A member that cannot merge does not: it leaves, and the others merge (see "Members that leave"
+A member that merged outside the landing, a GitHub-tested staging without its required checks,
+and a stack that GitHub merged only in part can each stop the landing.
+A default branch that moved does not:
+the bot waits for the merge window to judge it, has git merge each unit into it, and lands there.
+A member that cannot merge does not either: it leaves, and the others merge (see "Members that leave"
 below).
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
@@ -1053,13 +1059,15 @@ misses a project sees that there is a wait, and not its words.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
-merge it finds against the tested head and the recorded parent. While GitHub does not answer that read,
+merge it finds against the tested head, as [a merge found done](#a-merge-found-done) says.
+While GitHub does not answer that read,
 the bot starts no other merge. Where GitHub did not merge it, the bot sends the call again a minute
 after the last one, then after 2, 4 and 8 minutes.
 
 If the bot cannot read a stack merge result because it has no recorded request, it reads the
-layers and their commits. If the whole unit merged at its tested heads on the recorded commit
-chain, the bot records it as found done and goes on from that commit. A unit whose merge may still
+layers and their commits.
+If the whole unit merged at its tested heads, each layer's squash one commit on the layer below and the lowest on any commit,
+the bot records it as found done and goes on from that commit. A unit whose merge may still
 run at GitHub is in doubt, as the paragraph on `stack_call` below says. Otherwise the bot stops the
 group and posts failure on each tested head where it posted success and did not merge. A call that
 never reached GitHub also clears those checks if the unit did not merge. The bot does not track the
