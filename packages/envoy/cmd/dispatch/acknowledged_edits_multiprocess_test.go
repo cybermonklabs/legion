@@ -1294,3 +1294,115 @@ func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Du
 		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
 	}
 }
+
+func lockProbeNow() string { return time.Now().UTC().Format("15:04:05.000") }
+
+func lockProbeWatch(t *testing.T, run *acknowledgedEditsRun) (report func() string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var mu sync.Mutex
+	var lines []string
+	stopped := make(chan struct{})
+	conn, err := pgx.ConnectConfig(ctx, run.pair.database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the sampler: %v", err)
+	}
+	go func() {
+		defer close(stopped)
+		defer conn.Close(context.Background())
+		last := ""
+		for ctx.Err() == nil {
+			var shape, text string
+			err := conn.QueryRow(ctx, `
+				with waiter as materialized (
+					select a.*, pg_blocking_pids(a.pid) as blockers from pg_stat_activity a where a.datname = current_database()
+				)
+				select coalesce(string_agg(w.pid || '<' || w.blockers::text, ' ' order by w.pid), ''),
+					coalesce(string_agg(format(E'  %s %s waits %s for %s/%s: %s\n%s', w.pid, split_part(w.application_name, ' ', 1),
+						clock_timestamp() - w.query_start, w.wait_event_type, w.wait_event, left(regexp_replace(w.query, '\s+', ' ', 'g'), 90),
+						(select string_agg(format('    by %s %s %s, its transaction open for %s, its statement for %s, %s/%s: %s', b.pid, split_part(b.application_name, ' ', 1),
+							b.state, clock_timestamp() - b.xact_start, clock_timestamp() - b.query_start, b.wait_event_type, b.wait_event,
+							left(regexp_replace(b.query, '\s+', ' ', 'g'), 90)), E'\n') from pg_stat_activity b where b.pid = any(w.blockers))), E'\n' order by w.pid), '')
+				from waiter w where cardinality(w.blockers) > 0`).Scan(&shape, &text)
+			if err != nil {
+				shape, text = err.Error(), err.Error()
+			}
+			if shape != last {
+				last = shape
+				mu.Lock()
+				lines = append(lines, lockProbeNow()+"\n"+text)
+				mu.Unlock()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	return func() string {
+		cancel()
+		<-stopped
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(lines, "\n")
+	}
+}
+
+func lockProbe(t *testing.T) {
+	t.Helper()
+	step := func(what string) { t.Logf("STEP %s %s", lockProbeNow(), what) }
+	run := newAcknowledgedEditsRun(t, 2)
+	report := lockProbeWatch(t, run)
+	beforeA, beforeB := 0, 0
+	t.Cleanup(func() {
+		t.Logf("WAITS\n%s", report())
+		t.Logf("OUTPUT of A:\n%s", run.pair.a.Output.String()[beforeA:])
+		t.Logf("OUTPUT of B:\n%s", run.pair.b.Output.String()[beforeB:])
+	})
+	var bound string
+	if err := run.pair.database.Pool.QueryRow(context.Background(), `show statement_timeout`).Scan(&bound); err != nil {
+		t.Fatal(err)
+	}
+	step("the pair runs; the test's own statements end after " + bound)
+	run.sendWhileTheAgentWrites(t)
+	step("both writers' edits are answered")
+	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	step("no settlement owed; the test asks for its lock")
+	gate := holdDocUpdates(t, run.pair)
+	step("the test holds its lock")
+	burst := run.sendUnansweredBurst(t)
+	step("the burst is sent and the barrier answered")
+	step(fmt.Sprint("appends at the lock: ", roomAppendsWaitingOnTheLock(t, run.pair)))
+	run.pair.a.Terminate(t)
+	step("A has its SIGTERM")
+	run.browser.awaitEnd(t)
+	step("the browser's socket ended")
+	run.awaitExitHeldByTheAppends(t)
+	step("A waits for the connections in use")
+	step(fmt.Sprint("appends at the lock: ", roomAppendsWaitingOnTheLock(t, run.pair)))
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the appends: %v", err)
+	}
+	step("the test let its lock go")
+	run.pair.a.WaitExit(t, "SIGTERM")
+	step("A exited")
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	line, lost := "", false
+	for _, edit := range burst {
+		line += fmt.Sprintf(" %s=%d", edit.marker, stored[edit.marker])
+		lost = lost || stored[edit.marker] != 1
+	}
+	t.Logf("PROBE %s stored:%s", t.Name(), line)
+	if lost {
+		t.Errorf("PROBE %s: the stop lost an edit:%s", t.Name(), line)
+	}
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+	step("the end")
+}
+
+func TestLockProbe(t *testing.T) {
+	t.Parallel()
+	for n := range 4 {
+		t.Run(fmt.Sprint("fill-meets-the-lock-", n+1), func(t *testing.T) {
+			t.Parallel()
+			lockProbe(t)
+		})
+	}
+}
