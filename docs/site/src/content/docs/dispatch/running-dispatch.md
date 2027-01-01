@@ -1806,7 +1806,7 @@ Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets 
 They run in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
 They drop the tables that record the fills, and after that no release can finish a fill.
 
-**Before this version first runs on a database that a release before `legion-envoy-v79.6.0` last served, run `legion-envoy-v79.6.0` on it, and go on only when the one-time work listed below is done.**
+**Before this version first runs on a database that a release before `legion-envoy-v79.6.0` last served, and on which the one-time work listed below is not done yet, run `legion-envoy-v79.6.0` until it is done.**
 
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
@@ -1907,7 +1907,7 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 With `priority=` it leaves that issue out.
 
 This version also reads what the following one-time work of earlier releases wrote as complete, and does none of it.
-`legion-envoy-v79.6.0` is the last release that does it:
+`legion-envoy-v79.6.0` does it, as does each later release before this version:
 
 - its `envoy-dispatch migrate`, or with the step off its start, writes the newest event of each issue, the version count of each document, and the rows of each person's answers and replies;
 - its servers queue the search words of each title, document name and slug that holds a `/`, once every running server serves that release;
@@ -1922,7 +1922,8 @@ The work is done once each server answers `/readyz` with `200`, `/healthz` names
 select (select count(*) from artifact_reviews
          where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null)
      + (select count(*) from check_states where event_seq = 0)
-     + (select count(*) from check_state_sets where event_seq = 0) as unfinished;
+     + (select count(*) from check_state_sets where event_seq = 0)
+     + case when exists (select from release_pass_receipts where pass = 'search-names-split-at-slash') then 0 else 1 end as unfinished;
 ```
 
 Otherwise `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
@@ -2318,7 +2319,7 @@ To undo it, first roll back to a release without this migration, then run its `.
 A release that carries it sets the default again.
 
 Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
-The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
+The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
 Two repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `fill-task-run-starts`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
