@@ -568,6 +568,12 @@ The four share one module, which pins their dependency versions, and one image; 
   In a part of paragraphs, headings and code blocks under one matched parent, an unchanged block stands in wherever its pair lies in every longest common subsequence of the two child lists, a step that decides stand-ins only.
   An unfinished comparison can orphan a comment whose place is not certain and that a complete comparison would keep; each upload logs that count separately from anchors whose text it deleted.
 
+- An upload treats a heading whose id an open page set as it treats the same heading without that id, because Markdown has no place for it.
+  Where the heading continues, it keeps both its block id, on which references and comments rest, and the page's id, which the next open page would otherwise write again.
+
+- The Markdown that proved that an upload reads back is the text that is stored, also where the document holds the marks of open comments, questions or suggestions, which Markdown does not show.
+  Only where the upload writes what the server owns, such as a question's state or the span of a comment, is the document written again without it.
+
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
   `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote, the block that the row names and the row's record of torn words.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
@@ -742,7 +748,6 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An edit is stored only where the document's Markdown reads back as the document, or differs from it only in blocks that read back otherwise before the edit.
   The comparison leaves a heading's id out where it judges a block: a page sets it from the heading's words when a person opens the document, and Markdown has no place for it.
-  An upload keeps that id on each heading that continues, because the next open page would write it again.
   Where the stored text reads back as another number of blocks, the id counts in which block is paired with which, so that no heading is paired with the same words in front matter.
   A part that holds nothing but empty paragraphs is judged as one empty paragraph, because that is what its Markdown reads back as.
   The read that proves it also counts what the text makes, so a text that reads back is not parsed a second time for its size.
