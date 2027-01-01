@@ -323,7 +323,7 @@ function DetailsDrawer({
     }
     const closeOnEscape = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape") return;
       const target = event.target;
       const field =
         target instanceof HTMLElement &&
@@ -333,16 +333,12 @@ function DetailsDrawer({
           target.tagName === "TEXTAREA" ||
           (target instanceof HTMLInputElement &&
             !["button", "checkbox", "radio", "reset", "submit"].includes(target.type)));
-      if (field) return;
-      if (target instanceof Element && target.closest('[role="dialog"]') !== null) return;
-      if (dialogOpen()) return;
-      if (box.current?.querySelector('[role="menu"]') != null) return;
       event.preventDefault();
       setOpenNow.current(false, "reader");
     };
-    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("keydown", closeOnEscape, true);
     return () => {
-      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("keydown", closeOnEscape, true);
       const focus = document.activeElement;
       const lost = focus === null || focus === document.body || drawerBox?.contains(focus) === true;
       if (lost && opener.current?.isConnected === true) {
