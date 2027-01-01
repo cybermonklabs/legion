@@ -1556,6 +1556,15 @@ A role can supply its own route with `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN` wh
 Every Claude bridge launch defaults `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` to `65536` so Claude Code can include long Model Context Protocol (MCP) tool descriptions.
 A value supplied in the role's environment takes precedence.
 
+A Claude Code launch on a route that Legion holds reports its issue to the model gateway.
+On the route of `model_key_command` and on the route of `ANTHROPIC_API_KEY`, also for a role that the pod's launcher runs itself, Legion adds the line `x-litellm-tags: legion-project:<project>,legion-issue:<issue>` to `ANTHROPIC_CUSTOM_HEADERS` in Claude Code's environment when the role's `LEGION_ISSUE` is an issue key.
+On these two routes Claude Code reads that variable from its environment and from no settings file, so the repository's settings and the role's own settings cannot change or remove the line.
+Legion removes each `x-litellm-tags` line that the role's environment brings, in any letter case, and keeps the role's other lines, so a call on these two routes reports one issue, or none when `LEGION_ISSUE` is not an issue key.
+On a role's own route (its `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN`) Legion adds no line: the role's settings choose where those calls go, and the launch's issue does not go there. Legion does not hold that route, so the role's or the repository's settings can still set an `x-litellm-tags` header there.
+On the `ANTHROPIC_API_KEY` route, Claude Code leaves `ANTHROPIC_CUSTOM_HEADERS` out of the environment of its tool shells, as it leaves out its model credentials.
+On the `model_key_command` route its tool shells inherit the variable with the line, so an Anthropic SDK client that a role starts in one of them sends the launch's tag. On a role's own route they inherit the role's other lines and no `x-litellm-tags` line.
+The gateway writes the tags into the call's spend row, unless the call's body holds its own `tags` list.
+
 ### How a harness plugs in
 
 Every harness runs behind `legion worker-shim`, which speaks Oh My Pi's RPC frames to it
