@@ -150,6 +150,10 @@ type TaskGateResultForTest = taskGateResult
 // names has a package of its own.
 type ForwardMergesResponseForTest = forwardMergesResponse
 
+type MergeBotBuildJobV2ForTest = mergeBotBuildJobV2
+
+type MergeBotBuildResultV2ForTest = mergeBotBuildResultV2
+
 type MergeBotJournalEntryV2ForTest = mergeBotJournalEntryV2
 
 type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2

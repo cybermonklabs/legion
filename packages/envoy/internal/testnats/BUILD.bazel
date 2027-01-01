@@ -328,3 +328,11 @@ go_tagged_test(
     services = ["nats"],
     tag = "bazel",
 )
+
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

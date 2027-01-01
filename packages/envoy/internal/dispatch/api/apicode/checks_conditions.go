@@ -6,7 +6,7 @@ var (
 )
 
 var (
-	ResultMissing = Condition{"result missing"}
+	ResultMissing = shared("result missing", ResultNotFound)
 )
 
 var (

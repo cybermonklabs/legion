@@ -119,14 +119,15 @@
 set -Eeuo pipefail
 
 
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(dirname "$0")/lib/tmux-deployment.sh"
+. "$e2e_script_dir/lib/tmux-deployment.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -607,14 +608,16 @@ read_step_models() {
   chmod 0700 "$reader"
   printf '#!/bin/sh\nexec bun %s "$@"\n' "$(single_quoted "$root/packages/envoy-client/bin/dispatch.ts")" >"$reader/bin/dispatch"
   chmod 0700 "$reader/bin/dispatch"
-  reading=(timeout 600 env -i PATH="$reader/bin:$realbin:$rig_path" HOME="$reader/home" TMPDIR="$reader"
+  reading=(PATH="$reader/bin:$realbin:$rig_path" HOME="$reader/home" TMPDIR="$reader"
     XDG_CONFIG_HOME="$reader/config" XDG_STATE_HOME="$reader/state" XDG_CACHE_HOME="$reader/cache"
     ENVOY_CONFIG_FILE="$reader/envoy.json" DISPATCH_STATE_DIR="$reader/dispatch-state" DISPATCH_HOST=omp
     DISPATCH_SESSION_ID="ses_step_models_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token"
-    LEGION_E2E_RUN="$LEGION_E2E_RUN"
-    bash "$root/scripts/e2e/step-models-check.sh" --issue "$issue" --daemon-log "$evidence/logs/daemon.log" --agents "$dir/agents.json")
-  "${reading[@]}" >"$plain" 2>&1 || plain_status=$?
-  "${reading[@]}" --lower-one >"$lower" 2>&1 || lower_status=$?
+    LEGION_E2E_RUN="$LEGION_E2E_RUN")
+  local -a check_args=(--issue "$issue" --daemon-log "$evidence/logs/daemon.log" --agents "$dir/agents.json")
+  timeout 600 env -i "${reading[@]}" bash "$root/scripts/e2e/step-models-check.sh" \
+    "${check_args[@]}" >"$plain" 2>&1 || plain_status=$?
+  timeout 600 env -i "${reading[@]}" bash "$root/scripts/e2e/step-models-check.sh" \
+    "${check_args[@]}" --lower-one >"$lower" 2>&1 || lower_status=$?
   for file in "$plain" "$lower"; do
     while IFS= read -r line; do note "${file##*/}: $line"; done <"$file"
   done
@@ -662,6 +665,7 @@ if [ "$model_route" = key-file ]; then
   [ -f "$agent_key_file" ] && [ -r "$agent_key_file" ] ||
     fail "LEGION_E2E_ANTHROPIC_KEY_FILE names $agent_key_file, which is not a readable file"
 fi
+choose_rig_backend
 refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
@@ -737,7 +741,8 @@ gateway)
     fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
   ;;
 key-file)
-  key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
+  key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+    --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
     fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
   ;;
 esac
