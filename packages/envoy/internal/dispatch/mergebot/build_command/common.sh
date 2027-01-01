@@ -99,7 +99,6 @@ mb_main_test_env() {
 		GOROOT="$MB_SUITE_OUTPUT_ROOT/$(printf '%s' "$MB_SUITE_CHECKOUT" | md5sum | cut -d' ' -f1)/${goroot#"$output_base"/}" \
 		GOCACHE="$MB_SUITE_HOME/.cache/go-build" GOMODCACHE="$MB_SUITE_HOME/go/pkg/mod" GOPATH="$MB_SUITE_HOME/go"
 	unset GOPROXY
-	executed_entries+=("$helper")
 	bazel_args+=(--repo_env=REGISTRY_MODE=merged-range "--repo_env=REGISTRY_BASE_SHA=$MB_BASE" "--repo_env=REGISTRY_HEAD_SHA=$MB_COMMIT")
 	test_args+=(--test_env=GITHUB_ACTIONS=true --nozip_undeclared_test_outputs)
 }
