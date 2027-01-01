@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { Agent, AskFollower, AskRead, Subscriber } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,7 +22,6 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Agent, AskFollower, AskRead, Subscriber } from "../../api/types";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import {
   AskReaches,

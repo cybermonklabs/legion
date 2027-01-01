@@ -1,9 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { MyRepliesResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock } from "../../__tests__/fake-clock";
 import {
   dwellOn,
@@ -15,7 +15,6 @@ import { answerRequests } from "../../__tests__/network";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
-import type { MyRepliesResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { replyRow } from "../threads/replies-fixture";

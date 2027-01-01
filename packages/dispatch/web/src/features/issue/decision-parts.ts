@@ -1,4 +1,4 @@
-import type { DecisionEntry } from "../../api/types";
+import type { DecisionEntry } from "@legion/contracts";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { isPersonDecision } from "./decision-entries";
 

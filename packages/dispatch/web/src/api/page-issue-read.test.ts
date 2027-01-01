@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
+import type { Artifact, IssueDetails, Version } from "@legion/contracts";
 import { issueDocuments } from "../features/issue/issue-documents";
 import { artifact, issueDetails, READER_ACTOR } from "../features/issue-page/issue-read-fixtures";
 import type { IssueRoute } from "../features/refs/page-routes";
 import { versionsNewestFirst } from "./artifact-version";
 import { documentsRead, pageIssueRead } from "./queries";
-import type { Artifact, IssueDetails, Version } from "./types";
 
 function version(number: number): Version {
   return {

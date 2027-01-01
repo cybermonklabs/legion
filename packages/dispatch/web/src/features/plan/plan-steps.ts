@@ -1,9 +1,8 @@
+import type { Artifact, ReferenceTarget } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useLocation } from "react-router-dom";
-
 import { artifactBlocksQuery, heldIssueQuery } from "../../api/queries";
-import type { Artifact, ReferenceTarget } from "../../api/types";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { PlanEntry } from "./plan-order";
 import {

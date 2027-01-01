@@ -1,8 +1,7 @@
+import type { CommentWithTrees } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
-
 import { issueCoverageQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import type { CommentWithTrees } from "../../api/types";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { DecisionEntry } from "../../api/types";
+import type { DecisionEntry } from "@legion/contracts";
 import { type DecisionChangeBy, type DecisionPartRules, decisionParts } from "./decision-parts";
 
 const BASE: DecisionEntry = {
