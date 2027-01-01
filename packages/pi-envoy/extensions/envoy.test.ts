@@ -22459,6 +22459,136 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    describe("a tool call whose turn ended with no result", () => {
+      const calls = (timestamp: number, ids: readonly string[], stopReason = "toolUse") => ({
+        content: ids.map((id) => ({
+          arguments: { command: "sleep 100" },
+          id,
+          name: "bash",
+          type: "toolCall",
+        })),
+        role: "assistant",
+        stopReason,
+        timestamp,
+      });
+      const answer = (timestamp: number, toolCallId: string) => ({
+        content: [{ text: "done", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp,
+        toolCallId,
+        toolName: "bash",
+      });
+      const statuses = (frames: readonly AgentStreamFrame[]) =>
+        Object.fromEntries(
+          frames.flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.flatMap((part) =>
+                  part.type === "tool-call" ? [[part.toolCallId, part.status ?? "none"]] : []
+                )
+              : []
+          )
+        );
+      const livePart = (id: string) =>
+        natsState.published
+          .filter((each) => each.subject === "agentstream.ses_delivery.frames")
+          .map((each) => JSON.parse(new TextDecoder().decode(each.data)) as AgentStreamFrame)
+          .flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.filter(
+                  (part) => part.type === "tool-call" && part.toolCallId === id
+                )
+              : []
+          )
+          .at(-1);
+
+      test("reads incomplete after a restart when the process that ran it left no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-killed", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        const { context, fixture } = await bootDirectSession("killed-call", {
+          branch,
+          entries: branch,
+          idle: () => true,
+        });
+        await attachViewer();
+        const replay = await replayedFrames("inbox-killed-call");
+        expect(statuses(replay)).toEqual({ "call-done": "none", "call-killed": "incomplete" });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("runs on after a reload in the middle of its turn, and reads incomplete once that turn ends with no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-running", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        let idle = false;
+        const { context, fixture } = await bootDirectSession("reloaded-mid-turn", {
+          branch,
+          entries: branch,
+          idle: () => idle,
+        });
+        await attachViewer();
+        expect(statuses(await replayedFrames("inbox-reloaded-mid-turn"))).toEqual({
+          "call-done": "none",
+          "call-running": "none",
+        });
+        idle = true;
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the running call sent again as incomplete once its turn ended", () => {
+          const part = livePart("call-running");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+        expect(statuses(await replayedFrames("inbox-reloaded-turn-ended"))).toEqual({
+          "call-done": "none",
+          "call-running": "incomplete",
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("reads incomplete once its turn ends, live and in a replay, while a call of the next turn runs on", async () => {
+        const { context, fixture } = await bootDirectSession("cut-call");
+        await attachViewer();
+        const send = async (message: unknown) => {
+          await fixture.handlers.get("message_start")?.({ message }, context);
+          await fixture.handlers.get("message_end")?.({ message }, context);
+        };
+        await fixture.handlers.get("agent_start")?.({}, context);
+        await send(calls(10, ["call-cut"], "aborted"));
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the cut call sent again as incomplete", () => {
+          const part = livePart("call-cut");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+
+        await fixture.handlers.get("agent_start")?.({}, context);
+        await send(calls(20, ["call-long", "call-quick"]));
+        for (const toolCallId of ["call-long", "call-quick"]) {
+          await fixture.handlers.get("tool_execution_start")?.(
+            { args: { command: "sleep 100" }, toolCallId, toolName: "bash" },
+            context
+          );
+        }
+        await send(answer(21, "call-quick"));
+        await until("the long call sent again as running", () => {
+          const part = livePart("call-long");
+          return part?.type === "tool-call" && part.status === "in_progress";
+        });
+        const replay = await replayedFrames("inbox-cut-call");
+        expect(statuses(replay)).toEqual({
+          "call-cut": "incomplete",
+          "call-long": "in_progress",
+          "call-quick": "none",
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+    });
+
     test("selecting another branch replaces the watched and replayed conversation", async () => {
       const entry = (id: string, text: string) => ({
         content: text,

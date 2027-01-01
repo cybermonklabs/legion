@@ -24,7 +24,7 @@ import {
 import { MarginProvider } from "../../features/margin/margin-context";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
-import { writesOf } from "../../features/writes/write-store";
+import { writesOf } from "../../features/writes/useWrites";
 import { claimIsTakeable } from "./holder";
 
 beforeAll(async () => {

@@ -62,6 +62,6 @@ paths:
   - packages/envoy/cmd/dispatch/settings_delivery.go
   - packages/envoy/cmd/dispatch/settings_delivery_test.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_delivery.go
-  - packages/envoy/internal/dispatch/api/tests/access/module_delivery_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_delivery_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
 ---

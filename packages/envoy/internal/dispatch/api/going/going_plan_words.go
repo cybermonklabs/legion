@@ -118,7 +118,7 @@ func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) 
 	if err != nil {
 		return false, err
 	}
-	told, err := b.withholdPriorityReasons(ctx, plan)
+	told, err := b.withholdUnlandedReasons(ctx, plan)
 	if err != nil {
 		return false, err
 	}
@@ -136,7 +136,7 @@ func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) 
 	return told, nil
 }
 
-func (b *PlanBackend) withholdPriorityReasons(ctx context.Context, plan *goingplan.Plan) (bool, error) {
+func (b *PlanBackend) withholdUnlandedReasons(ctx context.Context, plan *goingplan.Plan) (bool, error) {
 	if b.viewer.Open || !slices.ContainsFunc(plan.Rows, func(row goingplan.Row) bool { return row.Reason != "" }) {
 		return false, nil
 	}
