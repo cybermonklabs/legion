@@ -9,15 +9,19 @@ const WINDOW_HEIGHT = 800;
 
 function Page({
   columns = false,
+  footShown,
   open,
 }: {
   readonly columns?: boolean;
+  readonly footShown?: boolean;
   readonly open: string | undefined;
 }) {
   const list = useRef<HTMLUListElement>(null);
   const listScroller = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLElement>(null);
-  useReadingViewPlace({ columns, foot: undefined, list, listScroller, open, region });
+  const jump = useRef<HTMLElement>(null);
+  const foot = footShown === undefined ? undefined : { away: 20, ref: jump, shown: footShown };
+  useReadingViewPlace({ columns, foot, list, listScroller, open, region });
   return (
     <div>
       <section ref={region}>
@@ -31,6 +35,7 @@ function Page({
             </li>
           </ul>
         </div>
+        {footShown === true ? <aside ref={jump}>Jump to latest</aside> : null}
       </section>
     </div>
   );
@@ -161,5 +166,32 @@ test("when the window widens to two columns with a row open, the place keeper ta
   } finally {
     drawn.unmount();
     sizes.restore();
+  }
+});
+
+test("a Jump to latest control that appears after the keeper has ended does not move the list", async () => {
+  const drawn = render(<Page footShown={false} open={undefined} />);
+  try {
+    const scroller = drawn.getByTestId("scroller");
+    const row = drawn.container.querySelector<HTMLElement>('[data-inbox-row="b"]');
+    if (row === null) throw new Error("no row b");
+    placeAt(scroller, () => 0, 700);
+    placeAt(row, () => 900, 40);
+    drawn.rerender(<Page footShown={false} open="b" />);
+    drawn.rerender(<Page footShown={false} open={undefined} />);
+    expect(scroller.scrollTop, "queue a Back correction until Jump to latest appears").toBeGreaterThan(20);
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 1_100);
+      await promise;
+    });
+    const before = scroller.scrollTop;
+    const moves = windowMoves.length;
+    row.dispatchEvent(new Event("keydown", { bubbles: true }));
+    drawn.rerender(<Page footShown open={undefined} />);
+    expect(scroller.scrollTop, "Back should have stopped moving the list").toBe(before);
+    expect(windowMoves).toHaveLength(moves);
+  } finally {
+    drawn.unmount();
   }
 });

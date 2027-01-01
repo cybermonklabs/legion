@@ -310,16 +310,13 @@ export function useReadingViewPlace({
     if (rows !== null) grown?.observe(rows);
     const settled = () => {
       done = true;
+      showing.current = undefined;
       cancelAnimationFrame(frame);
       grown?.disconnect();
       settling.abort();
     };
-    const readerActed = () => {
-      showing.current = undefined;
-      settled();
-    };
     for (const type of READER_ACTS) {
-      document.addEventListener(type, readerActed, {
+      document.addEventListener(type, settled, {
         capture: true,
         passive: true,
         signal: settling.signal,
