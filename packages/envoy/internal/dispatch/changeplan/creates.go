@@ -216,7 +216,7 @@ func (p *planner) noteKnown(known, parent, title string) error {
 		p.known[len(p.changes)] = known
 		return p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s”, since %s under %s already has that title", title, known, parent))
 	}
-	return p.source.Note(p.ctx, fmt.Sprintf("%s under %s has the same title", known, parent))
+	return p.source.Note(p.ctx, fmt.Sprintf("Found %s under %s with the same title", known, parent))
 }
 
 func (p *planner) dropKnown() error {

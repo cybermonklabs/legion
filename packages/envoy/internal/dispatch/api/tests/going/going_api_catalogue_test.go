@@ -387,6 +387,61 @@ func goingWriteFaults(routes []core.ApiRouteForTest, catalogue goingapi.Catalogu
 	return faults, walked
 }
 
+func TestANewDocumentsRowSaysThatItStaysAfterUndoAndNoOtherRowSaysSo(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	staying := 0
+	for _, operation := range catalogue.Operations() {
+		if operation.Stays {
+			staying++
+		}
+		if operation.Stays && operation.Undo.Made() {
+			t.Errorf("%s says that what it makes stays after Undo, and offers an Undo", operation.Name)
+		}
+	}
+	if staying == 0 {
+		t.Fatal("UNKNOWN: no operation of the catalogue says that what it makes stays after Undo")
+	}
+	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+		return http.StatusOK, json.RawMessage(`{}`), "", nil
+	}}
+	for _, tc := range []struct {
+		path  string
+		body  map[string]any
+		stays bool
+	}{
+		{"/api/v2/projects/FERRY/artifacts", map[string]any{"name": "runbook.md", "content": "# Runbook\n"}, true},
+		{"/api/v2/issues/FERRY-1/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n"}, true},
+		{"/api/v2/issues/FERRY-1/messages", map[string]any{"body": "Rebase first.", "delivery": "aside"}, false},
+		{"/api/v2/issues/FERRY-1/comments", map[string]any{"body": "Late."}, false},
+	} {
+		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": tc.path, "body": tc.body})
+		row := goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments}
+		shown, err := goingplan.Observe(t.Context(), lookups, row)
+		if err != nil {
+			t.Fatalf("the row that calls %s: %v", tc.path, err)
+		}
+		if shown.Stays != tc.stays || tc.stays && shown.Undoable {
+			t.Errorf("the row that calls %s says stays %t and undoable %t, want stays %t", tc.path, shown.Stays, shown.Undoable, tc.stays)
+		}
+		effect, err := goingplan.CallEffect(lookups, row, http.StatusCreated, json.RawMessage(`{"id":"0b6c8f3e-1111-4222-8333-944455556666"}`))
+		if err != nil {
+			t.Fatalf("the effect of the row that calls %s: %v", tc.path, err)
+		}
+		if effect.Stays != tc.stays {
+			t.Errorf("the effect of the row that calls %s says stays %t, want %t", tc.path, effect.Stays, tc.stays)
+		}
+	}
+	if _, err := api.BuildGoingAPIForTest(goingWithAddedRoute(t, servedV2Routes(),
+		goingapi.Declared{Stays: true, Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, core.CallerSignedInForTest)); err == nil ||
+		!strings.Contains(err.Error(), "stays after Undo, and gives it an Undo") {
+		t.Errorf("%s took an added route that says what it makes stays after Undo and gives it an Undo: %v", goingCatalogueFor, err)
+	}
+}
+
 func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T) {
 	t.Parallel()
 	served := servedV2Routes()

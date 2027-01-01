@@ -212,12 +212,10 @@ export function planCount(rows: readonly PlanRow[]): string {
 
 const NO_ITEMS: Part = { kind: "none", text: NO_VALUE_WORD };
 
-const MESSAGE_PATH = /\/(?:messages|broadcasts)$/u;
-
 export function isMessage(row: PlanRow): boolean {
-  const { method, path } = valuesOf(row.arguments);
   return (
-    row.class === "call" && method === "POST" && typeof path === "string" && MESSAGE_PATH.test(path)
+    cannotUndo(row) &&
+    (row.values ?? []).some((value) => value.in === "body" && value.name === "delivery")
   );
 }
 
@@ -639,6 +637,14 @@ export function changesDocument(row: PlanRow): boolean {
 
 export function cannotUndo(row: PlanRow): boolean {
   return !row.undoable;
+}
+
+export type LastingAt = "waiting" | "done" | "kept";
+
+export function lastingWords(row: PlanRow, at: LastingAt): string {
+  if (row.stays === true) return "Stays after Undo";
+  if (isMessage(row)) return at === "waiting" ? "Cannot be undone once sent" : "Sent, not undone";
+  return at === "kept" ? "Not undone" : "Cannot be undone";
 }
 
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
