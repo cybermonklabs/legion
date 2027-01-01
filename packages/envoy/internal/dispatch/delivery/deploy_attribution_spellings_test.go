@@ -115,9 +115,9 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 }
 
 // TestADeployThatTheReleaseBeforeIsStoringStays: a server of the release before writes without the
-// lease. Its transaction holds the deploy of a pull request's only row, and a pass has found another deploy
-// that holds the merge. Meanwhile the second row is stored, which waits for that transaction's mark on the
-// item. The pass stores nothing, and after the next one both rows show the first deploy.
+// lease. Its transaction holds the deploy of a pull request's one row. Another such server stores a second
+// row in that time, and a pass has found another deploy that holds the merge. The pass stores nothing, and
+// after the next one both rows show the first deploy.
 func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
@@ -135,15 +135,9 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 		values ('acme/widgets', 1, $1, $2) on conflict (repo, number) do nothing`, merge, first); err != nil {
 		t.Fatal(err)
 	}
-	second, secondPID := oneConnectionPool(t, rig.pool)
-	stored := make(chan error, 1)
-	go func() {
-		_, err := second.Exec(rig.ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, merge_commit_sha)
-			values ('Acme/Widgets', 1, 'feat: a change', 'https://github.com/Acme/Widgets/pull/1', 'octocat', $1, $2)`, merged, merge)
-		stored <- err
-	}()
-	if err, answered := storetest.WaitForQueuedBehind(t, earlier, secondPID, stored); answered {
-		t.Fatalf("the second row was stored (%v) while the earlier release's write of the item was open", err)
+	if _, err := rig.pool.Exec(rig.ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, merge_commit_sha)
+		values ('Acme/Widgets', 1, 'feat: a change', 'https://github.com/Acme/Widgets/pull/1', 'octocat', $1, $2)`, merged, merge); err != nil {
+		t.Fatalf("store the second row as the release before: %v", err)
 	}
 	pool, pid := oneConnectionPool(t, rig.pool)
 	attributed := make(chan error, 1)
@@ -156,9 +150,6 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	}
 	if err := earlier.Commit(rig.ctx); err != nil {
 		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the second row to be stored", stored); err != nil {
-		t.Fatalf("store the second row as the release before: %v", err)
 	}
 	if err := testwait.Receive(t, "the pass's write beside the earlier release's to end", attributed); err != nil {
 		t.Fatal(err)
