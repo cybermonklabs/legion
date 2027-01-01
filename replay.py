@@ -59,7 +59,7 @@ SPENT = {}
 def spent(body, headers):
     """Keeps what the probe says of the time of the request's own statements, by the id of the search."""
     found = headers.get('Z-Statements') and re.search(r'"search_id":"([^"]*)"', body)
-    if found: SPENT[found.group(1)] = headers['Z-Statements']
+    if found: SPENT[found.group(1)] = (headers['Z-Statements'], headers.get('Z-Spans'))
     return body
 def get(port, path, timeout=900, headers={}):
     try:
@@ -159,7 +159,7 @@ for turn in range(turns + 1):
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
-            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for, **({'place': place[i]} if SHUFFLE else {}), statements=SPENT.get(found and found.group(1)))) + '\n')
+            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for, **({'place': place[i]} if SHUFFLE else {}), **dict(zip(('statements', 'spans'), SPENT.get(found and found.group(1)) or (None, None))))) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
     if turn == 0 and os.environ.get('AFTER_FIRST') and os.system(os.environ['AFTER_FIRST']): print('PROVES NOTHING: the command after the first pass failed')
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]

@@ -45,7 +45,7 @@ def told(rows, reads):
         if parts:
             for kind, test in KINDS:
                 some = [n for n in parts if test(rows[n])]
-                if some: print(f"STATEMENTS {server} | {kind}, {len(some)} rows, median and p95 of the rows in ms: " + ', '.join(f"{k} {at(v, .5):.0f}/{at(v, .95):.0f}" for k in ('words', 'page', 'alone', 'other') if (v := [at(parts[n][k], .5) for n in some if parts[n].get(k)])))
+                if some: print(f"STATEMENTS {server} | {kind}, {len(some)} rows, median and p95 of the rows in ms: " + ', '.join(f"{k} {at(v, .5):.0f}/{at(v, .95):.0f}" for k in ('docwords', 'restwords', 'words', 'page', 'alone', 'other') if (v := [at(parts[n][k], .5) for n in some if parts[n].get(k)])))
             for n in sorted(parts, key=lambda n: -at(by[n], .5))[:60]: print(f"STATEMENTS {server} row {n}, {rows[n]['mode']} {rows[n]['project']} {rows[n]['kinds']}: whole {at(by[n], .5)} ms, embedding {rows[n]['embedding_ms']}, " + ', '.join(f'{k} {at(v, .5):.0f}' for k, v in parts[n].items()))
         slow = sorted(by, key=lambda n: -at(by[n], .5)); print(f'SLOW {server}, rows over 1 s by their median, {sum(at(v, .5) > 1000 for v in by.values())} of {len(by)}: ' + ', '.join(f"{n} {at(by[n], .5)}" for n in slow if at(by[n], .5) > 1000))
         kept = collections.defaultdict(set); every = [x for x in reads if x['server'] == server and x.get('sha')]

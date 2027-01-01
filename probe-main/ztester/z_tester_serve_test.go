@@ -131,6 +131,8 @@ func (k zKept) zAs(ctx context.Context, tx pgx.Tx) error {
 type zBatched struct {
 	sql   string
 	ended bool
+	kind  string
+	at    time.Time
 }
 
 type zBatchedKey struct{}
@@ -152,6 +154,13 @@ func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 			own = append(own, one)
 		}
 	}
+	if len(own) > 1 && ctx.Value(zSpentKey{}) != nil {
+		for _, one := range own {
+			if kind := zRankedKind(one.SQL); kind != "" {
+				return context.WithValue(ctx, zBatchedKey{}, &zBatched{sql: one.SQL, kind: kind, at: time.Now()})
+			}
+		}
+	}
 	if !viewed || len(own) != 1 {
 		return ctx
 	}
@@ -162,6 +171,12 @@ func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 func (z *zTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if one, _ := ctx.Value(zBatchedKey{}).(*zBatched); one != nil && !one.ended && data.SQL == one.sql {
 		one.ended = true
+		if one.kind != "" {
+			if spent, ok := ctx.Value(zSpentKey{}).(*zSpent); ok {
+				spent.add(one.kind, conn.PgConn().PID(), one.at)
+			}
+			return
+		}
 		z.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
 	}
 }
@@ -169,6 +184,12 @@ func (z *zTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.T
 func (z *zTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	if one, _ := ctx.Value(zBatchedKey{}).(*zBatched); one != nil && !one.ended {
 		one.ended = true
+		if one.kind != "" {
+			if spent, ok := ctx.Value(zSpentKey{}).(*zSpent); ok {
+				spent.add(one.kind, conn.PgConn().PID(), one.at)
+			}
+			return
+		}
 		z.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{Err: data.Err})
 	}
 }
@@ -230,26 +251,49 @@ type zKindKey struct{}
 // zSpent is the time of the statements of one request: the ranking by words, the page, and every other one.
 type zSpent struct {
 	mu    sync.Mutex
+	began time.Time
+	spans []string
 	ms    map[string]float64
 	count map[string]int
 }
 
-func (z *zSpent) add(kind string, ms float64) {
+func (z *zSpent) add(kind string, pid uint32, from time.Time) {
+	now := time.Now()
 	z.mu.Lock()
-	z.ms[kind], z.count[kind] = z.ms[kind]+ms, z.count[kind]+1
+	z.ms[kind], z.count[kind] = z.ms[kind]+float64(now.Sub(from).Microseconds())/1000, z.count[kind]+1
+	z.spans = append(z.spans, fmt.Sprintf("%s:%d:%d:%d", kind, pid, from.Sub(z.began).Microseconds(), now.Sub(z.began).Microseconds()))
 	z.mu.Unlock()
+}
+
+// told is each statement's kind, its connection, and its begin and end in microseconds after the request's.
+func (z *zSpent) told() string {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	return strings.Join(z.spans, " ")
 }
 
 func (z *zSpent) String() string {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	var said []string
-	for _, kind := range []string{"words", "page", "alone", "other"} {
+	for _, kind := range []string{"docwords", "restwords", "words", "page", "alone", "other"} {
 		if z.count[kind] > 0 {
 			said = append(said, fmt.Sprintf("%s=%.1f/%d", kind, z.ms[kind], z.count[kind]))
 		}
 	}
 	return strings.Join(said, " ")
+}
+
+// zRankedKind names the ranking by words that a search sends in a batch behind its memory setting: of the
+// documents, or of the other kinds.
+func zRankedKind(sql string) string {
+	switch {
+	case !strings.Contains(sql, "from text_kept w),"):
+		return ""
+	case strings.Contains(sql, "from document_matched d where"):
+		return "docwords"
+	}
+	return "restwords"
 }
 
 func zKindOf(sql string) string {
@@ -304,7 +348,7 @@ func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQuer
 		z.sent = append(z.sent, sent)
 		z.mu.Unlock()
 		if spent, ok := ctx.Value(zSpentKey{}).(*zSpent); ok {
-			spent.add(ctx.Value(zKindKey{}).(string), sent.MS)
+			spent.add(ctx.Value(zKindKey{}).(string), sent.PID, sent.at)
 		}
 	}
 }
@@ -856,7 +900,7 @@ func TestTesterServe(t *testing.T) {
 		if wait, err := strconv.ParseInt(r.Header.Get("Z-Embed"), 10, 64); err == nil {
 			ctx, owed = zOwing(ctx, time.Duration(wait)*time.Millisecond)
 		}
-		spent := &zSpent{ms: map[string]float64{}, count: map[string]int{}}
+		spent := &zSpent{began: time.Now(), ms: map[string]float64{}, count: map[string]int{}}
 		ctx = context.WithValue(ctx, zSpentKey{}, spent)
 		answer := httptest.NewRecorder()
 		began := time.Now()
@@ -867,8 +911,11 @@ func TestTesterServe(t *testing.T) {
 		handler.ServeHTTP(answer, request)
 		w.Header().Set("Z-Elapsed", strconv.FormatFloat(float64(time.Since(began).Microseconds())/1000, 'f', 1, 64))
 		w.Header().Set("Z-Statements", spent.String())
+		w.Header().Set("Z-Spans", spent.told())
 		if held := owed.taken(); held > 0 {
 			w.Header().Set("Z-Embedded", strconv.FormatFloat(float64(held.Microseconds())/1000, 'f', 3, 64))
+			from := owed.began.Sub(spent.began).Microseconds()
+			w.Header().Set("Z-Spans", strings.TrimSpace(fmt.Sprintf("%s embed:0:%d:%d", spent.told(), from, from+held.Microseconds())))
 		}
 		for name, values := range answer.Header() {
 			w.Header()[name] = values

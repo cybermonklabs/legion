@@ -18,4 +18,6 @@ for p in passes:
     whole = collections.defaultdict(lambda: [0, 0])
     for t in d:
         r, h = part([t], (0, 2, 4, 6)); name = re.sub(r'(_p?\d+|_part\w*)$', '', t) if VECTORS.match(t) else t; whole[name][0] += r; whole[name][1] += h
+    for t in sorted(t for t in d if t.startswith('meaning_vectors') and sum(part([t], (0, 2, 4, 6)))):
+        print(f'  {t}: rows', told(*part([t], (0,))) + '; indexes', told(*part([t], (2,))) + '; out-of-row', told(*part([t], (4, 6))))
     print('  most from disk:', '; '.join(f'{t} {told(r, h)}' for t, (r, h) in sorted(whole.items(), key=lambda kv: -kv[1][0])[:7]))
