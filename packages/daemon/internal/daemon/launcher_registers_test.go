@@ -134,10 +134,12 @@ func (r *openedRig) boot(c supervise.Claim) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		TaskClaim:      func(_ context.Context, token claim.Token) (bool, error) { return r.task.Load() && token == r.token, nil },
-		Secrets:        enrollsEveryPod{},
-		Registrar:      newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()}),
-		RefreshGate:    supervise.NewRefreshGate(0),
+		TaskClaim: func(_ context.Context, token claim.Token) (bool, error) {
+			return r.task.Load() && token == r.token, nil
+		},
+		Secrets:     enrollsEveryPod{},
+		Registrar:   newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()}),
+		RefreshGate: supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(r.sup.stop)
 	var err error
