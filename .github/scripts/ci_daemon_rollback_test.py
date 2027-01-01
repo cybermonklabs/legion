@@ -1154,6 +1154,8 @@ exit "${CHECKER_STATUS:-0}"
 CHECKER
 chmod +x "$5"
 """
+# The line that the wrapper's exit trap prints when it stops before a check gives its verdict.
+NO_VERDICT = "Daemon rollback check gave no verdict: "
 
 
 class WrapperTest(InRepository):
@@ -1180,6 +1182,13 @@ class WrapperTest(InRepository):
         calls = [line for line in self.calls.read_text().splitlines() if not line.startswith("--records")]
         return result.returncode, result.stdout, calls
 
+    def assert_no_verdict(self, out, reason):
+        """The wrapper refused: one no-verdict line names the reason, and one ::error:: annotation repeats it."""
+        lines = [line for line in out.splitlines() if line.startswith(NO_VERDICT)]
+        self.assertEqual(1, len(lines), out)
+        self.assertIn(reason, lines[0])
+        self.assertEqual([f"::error::{lines[0]}"], [line for line in out.splitlines() if "::error::" in line], out)
+
     def migration(self):
         return self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
 
@@ -1195,12 +1204,14 @@ class WrapperTest(InRepository):
         self.env["RELEASE_RECORDS_STATUS"] = "7"
         status, out, calls = self.wrapper("--static", "1.0.0", head)
         self.assertEqual(7, status, out)
+        self.assertNotIn(NO_VERDICT, out)
         self.assertEqual([], calls)
 
     def test_static_fails_with_the_checker(self):
         head = self.migration()
         status, out, calls = self.wrapper("--static", "1.0.0", head, status=1)
         self.assertNotEqual(0, status, out)
+        self.assertNotIn(NO_VERDICT, out)
         self.assertEqual([f"--static refs/tags/legion-v1.0.0 {head}"], calls)
 
     def test_static_with_no_new_migration_runs_no_check(self):
@@ -1215,7 +1226,7 @@ class WrapperTest(InRepository):
         head = self.repo.commit({"README.md": "other\n"})
         status, out, calls = self.wrapper("--static", "1.0.0", head)
         self.assertEqual(1, status, out)
-        self.assertIn("does not contain the published daemon release legion-v1.0.0", out)
+        self.assert_no_verdict(out, "does not contain the published daemon release legion-v1.0.0")
         self.assertNotIn("rollback_target", out)
         self.assertEqual([], calls)
 
@@ -1233,13 +1244,14 @@ class WrapperTest(InRepository):
         self.assertEqual([f"--replay {previous} {head}"], calls)
         status, out, calls = self.wrapper("--previous-commit", previous, head, status=1, dsn="postgres://replay.invalid/unused")
         self.assertNotEqual(0, status, out)
+        self.assertNotIn(NO_VERDICT, out)
 
     def test_a_previous_commit_without_an_added_migration_fails_the_replay(self):
         previous = self.repo.git("rev-parse", "HEAD")
         head = self.repo.commit({"README.md": "changed\n"})
         status, out, calls = self.wrapper("--previous-commit", previous, head, dsn="postgres://replay.invalid/unused")
         self.assertEqual(1, status, out)
-        self.assertIn("No new daemon migrations", out)
+        self.assert_no_verdict(out, "No new daemon migrations")
         self.assertEqual([], calls)
 
     def test_a_previous_commit_must_be_a_full_ancestor(self):
@@ -1251,7 +1263,7 @@ class WrapperTest(InRepository):
                     self.repo.git("checkout", "-q", "--detach", args[1])
                 status, out, calls = self.wrapper("--previous-commit", *args, dsn="postgres://replay.invalid/unused")
                 self.assertNotEqual(0, status, out)
-                self.assertIn(message, out)
+                self.assert_no_verdict(out, message)
                 self.assertEqual([], calls)
 
     def test_the_candidate_must_be_the_checkout(self):
@@ -1259,7 +1271,7 @@ class WrapperTest(InRepository):
         self.migration()
         status, out, calls = self.wrapper("--static", "1.0.0", previous)
         self.assertEqual(1, status, out)
-        self.assertIn("did not receive the selected image commit", out)
+        self.assert_no_verdict(out, "did not receive the selected image commit")
         self.assertEqual([], calls)
 
 
