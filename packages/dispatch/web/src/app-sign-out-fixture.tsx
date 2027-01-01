@@ -20,7 +20,7 @@ export function renderApp({
 }: {
   at?: string;
   confirm?: () => boolean;
-  logout?: () => Promise<{ ok: true }>;
+  logout?: typeof api.logout;
   queryClient?: QueryClient;
   whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;
 }) {
