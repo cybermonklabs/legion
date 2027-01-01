@@ -39,6 +39,7 @@ type Tap struct {
 	texts  map[string]bool
 	lines  map[int]*line
 	answer chan struct{}
+	held   time.Duration
 	next   int
 }
 
@@ -96,7 +97,7 @@ func OpenTap(ctx context.Context, database *pgx.ConnConfig, edits ...Edit) (*Tap
 	if err != nil {
 		return nil, Fail("opening the tap", err)
 	}
-	tap := &Tap{database: database.Copy(), listener: listener, lines: map[int]*line{}, edits: edits}
+	tap := &Tap{database: database.Copy(), listener: listener, lines: map[int]*line{}, edits: edits, held: heldFor}
 	go tap.accept()
 	return tap, nil
 }
@@ -164,14 +165,14 @@ func (t *Tap) Needed(request func()) []Sent {
 
 func (t *Tap) hold() {
 	t.mu.Lock()
-	answer := t.answer
+	answer, held := t.answer, t.held
 	t.mu.Unlock()
 	if answer == nil {
 		return
 	}
 	select {
 	case <-answer:
-	case <-time.After(heldFor):
+	case <-time.After(held):
 	}
 }
 

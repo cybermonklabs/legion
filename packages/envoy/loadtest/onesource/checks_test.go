@@ -254,31 +254,15 @@ func TestNothingIsReadBeforeTheIndexOfTheBlocksIsIdle(t *testing.T) {
 func TestTheWaitForTheIndexOfTheBlocksGoesOnWhileFewerRowsWait(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
-	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair cascade; alter table public.comment_block_state rename to gone; create table public.comment_block_state (owed_at timestamptz);
+	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair cascade; alter table public.comment_block_state rename to gone;
 		update public.ask_block_state set owed_at = null; update public.message_block_state set owed_at = null;
-		insert into public.comment_block_state select now() from generate_series(1, 6)`)
-	writer, err := pgx.ConnectConfig(context.Background(), conn.Config().Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = writer.Close(context.Background()) })
-	written := make(chan error, 1)
-	go func() {
-		for range 6 {
-			time.Sleep(200 * time.Millisecond)
-			if _, err := writer.Exec(context.Background(), `delete from public.comment_block_state where ctid = (select min(ctid) from public.comment_block_state)`); err != nil {
-				written <- err
-				return
-			}
-		}
-		written <- nil
-	}()
+		create table public.waiting as select now() as owed_at from generate_series(1, 8);
+		create function public.one_fewer() returns setof timestamptz language plpgsql as $$ begin
+			delete from public.waiting where ctid = (select min(ctid) from public.waiting); return query select w.owed_at from public.waiting w; end $$;
+		create view public.comment_block_state as select owed_at from public.one_fewer() as owed_at`)
 	var log bytes.Buffer
-	if err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, onesource.IndexWait{Still: 700 * time.Millisecond, Every: 10 * time.Millisecond}); err != nil {
+	if err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, onesource.IndexWait{Still: time.Second, Every: 250 * time.Millisecond}); err != nil {
 		t.Errorf("rows that go one after the other: %v, %q", err, log.String())
-	}
-	if err := <-written; err != nil {
-		t.Fatal(err)
 	}
 }
 

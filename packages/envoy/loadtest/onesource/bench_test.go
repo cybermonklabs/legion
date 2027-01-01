@@ -29,6 +29,7 @@ type keeper struct {
 	posts  int
 	bursts []int
 	beside *pgx.Conn
+	tap    *onesource.Tap
 	left   sync.WaitGroup
 }
 
@@ -96,6 +97,9 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if r.Method == http.MethodPost {
+		if k.beside != nil {
+			onesource.HoldFor(k.tap, 20*time.Millisecond)
+		}
 		if k.posts++; slices.Contains(k.bursts, k.posts) {
 			if err := k.burst(r.Context()); err != nil {
 				fail(err)
@@ -105,6 +109,7 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, err := k.conn.Exec(r.Context(), `insert into `+strings.TrimPrefix(r.URL.Path, "/")+` values (1)`)
 		if k.beside != nil {
 			k.left.Wait()
+			onesource.HoldFor(k.tap, time.Minute)
 			k.left.Go(func() { _, _ = k.beside.Exec(context.WithoutCancel(r.Context()), `select count(filler) from notes`) })
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -367,7 +372,7 @@ func TestWhatTheServerDoesBesideItsAnswerIsNoPartOfTheWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.beside = beside
+	server.beside, server.tap = beside, bench.Tap
 	t.Cleanup(func() { server.left.Wait(); _ = beside.Close(ctx) })
 	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{rowFor("light")}, "a place", true)
 	if err != nil {
@@ -498,28 +503,37 @@ func TestAWriteIsLookedAtOnceTheServerIsSilent(t *testing.T) {
 	defer func() { _ = busy.Close(ctx) }()
 	const other = `select 'something else'`
 	mustExec(t, busy, other)
-	ended := make(chan error, 1)
-	go func() {
-		for began := time.Now(); time.Since(began) < 3*onesource.CalmFor; {
-			if _, err := busy.Exec(ctx, other); err != nil {
-				ended <- err
-				return
-			}
-		}
-		ended <- nil
-	}()
 	write := rowFor("light")
 	calls, err := write.Make(ctx, nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sent, _, err := bench.SeeWrite(ctx, &onesource.Shop{}, write, calls)
-	if err := errors.Join(err, <-ended); err != nil {
-		t.Fatal(err)
+	for range 20 {
+		var silent time.Duration
+		ended := make(chan error, 1)
+		go func() {
+			for began, last := time.Now(), time.Now(); time.Since(began) < 3*onesource.CalmFor; last = time.Now() {
+				if _, err := busy.Exec(ctx, other); err != nil {
+					ended <- err
+					return
+				}
+				silent = max(silent, time.Since(last))
+			}
+			ended <- nil
+		}()
+		sent, _, err := bench.SeeWrite(ctx, &onesource.Shop{}, write, calls)
+		if err := errors.Join(err, <-ended); err != nil {
+			t.Fatal(err)
+		}
+		if silent >= onesource.CalmFor/2 {
+			continue
+		}
+		if texts := onesource.TextsOf(sent); len(texts) == 0 || slices.Contains(texts, other) {
+			t.Errorf("the look at a write holds %q", texts)
+		}
+		return
 	}
-	if texts := onesource.TextsOf(sent); len(texts) == 0 || slices.Contains(texts, other) {
-		t.Errorf("the look at a write holds %q", texts)
-	}
+	t.Error("the busy connection was silent for too long in each of 20 tries")
 }
 
 func TestWorkThatTheAnswerDoesNotNeedIsNoPartOfTheRequest(t *testing.T) {
@@ -538,17 +552,20 @@ func TestWorkThatTheAnswerDoesNotNeedIsNoPartOfTheRequest(t *testing.T) {
 		}
 		defer func() { _ = lines[i].Close(ctx) }()
 	}
+	const held = 20 * time.Millisecond
+	onesource.HoldFor(tap, held)
 	began := time.Now()
 	sent := tap.Needed(func() {
 		mustExec(t, lines[0], `select 1`)
 		mustExec(t, lines[1], `select 2 where $1`, true)
 	})
-	if took := time.Since(began); took < 2*onesource.HeldFor || !slices.Equal(onesource.TextsOf(sent), []string{"select 1", "select 2 where $1"}) {
+	if took := time.Since(began); took < 2*held || !slices.Equal(onesource.TextsOf(sent), []string{"select 1", "select 2 where $1"}) {
 		t.Errorf("a request of two statements needed %q and took %v", onesource.TextsOf(sent), took)
 	}
 	var left sync.WaitGroup
 	sent = tap.Needed(func() {
 		mustExec(t, lines[0], `select 1`)
+		onesource.HoldFor(tap, time.Minute)
 		left.Go(func() {
 			if _, err := lines[1].Exec(ctx, `select 2 where $1`, true); err != nil {
 				t.Error(err)
@@ -561,7 +578,7 @@ func TestWorkThatTheAnswerDoesNotNeedIsNoPartOfTheRequest(t *testing.T) {
 	}
 	began = time.Now()
 	sent = tap.During(func() { mustExec(t, lines[0], `select 3`) })
-	if took := time.Since(began); len(sent) != 1 || took >= onesource.HeldFor {
+	if took := time.Since(began); len(sent) != 1 || took >= 30*time.Second {
 		t.Errorf("after it the proxy keeps %q, and one statement took %v", onesource.TextsOf(sent), took)
 	}
 }

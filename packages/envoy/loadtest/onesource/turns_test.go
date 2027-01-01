@@ -134,17 +134,24 @@ func TestTheAnswersOfEachSessionAreCountedWhileTheServerTakesTheirStart(t *testi
 func TestOneClientWritesInTurnBesideAMigrationAndClosesWhatItOpened(t *testing.T) {
 	t.Parallel()
 	s, station, client, log := besideAMigration(t)
-	const long, every = 1500 * time.Millisecond, 10 * time.Millisecond
+	const every = 10 * time.Millisecond
 	var atStart, atEnd int
+	var long time.Duration
 	every1 := func(string) bool { return true }
+	more := func() {
+		for was, end := s.times(every1), time.Now().Add(time.Minute); s.times(every1) < was+75 && time.Now().Before(end); {
+			time.Sleep(every)
+		}
+	}
 	waits, err := station.WriteBeside(context.Background(), client, every, nil, func() error {
+		began := time.Now()
 		atStart = s.times(every1)
-		time.Sleep(long / 2)
+		more()
 		if _, err := s.db.Exec(context.Background(), `insert into schema_migrations values (2)`); err != nil {
 			return err
 		}
-		time.Sleep(long / 2)
-		atEnd = s.times(every1)
+		more()
+		atEnd, long = s.times(every1), time.Since(began)
 		_, err := s.db.Exec(context.Background(), `insert into schema_migrations values (3)`)
 		return err
 	})

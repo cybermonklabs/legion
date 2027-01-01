@@ -124,8 +124,12 @@ var WorkedIn = workedIn
 // CalmFor is how long the server has to be silent.
 const CalmFor = calmFor
 
-// HeldFor is how long the proxy holds a statement of one request.
-const HeldFor = heldFor
+// HoldFor makes the proxy hold each statement of one request for that long.
+func HoldFor(tap *Tap, held time.Duration) {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	tap.held = held
+}
 
 // TextsOf are the texts of what a server sent.
 func TextsOf(sent []Sent) (texts []string) {
