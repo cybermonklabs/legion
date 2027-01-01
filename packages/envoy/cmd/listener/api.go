@@ -1083,15 +1083,6 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
-func refusedTopicPart(topic string) (part string, refused bool) {
-	for part := range strings.SplitSeq(topic, ".") {
-		if !native.ValidSubjectToken(part) {
-			return part, true
-		}
-	}
-	return "", false
-}
-
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = authorizeMailRequest(r, d)
@@ -1256,7 +1247,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
-	if part, refused := refusedTopicPart(request.Topic); refused {
+	if part, refused := native.RefusedSubjectPart(request.Topic); refused {
 		reason := "a message is stored under one topic"
 		if isRole {
 			reason = "a role topic names one role"
@@ -1491,7 +1482,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
-		if query.IncludeUnresponsive && scope == nil && hold.mayHide() && d.known.Refilling() {
+		unregistered, records := query.IncludeUnresponsive && scope == nil, d.known.Look()
+		if unregistered && hold.mayHide() && errors.Is(records.Err(), kvwatch.ErrRefilling) {
 			writeListRefilling(w)
 			return
 		}
@@ -1529,8 +1521,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			}
 			result = append(result, info)
 		}
-		if query.IncludeUnresponsive && scope == nil {
-			if result, err = listedWithoutEntry(ctx, d, hold, rolesOf, withoutEntry(), query, entries, result); err != nil {
+		if unregistered {
+			if result, err = listedWithoutEntry(ctx, d, records, hold, rolesOf, withoutEntry(), query, entries, result); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}
@@ -3056,21 +3048,22 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // past its end, is answered a gap on every pass, whether it creates the consumer or finds it, and
 // so is a resume point below the stream's first sequence the session has not been told of
 // (sessionDelivery.consumerFor).
-// The flag starts false, is read out of each pass's answer and never back out of it, and the loop
-// sets it on the answer of the pass that answers, which is the answer this registration returns.
-// The loop keeps it within this registration's passes alone: the session's next registration
-// finds the consumer there and is told no gap unless its resume point names another stream, is
-// past the stream's end, or has a next sequence below the first sequence and is not yet told. That
-// point is told once: the answering pass's entry write records the point it told
-// (session.SessionEntry.ToldResumeGap), and a registration with that point again is told none. A
-// heartbeat this listener answers on its unchanged path takes no gap from a read of the stream
-// (listenerDeps.registerUnchanged): one whose resume point names a stream other than the kept
-// answer's takes this full path and is told the gap; one whose point's next sequence is below the
-// stream's first sequence this listener holds, which the presence observer's read every
-// presenceInterval keeps apart from registrations, and not yet told is told it there, once
-// (sessionDelivery.heldResumeGap); and one whose point is past the end of the kept answer's stream
-// is told gap false, since only a read of the stream can judge that point and the unchanged path
-// judges no point by one (listenerwire.DeliveryAnswer.Gap).
+// The flag starts false and is set by the answer of each pass that tells a gap, and never cleared.
+// On the pass that answers, the gap that a lost topic leaves owed sets it too
+// (gapNotices.owesTopicGap), and the loop puts it on that pass's answer, which is the answer this
+// registration returns. The loop keeps it within this registration's passes alone: the session's
+// next registration finds the consumer there and is told no gap unless the gap of a lost topic is
+// owed, or its resume point names another stream, is past the stream's end, or has a next sequence
+// below the first sequence and is not yet told. That point is told once: the answering pass's entry
+// write records the point it told (session.SessionEntry.ToldResumeGap), and a registration with
+// that point again is told none. A heartbeat this listener answers on its unchanged path takes no
+// gap from a read of the stream (listenerDeps.registerUnchanged): one whose resume point names a
+// stream other than the kept answer's takes this full path and is told the gap; one whose point's
+// next sequence is below the stream's first sequence this listener holds, which the presence
+// observer's read every presenceInterval keeps apart from registrations, and not yet told is told
+// it there, once (sessionDelivery.heldResumeGap); and one whose point is past the end of the kept
+// answer's stream is told gap false, since only a read of the stream can judge that point and the
+// unchanged path judges no point by one (listenerwire.DeliveryAnswer.Gap).
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must
@@ -3197,6 +3190,7 @@ func (d *listenerDeps) registerSession(
 		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		if answeredPass {
 			if registered.delivery.answer != nil {
+				gap = gap || d.consumers.gaps.owesTopicGap(body.SessionID)
 				registered.delivery.answer.Gap = &gap
 			}
 			registered.delivery.warnings, registered.delivery.wasStopped, registered.delivery.made = deliveryWarnings, wasStopped, made
@@ -3269,7 +3263,7 @@ func (d *listenerDeps) registerPass(
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
 		told = previous.ToldResumeGap
 	}
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told, asked)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan, told, asked)
 	defer func() { unlock() }()
 	wrote := false
 	defer func() {
@@ -4303,6 +4297,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
+	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})
