@@ -168,11 +168,7 @@ func TestTheVersionWordsBuilderWarnsOnceAMinuteWhileASaveMakesItsOwnWords(t *tes
 	warned := func(passes int64, age string, want int, when string) {
 		t.Helper()
 		takeEveryVersionsWordsOut(t, r.database)
-		apitest.SeedExec(t, r.database, "set how long each version has waited", `
-			do $$ begin
-			  set local session_replication_role = replica;
-			  update artifact_versions set created_at = clock_timestamp() - interval '`+age+`';
-			end $$`)
+		pastTheTriggers(t, r.database, `update artifact_versions set created_at = clock_timestamp() - interval '`+age+`'`)
 		r.wake <- struct{}{}
 		r.next(t, passes, "the builder's wait "+when)
 		if lines := apitest.LinesOf(r.records, slog.LevelWarn, warning); len(lines) != want {

@@ -16,7 +16,7 @@ type specText struct {
 }
 
 func specStoredEntriesOf(form versions.Form) string {
-	return `coalesce(length(` + form.SearchOf("v") + `), ` + specEntriesOf(form) + `)`
+	return `length(` + form.SearchOf("v") + `)`
 }
 
 func specEntriesOf(form versions.Form) string {
