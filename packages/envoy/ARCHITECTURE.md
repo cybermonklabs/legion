@@ -2680,7 +2680,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The topology declares `envoy_fanout`, with the reader of each slice's rows and behind marks, and `envoy_fanout_liveness`.
   No program in this build uses them.
   `envoy_fanout` keeps one value of each key, refuses roll-ups and lets a message carry an age of its own, so a row ends by itself while places, owners and behind marks stand.
-  Provisioning makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS` by name (`topology.FanoutLogReaders`) and never writes that stream's configuration, which belongs to the listener.
+  Provisioning makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS` by name (`topology.FanoutLogReaders`).
+  The configuration of that stream belongs to the listener, and provisioning changes one part of it: it adds the lanes that `ENVOY_TOPOLOGY_ADD_LANES` names.
   Only fan-out's storing login (`natsgrant.Fanout`) sets one of the 24 readers back or pulls from it.
   That grant holds no direct get, since a server that is behind can answer one, and no right on a reply prefix but its own.
 
@@ -3930,7 +3931,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With `BROKER_NATS_STREAMS_OPERATOR_MADE` true on every replica of the auth service and `streamsOperatorMade` true on the clustered hub, only the topology Job, and the operator while the writer hold is held, can create or update a stream, since either call carries a configuration that can read every stream of the account.
   The first takes a stream's create, update, delete and restore out of the auth service's other answers, the second out of every static user but the auth service's own, since a static user never asks the auth service, both through `natsgrant.ForCallout`.
   The auth service's own user renders as given, so with `streamsOperatorMade` true the hub refuses that user any grant but the auth service's: subscribe `$SYS.REQ.USER.AUTH`, and publish under `$SYS._INBOX.`.
-  The Job's grant names the streams of its table and holds no delete or restore.
+  The Job's grant names the streams of its table and the update of `ENVOY_NOTIFICATIONS`, and holds no delete or restore.
   The two audit drills keep the delete of `audit/drill`, a stream that cannot exist.
 
 - A clustered hub with a login level takes a sign-in answer only from an auth service that offers this level, because nats-server lets the login user subscribe with that level's queue alone.

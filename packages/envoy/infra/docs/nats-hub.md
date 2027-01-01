@@ -601,7 +601,8 @@ connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox
 subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
 whole, and of the logins that the auth service answers, only it and the operator can create or update
-a stream: this service only the streams of the topology table, by name, and it can delete none. A
+a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
+which it can update and not create, and it can delete none. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
 input true, the render takes the stream calls out of every static user's rules but the auth service's
 own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
@@ -672,7 +673,13 @@ Follow this order on each hub:
    Without it any client that may publish `notifications.>` can write them, and the services that read the lanes trust what they find.
 3. Before you name `notifications.envoy.deadletter.*.*`, update each session listener.
    An earlier listener lets a session follow the records of refused messages.
-4. Then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job.
+4. Then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job, and run it while no listener starts.
+   A listener that starts writes the stream's configuration too, and the later of two writes at one time undoes the earlier one.
+
+On a hub with `accountLayout` `native`, the Job also waits for an auth service of a release that carries this layout.
+The auth service of this release refuses every sign-in there with `layout_unknown`.
+
+The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`), because the server would confirm a message of an added lane and not store it.
 
 `envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
 A listener keeps the added lanes at its start.

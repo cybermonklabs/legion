@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	addLanes = "ENVOY_TOPOLOGY_ADD_LANES"
-	listLane = "notifications.envoy.list.*"
-	wakeLane = "notifications.envoy.brokerwake.>"
+	addLanes   = "ENVOY_TOPOLOGY_ADD_LANES"
+	listLane   = "notifications.envoy.list.*"
+	wakeLane   = "notifications.envoy.brokerwake.>"
+	noticeLane = "notifications.envoy.notice.>"
+	letterLane = "notifications.envoy.deadletter.*.*"
 )
 
 func TestTopologyRefusesTheLanesSettingBeforeItConnects(t *testing.T) {
@@ -53,9 +55,12 @@ func TestTopologyJudgesTheLogByTheNamedLanes(t *testing.T) {
 	require.Equal(t, 0, h.run(t, "apply", alone...).code)
 	testnats.AwaitStreamCopies(t, h.admin, topology.MeasureStream, 3)
 	watch := h.watchWrites(t)
-	missing := setRun{code: 1, stdout: []string{"stream ENVOY_NOTIFICATIONS lacks the lane " + listLane, "stream ENVOY_NOTIFICATIONS lacks the lane " + wakeLane}}
+	missing := setRun{code: 1}
+	for _, lane := range []string{listLane, wakeLane, noticeLane, letterLane} {
+		missing.stdout = append(missing.stdout, "stream ENVOY_NOTIFICATIONS lacks the lane "+lane)
+	}
 
-	t.Setenv(addLanes, listLane+", "+wakeLane)
+	t.Setenv(addLanes, strings.Join([]string{listLane, " " + wakeLane, noticeLane, letterLane}, ","))
 	require.Equal(t, missing, h.run(t, "check", alone...))
 	absent := h.run(t, "apply", alone...)
 	require.Equal(t, 0, absent.code, absent.stderr)
@@ -72,10 +77,10 @@ func TestTopologyJudgesTheLogByTheNamedLanes(t *testing.T) {
 
 	log, err := h.admin.StreamInfo("ENVOY_NOTIFICATIONS", nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
-	log.Config.Subjects = append(log.Config.Subjects, listLane, wakeLane)
+	log.Config.Subjects = append(log.Config.Subjects, listLane, wakeLane, noticeLane, letterLane)
 	testnats.UpdateStream(t, h.admin, log.Config)
 	watch.take(t)
-	t.Setenv(addLanes, strings.Join([]string{wakeLane, listLane}, ","))
+	t.Setenv(addLanes, strings.Join([]string{letterLane, wakeLane, noticeLane, listLane}, ","))
 	require.Equal(t, setRun{}, h.run(t, "check", alone...))
 	require.Equal(t, setRun{}, h.run(t, "apply", alone...))
 	require.Empty(t, watch.take(t))

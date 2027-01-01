@@ -5,7 +5,8 @@ body: |-
   `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`. Any other name, and the
   setting with `--set native`, ends the command with exit code 2 before it connects. `apply` changes
   nothing else of the stream, and `check` names each of these lanes that the stream lacks and exits 1.
-  Without the setting neither looks at the stream's lanes.
+  Without the setting neither looks at the stream's lanes. `apply` refuses a stream with interest
+  retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`), which would store no message of an added lane.
 
   Keep this order on each hub:
 

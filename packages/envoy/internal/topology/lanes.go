@@ -16,12 +16,18 @@ import (
 // ApplyLanes adds to stream, which another owner declares, each of lanes that none of its subjects
 // covers, in one update that sends every other key back as the stream's leader holds it. Only a leader
 // that has led for settledTerm is trusted with that, as in Apply: until then the error is momentary.
-// found is false where the hub lacks the stream, which ApplyLanes does not make.
+// found is false where the hub lacks the stream, which ApplyLanes does not make. A stream with interest
+// retention is refused: the durable that keeps each of its messages (bus.RetentionDurableConfig) covers
+// none of these lanes, so the server would confirm a message of theirs and not store it.
 func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []string) (changes []Change, found bool, err error) {
-	held, subjects, found, err := readSubjects(ctx, conn, stream)
+	held, declared, found, err := readStream(ctx, conn, stream)
 	if err != nil || !found {
 		return nil, found, err
 	}
+	if declared.Retention == nats.InterestPolicy {
+		return nil, true, fmt.Errorf("update %s: its retention is interest (%s), under which the server stores no message of an added lane", named(stream, ""), bus.NotificationsRetentionEnvVar)
+	}
+	subjects := declared.Subjects
 	missing := uncovered(subjects, lanes)
 	if len(missing) == 0 {
 		return nil, true, nil
@@ -49,34 +55,34 @@ func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []stri
 // CheckLanes names each of lanes that no subject of stream covers, and compares nothing else of it.
 // A stream that the hub lacks covers none.
 func CheckLanes(ctx context.Context, conn Requester, stream string, lanes []string) ([]Difference, error) {
-	_, subjects, _, err := readSubjects(ctx, conn, stream)
+	_, declared, _, err := readStream(ctx, conn, stream)
 	if err != nil {
 		return nil, err
 	}
 	var differences []Difference
-	for _, lane := range uncovered(subjects, lanes) {
+	for _, lane := range uncovered(declared.Subjects, lanes) {
 		differences = append(differences, Difference{Stream: stream, Lane: lane})
 	}
 	return differences, nil
 }
 
-func readSubjects(ctx context.Context, conn Requester, stream string) (heldConfig, []string, bool, error) {
+func readStream(ctx context.Context, conn Requester, stream string) (heldConfig, nats.StreamConfig, bool, error) {
 	held, found, code, err := readConfig(ctx, conn, streamInfoSubject(stream), errCodeStreamNotFound)
-	eventline.APIErrorCode("readSubjects", "STREAM.INFO", code)
+	eventline.APIErrorCode("readStream", "STREAM.INFO", code)
 	if err != nil {
-		return heldConfig{}, nil, false, fmt.Errorf("read %s: %w", named(stream, ""), err)
+		return heldConfig{}, nats.StreamConfig{}, false, fmt.Errorf("read %s: %w", named(stream, ""), err)
 	}
 	if !found {
-		return heldConfig{}, nil, false, nil
+		return heldConfig{}, nats.StreamConfig{}, false, nil
 	}
 	config, err := legacyConfig[nats.StreamConfig](held.Config)
 	if err == nil {
 		err = bus.AnsweredByLeader(held.Cluster, config.Replicas)
 	}
 	if err != nil {
-		return heldConfig{}, nil, false, fmt.Errorf("read %s: %w", named(stream, ""), err)
+		return heldConfig{}, nats.StreamConfig{}, false, fmt.Errorf("read %s: %w", named(stream, ""), err)
 	}
-	return held, config.Subjects, true, nil
+	return held, config, true, nil
 }
 
 func uncovered(subjects, lanes []string) []string {
