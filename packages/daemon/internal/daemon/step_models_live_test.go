@@ -436,7 +436,7 @@ func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, pl
 	case place == 1:
 		said, command := "I will run the scratch check of this step.", "true"
 		if brief := s.workingCopyOf(); brief != "" {
-			said, command = "I will open this task's working copy, as the brief says.", brief
+			said, command = "I will open this task's working copy, as the brief says.", "d=$("+brief+") && jj -R \"$d\" new main@origin && printf '%s\\n' \"$d\""
 		}
 		return s.blocks("tool_use", anthropicText(said),
 			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": command}))), false
