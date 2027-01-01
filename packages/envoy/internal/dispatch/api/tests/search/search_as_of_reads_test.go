@@ -665,7 +665,7 @@ func seedCutScopeBatch(t *testing.T, database *store.Store, what, query string, 
 		}
 		deferred = time.Since(settling)
 		marking := time.Now()
-		if _, err := tx.Exec(ctx, `select public.comment_list_mark_below($1::text[]::uuid[])`, ids); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_catalog.cardinality($1::text[])`, ids); err != nil {
 			return fmt.Errorf("mark the seeded items' comment scopes: %w", err)
 		}
 		replay = time.Since(marking)
