@@ -5,11 +5,13 @@ import {
   BLOCK_ATTRIBUTE_LABELS,
   DECLARED_WORDS,
   EMPTY_STATE_LINES,
+  PLAN_WORDS,
   PRESET_NAMES,
   STATE_LINES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
 import { createNamedVersion, getArtifact, getIssue } from "./api";
 import {
   type PlanOrderSeed,
@@ -52,7 +54,8 @@ async function primarySlug(key: string): Promise<string> {
 }
 
 function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
-  return seedPlanOrder({ sized: true });
+  const T = PLAN_ORDER_TASKS;
+  return seedPlanOrder({ sized: [T.first, T.second, T.loose] });
 }
 
 async function planOrderPlaces(seeded: PlanOrderSeed) {
@@ -266,6 +269,51 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       planBody(page).locator("section[data-timeline]"),
       "the Plan view draws no timeline"
     ).toBeVisible();
+    const order = [T.third, T.second, T.first, T.knotA, T.knotB, T.loose];
+    const chartRows = planBody(page).locator("section[data-timeline] [data-timeline-task]");
+    const chartRow = (id: string) =>
+      planBody(page).locator(`section[data-timeline] [data-timeline-task="${id}"]`);
+    const planned = (id: string) => chartRow(id).getByRole("img", { name: /^Still expected, / });
+    const chartSteps = async (where: string) => {
+      await expect(chartRows, `the chart at ${where} does not draw the six tasks`).toHaveCount(6);
+      await expect(planned(T.loose), `${T.loose} draws no planned bar at ${where}`).toHaveCount(1);
+      await expect(
+        planned(T.third),
+        `${T.third}, with no size, draws a planned bar at ${where}`
+      ).toHaveCount(0);
+      await expect(chartRow(T.third).locator("[data-timeline-hours]")).toHaveText(
+        PLAN_WORDS.no_estimate
+      );
+      await expect(
+        planned(T.second),
+        `${T.second}, which needs a task with no size, draws a planned bar at ${where}`
+      ).toHaveCount(0);
+      await expect(chartRow(T.second).locator("[data-timeline-undated]")).toHaveText(
+        TIMELINE_WORDS.no_date_estimate(`Task ${T.third} of the redesign is one step of the build.`)
+      );
+      await expect
+        .poll(
+          () =>
+            chartRows.evaluateAll((all) =>
+              all.map((one) => one.getAttribute("data-timeline-task"))
+            ),
+          { message: `the chart's rows at ${where} do not stand in the steps' order` }
+        )
+        .toEqual(order);
+      await chartRow(order[0] ?? "").focus();
+      for (const [index, id] of order.entries()) {
+        if (index > 0) await page.keyboard.press("ArrowDown");
+        await expect(chartRow(id), `ArrowDown does not reach ${id} at ${where}`).toBeFocused();
+        await expect
+          .poll(() => onScreen(chartRow(id)), `${id} is off screen at ${where}`)
+          .toBe(true);
+      }
+      for (const id of [...order].reverse().slice(1)) {
+        await page.keyboard.press("ArrowUp");
+        await expect(chartRow(id), `ArrowUp does not reach ${id} at ${where}`).toBeFocused();
+      }
+    };
+    await chartSteps("1440 px");
 
     const column = page.getByTestId("issue-column");
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
@@ -330,6 +378,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       Math.abs(phoneBox.width - 346),
       "the view's box is not 346 px wide at 390 px"
     ).toBeLessThanOrEqual(1);
+    await planView(page, "chart").click();
+    await expect(planView(page, "chart")).toHaveAttribute("aria-pressed", "true");
+    await chartSteps("390 px");
     await assertPageFits(page);
   });
 });
