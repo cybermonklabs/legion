@@ -20,9 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func beginRefusedAtItsStep(t *testing.T, service *Service) pgx.Tx {
+func beginRefusedAtItsStep(t *testing.T, service *Service, atStep ...func()) pgx.Tx {
 	t.Helper()
-	refuse := func(context.Context, pgx.Tx) error { return errors.New("a step refused the transaction") }
+	refuse := func(context.Context, pgx.Tx) error {
+		for _, look := range atStep {
+			look()
+		}
+		return errors.New("a step refused the transaction")
+	}
 	tx, err := service.store.Pool.Begin(store.WithFenceStep(context.Background(), refuse))
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
@@ -219,7 +224,8 @@ func TestAWriteRefusedWhileItsRoomLoadsLeavesTheLoad(t *testing.T) {
 			letLoad, loaded := holdRoomLoadAt(t, service, artifactID, row.afterRead)
 			head := storedHead(t, service.store, artifactID)
 
-			tx := beginRefusedAtItsStep(t, service)
+			var held []int64
+			tx := beginRefusedAtItsStep(t, service, func() { _, held = loadReservations(t, service, artifactID) })
 			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
 				t.Fatal(err)
 			}
@@ -230,11 +236,11 @@ func TestAWriteRefusedWhileItsRoomLoadsLeavesTheLoad(t *testing.T) {
 			}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 				t.Fatalf("write while the room loads: %v", err)
 			}
-			if _, reserved := loadReservations(t, service, artifactID); len(reserved) == 0 {
-				t.Fatal("the write reserved no version in the load's record")
-			}
 			if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
 				t.Fatalf("the commit answered %v, want the step's refusal", err)
+			}
+			if len(held) == 0 {
+				t.Fatal("at the refusing step the load's record held none of the write's versions")
 			}
 			if appended, reserved := loadReservations(t, service, artifactID); len(appended)+len(reserved) != 0 {
 				t.Errorf("after the refusal the load's record holds %v as stored and %v as reserved, want none", appended, reserved)
