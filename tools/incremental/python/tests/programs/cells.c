@@ -19,6 +19,7 @@
 #include <fts.h>
 #include <ftw.h>
 #include <glob.h>
+#include <gnu/libc-version.h>
 #include <linux/io_uring.h>
 #include <linux/openat2.h>
 #include <spawn.h>
@@ -70,6 +71,14 @@ extern int old_glob(const char *, int, int (*)(const char *, int), glob_t *),
 extern int old_nftw(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int),
     old_nftw64(const char *, int (*)(const char *, const struct stat64 *, int, struct FTW *), int, int);
 
+// Newer C libraries have these: openat2 since 2.43, the other two since 2.39. Before that a program asks the kernel for
+// the first, and starts others by posix_spawn.
+extern int openat2(int, const char *, const struct open_how *, size_t) __attribute__((weak));
+extern int pidfd_spawn(int *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict,
+                       char *const[restrict], char *const[restrict]) __attribute__((weak));
+extern int pidfd_spawnp(int *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict,
+                        char *const[restrict], char *const[restrict]) __attribute__((weak));
+
 static int all(const struct dirent *d) { return d != NULL; }
 static int all64(const struct dirent64 *d) { return d != NULL; }
 static int each(const char *p, const struct stat *s, int f) { return (void)p, (void)s, (void)f, 0; }
@@ -98,6 +107,21 @@ static long spawned(int how, const char *path, posix_spawn_file_actions_t *actio
     int status = 0, answer = way(&child, path, actions, NULL, argv, environ);
     if (!answer) waitpid(child, &status, 0);
     return answer ? (errno = answer, -1) : status;
+}
+
+static long spawned_by_fd(int search, const char *path) {
+    if (strverscmp(gnu_get_libc_version(), "2.39") < 0) return spawned(search, path, NULL);
+    char *argv[] = {(char *)path, NULL};
+    // 3 is P_PIDFD, which older headers do not name.
+    int fd, answer = (search ? pidfd_spawnp : pidfd_spawn)(&fd, path, NULL, NULL, argv, environ);
+    siginfo_t end = {0};
+    if (!answer) waitid((idtype_t)3, fd, &end, WEXITED);
+    return answer ? (errno = answer, -1) : end.si_status;
+}
+
+static long opened2(int dir, const char *p, int flags, int mode) {
+    struct open_how how = {.flags = flags, .mode = mode};
+    return openat2 ? openat2(dir, p, &how, sizeof how) : syscall(SYS_openat2, dir, p, &how, sizeof how);
 }
 
 static long walked(const char *p, int big) {
@@ -291,6 +315,7 @@ int main(int count, char **a) {
     LOOK(open64, "", open64(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(openat, "", openat(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(openat64, "", openat64(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
+    LOOK(openat2, "", opened2(AT_FDCWD, P, O_RDONLY, 0) < 0 ? -1 : 0)
     LOOK(__open_2, "", __open_2(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(__open64_2, "", __open64_2(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(__openat_2, "", __openat_2(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
@@ -520,6 +545,11 @@ int main(int count, char **a) {
     CELL(posix_spawn, "", error, spawned(0, "plain", NULL))
     CELL(posix_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned(1, "prog2", NULL)))
     CELL(posix_spawnp, "-path", no, (setenv("PATH", "bin1:bin2", 1), spawned(1, "absent", NULL)))
+    CELL(pidfd_spawn, "", yes, spawned_by_fd(0, "prog"))
+    CELL(pidfd_spawn, "", no, spawned_by_fd(0, "absent"))
+    CELL(pidfd_spawn, "", error, spawned_by_fd(0, "plain"))
+    CELL(pidfd_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned_by_fd(1, "prog2")))
+    CELL(pidfd_spawnp, "-path", no, (setenv("PATH", "bin1:bin2", 1), spawned_by_fd(1, "absent")))
     CELL(old_posix_spawn, "", yes, spawned(2, "prog", NULL))
     CELL(old_posix_spawn, "", no, spawned(2, "absent", NULL))
     CELL(old_posix_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned(3, "prog2", NULL)))
@@ -610,6 +640,7 @@ int main(int count, char **a) {
     FAILS(syscall, "-execve", syscall(SYS_execve, P, argv, environ))
     FAILS(posix_spawn, "", spawned(0, P, NULL))
     FAILS(old_posix_spawn, "", spawned(2, P, NULL))
+    FAILS(pidfd_spawn, "", spawned_by_fd(0, P))
 
     CELL(getxattr, "-other", error, getxattr("plain", "user.watch", b, sizeof b))
     CELL(lgetxattr, "-other", error, lgetxattr("plain", "user.watch", b, sizeof b))

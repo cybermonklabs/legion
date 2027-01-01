@@ -158,6 +158,15 @@
 // glibc has `execveat` since 2.34. Where it has none, this library gives the name all the same, and `REAL` finds no next one.
 int execveat(int dir, const char *path, char *const argv[], char *const envp[], int flags);
 #endif
+#if !__GLIBC_PREREQ(2, 39)
+int pidfd_spawn(int *restrict pidfd, const char *restrict path, const posix_spawn_file_actions_t *actions,
+                const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]);
+int pidfd_spawnp(int *restrict pidfd, const char *restrict file, const posix_spawn_file_actions_t *actions,
+                 const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]);
+#endif
+#if !__GLIBC_PREREQ(2, 43)
+int openat2(int dir, const char *path, const struct open_how *how, size_t size);
+#endif
 
 #define OUT __attribute__((visibility("default")))
 #define FROM __builtin_return_address(0)
@@ -2136,9 +2145,24 @@ OUT int execle(const char *path, const char *arg, ...) {
     return run_execve(path, argv, envp);
 }
 
-// posix_spawn and posix_spawnp (`search`), of either version.
-static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
-                 const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+// The process that `pidfd` stands for, which nobody has waited for yet: from the kernel's text about the descriptor.
+static pid_t process_of(int pidfd) {
+    char path[48] = "/proc/self/fdinfo/", text[512];
+    path[18 + decimal(path + 18, pidfd)] = 0;
+    int fd = (int)K4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    long n = K3(SYS_read, fd, text, sizeof text - 1);
+    K1(SYS_close, fd);
+    text[n > 0 ? n : 0] = 0;
+    const char *at = strstr(text, "\nPid:\t");
+    pid_t pid = 0;
+    for (at = at ? at + 6 : ""; *at >= '0' && *at <= '9'; at++) pid = pid * 10 + (*at - '0');
+    return pid;
+}
+
+// posix_spawn and posix_spawnp (`search`), of either version, and the two that give a descriptor of the process (`by_fd`).
+static int spawn(__typeof__(&posix_spawn) real, int search, int by_fd, pid_t *pid, const char *file,
+                 const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
     int before = errno;
     pid_t child = 0;
     char *room = search && listening() ? take_room() : NULL;
@@ -2149,7 +2173,7 @@ static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const ch
     int answer = real(&child, file, actions, attr, argv, env);
     before = errno;
     if (env != envp) let_go(env);
-    if (!answer && path && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
+    if (!answer && path && listening() && verdict >= 0) say('S', by_fd ? process_of(child) : child, AT_FDCWD, path);
     if (answer && path && listening()) not_started(answer, AT_FDCWD, path);
     give_room(room);
     if (pid) *pid = child;
@@ -2163,25 +2187,36 @@ static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const ch
 OUT int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
                     const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL(posix_spawn, ENOSYS);
-    return spawn(real_, 0, pid, path, actions, attr, argv, envp);
+    return spawn(real_, 0, 0, pid, path, actions, attr, argv, envp);
 }
 OUT int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions,
                      const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL(posix_spawnp, ENOSYS);
-    return spawn(real_, 1, pid, file, actions, attr, argv, envp);
+    return spawn(real_, 1, 0, pid, file, actions, attr, argv, envp);
 }
 OUT int old_posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
                         const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL_OF(posix_spawn, "GLIBC_2.2.5", ENOSYS);
-    return spawn(real_, 0, pid, path, actions, attr, argv, envp);
+    return spawn(real_, 0, 0, pid, path, actions, attr, argv, envp);
 }
 OUT int old_posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions,
                          const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL_OF(posix_spawnp, "GLIBC_2.2.5", ENOSYS);
-    return spawn(real_, 1, pid, file, actions, attr, argv, envp);
+    return spawn(real_, 1, 0, pid, file, actions, attr, argv, envp);
 }
 FIRST(posix_spawn);
 FIRST(posix_spawnp);
+// Since glibc 2.39.
+OUT int pidfd_spawn(int *restrict pidfd, const char *restrict path, const posix_spawn_file_actions_t *actions,
+                    const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL(pidfd_spawn, ENOSYS);
+    return spawn(real_, 0, 1, pidfd, path, actions, attr, argv, envp);
+}
+OUT int pidfd_spawnp(int *restrict pidfd, const char *restrict file, const posix_spawn_file_actions_t *actions,
+                     const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL(pidfd_spawnp, ENOSYS);
+    return spawn(real_, 1, 1, pidfd, file, actions, attr, argv, envp);
+}
 
 // An open that a started program will make: noted where it was asked for, from the directory of the moment.
 OUT int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict actions, int fd, const char *restrict p, int flags, mode_t mode) {
@@ -2365,6 +2400,21 @@ OUT int openat(int d, const char *p, int flags, ...) {
 OUT int openat64(int d, const char *p, int flags, ...) {
     MODE(d) REAL(openat64, -1);
     return (int)opened(real_(d, p, flags, mode), flags, d, p, FROM);
+}
+// What an openat2 found. The kernel refuses a question that it does not understand before it looks for the file.
+static long opened_how(long answer, const struct open_how *how, int dir, const char *p, const void *from) {
+    if (answer < 0 && (errno == EFAULT || errno == EINVAL || errno == E2BIG)) return answer;
+    return opened(answer, (int)how->flags, dir, p, from);
+}
+static long kernel_answer(long answer);
+
+// glibc has it since 2.43. Where it has none the kernel is asked, for a library that brings a function of this name.
+OUT int openat2(int d, const char *p, const struct open_how *how, size_t size) {
+    static struct real found_ IS_REAL = {"openat2", NULL, NULL};
+    __typeof__(&openat2) real_ = (__typeof__(&openat2))atomic_load_explicit(&found_.found, memory_order_relaxed);
+    if (!real_) real_ = (__typeof__(&openat2))next_of(&found_);
+    names_before(d, p, 0, FROM);  // its flags are in memory that may not be there
+    return (int)opened_how(real_ ? real_(d, p, how, size) : kernel_answer(K4(SYS_openat2, d, p, how, size)), how, d, p, FROM);
 }
 OUT int creat(const char *p, mode_t m) {
     REAL(creat, -1);
@@ -2565,9 +2615,10 @@ FIRST(nftw64);
 
 // fts: a directory that it is about to read, by the path from the directory where fts is then; an entry that it could not
 // look at (FTS_NS), what that depended on; that it may not go into a directory, whose entries it then leaves out; and an l
-// for a path that was given and is no directory.
+// for a path that was given and is no directory. Where it may not go in, older C libraries give the directory once more as
+// left (FTS_DP), and glibc 2.44 as an error (FTS_ERR), both with EACCES.
 static int is_given(int level, int info) { return level == FTS_ROOTLEVEL && info != FTS_DP; }
-static int is_shut(int info, int error) { return info == FTS_DP && error == EACCES; }
+static int is_shut(int info, int error) { return (info == FTS_DP || info == FTS_ERR) && error == EACCES; }
 OUT FTSENT *fts_read(FTS *f) {
     REAL(fts_read, NULL);
     FTSENT *e = real_(f);
@@ -3108,10 +3159,7 @@ long watched_syscall(long number, ...) {
     case SYS_open: opened(answer, (int)a[1], AT_FDCWD, first, from); break;
     case SYS_creat: opened(answer, O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, first, from); break;
     case SYS_openat: opened(answer, (int)a[2], dir, second, from); break;
-    case SYS_openat2:
-        if (answer >= 0 || (error != EFAULT && error != EINVAL && error != E2BIG))
-            opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
-        break;
+    case SYS_openat2: opened_how(answer, (const struct open_how *)a[2], dir, second, from); break;
     case SYS_stat: case SYS_lstat: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: looked(answer, dir, second, from); break;
     case SYS_access: asked_rights(answer, (int)a[1], AT_FDCWD, first, from); break;
@@ -3486,9 +3534,10 @@ static const struct stand_in stand_ins[] = {
     STAND(lstat64), STAND(lutimes), STAND(mkdir), STAND(mkdirat), STAND(mkdtemp), STAND(mkfifo), STAND(mkfifoat),
     STAND(mknod), STAND(mknodat), STAND(mkostemp), STAND(mkostemp64), STAND(mkostemps), STAND(mkostemps64),
     STAND(mkstemp), STAND(mkstemp64), STAND(mkstemps), STAND(mkstemps64), STAND(mktemp), STAND(mktime),
-    STAND(name_to_handle_at), STAND(nftw), STAND(nftw64), STAND(open), STAND(open64), STAND(openat), STAND(openat64),
-    STAND(opendir), STAND(pathconf), STAND(popen), STAND(posix_spawn), STAND(posix_spawn_file_actions_addopen),
-    STAND(posix_spawnp), STAND(readlink), STAND(readlinkat), STAND(realpath), STAND(remove), STAND(removexattr),
+    STAND(name_to_handle_at), STAND(nftw), STAND(nftw64), STAND(open), STAND(open64), STAND(openat), STAND(openat2),
+    STAND(openat64), STAND(opendir), STAND(pathconf), STAND(pidfd_spawn), STAND(pidfd_spawnp), STAND(popen),
+    STAND(posix_spawn), STAND(posix_spawn_file_actions_addopen), STAND(posix_spawnp), STAND(readlink),
+    STAND(readlinkat), STAND(realpath), STAND(remove), STAND(removexattr),
     STAND(rename), STAND(renameat), STAND(renameat2), STAND(rmdir), STAND(scandir), STAND(scandir64),
     STAND(scandirat), STAND(scandirat64), STAND(secure_getenv), STAND(setlocale), STAND(setmntent), STAND(setxattr),
     STAND(stat), STAND(stat64), STAND(statfs), STAND(statfs64), STAND(statvfs), STAND(statvfs64), STAND(statx),

@@ -288,8 +288,8 @@ FAULTS = {
         "what_python_announces_are_not",
     ),
     "a walk with FTW_CHDIR names its whole path from the directory of the moment": (
-        "f && (walking.flags & FTW_CHDIR) ? path + f->base : path",
-        "path",
+        "*at = goes_there ? path + f->base : path;",
+        "*at = path;",
         "listing_is_noted",
     ),
     "a listing counts as an import's once one import listed the directory": (

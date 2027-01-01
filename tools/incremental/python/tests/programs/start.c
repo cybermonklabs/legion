@@ -12,6 +12,11 @@
 #include <unistd.h>
 
 extern char **environ;
+// The C library has them since 2.39.
+extern int pidfd_spawn(int *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict,
+                       char *const[restrict], char *const[restrict]) __attribute__((weak));
+extern int pidfd_spawnp(int *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict,
+                        char *const[restrict], char *const[restrict]) __attribute__((weak));
 
 int main(int count, char **a) {
     char **env = environ, *none[] = {NULL}, *preload[] = {NULL, NULL};
@@ -43,7 +48,12 @@ int main(int count, char **a) {
     else if (IS("syscall-execveat")) syscall(SYS_execveat, AT_FDCWD, program, argv, env, 0);
     else if (IS("posix_spawn")) answer = posix_spawn(&child, program, NULL, NULL, argv, env);
     else if (IS("posix_spawnp")) answer = posix_spawnp(&child, program, NULL, NULL, argv, env);
-    else if (IS("vfork")) {
+    else if (IS("pidfd_spawn") || IS("pidfd_spawnp")) {
+        int fd;  // below, 3 is P_PIDFD, which older headers do not name
+        siginfo_t end = {0};
+        answer = (IS("pidfd_spawn") ? pidfd_spawn : pidfd_spawnp)(&fd, program, NULL, NULL, argv, env);
+        if (!answer) return waitid((idtype_t)3, fd, &end, WEXITED) ? 1 : end.si_status;
+    } else if (IS("vfork")) {
         child = vfork();
         if (child == 0) {
             execve(program, argv, env);

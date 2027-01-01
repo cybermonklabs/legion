@@ -241,10 +241,14 @@ lib = ctypes.CDLL(sys.argv[4] or None)
 lib.watch_begin.argtypes = [ctypes.c_char_p]
 lib.watch_note.argtypes = [ctypes.c_char, ctypes.c_char_p]
 lib.watch_keep.argtypes = [ctypes.c_char_p]
+lib.watch_places.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
 sys.path.append(sys.argv[3])
 from incremental_watch._library import told_look
 notes = sys.argv[1]
-answer = lib.watch_begin(notes.encode())
+# As the package does before a stage: this Python's own C modules are installed, and not each Python lies below /usr.
+installed = os.getcwd(), "/usr", "/lib", "/lib64", sys.base_prefix, os.path.realpath(sys.base_prefix)
+told = b"".join(os.fsencode(os.path.join(place, "")) + bytes(1) for place in installed)
+answer = lib.watch_places(told, len(told)) or lib.watch_begin(notes.encode())
 if answer:
     sys.exit(f"watch_begin: {answer}")
 exec(compile(sys.argv[2], "<the stage>", "exec"))
@@ -323,6 +327,7 @@ OPENS = {
             "open64",
             "openat",
             "openat64",
+            "openat2",
             "__open_2",
             "__open64_2",
             "__openat_2",
@@ -735,7 +740,7 @@ def names(stage: Stage) -> list[tuple[str, list[str]]]:
 
 OLD = ["dsub", "fold.txt", "llink"]
 MAKE_A_FILE = (
-    "open open64 openat openat64 __open __open64 creat creat64 fopen fopen64 freopen freopen64 "
+    "open open64 openat openat64 openat2 __open __open64 creat creat64 fopen fopen64 freopen freopen64 "
     "posix_spawn_file_actions_addopen syscall-open syscall-openat syscall-openat2 syscall-creat"
 ).split()
 MAKE_A_NAME = (
@@ -956,6 +961,8 @@ STARTS = {
     "execveat": "X",
     "posix_spawn": "S",
     "posix_spawnp": "S",
+    "pidfd_spawn": "S",
+    "pidfd_spawnp": "S",
 }
 
 
@@ -964,6 +971,9 @@ STARTS = {
 def test_a_started_program_has_the_library(
     function: str, stage: Stage, programs, tmp_path: pathlib.Path
 ):
+    version = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    if function.startswith("pidfd") and tuple(map(int, version.split()[-1].split("."))) < (2, 39):
+        pytest.skip(f"{version} has no {function}")
     (tmp_path / "file.txt").write_text("text")
     calls = tmp_path / "bin/calls"
     calls.parent.mkdir()
@@ -981,10 +991,11 @@ def test_a_started_program_has_the_library(
     )
     assert found.stdout == "0 0\n"
     notes = stage.read()[0]
-    [started] = [text.partition(" ")[2] for kind, text in notes if kind == STARTS[function]]
+    [(process, _, started)] = [t.partition(" ") for kind, t in notes if kind == STARTS[function]]
     assert started == str(calls)
     assert ("r", str(tmp_path / "file.txt")) in notes
-    assert sum(kind == "P" for kind, _ in notes) == 2
+    processes = [text.partition(" ")[0] for kind, text in notes if kind == "P"]
+    assert len(processes) == 2 and process == processes[-1]
 
 
 @pytest.mark.parametrize("how", ["syscall-execve", "syscall-execveat", "vfork"])
@@ -2895,7 +2906,7 @@ for row in (
     cell(row, "error", asks("file"))
     fails(row)
 
-READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
+READS = "open open64 openat openat64 openat2 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
 cell(READS, "yes", Note("rb", "file"))
 cell(READS, "no", asks("absent"))
@@ -2988,12 +2999,13 @@ cell(
     Note("XS", "prog"),
 )
 cell("execve execv execl execveat syscall-execve execvp", "no", asks("absent"))
-cell("execve posix_spawn", "error", RIGHTS)
+cell("execve posix_spawn pidfd_spawn", "error", RIGHTS)
 cell("execvp-path execvpe-path execlp-path", "yes", Note("XS", "bin2/prog2"), asks("bin1/prog2"))
-cell("posix_spawnp-path old_posix_spawnp-path", "yes", Note("S", "bin2/prog2"), asks("bin1/prog2"))
-cell("execvp-path posix_spawnp-path", "no", Note("p", "absent"))
-cell("posix_spawn old_posix_spawn", "yes", Note("S", "prog"))
-cell("posix_spawn old_posix_spawn", "no", asks("absent"))
+BY_PATH = "posix_spawnp-path pidfd_spawnp-path"
+cell(f"{BY_PATH} old_posix_spawnp-path", "yes", Note("S", "bin2/prog2"), asks("bin1/prog2"))
+cell(f"execvp-path {BY_PATH}", "no", Note("p", "absent"))
+cell("posix_spawn old_posix_spawn pidfd_spawn", "yes", Note("S", "prog"))
+cell("posix_spawn old_posix_spawn pidfd_spawn", "no", asks("absent"))
 cell("system popen", "yes", Note("C", "/bin/sh"), Note("XS", "prog"))
 cell("system popen", "no", asks("absent"))
 cell("dlopen", "yes", Note("rb", "lib.so"))
@@ -3030,7 +3042,7 @@ for row in (
     "linkat link-to linkat-to symlink symlinkat",
     "unlink unlinkat syscall-unlink syscall-unlinkat rmdir syscall-rmdir remove",
     "truncate truncate64 truncate-keep syscall-truncate chdir syscall-chdir",
-    "execve execv execvp execl execle execveat syscall-execve posix_spawn old_posix_spawn",
+    "execve execv execvp execl execle execveat syscall-execve posix_spawn old_posix_spawn pidfd_spawn",
 ):
     fails(row)
 cell("link", "loop", Note("w", "new"))  # which it does not follow
