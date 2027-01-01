@@ -1427,6 +1427,46 @@ func TestAStatementOverKeysSentWithoutSendIsRead(t *testing.T) {
 	}
 }
 
+type ownRewritersOnly struct {
+	t *testing.T
+	q BatchSender
+}
+
+func (s ownRewritersOnly) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, q := range batch.QueuedQueries {
+		for _, arg := range q.Arguments {
+			if _, rewrites := arg.(pgx.QueryRewriter); rewrites && !OwnRewriter(arg) {
+				s.t.Errorf("%q carries the rewriter %T, which OwnRewriter does not name", q.SQL, arg)
+			}
+		}
+	}
+	return copyingSender{s.q}.SendBatch(ctx, batch)
+}
+
+// Store's transactions send a batch as copies of its items, and refuse an item whose argument
+// rewrites its query unless the registry names that argument its own (OwnRewriter). In a part with
+// a wait for an issue-rank key and a wait over a spec-terms key, every such argument that Send puts
+// on the part's statements is one OwnRewriter names, and, sent as copies, the wait over keys is
+// granted its key and answers no error, and its row observes one wait and, at the rollback, one
+// hold.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary reaches.
+func TestAStatementOverKeysThatItsSenderCopiesIsAnswered(t *testing.T) {
+	r := instrumented(t, testPool(t, true))
+	tx := r.tx()
+	var locks Batch
+	batch := &pgx.Batch{}
+	locks.Queue(batch, LockIssueRank("COPIED"))
+	answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("COPIED").Keys(), []Mode{Exclusive}))
+	must(t, locks.Send(r.ctx, ownRewritersOnly{t, tx}, batch).Close())
+	if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
+		t.Errorf("the copied wait was granted %v and answered %v, want [0] and no error", got, err)
+	}
+	r.counts(&SpecTerms, 1, 0)
+	must(t, tx.Rollback(r.ctx))
+	r.counts(&SpecTerms, 1, 1)
+}
+
 // A statement over keys that is the first statement of its own pgx batch, behind a first pgx batch
 // that ran its probe, keeps a failure of the server's that arrives before its first row and leaves
 // the connection open. In pgx's default mode and in QueryExecModeExec, a wait for the spec-terms key
