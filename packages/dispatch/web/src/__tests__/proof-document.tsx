@@ -14,6 +14,7 @@ import type {
   IssueAskRow,
   IssueDecisions,
 } from "../api/types";
+import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
 import {
