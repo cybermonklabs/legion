@@ -115,8 +115,8 @@ func classifyMigration(sql, earlier string) (migration, error) {
 // checked maps each column that one of them adds with a CHECK to the path of that migration. The
 // result's checked maps each such column after this migration, under its name then, and each column
 // this migration adds with a CHECK to "". existing holds the names of the relations and types that the
-// previous release has in public (previousNames).
-func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]bool) (migration, error) {
+// previous release has in public, with their kinds (previousNames).
+func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]nameKind) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
 		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))

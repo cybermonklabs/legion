@@ -384,7 +384,12 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // constraint or an index named claims. A temporary table of the previous release is in pg_temp, which
 // a name with no schema finds first: a DROP or a rename of that name keeps the table of the name in
 // public, and neither the temporary table nor its index adds a name. An index created only if it did
-// not exist, whose name a table had, leaves that table in place when its own table is dropped.
+// not exist, whose name a table had, leaves that table in place when its own table is dropped. Names
+// collide as in PostgreSQL, which keeps relations apart from types and gives each relation but an
+// index or a sequence a row type: an index of the name of an enum passes, and so does an enum of the
+// name of an index or a sequence, while a table and an enum, or an index and a sequence, refuse for
+// each other's name. An index that has the name of an enum adds its name too. A temporary enum hides
+// no table: a DROP or a rename of the table's name past it drops or renames the table in public.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -472,7 +477,16 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"create table held (id integer);\n" +
 		"create table holder (token text);\n" +
 		"create index if not exists held on holder (token);\n" +
-		"drop table holder;\n"
+		"drop table holder;\n" +
+		"create table foo_rel (id integer);\n" +
+		"create type pg_temp.foo_rel as enum ('a');\n" +
+		"alter table foo_rel rename to bar_rel;\n" +
+		"create table gone_rel (id integer);\n" +
+		"create type pg_temp.gone_rel as enum ('a');\n" +
+		"drop table gone_rel;\n" +
+		"create type kind_state as enum ('a');\n" +
+		"create table kind_host (id integer);\n" +
+		"create index kind_state on kind_host (id);\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -485,6 +499,8 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const addUnique = "alter table probe add constraint claims unique (token);"
 	const addIdentity = "alter table probe add column id bigint generated always as identity (sequence name claims);"
 	const indexOfIndex = "create index claims_by_token on probe using hash (token);"
+	const indexOfSequence = "create index claim_numbers on probe using hash (token);"
+	const indexOfBoth = "create index kind_state on probe using hash (token);"
 	type unqualified struct {
 		name, sql string
 		// listed holds the kind and the text of the statement whose finding a record lists.
@@ -575,6 +591,16 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a hash index claims on a table that names public", "create table public.probe (token text);\ncreate index claims on public.probe using hash (token);", nil, nil},
 		{"control: a temporary table with a PRIMARY KEY named claims", "create temp table probe (token text constraint claims primary key);", nil, nil},
 		{"control: a hash index claims on a temporary table", "create temp table probe (token text);\ncreate index claims on probe using hash (token);", nil, nil},
+		{"control: a hash index of the name of an enum", probe + "\ncreate index claim_state on probe using hash (token);", nil, nil},
+		{"control: an enum of the name of an index", "create type claims_by_token as enum ('a');", nil, nil},
+		{"control: an enum of the name of a sequence", "create type claim_numbers as enum ('a');", nil, nil},
+		refuses("a table that takes the name of an enum", "CREATE", "claim_state", "create table claim_state (id integer);"),
+		refuses("an enum that takes the name of a table", "CREATE ENUM", "claims", "create type claims as enum ('a');"),
+		{"a hash index that takes the name of a sequence", probe + "\n" + indexOfSequence, nil, []refusal{{"INDEX", indexOfSequence, takesName("claim_numbers")}}},
+		{"a hash index that takes the name of an index that has the name of an enum", probe + "\n" + indexOfBoth, nil, []refusal{{"INDEX", indexOfBoth, takesName("kind_state")}}},
+		refuses("a table that takes the name a table was renamed to past a temporary enum of its old name", "CREATE", "bar_rel", "create table bar_rel (id integer);"),
+		{"control: a table of the name a table was renamed from past a temporary enum of that name", "create table foo_rel (id integer);", nil, nil},
+		{"control: a table of the name of a table dropped past a temporary enum of its name", "create table gone_rel (id integer);", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
