@@ -1531,6 +1531,7 @@ func githubPayload(event string, body map[string]any) string {
 			"run_started_at": nestedString(body, "workflow_run", "run_started_at"),
 			"updated_at":     nestedString(body, "workflow_run", "updated_at"),
 			"url":            nestedString(body, "workflow_run", "html_url"),
+			"display_title":  nestedString(body, "workflow_run", "display_title"),
 		}
 	case "check_run":
 		runID, jobID, ok := githubActionsJob(event, body)
@@ -2002,6 +2003,8 @@ func payloadStrings(data map[string]string) map[string]string {
 			limit = maxEnvelopeBodyRunes
 		case "body_inputs":
 			limit = maxEnvelopeInputsRunes
+		case "display_title":
+			limit = maxEnvelopeDisplayTitleRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
