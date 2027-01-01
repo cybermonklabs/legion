@@ -1,0 +1,14 @@
+# nats-loss-count-read-outlives-its-request: the read of the counts takes a second of its own, so the listener's check of a token waits longer for a project than it may.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALiveMailAnswerReadsTheCountsWithinItsOwnTime
+--- a/packages/envoy/internal/cipher/projectaccess/counts.go
++++ b/packages/envoy/internal/cipher/projectaccess/counts.go
+@@ -105,7 +105,7 @@
+ 		}
+ 		asked := slices.Collect(maps.Keys(l.expected))
+ 		clear(l.expected)
+-		now, err := read(l.ctx, asked)
++		now, err := read(context.WithoutCancel(l.ctx), asked)
+ 		for _, name := range asked {
+ 			l.counts[name] = uncounted
+ 			if err == nil {
