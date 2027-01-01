@@ -2888,7 +2888,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return versionWriteResult{}, err
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs, rendered.layout)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2978,7 +2978,14 @@ func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, i
 	return runs, nil
 }
 
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns) (model.Version, error) {
+const storeReadingStatement = `
+	insert into document_version_totals (artifact_id, doc_update_version, text_sha256, schema_digest, reader_version, elements, nodes, cells)
+	values ($1, $2, $3, $4, $5, $6, $7, $8)
+	on conflict (artifact_id) do update set doc_update_version = excluded.doc_update_version, text_sha256 = excluded.text_sha256,
+		schema_digest = excluded.schema_digest, reader_version = excluded.reader_version,
+		elements = excluded.elements, nodes = excluded.nodes, cells = excluded.cells`
+
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns, layout *pmdoc.Layout) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -3001,7 +3008,15 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	if err != nil {
 		return model.Version{}, err
 	}
-	if err := write(ctx, tx, insert); err != nil {
+	reading, known := layout.StoredReading(markdown)
+	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		if err := insert(b); err != nil || !known {
+			return err
+		}
+		b.Queue("store the reading of a document version", storeReadingStatement, artifactID, cursor, reading.TextSHA256,
+			reading.SchemaDigest, reading.ReaderVersion, reading.Elements, reading.Nodes, reading.Cells)
+		return nil
+	}); err != nil {
 		return model.Version{}, err
 	}
 	if ledger != nil {

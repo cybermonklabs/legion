@@ -152,6 +152,7 @@ document_blocks owned content
 document_edit_notices owned content
 document_indexed_versions owned content
 document_search owned content
+document_version_totals server content
 dpop_proofs server content
 duty_holds server repositories
 duty_lease_generations server repositories
