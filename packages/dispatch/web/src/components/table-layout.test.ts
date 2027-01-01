@@ -37,6 +37,7 @@ const FITTED: LayoutColumns = {
 };
 
 interface Drawn {
+  readonly broken?: Readonly<Record<string, number>>;
   readonly columns?: LayoutColumns;
   readonly hidden?: readonly string[];
   readonly values?: Readonly<Record<string, number>>;
@@ -45,7 +46,7 @@ interface Drawn {
 function drawTable(
   boxWidth: number,
   needs: Readonly<Record<string, number>>,
-  { columns = HEADED, hidden = [], values = {} }: Drawn = {}
+  { broken = {}, columns = HEADED, hidden = [], values = {} }: Drawn = {}
 ) {
   const shown = columns.ids.filter((id) => !hidden.includes(id));
   const cells = (tag: "td" | "th") =>
@@ -59,7 +60,10 @@ function drawTable(
     this: Element
   ) {
     const cell = this.parentElement?.closest<HTMLElement>("th, td");
-    const need = (cell?.tagName === "TD" ? values : needs)[cell?.dataset.column ?? ""];
+    const headings = this.getAttribute("style")?.includes("min-content")
+      ? { ...needs, ...broken }
+      : needs;
+    const need = (cell?.tagName === "TD" ? values : headings)[cell?.dataset.column ?? ""];
     return new DOMRect(0, 0, this === box ? boxWidth : need, 40);
   });
   const view = renderHook(() => useTableLayout(`headed-${boxWidth}`, columns));
@@ -134,6 +138,13 @@ test("a heading that is narrower in the form for a phone does not choose the for
   ).toEqual([]);
   expect([form(500, 60, 50), form(500, 60, 200)]).toEqual([false, true]);
   expect(form(400, 60, 0), "a column without a value still counts in the choice").toBe(true);
+});
+
+test("a fitted column keeps its heading in one row, another column may break it into lines", () => {
+  const needs = { count: 90, key: 120, owner: 112, title: 130 };
+  const drawn = { broken: { count: 60, key: 80 }, columns: FITTED, values: { key: 50 } };
+  expect(widthsFor(1000, needs, drawn).sizing).toMatchObject({ count: 76, key: 120 });
+  expect(widthsFor(390, needs, drawn).sizing).toMatchObject({ count: 76, key: 120 });
 });
 
 test("a value that counts on a phone only widens its column there and does not choose the form", () => {

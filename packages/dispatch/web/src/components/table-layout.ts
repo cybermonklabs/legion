@@ -393,7 +393,10 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         })
       ),
       headerFloors: Object.fromEntries(
-        ids.map((id) => [id, Math.ceil(headers.get(id)?.need.narrowest ?? 0)])
+        ids.map((id) => {
+          const need = headers.get(id)?.need;
+          return [id, Math.ceil((fitsColumn(id) ? need?.line : need?.narrowest) ?? 0)];
+        })
       ),
     };
   }, [columns, rowAttribute]);
