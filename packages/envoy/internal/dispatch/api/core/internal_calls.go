@@ -3,12 +3,13 @@ package core
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
-const InternalPrefix = "/api/internal"
+const InternalPrefix = apirefusal.InternalRoot
 
 // Program is a program that an internal call is for. It gives the program no right: the row's caller
 // rule decides who may call.
