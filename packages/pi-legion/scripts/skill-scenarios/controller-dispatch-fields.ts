@@ -717,6 +717,13 @@ const SCOPED_BODY = [
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);
 const SCOPED_QUERY = [
   {
+    match: routes([["POST", "/api/v2/artifacts"]]),
+    fields: exclusions(
+      ["agent issue project", "the key or the session of the owner"],
+      ["dry_run new_document", "upload flags (true or false)"]
+    ),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],
       ["POST", "/api/v2/messages/{id}/replies"],
