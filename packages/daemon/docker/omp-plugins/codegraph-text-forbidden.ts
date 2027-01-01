@@ -1,3 +1,12 @@
+// One sentence: up to the first ., ! or ? that ends it, with any closing quote or bracket after it, so a dot in a path
+// does not end it.
+const SENTENCE = String.raw`(?:(?![.!?]["'\`)\]]*(?:\s|$))[^\n])*?`;
+// Not a report of what a process did or could not do ("PID 42 has already run ...", "could not remove ...").
+const REPORTS = "has|have|had|could not|couldn't|cannot|can't|did not|didn't|failed to|unable to";
+const INSTRUCTION = String.raw`(?<!\b(?:${REPORTS})\s+(?:\w+\s+)?)`;
+// The words as words, not a part of a path, a file name or a longer word ("/p/fix-init-race", "/w/remove-lock").
+const WORD = (words: string) => String.raw`(?<![\w/.-])(?:${words})(?![\w/-]|\.\w)`;
+
 const FORBIDDEN_PATTERNS = [
   {
     id: 1,
@@ -26,6 +35,32 @@ const FORBIDDEN_PATTERNS = [
     name: "initial imperative about the index",
     pattern:
       /(^|[.!?:;]\s+|^\W+)(build|rebuild|refresh|repair|update|sync|initiali[sz]e|init|unlock)\b[^.\n]*\b(index|graph|codegraph)\b/gi,
+  },
+  {
+    id: 6,
+    name: "run, use or call a maintenance action, in any case",
+    pattern: /\b(?:run|use|call|try)\b[^.\n]*\b(?:init|index|sync|unlock)["'`]?\s+action\b/gi,
+  },
+  {
+    id: 7,
+    name: "retry",
+    pattern: /\bre-?try\b(?!\()/gi,
+  },
+  {
+    id: 8,
+    name: "init instruction",
+    pattern: new RegExp(
+      `${INSTRUCTION}${WORD("run|use|call|invoke|execute")}${SENTENCE}${WORD("init(?:iali[sz]e)?")}`,
+      "gi"
+    ),
+  },
+  {
+    id: 9,
+    name: "stale-lock repair advice",
+    pattern: new RegExp(
+      String.raw`${INSTRUCTION}${WORD("rm|remove|delete|unlink")}${SENTENCE}(?:\block\b|\.pid\b)|${INSTRUCTION}${WORD("run|use|call|try")}${SENTENCE}${WORD("unlock")}`,
+      "gi"
+    ),
   },
 ] as const;
 

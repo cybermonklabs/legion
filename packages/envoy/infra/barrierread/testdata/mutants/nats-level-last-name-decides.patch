@@ -1,6 +1,6 @@
 # nats-level-last-name-decides: the last deny or rule named decides the needed level, so a caller that names a lower one last passes a hub below the level of the first.
 # package: ./infra/barrierread/
-# must fail: TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule/a_level-1_deny_after_one_that_begins_at_level_2
+# must fail: TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule/a_level-1_deny_after_one_that_begins_higher
 --- a/packages/envoy/infra/barrierread/level.go
 +++ b/packages/envoy/infra/barrierread/level.go
 @@ -88,7 +88,7 @@

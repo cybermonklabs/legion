@@ -28,23 +28,12 @@
     "number": 738,
     "parent": "ACME-2",
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank",
-      "priority",
-      "assignee",
-      "parent",
-      "repo"
-    ],
+    "changed": ["title", "status", "rank", "priority", "assignee", "parent", "repo"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 1,
     "priority": 2,
-    "ancestors": [
-      "ACME-2",
-      "ACME-3"
-    ],
+    "ancestors": ["ACME-2", "ACME-3"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

@@ -33,7 +33,10 @@ type RowSecurityViewer struct {
 	Session   string
 	AllPublic string
 	FewRows   bool
-	Anonymous bool
+	// Unfinished yields whether the reader reads a row that lacks a key which the key fill still owes it. Empty means every
+	// full member, as Open says.
+	Unfinished string
+	Anonymous  bool
 }
 
 var requestRowViewer = RowSecurityViewer{
@@ -41,6 +44,11 @@ var requestRowViewer = RowSecurityViewer{
 	Open:      "(select public.dispatch_viewer_open())",
 	Parties:   "(select public.dispatch_viewer_parties())",
 	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+}
+
+func (v RowSecurityViewer) forFewRows() RowSecurityViewer {
+	v.FewRows = true
+	return v
 }
 
 func (v RowSecurityViewer) whileAllPublic(column string) string {
@@ -102,7 +110,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return "", fmt.Errorf("row security: supply projects, full membership and person parties")
 	}
 	if name == "search_records" || name == "search_opened_hits" {
-		return searchRecordPredicate(alias, viewer), nil
+		return searchRecordPredicate(name, alias, viewer), nil
 	}
 	if table.Class == RowSecurityServer {
 		return "false", nil
@@ -146,7 +154,11 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 	return "((" + guard + ") or (" + target + " is null and (" + viewer.Open + "))) and ((" + owners + ") or (" + column("target_owner_required") + " is null and (" + viewer.Open + ")))"
 }
 
-func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
+// searchRecordPredicate is the rule of a stored search and of the hits opened from it. A search without a project filter can
+// name items of every project that its maker saw. So it is for its maker and for a reader of every project, as each full
+// member is while nothing is private. names_project says whether it had such a filter: a number that was looked up in one
+// project is none, although that project stands in filter_project_keys.
+func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
 	}
@@ -164,11 +176,17 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 		session = "null::text"
 	}
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
-	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.Open + ") else " +
-		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
+	everyProject := "(select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
+	own := maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ")"
+	searchedFor := column("acting_session") + " = (" + session + ")"
+	if name == "search_opened_hits" {
+		searchedFor = "exists (select from public.search_records searched where searched.id = " + column("search_id") + " and searched.acting_session = (" + session + "))"
+	}
+	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + own + " or " + searchedFor + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
-		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[])) else " +
-		maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ") end) end"
+		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and " + everyProject + " else " +
+		own + " end) end"
 }
 
 // RowSecurityKeyCheck describes the later-release completeness check without installing it.

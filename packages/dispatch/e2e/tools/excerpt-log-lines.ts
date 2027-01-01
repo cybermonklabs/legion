@@ -46,6 +46,11 @@ interface Owed {
   readonly perRead: boolean;
 }
 
+// The server's log hides the slug of a document in the address of a node.
+function loggedNode(node: string): string {
+  return node.replace(/^([A-Z][A-Z0-9]{1,9}(?:-\d+)?|agent\/[^/]+)\/[^/#]+/, "$1/{slug}");
+}
+
 function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
   if (Array.isArray(value)) {
     for (const item of value) owedLogs(item, found);
@@ -67,9 +72,9 @@ function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
       owed.events !== null && typeof owed.events === "object"
         ? Object.values(owed.events as Record<string, OwedEvent | null>)
         : [];
-    const reads = (owed.reads ?? []).filter(
-      (read): read is OwedRead => typeof read.node === "string"
-    );
+    const reads = (owed.reads ?? [])
+      .filter((read): read is OwedRead => typeof read.node === "string")
+      .map((read) => ({ ...read, node: loggedNode(read.node) }));
     found.push({
       absent: Array.isArray(owed.absent) ? owed.absent.map(String) : [],
       events: events.filter((event): event is OwedEvent => event !== null),

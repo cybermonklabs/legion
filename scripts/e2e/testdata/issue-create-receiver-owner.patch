@@ -6,7 +6,7 @@
 +	return s.Deps.IssueCreateScope && actor.Kind != "user" && (actor.Owner == nil || *actor.Owner == "") && !actor.Credential.Holds(model.ScopeIssueCreate)
  }
 @@ -28,5 +28,5 @@
- func refuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, gated, outage, granted bool) error {
+ func RefuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, gated, outage, granted bool) error {
 -	if !on || granted || writer.Credential.Holds(model.ScopePerson) {
 +	if !on || granted || writer.Actor.Kind == "user" || (writer.Actor.Owner != nil && *writer.Actor.Owner != "") {
  		return nil

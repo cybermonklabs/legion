@@ -1,7 +1,8 @@
 export const REPEAT_FIRST_MS = 5_000;
 const REPEAT_MAX_MS = 24_000;
 const CLAIM_MAX_MS = 60_000;
-const NAMED_MIN_MS = 1_000;
+const QUIET_MS = 60_000;
+export const NAMED_MIN_MS = 1_000;
 const NAMED_MAX_MS = 24 * 60 * 60_000;
 
 export interface Wait {
@@ -11,6 +12,13 @@ export interface Wait {
   readonly tries: number;
   readonly until: number;
 }
+
+export interface Streak {
+  readonly length: number;
+  readonly at: number;
+}
+
+export const NO_STREAK: Streak = { length: 0, at: Number.NEGATIVE_INFINITY };
 
 export function ask(
   call: number,
@@ -39,6 +47,10 @@ export function hurried(wait: Wait, now: number): Wait {
   return wait.tries > 1 ? recall(wait, now) : wait;
 }
 
+export function saidNothing(wait: Wait, now: number): Wait {
+  return { ...wait, missingSince: now };
+}
+
 export function startAgain(wait: Wait, now: number): Wait {
   return { ...wait, since: now, missingSince: Math.max(wait.missingSince, now) };
 }
@@ -49,6 +61,14 @@ export function isDue(wait: Wait, now: number): boolean {
 
 export function claimPause(nth: number, random: () => number): number {
   return repeatPause(nth, random, CLAIM_MAX_MS);
+}
+
+export function streakAt(streak: Streak, now: number): Streak {
+  return now - streak.at >= QUIET_MS ? NO_STREAK : streak;
+}
+
+export function streakPause({ length }: Streak, random: () => number): number {
+  return length === 0 ? 0 : claimPause(length, random);
 }
 
 export function repeatPause(nth: number, random: () => number, most = 30_000): number {

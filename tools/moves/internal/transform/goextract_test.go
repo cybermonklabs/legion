@@ -1031,6 +1031,23 @@ func TestGoExtractSecondReviewRegressions(t *testing.T) {
 		}
 	})
 
+	t.Run("a test's copy of another module leaves that module's imports typed", func(t *testing.T) {
+		t.Parallel()
+		source := "package model\n\nimport \"example.com/lib/value\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\ntype Unmoved struct{}\nfunc (Unmoved) label() string { return \"unmoved\" }\nfunc Label(u Unmoved) string { return value.Keep(u).label() }\n"
+		files := map[string]string{
+			"go.mod":                        "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":          source,
+			"lib/go.mod":                    "module example.com/lib\n\ngo 1.27\n",
+			"lib/value/value.go":            "package value\n\nfunc Keep[T any](v T) T { return v }\n",
+			"a/testdata/lib/go.mod":         "module example.com/lib\n\ngo 1.27\n",
+			"a/testdata/lib/value/value.go": "package value\n\nfunc Keep[T any](v T) string { return \"\" }\n",
+		}
+		r, _, tree := repo(t, files)
+		if _, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("partially typed local imports retain resolved members", func(t *testing.T) {
 		t.Parallel()
 		source := "package model\n\nimport \"example.com/m/value\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\ntype Unmoved struct{}\nfunc (Unmoved) label() string { return \"unmoved\" }\nfunc Label(u Unmoved) string { return value.Keep(u).label() }\n"

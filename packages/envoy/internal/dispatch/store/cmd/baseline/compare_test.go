@@ -39,7 +39,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, guards: guards})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	history := func(t *testing.T, b testdb.Scratch, bMigrated error, baseline string) ([]finding, string) {
 		t.Helper()
 		var log strings.Builder
-		o, err := compareHistory(ctx, &log, a1.URL(), a2.URL(), b.URL(), bMigrated, source, migration(t, set.with(crafted{name: baseline}).load(t), name))
+		o, err := compareHistory(ctx, &log, a1.URL(), a2.URL(), b.URL(), b.URL(), bMigrated, source, migration(t, set.with(crafted{name: baseline}).load(t), name), shipped)
 		t.Logf("history log:\n%sfindings:%s", log.String(), findingsOf(o.findings))
 		if err != nil {
 			t.Fatalf("the history half has no answer: %v", err)
@@ -73,7 +73,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	upgrade := func(t *testing.T, c testdb.Scratch, cMigrated error, fresh1, fresh2 testdb.Scratch, baseline string, head crafted) []finding {
 		t.Helper()
 		var log strings.Builder
-		o, err := compareUpgrade(ctx, &log, c.URL(), c0Rows, cMigrated, fresh1.URL(), fresh2.URL(), source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t))
+		o, err := compareUpgrade(ctx, &log, c.URL(), c0Rows, cMigrated, fresh1.URL(), fresh2.URL(), source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t), shipped)
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(o.findings))
 		if err != nil {
 			t.Fatalf("the upgrade half has no answer: %v", err)
@@ -215,7 +215,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		lateMigrated := migrateWithTexts(t, released.URL(), late)
 		var log strings.Builder
-		o, err := compareUpgrade(ctx, &log, released.URL(), releasedRows, lateMigrated, migrated(t, server, late).URL(), migrated(t, server, late).URL(), source, migration(t, late.load(t), name), late.load(t))
+		o, err := compareUpgrade(ctx, &log, released.URL(), releasedRows, lateMigrated, migrated(t, server, late).URL(), migrated(t, server, late).URL(), source, migration(t, late.load(t), name), late.load(t), shipped)
 		findings := o.findings
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
 		if err != nil {
@@ -316,7 +316,7 @@ func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
 		execOn(t, fresh.URL(), versions+graphFacts+stamped+", "+dated+stamp)
 	}
 	execOn(t, c.URL(), versions+graphFacts+dated+", "+stamped+stamp)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), readPlacedTables)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atPlace)
 	if err != nil || problem != "" {
 		t.Fatalf("read the varying cells of the fresh databases: %v %s", err, problem)
 	}
@@ -356,7 +356,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 		repo := newScratchRepo(t)
 		commit := repo.commit(set)
 		repo.setMain(commit)
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, guards: guards})
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
 		if err != nil {
 			t.Fatalf("cut: %v", err)
 		}
@@ -371,7 +371,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 		}
 
 		log := &testLog{t: t}
-		o, err := compareHistory(ctx, log, a1.URL(), a2.URL(), b.URL(), nil, source, baseline)
+		o, err := compareHistory(ctx, log, a1.URL(), a2.URL(), b.URL(), b.URL(), nil, source, baseline, shipped)
 		if err == nil || !strings.Contains(err.Error(), " in B: ") {
 			t.Errorf("compareHistory answers the error %v; want one that names a read of B", err)
 		}
@@ -390,12 +390,12 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			}
 		}
 		want := []string{"coverage: ok", "migration: ok", "varying: ok", "kind: ok", "assertion: no answer",
-			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "settings: not run", "version rights: not run", "versions: not run"}
+			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "settings: not run", "version rights: not run", "rights: not run", "versions: not run"}
 		if !slices.Equal(got, want) {
 			t.Errorf("report prints %q; want %q", got, want)
 		}
 
-		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), readPlacedTables)
+		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), atPlace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -410,6 +410,9 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			{"compareSchemas", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1.URL(), "B", b.URL()) }},
 			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
 			{"compareIndexUse", func() ([]finding, error) { return compareIndexUse(ctx, "B", b.URL(), "A1", a1.URL()) }},
+			{"compareRights", func() ([]finding, error) {
+				return compareRights(ctx, log, a2.URL(), b.URL(), baseline, []string{"PUBLIC"})
+			}},
 			{"compareHistoryVersions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1.URL(), b.URL(), baseline) }},
 			{"compareUpgradeVersions", func() ([]finding, error) { return compareUpgradeVersions(ctx, log, b.URL(), a1Rows, head) }},
 			{"checkNothingOwed", func() ([]finding, error) { return checkNothingOwed(ctx, "B", b.URL(), head) }},
@@ -437,7 +440,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 				return headSet{}, err
 			}
 			return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-				if err := opened.MigrateSet(ctx, files); err != nil {
+				if err := migrateSet(ctx, opened, files, nil); err != nil {
 					return err
 				}
 				_, err := opened.Pool.Exec(ctx, "drop table schema_migrations")

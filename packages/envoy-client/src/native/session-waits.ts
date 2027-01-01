@@ -15,7 +15,8 @@ export function sent(
   most = 30_000
 ): Pace {
   const { refused } = before;
-  const wait = ask(call, now, random, before.wait, most);
+  const { wait: last } = before.hold === "repair" ? heard(before, now) : before;
+  const wait = ask(call, now, random, last, most);
   return { wait, ...(refused === undefined ? {} : { refused }) };
 }
 
@@ -58,6 +59,12 @@ export function reconnect(before: Pace, now: number): Pace {
   return { ...rest, wait: cutTo(wait, Math.max(wait.until, before.closedUntil ?? now)) };
 }
 
+export function endingBy(before: Pace, time: number): Pace {
+  const { wait, closedUntil = time } = before;
+  if (wait === undefined || wait.until <= time) return before;
+  return { ...before, wait: cutTo(wait, Math.max(time, closedUntil)) };
+}
+
 function cutTo(wait: Wait, until: number): Wait {
   const since = Math.min(wait.since, until);
   return { ...wait, since, missingSince: Math.min(wait.missingSince, until), until };
@@ -88,9 +95,10 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-export function readAtOnce(before: Pace, now: number): Pace | undefined {
+/** @internal The pause of a read that found no list belongs to its mailbox, so with `isLeft` only the number of such reads counts on. */
+export function readAtOnce(before: Pace, now: number, isLeft = false): Pace | undefined {
   const { refused } = before;
-  if ((refused ?? 0) >= 2) return undefined;
+  if ((refused ?? 0) >= 2 && !isLeft) return undefined;
   const pace = unmoved(before, opened(before, now), now);
   if (refused === undefined || pace.wait === undefined) return pace;
   return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
@@ -128,9 +136,17 @@ export function idle(before: Pace, now: number): Pace {
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
+/** @internal The call is wanted and waits for something else than its own pause. */
+export function heldUp(before: Pace, now: number): Pace {
+  const wait = { since: now, missingSince: now, tries: 0, until: now };
+  return before.wait === undefined ? { ...before, wait } : before;
+}
+
 export function wanted(before: Pace, now: number): Pace {
   const { hold, wait } = before;
-  if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
+  if (wait !== undefined && wait.since <= now) return before;
+  if (hold !== "blocked")
+    return wait === undefined ? before : { ...before, wait: { ...wait, since: now } };
   return {
     ...before,
     wait: { ...wait, since: now, missingSince: now, tries: 0, until: wait?.until ?? now },

@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -703,7 +705,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 					"s-takes": {title: "takes", capabilities: []string{"steer"}},
 				}, nil)
-				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), api.NewAgentPublishRecorder()
+				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), conversations.NewAgentPublishRecorder()
 				options := testserver.TestServerOptions{Clock: fake, Tracer: stamp}
 				options.AgentPublisher = queued
 				rig := newIntentRig(t, "WAIT", listener, nil, options)
@@ -726,7 +728,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Fatal("the post has no event to publish before its relay")
 				}
 				if _, err := rig.database.Pool.Exec(t.Context(),
-					`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+					`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 					t.Fatalf("publish the event before relaying its intent: %v", err)
 				}
 				fake.Set(intent.CreatedAt.Add(row.start))
@@ -737,7 +739,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				})
 				var answered int
 				outcome, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{
-					OnAnswered: func() { answered++ },
+					FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 				})
 				if !stamped {
 					t.Fatal("the relay did not reach the first-try write")
@@ -756,7 +758,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Errorf("the unsent post left %+v with %d answered tries, want no first try or retry counted", stored, answered)
 				}
 				if row.hours == 0 {
-					if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
+					if err != nil || !outcome.Retry || !outcome.SendWindowPassed || outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
 						stored.State != model.IntentPending || stored.LastError != nil {
 						t.Errorf("the never-tried post answered %+v (%v), storing %+v, want it pending in its 72-hour window", outcome, err, stored)
 					}
@@ -800,7 +802,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Fatal("the post has no event to publish before its relay")
 			}
 			if _, err := rig.database.Pool.Exec(t.Context(),
-				`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 				t.Fatalf("publish the post's event: %v", err)
 			}
 			fake.Set(intent.DayEnd().Add(-time.Millisecond))
@@ -831,7 +833,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			answers := 0
 			go func() {
 				outcome, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{
-					OnAnswered: func() { answers++ },
+					FenceHooks: model.FenceHooks{OnAnswered: func() { answers++ }},
 				})
 				answered <- result{outcome, err}
 			}()
@@ -853,7 +855,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", got.outcome, got.err)
 			}
 			stored := testserver.IntentOfPost(t, rig.database, post)
-			if got.err != nil || !got.outcome.Retry || !got.outcome.AwaitsRoleService || got.outcome.Settled ||
+			if got.err != nil || !got.outcome.Retry || !got.outcome.SendWindowPassed || got.outcome.AwaitsRoleService || got.outcome.Settled ||
 				stored.State != model.IntentPending || stored.LastError != nil {
 				t.Errorf("the unsent post answered %+v (%v), storing %+v; want it pending in its 72-hour window",
 					got.outcome, got.err, stored)
@@ -939,7 +941,7 @@ func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
 		t.Run(fmt.Sprintf("taken by a later release %t", taken), func(t *testing.T) {
 			message := rig.issueMessage(t, t.Name(), "session:s-takes")
 			if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2 where post_id = $1`,
-				message, core.TaskFixFindingIntentPrefix+"run:receipt:fix:1"); err != nil {
+				message, legionkit.TaskFixFindingIntentPrefix+"run:receipt:fix:1"); err != nil {
 				t.Fatalf("make the message a finding of a fix that nobody holds: %v", err)
 			}
 			intent := testserver.IntentsOf(t, rig.database, message)[0]
@@ -972,7 +974,7 @@ func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
 				}
 				return
 			}
-			attempt, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), rig.database.Pool, message, 1)
+			attempt, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), rig.database.Pool, message, 1)
 			if err != nil || attempt.State != model.DeliveryStateFailed || core.DerefForTest(attempt.Error) != conversations.ErrStaleFixFindingForTest.Error() {
 				t.Errorf("the stale finding's attempt reads %+v, %v; want it failed as stale", attempt, err)
 			}

@@ -40,6 +40,8 @@ type passState struct {
 	observe            bool
 	watched            time.Time
 	decided            string
+	// judgement is the judgment recorded with decided (merge_window_decision_inputs), 0 where none.
+	judgement int64
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
@@ -49,9 +51,10 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
-		coalesce((select input from merge_window_decision_inputs where repo=$1), '')
+		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
+		coalesce((select judgement from merge_window_decision_inputs where repo=$1), 0)
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
-		&mintRetry, &mintGiveWay, &s.observe, &s.decided)
+		&mintRetry, &mintGiveWay, &s.observe, &s.decided, &s.judgement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
@@ -234,9 +237,8 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 }
 
 type workerMemo struct {
-	base          string
-	answers       Answers
-	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
+	base    string
+	answers Answers
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {
@@ -296,6 +298,16 @@ func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpoo
 	return tx.Commit(ctx)
 }
 
+func (j publicationJournal) cancelUnsent(lease *pgxpool.Conn, attempt int64, invalidate, confirmed bool) error {
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	_, err := j.exec(ctx, lease, `with unsent as (
+		delete from merge_window_post_attempts where id=$1/*check*/ returning repo, head_sha)
+		update merge_window_verdicts v set confirmed=$3 from unsent
+		where $2 and v.repo=unsent.repo and v.head_sha=unsent.head_sha/*check*/`, attempt, invalidate, confirmed)
+	return err
+}
+
 func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, row verdictRow) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
@@ -318,10 +330,12 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
 	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
-	_, err := j.exec(ctx, e.Pool, `with receipt as (
-		update merge_window_post_attempts set received_run_id=$2, observe_after=null
-		where id=$1 and unresolved/*check*/ returning repo,head_sha)
-		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, j.channel())
+	statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
+		where id=$1 and unresolved/*check*/`
+	if !j.named() {
+		statement += ` returning pg_notify('` + MergeWindowChannel + `', '')`
+	}
+	_, err := j.exec(ctx, e.Pool, statement, attempt, id)
 	if err != nil {
 		e.log().Error(j.logPrefix+" record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
@@ -342,7 +356,7 @@ func (b *publicationReadBudget) take() error {
 	return nil
 }
 
-func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
+func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name string, held func() string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
 			when received_run_id=0 and success_held_until>$3 then success_held_until
@@ -405,6 +419,10 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 	if len(pending) == 0 {
 		return unread, len(unread) == 0
 	}
+	token := held()
+	if token == "" {
+		return unread, false
+	}
 	readCtx, cancel := e.clock().WithTimeout(ctx, max(0, now.Add(askTimeout).Sub(e.clock().Now())))
 	defer cancel()
 	appBefore := reads.remaining
@@ -420,7 +438,12 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 	}
 	appAttempted := reads.remaining < appBefore
 	all := true
-	for _, o := range pending {
+	for k, o := range pending {
+		if k > 0 {
+			if token = held(); token == "" {
+				return unread, false
+			}
+		}
 		head := o.head
 		var observation publicationObservation
 		readErr := appErr

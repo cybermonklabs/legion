@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -28,18 +27,22 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	inventory := natsgrant.LevelExample()
 	builderOf := map[config.NATSServiceKind]string{
 		config.NATSListener: "Listener", config.NATSWebhookListener: "WebhookListener", config.NATSEdgeListener: "Edge",
-		config.NATSDispatch: "Dispatch", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
+		config.NATSDispatch: "Dispatch", config.NATSDispatchListener: "DispatchListener", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
 		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
 		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
 		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
-		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "CatchupStore", config.NATSCatchupAnswer: "CatchupAnswer",
+		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
+		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
+		config.NATSConnectionCut: "ConnectionCut",
+		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
+		config.NATSSessionWatch: "SessionWatch",
 	}
 	unissued := []string{
-		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost",
-		"RoleDispatch", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string
@@ -64,13 +67,14 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
 	stores := 0
 	for _, layout := range layouts {
+		operator("HeldClientsOperator", natscred.ServiceUser, layout)
 		for _, account := range layout.StoreAccounts() {
 			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
 			stores++
 		}
 	}
 	require.Positive(t, stores, "no layout step declares a store account")
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		phases := []natsgrant.OperatorPhase{""}
 		if kind == config.NATSOperator {
 			phases = operatorPhases
@@ -88,20 +92,9 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	const project = "EXAMPLE"
 	daemon := config.NATSService{Kind: config.NATSDaemon, Account: inCluster(daemonAccount)}
 	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
-	heldDaemon := func(builder, connection string) {
-		permissions, err := entryGrant(held, daemon, "", connection)
-		require.NoError(t, err, builder)
-		grants = append(grants, grant{builder, issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
-	}
-	heldDaemon("WithinProjects(Daemon)", "")
-	consumers, err := natsgrant.DaemonConsumers(project)
+	permissions, err := entryGrant(held, daemon, "")
 	require.NoError(t, err)
-	for _, consumer := range consumers {
-		if consumer.NoGenerations {
-			continue
-		}
-		heldDaemon("DaemonGenerationGrant("+consumer.Name+")", consumer.Name+"/"+strings.Repeat("0", consumernames.FreshSuffixLength))
-	}
+	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
 
 	var signed, declared []string
 	for _, grant := range grants {

@@ -40,6 +40,7 @@ two_builds_setup() {
 
   work=''
   fake_envoy_pid=''
+  nats_pid=''
   base_pid=''
   head_pid=''
   target_url=''
@@ -60,6 +61,7 @@ cleanup() {
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
+  stop_pid "$nats_pid"
   stop_pid "$base_port_keeper_pid"
   stop_pid "$head_port_keeper_pid"
   if [ -n "$work" ]; then
@@ -137,6 +139,19 @@ two_builds_prerequisites() {
   note "base commit $base_sha"
 }
 
+two_builds_head_commit() {
+  local changed untracked
+  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
+  changed=$(git -C "$root" status --porcelain --untracked-files=no) ||
+    fail "git could not say whether this checkout has uncommitted changes"
+  [ -z "$changed" ] ||
+    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
+  untracked=$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy) ||
+    fail "git could not say whether packages/envoy holds untracked files"
+  [ -z "$untracked" ] ||
+    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+}
+
 two_builds_build() {
   local head_source=$2 head_tree=$root
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
@@ -151,10 +166,23 @@ two_builds_build() {
   go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
   note "built the base build from $base_sha and the head build from $head_tree, stamped $base_sha and $head_source"
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+    fail "./internal/testnats/cmd/natsd did not build"
 }
 
 two_builds_reset_database() {
   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
+}
+
+two_builds_nats() {
+  local address
+  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
+  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
+  address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
+    fail "natsd logged no client address; see $work/logs/nats.log"
+  nats_url=nats://$address
+  note "the bus of both builds on $nats_url"
 }
 
 two_builds_fake_envoy() {
@@ -199,12 +227,13 @@ start_server() {
     DISPATCH_IDENTITY=cookie
     DISPATCH_INSECURE_COOKIE=1
     DISPATCH_LISTEN_HOST=127.0.0.1
-    DISPATCH_NATS_DISABLED=1
     DISPATCH_PORT="$port"
     DISPATCH_SERVER_URL="http://127.0.0.1:$port"
     DISPATCH_WEB_DIST="$work/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+    ENVOY_MACHINE_ID=dispatch-local
     ENVOY_URL="http://127.0.0.1:$envoy_port"
+    NATS_URLS="$nats_url"
   )
   if [ -n "${two_builds_kept[$port]:-}" ]; then
     setting_flags "${settings[@]}" "$@"

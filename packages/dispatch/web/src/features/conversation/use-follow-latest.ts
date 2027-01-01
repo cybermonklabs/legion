@@ -48,7 +48,7 @@ export function useFollowLatest({
   ownSendCount: number;
 }): {
   atTop: boolean;
-  jumpToLatest: () => void;
+  jumpToLatest: () => HTMLElement | null;
   newestCardOnScreen: boolean;
   pinnedToTop: () => boolean;
 } {
@@ -89,6 +89,7 @@ export function useFollowLatest({
       putTheBoxAt(scroller, Math.max(target, 0));
     }
     followedAt.current = whereTheReaderIs(scroller);
+    return newest;
   }, []);
   useEffect(() => {
     const onScroll = (event?: Event) => {

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `/api/v2` document describes the query `mentions` of
+  `GET /api/v2/issues/{key}/reference-summary`. The member `mentions` of `ReferenceDirectionV2` is a
+  page or `null`, and only the answer to `mentions=false` holds `null`.
+time: 2026-12-31T21:30:00Z
+custom:
+    Issue: reference-summary

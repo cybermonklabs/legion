@@ -13,13 +13,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	apiMoveConversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func replyBlockOf(read *displaymodel.ReplyBlockRead) *model.ReplyBlock {
@@ -111,9 +112,9 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("the comment's replies = %#v, want the reply", parent.Replies)
 	}
 	apitest.RequireReplyBlock(t, "the comment's replies", parent.Replies[0].ReplyBlock, beta)
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
+	listed := apitest.ListIssueComments(t, handler, issue.Key)
 	found := false
-	for _, comment := range apitest.DecodeBody[[]model.Comment](t, listed) {
+	for _, comment := range listed {
 		switch comment.ID {
 		case reply.ID:
 			found = true
@@ -123,7 +124,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("the issue's comments omit the reply: %s", listed.Body.String())
+		t.Fatalf("the issue's comments omit the reply: %#v", listed)
 	}
 	created, _ := eventReplyBlock(t, handler, issue.Key, "comment.created", reply.ID)
 	apitest.RequireReplyBlock(t, "the comment.created payload", created, beta)
@@ -152,7 +153,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		&model.ReplyBlock{Node: "comment/" + nested.ID + "#b2", Ref: nestedRef + "#b-b2", BlockID: "b2", Text: "Two."})
 
 	post := func(input map[string]any) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", input, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", input, "alice")
 	}
 	apitest.RequireRefusal(t, "a block the comment does not hold", post(map[string]any{"body": "On b9.", "reply_to": x.ID, "reply_to_block": "b9"}),
 		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+x.ID)
@@ -200,7 +201,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	callback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", input)
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned.ID+"/replies", input)
 	}
 	apitest.RequireRefusal(t, "a callback naming a block the comment does not hold", callback(map[string]any{"body": "Wait.", "reply_to_block": "b9"}),
 		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+mentioned.ID)
@@ -232,7 +233,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	askCallback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+underAskMention.ID+"/reply", input)
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+underAskMention.ID+"/replies", input)
 	}
 	apitest.RequireRefusal(t, "a callback under an ask naming a block its comment does not hold",
 		askCallback(map[string]any{"body": "Wait.", "reply_to_block": "b9"}),
@@ -280,17 +281,17 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	rootEvent, _ := eventReplyBlock(t, handler, issue.Key, "message.created", root.ID)
 	apitest.RequireReplyBlock(t, "the root's message.created payload", rootEvent, nil)
-	thread := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+root.ID, nil, "alice"))
+	thread := testserver.ReadMessageThread(t, handler, root.ID)
 	apitest.RequireReplyBlock(t, "the thread's root", replyBlockOf(thread.Message.ReplyBlock), nil)
 	if len(thread.Replies) != 1 {
 		t.Fatalf("the thread's replies = %#v, want the reply", thread.Replies)
 	}
 	apitest.RequireReplyBlock(t, "the thread's reply", replyBlockOf(thread.Replies[0].ReplyBlock), two)
-	byID := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+reply.ID, nil, "alice"))
+	byID := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+reply.ID, nil, "alice"))
 	apitest.RequireReplyBlock(t, "the reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), two)
 
 	post := func(input map[string]any) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", input, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", input, "alice")
 	}
 	apitest.RequireRefusal(t, "a block the message does not hold", post(map[string]any{"body": "On b9.", "in_reply_to": root.ID, "in_reply_to_block": "b9"}),
 		"INVALID_MESSAGE", "in_reply_to_block b9 is not a block of message "+root.ID)
@@ -305,7 +306,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	replyTo := func(id, query string, input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+id+"/reply"+query, input)
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+id+"/replies"+query, input)
 	}
 	apitest.RequireRefusal(t, "a delivery reply naming a block the message does not hold", replyTo(targeted.ID, "", map[string]any{"body": "Tomorrow.", "in_reply_to_block": "b9"}),
 		"INVALID_MESSAGE", "in_reply_to_block b9 is not a block of message "+targeted.ID)
@@ -328,7 +329,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	apitest.RequireReplyBlock(t, "the retried reply, the stored answer", apitest.DecodeBody[model.Message](t, retried).ReplyBlock, tomorrow)
 
-	direct := apitest.DecodeBody[model.Message](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
+	direct := apitest.DecodeBody[model.Message](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Direct one.\n\nDirect two.", "delivery": "btw",
 	}, "alice"))
 	sessionAnswered := replyTo(direct.ID, "", map[string]any{"body": "On direct two.\n\nAnd more.", "in_reply_to_block": "b2"})
@@ -340,7 +341,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		&model.ReplyBlock{Node: "message/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."})
 	more := &model.ReplyBlock{Node: "message/" + sessionAnswer.ID + "#b2", BlockID: "b2", Text: "And more."}
 	sendsBefore := len(sent)
-	personReplied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
+	personReplied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Which more?", "delivery": "btw", "in_reply_to": sessionAnswer.ID, "in_reply_to_block": "b2",
 	}, "alice")
 	if personReplied.Code != http.StatusCreated {
@@ -361,13 +362,13 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireFrame("the person's reply's frame", sendsBefore)
 	sendsBefore = len(sent)
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+personReply.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+personReply.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the person's reply: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	requireFrame("the retried frame", sendsBefore)
-	conversations := apitest.DecodeBody[[]apiMoveConversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
-	var conversation *apiMoveConversations.AgentConversationReadForTest
+	conversations := testserver.AgentConversations(t, handler, "s1", "alice")
+	var conversation *apiconversations.AgentConversationReadForTest
 	for index := range conversations {
 		if conversations[index].Message.ID == direct.ID {
 			conversation = &conversations[index]
@@ -437,12 +438,12 @@ func TestAReplysQuoteOfADeletedPostCarriesThePostsMark(t *testing.T) {
 	}, "bob")
 	messageQuotes := func(deleted bool) {
 		t.Helper()
-		thread := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+message.ID, nil, "alice"))
+		thread := testserver.ReadMessageThread(t, handler, message.ID)
 		if len(thread.Replies) != 1 || thread.Replies[0].Message.ID != answer.ID {
 			t.Fatalf("the message thread's replies = %#v, want the reply", thread.Replies)
 		}
 		requireQuotedPostMark(t, "the message thread's reply", replyBlockOf(thread.Replies[0].ReplyBlock), deleted)
-		byID := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
+		byID := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
 		requireQuotedPostMark(t, "the message reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), deleted)
 	}
 	messageQuotes(false)
@@ -460,10 +461,10 @@ func quotedEdit(t *testing.T, handler http.Handler, step, path string) *time.Tim
 		ReplyBlock *model.ReplyBlock `json:"reply_block"`
 	}
 	read := apitest.DecodeBody[struct {
-		Comment quoting `json:"comment"`
+		quoting
 		Message quoting `json:"message"`
 	}](t, response)
-	block := read.Comment.ReplyBlock
+	block := read.ReplyBlock
 	if block == nil {
 		block = read.Message.ReplyBlock
 	}
@@ -481,7 +482,7 @@ func requireQuotedEdit(t *testing.T, handler http.Handler, step, path string, wa
 }
 
 // A reply's quote of a block carries the quoted post's edit, so the reads that print the reply
-// without its parent's own edited_at - GET /api/v1/comments/{id} and GET
+// without its parent's own edited_at - GET /api/v2/comments/{id} and GET
 // /api/v1/issues/{key}/messages/{id} of the reply - still say the parent was edited: no
 // edited_at while nobody edited the parent, and the parent's own edited_at once its author did.
 func TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit(t *testing.T) {
@@ -493,7 +494,7 @@ func TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit(t *testing.T) {
 	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "On two.", "reply_to": root.ID, "reply_to_block": "b2",
 	}, "bob")
-	replyPath := "/api/v1/comments/" + reply.ID
+	replyPath := "/api/v2/comments/" + reply.ID
 	requireQuotedEdit(t, handler, "the comment reply while its parent stands unedited", replyPath, nil)
 	rootEdit := apitest.EditThreadComment(t, handler, root.ID, "One, said again.\n\nTwo.", "alice")
 	requireQuotedEdit(t, handler, "the comment reply after its parent's edit", replyPath, &rootEdit)
@@ -521,6 +522,7 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Older replies", "before")
 	x := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
+	facts.LetRowsDiffer(t, database.Pool)
 	insert := func(column, parent, body string) string {
 		t.Helper()
 		var id string
@@ -539,13 +541,13 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	askReply := insert("ask_id", askID, "On the ask.")
 	for _, id := range []string{reply, askReply} {
 		owed := apitest.OweBlockGrammar(t, database, "comment", id)
-		if indexed, err := refs.ReindexOwed(context.Background(), database.Pool, owed, apitest.TestOrigins); err != nil || !indexed {
+		if indexed, err := refs.ReindexOwed(context.Background(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("reindex comment %s = %v (%v), want it indexed", id, indexed, err)
 		}
 	}
 
-	commentRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+x.ID, nil, "alice")
-	thread := apitest.DecodeBody[apitest.CommentThreadRead](t, commentRead)
+	commentRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+x.ID, nil, "alice")
+	thread := apitest.DecodeThread(t, commentRead.Body.Bytes(), func(read *apitest.CommentThreadRead) any { return &read.Comment })
 	if len(thread.Replies) != 1 || thread.Replies[0].ID != reply || !strings.Contains(commentRead.Body.String(), `"reply_block":null`) {
 		t.Fatalf("GET the comment = %s, want the older reply naming no block", commentRead.Body.String())
 	}

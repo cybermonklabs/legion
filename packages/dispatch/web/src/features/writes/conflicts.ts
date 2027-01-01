@@ -1,10 +1,14 @@
 import { type ApiError, apiErrorCodeIn } from "../../api/client";
 
+export const NEWER_WORDS_IN_ROW = "NEWER_WORDS_IN_ROW";
+
 const CONFLICT_WORDS: Readonly<Record<string, string>> = {
   ADVANCES_REVISION: "Not saved because another person changed it",
   ANSWER_NOT_CURRENT: "Not saved because a newer answer replaced the one it was for",
+  [NEWER_WORDS_IN_ROW]: "Not saved because newer words stand in the row",
   PRIORITY_CHANGED: "Not saved because another person changed it",
   PRIORITY_EXISTS: "Not saved because a priority with that id already exists",
+  REVIEW_VERSION_MOVED: "Not saved because a newer version of the document was saved",
 };
 
 const CONFLICT_CODES: ReadonlySet<string> = new Set(Object.keys(CONFLICT_WORDS));

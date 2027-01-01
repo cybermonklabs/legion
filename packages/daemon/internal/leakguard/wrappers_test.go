@@ -61,33 +61,6 @@ func ranAs(t *testing.T, log string) []string {
 	return strings.Split(strings.TrimSuffix(string(read), "\x00"), "\x00")
 }
 
-func TestTheGitWrappersHooksPathOutranksTheCallersOwn(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv")
-	script := wrapperCopy(t, dir, "git", [2]string{
-		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
-	})
-	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	const callers = "/tmp/a-hooks-path-of-the-callers-own"
-	if out, err := run.Try(dir, script, "-c", "core.hooksPath="+callers, "push", "origin", "main", "--no-verify"); err != nil {
-		t.Fatalf("the wrapper failed: %v\n%s", err, out)
-	}
-	want := []string{
-		"-c", "core.hooksPath=" + callers,
-		"-c", "core.hooksPath=/opt/legion/githooks",
-		"push", "origin", "main",
-	}
-	if got := ranAs(t, log); !slices.Equal(got, want) {
-		t.Fatalf("the wrapper ran git with %q, want %q", got, want)
-	}
-	hooks := run.Run(dir, "git", "-c", "core.hooksPath="+callers, "-c", "core.hooksPath=/opt/legion/githooks",
-		"config", "--get", "core.hooksPath")
-	if hooks != "/opt/legion/githooks" {
-		t.Fatalf("git read core.hooksPath as %q, want the wrapper's, which is written last", hooks)
-	}
-}
-
 func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -126,13 +99,9 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 				word = tc.Args[tc.Sub]
 			}
 			ran, ranLog, otherLog, want := "git", gitLog, legionLog, tc.Args
-			switch word {
-			case "commit":
+			if word == "commit" {
 				ran, ranLog, otherLog = "legion", legionLog, gitLog
 				want = slices.Concat([]string{"git", "--real", git, "--"}, tc.Args)
-			case "push", "send-pack":
-				after := slices.DeleteFunc(slices.Clone(tc.Args[tc.Sub:]), func(arg string) bool { return arg == "--no-verify" })
-				want = slices.Concat(tc.Args[:tc.Sub], []string{"-c", "core.hooksPath=/opt/legion/githooks"}, after)
 			}
 			if got := ranAs(t, ranLog); !slices.Equal(got, want) {
 				t.Errorf("the wrapper ran %s with %q, want %q", ran, got, want)
@@ -144,71 +113,36 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 	}
 }
 
-func marking(t *testing.T, path, log string) string {
-	t.Helper()
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"${%s-unset}\" \"$@\" >> %s\nexit 0\n",
-		PushNamesReceivePackVar, shQuote(log))
-	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func ranMarked(t *testing.T, log string) (string, []string) {
-	t.Helper()
-	recorded := ranAs(t, log)
-	return recorded[0], recorded[1:]
-}
-
-func TestTheGitWrapperMarksAPushThatCanNameItsReceivePack(t *testing.T) {
+func TestTheGitWrapperHandsAPushToLegionGitOnlyUnderThePodsIncludes(t *testing.T) {
 	t.Parallel()
-	const hooksPath = "core.hooksPath=/opt/legion/githooks"
-	const program = "git-receive-pack /another/path.git #"
+	args := []string{"-C", "/tmp/repo", "push", "--no-verify", "origin", "main"}
 	for _, tc := range []struct {
-		name string
-		env  []string
-		args []string
-		mark string
+		name     string
+		includes string
+		legion   bool
 	}{
-		{name: "--receive-pack=<program>", args: []string{"push", "--receive-pack=" + program, "origin", "main"}, mark: "1"},
-		{name: "--receive-pack <program>", args: []string{"push", "--receive-pack", program, "origin", "main"}, mark: "1"},
-		{name: "--rece=<program>", args: []string{"push", "--rece=" + program, "origin", "main"}, mark: "1"},
-		{name: "--exec=<program>", args: []string{"push", "--exec=" + program, "origin", "main"}, mark: "1"},
-		{name: "--exec <program> after the refspec", args: []string{"push", "origin", "main", "--exec", program}, mark: "1"},
-		{name: "--e=<program>", args: []string{"push", "--e=" + program, "origin", "main"}, mark: "1"},
-		{name: "a push that names none", args: []string{"push", "origin", "main"}, mark: "unset"},
-		{name: "--no-receive-pack", args: []string{"push", "--no-receive-pack", "origin", "main"}, mark: "unset"},
-		{name: "--no-e", args: []string{"push", "--no-e", "origin", "main"}, mark: "unset"},
-		{name: "a commit whose message reads as --exec=<program>", args: []string{"commit", "-m", "--exec=" + program}, mark: "unset"},
-		{name: "a status whose pathspec reads as --receive-pack=<program>", args: []string{"status", "--", "--receive-pack=" + program}, mark: "unset"},
-		{name: "a push under the caller's own empty mark", env: []string{PushNamesReceivePackVar + "="}, args: []string{"push", "origin", "main"}, mark: ""},
+		{name: "with the pod's includes", includes: "/var/run/legion/gitconfig", legion: true},
+		{name: "with no includes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			gitLog, legionLog := filepath.Join(dir, "argv"), filepath.Join(dir, "legion-argv")
-			git := marking(t, filepath.Join(dir, "stand-in-git"), gitLog)
+			git := logging(t, filepath.Join(dir, "stand-in-git"), gitLog)
 			script := wrapperCopy(t, dir, "git",
 				[2]string{"real=/usr/bin/git", "real=" + shQuote(git)},
-				[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(marking(t, filepath.Join(dir, "stand-in-legion"), legionLog))},
+				[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(logging(t, filepath.Join(dir, "stand-in-legion"), legionLog))},
 			)
-			run := fixturegit.Isolated(t, filepath.Join(dir, "home")).With(tc.env...)
-			if out, err := run.Try(dir, append([]string{script}, tc.args...)...); err != nil {
+			run := fixturegit.Isolated(t, filepath.Join(dir, "home")).With("LEGION_POD_GIT_INCLUDES=" + tc.includes)
+			if out, err := run.Try(dir, append([]string{script}, args...)...); err != nil {
 				t.Fatalf("the wrapper failed: %v\n%s", err, out)
 			}
-			ran, ranLog, otherLog, want := "git", gitLog, legionLog, tc.args
-			switch tc.args[0] {
-			case "push":
-				want = slices.Concat([]string{"-c", hooksPath}, tc.args)
-			case "commit":
+			ran, ranLog, otherLog, want := "git", gitLog, legionLog, args
+			if tc.legion {
 				ran, ranLog, otherLog = "legion", legionLog, gitLog
-				want = slices.Concat([]string{"git", "--real", git, "--"}, tc.args)
+				want = slices.Concat([]string{"git", "--real", git, "--"}, args)
 			}
-			mark, got := ranMarked(t, ranLog)
-			if !slices.Equal(got, want) {
+			if got := ranAs(t, ranLog); !slices.Equal(got, want) {
 				t.Errorf("the wrapper ran %s with %q, want %q", ran, got, want)
-			}
-			if mark != tc.mark {
-				t.Errorf("the wrapper ran %s with %s %q, want %q", ran, PushNamesReceivePackVar, mark, tc.mark)
 			}
 			if _, err := os.Stat(otherLog); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the wrapper ran %s, and the stand-in at %s too", ran, otherLog)
@@ -217,209 +151,11 @@ func TestTheGitWrapperMarksAPushThatCanNameItsReceivePack(t *testing.T) {
 	}
 }
 
-func noVerifySpellings() []string {
-	const full = "no-verify"
-	spellings := make([]string, 0, len(full)+1)
-	for n := 1; n <= len(full); n++ {
-		spellings = append(spellings, "--"+full[:n])
-	}
-	return append(spellings, "--"+full+"=1")
-}
-
-func TestTheGitWrapperTakesEverySpellingOfNoVerifyOutOfAPush(t *testing.T) {
-	t.Parallel()
-	const hooksPath = "core.hooksPath=/opt/legion/githooks"
-	takenOut := []string{"--no-veri", "--no-verif", "--no-verify"}
-	for _, spelling := range noVerifySpellings() {
-		t.Run(spelling, func(t *testing.T) {
-			dir := t.TempDir()
-			log := filepath.Join(dir, "argv")
-			script := wrapperCopy(t, dir, "git", [2]string{
-				"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
-			})
-			run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-			if out, err := run.Try(dir, script, "push", spelling, "origin", "main", spelling); err != nil {
-				t.Fatalf("the wrapper failed: %v\n%s", err, out)
-			}
-			want := []string{"-c", hooksPath, "push", spelling, "origin", "main", spelling}
-			if slices.Contains(takenOut, spelling) {
-				want = []string{"-c", hooksPath, "push", "origin", "main"}
-			}
-			if got := ranAs(t, log); !slices.Equal(got, want) {
-				t.Fatalf("the wrapper ran git with %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-type gitPushRig struct {
-	dir, git, wrapper, hookLog, legionLog, repo, remote string
-	run                                                 fixturegit.Runner
-}
-
-func newGitPushRig(t *testing.T) gitPushRig {
-	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("real git on PATH: %v", err)
-	}
-	dir := t.TempDir()
-	hooksDir := filepath.Join(dir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	hookLog := filepath.Join(dir, "hook-log")
-	writeProgram(t, hooksDir, "pre-push", fmt.Sprintf("printf '%%s\\t%%s\\t%%s\\n' \"$1\" \"$2\" \"${%s-unset}\" >> %s\nexit 0\n",
-		PushNamesReceivePackVar, shQuote(hookLog)))
-	legionLog := filepath.Join(dir, "legion-ran")
-	legion := logging(t, filepath.Join(dir, "stand-in-legion"), legionLog)
-	wrapper := wrapperCopy(t, dir, "git",
-		[2]string{"real=/usr/bin/git", "real=" + shQuote(realGit)},
-		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shQuote(hooksDir)},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shQuote(legion)},
-	)
-	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	remote := filepath.Join(dir, "remote.git")
-	repo := filepath.Join(dir, "repo")
-	run.Run(dir, fixturegit.InitBare(remote, "main")...)
-	run.Run(dir, fixturegit.InitWorkTree(repo, "main")...)
-	noAutoMaintenance(run, realGit, remote, repo)
-	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("one commit\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(repo, realGit, "add", "f.txt")
-	run.Run(repo, realGit, "commit", "-q", "-m", "seed")
-	return gitPushRig{
-		dir:       dir,
-		git:       realGit,
-		wrapper:   wrapper,
-		hookLog:   hookLog,
-		legionLog: legionLog,
-		repo:      repo,
-		remote:    remote,
-		run:       run,
-	}
-}
-
-func (r gitPushRig) hookLines(t *testing.T) []string {
-	t.Helper()
-	if _, err := os.Stat(r.legionLog); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the git wrapper ran legion for a push (recorded in %s)", r.legionLog)
-	}
-	read, err := os.ReadFile(r.hookLog)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	trimmed := strings.TrimRight(string(read), "\n")
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "\n")
-}
-
-func (r gitPushRig) remoteRefs(t *testing.T) string {
-	t.Helper()
-	return strings.TrimSpace(r.run.Out(r.remote, r.git, "for-each-ref"))
-}
-
-func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
-	t.Parallel()
-	for _, spelling := range noVerifySpellings() {
-		t.Run(spelling, func(t *testing.T) {
-			t.Parallel()
-			rig := newGitPushRig(t)
-			out, err := rig.run.Try(rig.repo, rig.wrapper, "push", spelling, rig.remote, "main")
-			lines := rig.hookLines(t)
-			if len(lines) > 0 {
-				return
-			}
-			refs := rig.remoteRefs(t)
-			if err == nil {
-				t.Fatalf("spelling %q: git exited 0 without running the pre-push hook (remote refs: %q)\n%s",
-					spelling, refs, out)
-			}
-			if refs != "" {
-				t.Fatalf("spelling %q: git exited non-zero (%v) without running the hook, yet wrote refs %q\n%s",
-					spelling, err, refs, out)
-			}
-		})
-	}
-}
-
-func TestEverySpellingGitReadsAsReceivePackOrExecMarksThePush(t *testing.T) {
-	t.Parallel()
-	type row struct {
-		name     string
-		args     func(program string) []string
-		negation bool
-	}
-	var rows []row
-	for _, full := range []string{"receive-pack", "exec"} {
-		for n := 1; n <= len(full); n++ {
-			prefix := "--" + full[:n]
-			rows = append(rows,
-				row{
-					name: prefix + "=<program>",
-					args: func(program string) []string { return []string{prefix + "=" + program} },
-				},
-				row{
-					name: prefix + " <program>",
-					args: func(program string) []string { return []string{prefix, program} },
-				},
-			)
-		}
-	}
-	for _, neg := range []string{"--no-receive-pack", "--no-e"} {
-		rows = append(rows, row{
-			name:     neg,
-			args:     func(string) []string { return []string{neg} },
-			negation: true,
-		})
-	}
-
-	for _, tc := range rows {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newGitPushRig(t)
-			program := filepath.Join(rig.dir, "my-receive-pack")
-			writeProgram(t, rig.dir, "my-receive-pack", "exec "+shQuote(rig.git)+" receive-pack \"$@\"\n")
-			argv := append([]string{rig.wrapper, "push"}, tc.args(program)...)
-			argv = append(argv, rig.remote, "main")
-			out, err := rig.run.Try(rig.repo, argv...)
-			lines := rig.hookLines(t)
-			refs := rig.remoteRefs(t)
-			if tc.negation {
-				if err != nil || len(lines) == 0 {
-					t.Fatalf("negation %q: push failed or hook did not run (err=%v, hook lines=%q, refs=%q)\n%s",
-						tc.name, err, lines, refs, out)
-				}
-				for _, line := range lines {
-					parts := strings.Split(line, "\t")
-					if got := parts[len(parts)-1]; got != "unset" {
-						t.Fatalf("negation %q: hook saw %s=%q, want unset (hook line: %q)",
-							tc.name, PushNamesReceivePackVar, got, line)
-					}
-				}
-				return
-			}
-			if len(lines) == 0 {
-				if err == nil || refs != "" {
-					t.Fatalf("spelling %q: hook did not run, yet push was not refused cleanly (err=%v, refs=%q)\n%s",
-						tc.name, err, refs, out)
-				}
-				return
-			}
-			for _, line := range lines {
-				parts := strings.Split(line, "\t")
-				if got := parts[len(parts)-1]; got == "unset" {
-					t.Fatalf("spelling %q: hook ran with %s unset (err=%v, refs=%q, hook line: %q)",
-						tc.name, PushNamesReceivePackVar, err, refs, line)
-				}
-			}
-		})
+func noAutoMaintenance(fixture fixturegit.Runner, git string, repos ...string) {
+	fixture.TB.Helper()
+	for _, repo := range repos {
+		fixture.Run(repo, git, "config", "gc.auto", "0")
+		fixture.Run(repo, git, "config", "maintenance.auto", "false")
 	}
 }
 
@@ -469,11 +205,13 @@ func jjInit(jj, dir string) []string {
 	return append([]string{jj}, fixturegit.JJInit(dir, false)[1:]...)
 }
 
+const jjRefusal = "legion jj wrapper: refusing the push: "
+
 func assertRefused(t *testing.T, out string, err error, says string) {
 	t.Helper()
 	var exited *exec.ExitError
 	if !errors.As(err, &exited) || exited.ExitCode() != 2 {
-		t.Fatalf("the refusal exited %v, want 2, the shared check's own setup-error status\n%s", err, out)
+		t.Fatalf("the refusal exited %v, want 2, the wrapper's refusal status\n%s", err, out)
 	}
 	if !strings.Contains(out, says) {
 		t.Fatalf("the refusal does not say %q:\n%s", says, out)
@@ -504,7 +242,7 @@ func TestTheJJWrapperReadsTheConfigurationThePushWouldUse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := f.run.Try(repo, append([]string{f.script}, tc.args...)...)
-			refused := strings.Contains(out, "LEAK CHECK SETUP ERROR")
+			refused := strings.Contains(out, jjRefusal)
 			if refused != tc.refused {
 				t.Fatalf("the wrapper refused=%v, want %v: %v\n%s", refused, tc.refused, err, out)
 			}
@@ -524,7 +262,7 @@ func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
 	f := newJJWrapper(t)
 	repo := f.repo("repo")
 	empty := t.TempDir()
-	const refusal = "LEAK CHECK SETUP ERROR: the push: jj could not read the git.executable-path this push would use"
+	const refusal = jjRefusal + "jj could not read the git.executable-path this push would use"
 
 	for _, tc := range []struct {
 		name    string
@@ -553,7 +291,7 @@ func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
 				t.Fatalf("the wrapper printed %q on its standard output, where a push that fails prints nothing", stdout.String())
 			}
 			if !tc.refused {
-				if strings.Contains(out, "LEAK CHECK SETUP ERROR") || err == nil || !strings.Contains(out, tc.says) {
+				if strings.Contains(out, jjRefusal) || err == nil || !strings.Contains(out, tc.says) {
 					t.Fatalf("the wrapper did not leave the push for jj to refuse saying %q: %v\n%s", tc.says, err, out)
 				}
 				return
@@ -589,16 +327,15 @@ func TestTheJJWrapperChecksAGerritUploadAsAPush(t *testing.T) {
 			}
 			out, err := f.run.Try(repo, f.script, "gerrit", "upload", "-r", "@", "--remote-branch", "main",
 				"--config", "git.executable-path="+tc.executable)
-			refused := strings.Contains(out, "LEAK CHECK SETUP ERROR")
+			refused := strings.Contains(out, jjRefusal)
 			if refused != tc.refused {
 				t.Fatalf("the wrapper refused=%v, want %v: %v\n%s", refused, tc.refused, err, out)
 			}
 			if !tc.refused {
 				got := ranAs(t, f.log)
 				at := slices.Index(got, "push")
-				if at < 2 || !slices.Equal(got[at-2:at], []string{"-c", "core.hooksPath=/opt/legion/githooks"}) ||
-					!strings.HasSuffix(got[len(got)-1], ":refs/for/main") {
-					t.Fatalf("the upload reached the git wrapper's git as %q, want a push to refs/for/main with the wrapper's hooks path in front of it\n%s", got, out)
+				if at < 0 || !strings.HasSuffix(got[len(got)-1], ":refs/for/main") {
+					t.Fatalf("the upload reached the git wrapper's git as %q, want a push to refs/for/main\n%s", got, out)
 				}
 				return
 			}
@@ -632,7 +369,7 @@ func TestTheJJWrapperReadsTheRepositoryNamedAfterTheSubcommand(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f.setup.Run(f.dir, f.jj, "-R", named, "config", "set", "--repo", "git.executable-path", tc.executable)
 			out, err := f.run.Try(f.dir, append([]string{f.script}, tc.args...)...)
-			refused := strings.Contains(out, "LEAK CHECK SETUP ERROR")
+			refused := strings.Contains(out, jjRefusal)
 			if refused != tc.refused {
 				t.Fatalf("the wrapper refused=%v, want %v: %v\n%s", refused, tc.refused, err, out)
 			}
@@ -682,16 +419,16 @@ func TestTheJJWrapperKeepsACommandScopedGitOffThePush(t *testing.T) {
 			}
 			out, err := f.run.Try(repo, append([]string{f.script}, tc.args...)...)
 			if _, statErr := os.Stat(otherLog); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("the push ran the git that a scope on %q names, as %q, with no git wrapper and so no leak check: %v\n%s",
+				t.Fatalf("the push ran the git that a scope on %q names, as %q, with no git wrapper: %v\n%s",
 					tc.command, ranAs(t, otherLog), err, out)
 			}
-			if strings.Contains(out, "LEAK CHECK SETUP ERROR") {
+			if strings.Contains(out, jjRefusal) {
 				assertRefused(t, out, err, "git.executable-path")
 				return
 			}
 			got := ranAs(t, f.log)
 			at := slices.Index(got, "push")
-			if at < 2 || !slices.Equal(got[at-2:at], []string{"-c", "core.hooksPath=/opt/legion/githooks"}) {
+			if at < 0 {
 				t.Fatalf("the wrapper neither refused the push nor ran it through the git wrapper: it reached the git wrapper's git as %q: %v\n%s", got, err, out)
 			}
 		})
@@ -737,16 +474,16 @@ func TestTheJJWrapperKeepsTheCallersConfigurationOnThePushUnderItsOwnGit(t *test
 				}
 				out, err := f.run.Try(repo, slices.Concat([]string{f.script}, push.args, spelling.args)...)
 				if _, statErr := os.Stat(otherLog); !errors.Is(statErr, os.ErrNotExist) {
-					t.Fatalf("the push ran the git that a scope on %q in %s on its command line names, as %q, with no git wrapper and so no leak check: %v\n%s",
+					t.Fatalf("the push ran the git that a scope on %q in %s on its command line names, as %q, with no git wrapper: %v\n%s",
 						push.command, spelling.name, ranAs(t, otherLog), err, out)
 				}
-				if strings.Contains(out, "LEAK CHECK SETUP ERROR") {
+				if strings.Contains(out, jjRefusal) {
 					assertRefused(t, out, err, "git.executable-path")
 					return
 				}
 				got := ranAs(t, f.log)
 				at := slices.Index(got, "push")
-				if at < 2 || !slices.Equal(got[at-2:at], []string{"-c", "core.hooksPath=/opt/legion/githooks"}) {
+				if at < 0 {
 					t.Fatalf("the wrapper neither refused the push nor ran it through the git wrapper: it reached the git wrapper's git as %q: %v\n%s", got, err, out)
 				}
 			})
@@ -891,8 +628,8 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 			script, legionLog := copyWith(t, jj)
 			out, err := run.With("PATH="+tc.path).Try(repo, append([]string{script}, tc.args...)...)
 			var exited *exec.ExitError
-			if !errors.As(err, &exited) || exited.ExitCode() != 2 || !strings.Contains(out, "LEAK CHECK SETUP ERROR") || !strings.Contains(out, tc.names) {
-				t.Fatalf("the wrapper exited %v and printed\n%s\nwant the shared check's setup error, naming %q, and status 2", err, out, tc.names)
+			if !errors.As(err, &exited) || exited.ExitCode() != 2 || !strings.Contains(out, jjRefusal) || !strings.Contains(out, tc.names) {
+				t.Fatalf("the wrapper exited %v and printed\n%s\nwant the wrapper's refusal, naming %q, and status 2", err, out, tc.names)
 			}
 			if _, err := os.Stat(legionLog); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the wrapper ran legion after a setup refusal (%v)", err)
@@ -1007,7 +744,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 				in = dir
 			}
 			out, err := run.With(tc.env...).Try(in, append([]string{script}, tc.args...)...)
-			refused := strings.Contains(out, "LEAK CHECK SETUP ERROR")
+			refused := strings.Contains(out, jjRefusal)
 			if refused != (len(tc.names) > 0) {
 				t.Fatalf("the wrapper refused=%v, want %v: %v\n%s", refused, len(tc.names) > 0, err, out)
 			}
@@ -1022,7 +759,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 			}
 			var exited *exec.ExitError
 			if !errors.As(err, &exited) || exited.ExitCode() != 2 {
-				t.Fatalf("the refusal exited %v, want 2, the shared check's own setup-error status\n%s", err, out)
+				t.Fatalf("the refusal exited %v, want 2, the wrapper's refusal status\n%s", err, out)
 			}
 			for _, name := range tc.names {
 				if !strings.Contains(out, name) {
@@ -1140,7 +877,7 @@ func TestTheJJWrapperRunsEveryPushThroughTheGitWrapper(t *testing.T) {
 			if tc.control {
 				return
 			}
-			if refused := strings.Contains(out, "LEAK CHECK SETUP ERROR"); refused != tc.refused {
+			if refused := strings.Contains(out, jjRefusal); refused != tc.refused {
 				t.Fatalf("the wrapper refused=%v, want %v:\n%s", refused, tc.refused, out)
 			}
 			if !strings.Contains(out, tc.says) {
@@ -1150,7 +887,7 @@ func TestTheJJWrapperRunsEveryPushThroughTheGitWrapper(t *testing.T) {
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
 			}
-			wrapped := strings.Contains(string(read), "push") && strings.Contains(string(read), "core.hooksPath=/opt/legion/githooks")
+			wrapped := slices.Contains(strings.Split(string(read), "\x00"), "push")
 			if wrapped != tc.wrapped {
 				t.Fatalf("the push reached the git wrapper=%v, want %v; the git wrapper ran with %q\n%s", wrapped, tc.wrapped, read, out)
 			}

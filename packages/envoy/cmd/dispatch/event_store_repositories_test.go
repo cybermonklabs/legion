@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -111,7 +112,9 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 }
 
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
@@ -198,7 +201,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	worker := func() *telemetry.Snapshot {
 		t.Helper()
 		cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
-		if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+		if !telemetry.Run(ctx, cfg, telemetrytest.Unlocked, clock.Real(), time.Hour) {
 			t.Fatal("a worker's boot did not end its migrations")
 		}
 		return telemetry.NewSnapshot(cfg)
@@ -269,7 +272,9 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
 func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	ctx := t.Context()
 	database := openEventStorePostgres(t)
 	databaseURL := database.Pool.Config().ConnString()
@@ -303,7 +308,7 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	}
 	name := func(project, repository string) {
 		t.Helper()
-		if _, err := process.tryCall(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repository), http.StatusOK); err != nil {
+		if _, err := process.tryCall(http.MethodPatch, "/api/v2/projects/"+project, fmt.Sprintf(`{"default_repository":%q}`, repository), http.StatusOK); err != nil {
 			t.Fatalf("name %s %s's default repository: %v", repository, project, err)
 		}
 	}
@@ -408,6 +413,7 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
+	options.Logger = envoybustest.Logger(t)
 	eventStore := telemetrytest.Start(t, options)
 	ctx, database := t.Context(), openEventStorePostgres(t)
 	private := uniqueProjectKey(t, "PV")

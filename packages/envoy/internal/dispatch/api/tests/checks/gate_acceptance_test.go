@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -199,7 +198,7 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	write := func(path string, body map[string]any) {
 		t.Helper()
 		body["actor"] = apitest.DaemonSessionOf("INFRA")
-		resp := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+issue+path, token, body))
+		resp := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+path, token, body))
 		if resp.Code != http.StatusOK {
 			t.Fatalf("INFRA daemon writes %s on %s: HTTP %d, %s", path, issue, resp.Code, resp.Body.String())
 		}
@@ -237,6 +236,7 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			r.Head(t, 70, branch, head, nil)
 			pr := gatePullRequest(r.issue, head, 70)
 			pr.HeadRef = branch
+			mergewindowtest.SetGitHubInputs(&pr, r.base)
 			snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, PullRequests: []mergewindow.PullRequest{pr}}
 			pool := api.ServerDepsForTest(r.served).Store.Pool
 			view := mergebot.View{Bot: &mergebot.Bot{
@@ -252,7 +252,7 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			}
 			check := func(state string, want bool) {
 				t.Helper()
-				got := view.WouldTake(t.Context(), snapshot, pr)
+				got := view.WouldTake(t.Context(), snapshot, pr, r.base)
 				if got.Take != want || got.Unread != "" {
 					t.Errorf("%s: would take = %+v; want %t and fully read", state, got, want)
 				}
@@ -321,7 +321,7 @@ func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, false)
 	id := passOwnerAcceptance(t, r, "")
 	requireAcceptanceReadiness(t, r, head, false)
-	apitest.PutCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": apitest.DaemonSessionOf("GATE"), "end_commit": head})
+	apitest.PutCommitsOK(t, r.handler, "/api/v2", r.issue, id, map[string]any{"actor": apitest.DaemonSessionOf("GATE"), "end_commit": head})
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
@@ -340,14 +340,14 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	hers := func(started time.Time, result string) {
 		t.Helper()
 		id := uuid.NewString()
-		written := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id, map[string]any{
+		written := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
 			"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
 			"started_at": started, "result": result, "ended_at": started.Add(time.Minute),
 		}, "alice")
 		if written.Code != http.StatusOK {
 			t.Fatalf("alice's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 		}
-		commits := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id+"/commit-set",
+		commits := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id+"/commit-set",
 			map[string]any{"end_commit": head}, "alice")
 		if commits.Code != http.StatusOK {
 			t.Fatalf("alice's accepted head: status=%d body=%s, want 200", commits.Code, commits.Body.String())
@@ -361,32 +361,26 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
+// An acceptance carries neither to an ordinary commit on the accepted head nor to a merge of
+// another task's branch into it. The merge is there for the base that the gate sends the worker:
+// an ordinary commit is refused whatever base it sends.
 func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
 	accepted := h.Origin.SHA("p11")
 	passOwnerAcceptance(t, r, accepted)
 	requireAcceptanceReadiness(t, r, accepted, true)
-	own := h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
+	work := h.Origin.Clone(t)
+	own := h.Origin.Commit(t, work, accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
 	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, own, "open", r.issue)
 	requireAcceptanceReadiness(t, r, own, false)
-}
 
-func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
-	t.Parallel()
-	r, h := newAcceptanceGateRig(t, true)
-	accepted := h.Origin.SHA("p11")
-	passOwnerAcceptance(t, r, accepted)
-	work := h.Origin.Clone(t)
-	base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance the base", map[string]string{"base.txt": "a base change\n"})
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
-	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
-	h.Origin.Push(t, work, head)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
-	r.base = base
-	requireAcceptanceReadiness(t, r, head, true)
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
+	merged := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Push(t, work, merged)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, merged, "open", r.issue)
+	requireAcceptanceReadiness(t, r, merged, false)
 }
 
 // TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords carries the owner's
@@ -438,60 +432,6 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 			r.base = base
 			requireAcceptanceReadiness(t, r, head, true)
-		})
-	}
-}
-
-func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T) {
-	t.Parallel()
-	r, h := newAcceptanceGateRig(t, true)
-	accepted := h.Origin.SHA("p11")
-	passOwnerAcceptance(t, r, accepted)
-	requireAcceptanceReadiness(t, r, accepted, true)
-	work := h.Origin.Clone(t)
-	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
-	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
-	h.Origin.Push(t, work, head)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-	requireAcceptanceReadiness(t, r, head, false)
-}
-
-// TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds makes a two-parent
-// commit of the accepted head, p11, and main's old head, which p11 already holds, with a file of
-// its own, in either parent order. It brings no base commit in, so the owner's acceptance at p11
-// does not carry to it.
-func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		baseFirst bool
-	}{
-		{"the accepted head first", false},
-		{"main's old head first", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, h := newAcceptanceGateRig(t, true)
-			accepted, held := h.Origin.SHA("p11"), h.Origin.SHA("main")
-			passOwnerAcceptance(t, r, accepted)
-			work := h.Origin.Clone(t)
-			base := h.Origin.Commit(t, work, held, "advance the base", map[string]string{"base.txt": "a base change\n"})
-			h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-			if err := os.WriteFile(filepath.Join(work, "own.txt"), []byte("an own change beside a held commit\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			h.Origin.Git(t, work, "add", "-A")
-			first, second := accepted, held
-			if row.baseFirst {
-				first, second = held, accepted
-			}
-			head := h.Origin.Git(t, work, "commit-tree", "-m", "merge main's old head, with an edit", "-p", first, "-p", second, h.Origin.Git(t, work, "write-tree"))
-			h.Origin.Push(t, work, head)
-			apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
-			r.base = base
-			requireAcceptanceReadiness(t, r, head, false)
 		})
 	}
 }
@@ -590,27 +530,20 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	}
 	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, 70)
 
-	priority := 1
-	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
-	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue, Project: "GATE", Priority: &priority, BoardRank: "a",
-			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+	pr := gatePullRequest(r.issue, head, 70)
+	mergewindowtest.SetGitHubInputs(&pr, r.base)
 	var passAt time.Time
 	if err := pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 		t.Fatal(err)
 	}
-	now := passAt
 	records := mergebotstore.New(pool)
 	var logged logtest.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{r.repo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{r.repo: 4},
-		Store: records, Results: r.gate.ResultsAt, Now: func() time.Time { return now },
+		Store: records, Results: r.gate.ResultsAt, Now: func() time.Time { return passAt },
 		Log: slog.New(slog.NewJSONHandler(&logged, nil))}
-	bot.OnEvaluation(t.Context(), r.repo, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base,
+	bot.OnEvaluation(t.Context(), r.repo, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, GitHubReadinessCompleteAt: &passAt,
 		PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt),
 		Admissions: []mergewindow.Admission{{Number: 70, Head: head, Kind: mergewindow.Free}}})
-	now = now.Add(mergebot.ActiveFor + time.Second)
 	bot.Step(t.Context())
 	group, held, err := records.LastGroup(t.Context(), r.repo)
 	if err != nil || !held || len(group.Members) != 0 || len(group.LeftOut) != 1 ||
