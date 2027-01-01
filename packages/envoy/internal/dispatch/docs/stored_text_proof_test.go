@@ -56,9 +56,10 @@ func TestATextReadAfterAWriteOfThisProcessBuildsNoDocumentRead(t *testing.T) {
 			settleCurrentGeneration(t, service, id)
 			return err
 		}},
-		{"an upload", func(_ *testing.T, service *Service, id, _, with string) error {
+		{"an upload", func(t *testing.T, service *Service, id, _, with string) error {
+			base := liveDocumentToken(t, service, id)
 			return joinedWrite(service, func(ctx context.Context) error {
-				stored, err := service.ReplaceText(ctx, id, "The "+with+" fox.\n", reuseAgent, nil)
+				stored, err := service.ReplaceText(ctx, id, "The "+with+" fox.\n", reuseAgent, base)
 				if err != nil {
 					return err
 				}
