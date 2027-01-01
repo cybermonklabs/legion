@@ -256,7 +256,7 @@ function drawThreadsTab({
     spyOn(api, "listCommentThreads").mockImplementation(() => commentList()),
     spyOn(api, "listMessageThreads").mockImplementation(async (_key, narrowing) => {
       const listed = client.getQueryData(
-        issueMessageThreadsQuery(ISSUE.key, { person: narrowing.person ?? "in" }).queryKey
+        issueMessageThreadsQuery(ISSUE.key, { person: narrowing?.person ?? "in" }).queryKey
       )?.pages[0];
       if (listed === undefined) throw absent();
       return listed;
