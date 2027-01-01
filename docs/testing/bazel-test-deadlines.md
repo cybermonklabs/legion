@@ -59,7 +59,7 @@ A test's bounds come in this order, so a Go test binary that rules_go builds and
    Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `cmdtest.Main`, the daemon's `testnats.Main`).
    `testwait.Run` cuts `-test.timeout` to the whole milliseconds left until `LEGION_DEADLINE_END` where that is shorter, and sets the flag again either way, so in a binary that rules_go builds the test main's cut counts what is left until `LEGION_ACTION_DEADLINE_MS` from there, just before `m.Run`.
    When a daemon test calls `fixtureenv.Guard` before `testwait.Run`, Guard preserves `LEGION_DEADLINE_END` and `LEGION_DEADLINE_BUDGET` ([A test that starts jj or git inherits no pod's environment](a-test-that-starts-jj-or-git-inherits-no-pods-environment.md)).
-   The quality tools' `testgit.Guard` preserves `LEGION_DEADLINE_END`.
+   The quality tools' `testgit.Guard` preserves both variables as well.
    `deadline.sh` also exports the budget as `LEGION_DEADLINE_BUDGET`, which nothing shortens: it is the target's deadline less 5 s, whatever the run has spent.
    Envoy's `testwait.Bubble` gives a `testing/synctest` bubble that much of its own clock (Bazel's `TEST_TIMEOUT` where the target has no deadline), so what a binary spent before the bubble decides none of its waits.
 
