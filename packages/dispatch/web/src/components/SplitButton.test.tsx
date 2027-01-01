@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
+import { SplitButton as SharedSplitButton } from "./SplitButton";
+import type { SplitButtonItem } from "./split-button-item";
 
 function SplitButton({
   actionRefusal = null,
