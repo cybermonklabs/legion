@@ -154,8 +154,9 @@ The bot reads the stop right before each `merge-bot` success it posts and each m
 and at each landing step once the merges it sent settle. A stop or a resume that changes the state
 wakes the bot. Before its last read, the bot records the send, and it sends on a deadline a minute
 away at most. The bot deletes the record when the call returns before that deadline, or when it
-sent nothing. When the deadline or a stop of the process cuts the call off, the bot marks the record
-instead, because the request may still reach GitHub.
+sent nothing. When a deadline or a stop of the process cuts the call off, or when the secrets
+broker's proxy cannot say whether it forwarded the call, the bot marks the record instead, because
+the request may still reach GitHub.
 
 A stop commits first. Then it reads the records of its repository and waits until their senders
 delete them. A send that read the state before the stop was saved can still begin while the command
@@ -176,7 +177,8 @@ answer names each reason that applies, with its count:
 - A gone sender: the process that recorded the send is no longer registered. It exited, or its
   heartbeat stopped for long enough that Dispatch removed it.
 - An earlier build: a registered Dispatch process runs a release that does not obey the stop.
-- Unread records: the stop could not read the records or the list of processes in time.
+- Unread records: the stop could not read the records or the list of processes in time, or another
+  stop removed records that it reported while this stop was confirming.
 - An ended request: the request ended before the wait did.
 
 The stop deletes the records of the unanswered sends and the gone senders that it reported, so a
