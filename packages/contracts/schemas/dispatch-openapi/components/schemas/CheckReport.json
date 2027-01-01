@@ -22,6 +22,7 @@
       "type": "integer"
     },
     "run_id": {
+      "format": "int64",
       "type": "integer"
     },
     "run_kind": {
