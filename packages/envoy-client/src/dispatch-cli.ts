@@ -454,6 +454,8 @@ export async function runDispatchCli(
       stdout: (text) => io.stdout(text),
       stderr: (text) => io.stderr(text),
       documentId: async (issue, reference) => {
+        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
+        if (agent !== undefined) env.DISPATCH_SESSION_ID = agent.session;
         const resolved = await unhostedDispatch(env, architect);
         if ("problem" in resolved) throw new Error(resolved.problem);
         const { url, credential } = resolved.config;

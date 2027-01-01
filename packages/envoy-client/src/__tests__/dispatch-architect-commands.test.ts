@@ -3,6 +3,7 @@ import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:c
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runArchitectCommand } from "../dispatch-architect-commands";
 import { runDispatchCli } from "../dispatch-cli";
 
 const DOCUMENT = "0b9a6a0e-6c5b-4b6b-9a51-2f6f0b6f7d11";
@@ -210,6 +211,27 @@ describe("the architect's commands at the Legion daemon", () => {
       expect(refused.err).toContain(bad[0] ?? "");
     }
     expect(received).toEqual([]);
+  });
+
+  test("plan-register registers the document that a slug names on the issue", async () => {
+    const { url, received } = daemon(() => Response.json({}));
+    const asked: string[][] = [];
+    const code = await runArchitectCommand(
+      "plan-register",
+      ["plan-register", "--issue", "ACME-1", "--document", "plan-md", "--version", "2"],
+      { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir },
+      {
+        stdout: () => {},
+        stderr: () => {},
+        documentId: async (...names) => {
+          asked.push(names);
+          return DOCUMENT;
+        },
+      }
+    );
+    expect(code).toBe(0);
+    expect(asked).toEqual([["ACME-1", "plan-md"]]);
+    expect(received.at(-1)?.body).toEqual({ issue: "ACME-1", artifactId: DOCUMENT, version: 2 });
   });
 
   test("a write whose answer is lost says that the daemon may have done it, and is not sent again", async () => {

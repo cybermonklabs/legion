@@ -109,8 +109,7 @@ export async function runArchitectCommand(
       return OK;
     }
     const signer = await daemonSigner(env);
-    const documentId =
-      flags.document === undefined ? "" : await io.documentId(flags.issue ?? "", flags.document);
+    const documentId = await documentIdOf(flags, io);
     const answer = await askDaemon(signer, requestOf(command, flags, documentId, lists), flags, io);
     io.stdout(`${answerText(command, flags, answer)}\n`);
     return OK;
@@ -118,6 +117,14 @@ export async function runArchitectCommand(
     io.stderr(`dispatch ${command}: ${messageFor(error)}\n`);
     return REFUSED;
   }
+}
+
+async function documentIdOf(flags: Flags, io: ArchitectCommandIo): Promise<string> {
+  const { issue = "", document = "" } = flags;
+  if (document === "" || LegionPlanRegisterRequest.shape.artifactId.safeParse(document).success) {
+    return document;
+  }
+  return await io.documentId(issue, document);
 }
 
 function readFlags(
