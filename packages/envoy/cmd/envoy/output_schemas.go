@@ -11,6 +11,8 @@ func outputSchema(name string) map[string]any {
 var outputSchemas = map[string]map[string]any{
 	"config-view": object([]string{"path", "bearer", "seed"}, map[string]any{
 		"path": text(), "bearer": oneOf("bearer", "none"), "seed": oneOf("none", "empty", "literal", "command"),
+		"enabled": map[string]any{"type": "boolean"}, "url": nullableText(),
+		"session": object(nil, map[string]any{}), "reason": object(nil, map[string]any{}),
 	}),
 	"inbox-view": object([]string{"messages"}, map[string]any{
 		"messages": arrayOf(object([]string{"from", "topic", "state"}, map[string]any{
@@ -20,9 +22,10 @@ var outputSchemas = map[string]map[string]any{
 	}),
 	"role-claim": object([]string{"role"}, map[string]any{"role": text(), "released": text(), "warnings": arrayOf(text())}),
 	"session-broadcast": object(nil, map[string]any{
+		"query": object(nil, map[string]any{}), "invocation_id": text(),
 		"items": arrayOf(object(nil, map[string]any{})), "total": map[string]any{"type": "integer"},
-		"sent":   arrayOf(object([]string{"session_id"}, map[string]any{"session_id": text()})),
-		"failed": arrayOf(object([]string{"session_id"}, map[string]any{"session_id": text()})),
+		"sent":   arrayOf(object([]string{"session_id", "key"}, map[string]any{"session_id": text(), "key": text()})),
+		"failed": arrayOf(object([]string{"session_id", "key"}, map[string]any{"session_id": text(), "key": text()})),
 	}),
 	"session-view": object([]string{"session_id"}, map[string]any{
 		"session_id": text(), "machine_id": text(), "dir": text(), "reply_address": map[string]any{"type": []string{"string", "null"}},
@@ -52,6 +55,8 @@ func arrayOf(items map[string]any) map[string]any {
 }
 
 func text() map[string]any { return map[string]any{"type": "string"} }
+
+func nullableText() map[string]any { return map[string]any{"type": []string{"string", "null"}} }
 
 func oneOf(values ...string) map[string]any { return map[string]any{"enum": values} }
 
