@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // blockPointerTestSchema is the shipped schema (its callout and its requirement included) with
@@ -164,6 +166,93 @@ func TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds(t *testing.T) {
 		if builtInBlockNode(active.Load().schema, nodeType) {
 			t.Errorf("a block[] attribute can target %s, which no block list holds", nodeType)
 		}
+	}
+}
+
+// An index that is owed settles neither a block's type nor whether it exists, but no index moves a
+// document into another issue or project. So a pointer that breaks one of those rules, or a settled
+// one beside it, is refused for good, and only a write with no such pointer is asked for again.
+func TestCheckBlockPointersAsksForARetryOnlyWhereNoPointerIsRefusedForGood(t *testing.T) {
+	t.Parallel()
+	const (
+		late       = "dispatch://CORE-1/spec#b-r1"
+		retyped    = "dispatch://CORE-1/spec#b-k1"
+		kept       = "dispatch://CORE-1/spec#b-r2"
+		lateTask   = "dispatch://CORE-1/spec#b-t1"
+		lateAbove  = "dispatch://CORE-7/spec#b-a1"
+		elsewhere  = "dispatch://CORE-8/spec#b-s1"
+		theirTask  = "dispatch://CORE-8/spec#b-t2"
+		unlisted   = "dispatch://CORE-1/artifact/notes-md#b-n1"
+		wrongType  = "dispatch://CORE-1/artifact/notes-md#b-p1"
+		noDocument = "dispatch://CORE-1/artifact/gone-md#b-r1"
+	)
+	owed, owedAbove := errors.New("the index of CORE-1/spec is owed"), errors.New("the index of CORE-7/spec is owed")
+	blocks := map[string]BlockTarget{
+		"CORE-1/spec#r1":     {Document: "CORE-1/spec", Issue: "CORE-1", Unsettled: owed},
+		"CORE-1/spec#k1":     {Types: []string{"check"}, Document: "CORE-1/spec", Issue: "CORE-1", Unsettled: owed},
+		"CORE-1/spec#r2":     {Types: []string{"requirement"}, Document: "CORE-1/spec", Issue: "CORE-1", Unsettled: owed},
+		"CORE-1/spec#t1":     {Document: "CORE-1/spec", Issue: "CORE-1", Unsettled: owed},
+		"CORE-7/spec#a1":     {Document: "CORE-7/spec", Issue: "CORE-7", Unsettled: owedAbove},
+		"CORE-8/spec#s1":     {Document: "CORE-8/spec", Issue: "CORE-8", Unsettled: owed},
+		"CORE-8/spec#t2":     {Document: "CORE-8/spec", Issue: "CORE-8", Unsettled: owed},
+		"CORE-1/notes-md#n1": {Document: "CORE-1/notes-md", Issue: "CORE-1"},
+		"CORE-1/notes-md#p1": {Types: []string{"paragraph"}, Document: "CORE-1/notes-md", Issue: "CORE-1"},
+	}
+	ours := BlockWriting{Document: "CORE-1/checks-md", Issue: "CORE-1", Ancestors: []string{"CORE-7"}}
+	project := BlockWriting{Document: "CORE/handbook-md"}
+	for _, test := range []struct {
+		name            string
+		writing         BlockWriting
+		attribute, refs string
+		retry           error
+		refusal         []string
+	}{
+		{name: "a block the index does not list yet", writing: ours, attribute: "serves", refs: late, retry: owed},
+		{name: "a block the index lists with another type", writing: ours, attribute: "serves", refs: retyped, retry: owed},
+		{name: "a block the index lists with an allowed type", writing: ours, attribute: "serves", refs: kept},
+		{name: "two blocks owed by two documents", writing: ours, attribute: "serves", refs: lateAbove + " " + late, retry: owedAbove},
+		{name: "a block that a settled index does not list", writing: ours, attribute: "serves", refs: unlisted, refusal: []string{unlisted, "which no document holds"}},
+		{name: "from a project document", writing: project, attribute: "serves", refs: late, refusal: []string{late, "CORE-1/spec", "a block of itself"}},
+		{name: "from a project document at another type", writing: project, attribute: "serves", refs: retyped, refusal: []string{retyped, "CORE-1/spec", "a block of itself"}},
+		{name: "in an issue not above the writer", writing: ours, attribute: "serves", refs: elsewhere, refusal: []string{elsewhere, "CORE-8", "of an issue above it"}},
+		{name: "a need of another document", writing: ours, attribute: "needs", refs: lateTask, refusal: []string{lateTask, "its own document"}},
+		{name: "an attested task of another document", writing: ours, attribute: "attests", refs: lateTask, refusal: []string{lateTask, "its own document"}},
+		{name: "a need of another issue tree", writing: ours, attribute: "needs", refs: theirTask, refusal: []string{theirTask, "this issue tree"}},
+		{name: "before a block of a settled wrong type", writing: ours, attribute: "serves", refs: late + " " + wrongType, refusal: []string{wrongType, `"paragraph"`, "requirement"}},
+		{name: "before a block of no document", writing: ours, attribute: "serves", refs: late + " " + noDocument, refusal: []string{noDocument, "which no document holds"}},
+		{name: "before a block out of scope", writing: ours, attribute: "serves", refs: late + " " + elsewhere, refusal: []string{elsewhere, "of an issue above it"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := Parse(":::plan_task{#t9 " + test.attribute + "=\"" + test.refs + "\"}\nDo it.\n:::\n")
+			if err != nil {
+				t.Fatalf("parse the pointers: %v", err)
+			}
+			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+				found := make(map[string]BlockTarget)
+				for _, pointer := range pointers {
+					id := text.TargetID(pointer.Target)
+					if target, stands := blocks[id]; stands {
+						found[id] = target
+					}
+				}
+				return test.writing, found, nil
+			})
+			if len(test.refusal) == 0 {
+				if !errors.Is(err, test.retry) {
+					t.Fatalf("CheckBlockPointers = %v, want %v", err, test.retry)
+				}
+				return
+			}
+			if !errors.Is(err, ErrBlockPointer) {
+				t.Fatalf("CheckBlockPointers = %v, want a refusal for good", err)
+			}
+			for _, want := range test.refusal {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("CheckBlockPointers = %v, want it to name %s", err, want)
+				}
+			}
+		})
 	}
 }
 
