@@ -784,7 +784,7 @@ With two or more pods, one is active and the others are Ready standbys when:
   (`dispatchSpread`, `packages/envoy/infra/gcp/dispatch_kube.go`).
 
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
-  the lease, the hand-back marks, the delivery ledger and the renewal records, and from #17818 the standby marks (`natsgrant.ListenerState`).
+  the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
   It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which no listener in this repository opens yet (`bus.LastSeenBucket`).
   The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
   the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
