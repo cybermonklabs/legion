@@ -4,7 +4,6 @@
 ["TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion"]	300
 ["TestMigrateSendsEveryStatementWhileTheLockIsHeld"]	300
 ["TestRunReturnsWhenItsContextEnds"]	300
-["TestRunStoresTheBootSnapshotAfterTheMigrations"]	300
 ["TestRunTriesAgainUntilARunAppliesEveryMigration"]	300
 ["TestStatementsSplitsAtTheSemicolonsBetweenStatements"]	300
 ["TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes"]	300

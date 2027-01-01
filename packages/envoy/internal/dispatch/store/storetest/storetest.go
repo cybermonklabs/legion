@@ -83,6 +83,11 @@
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
+//
+// The entries that run a package's tests (Main, Run and the others) also hold each statement that a
+// request pool sent as store.RequestRole to the index search of the tables' owner once the tests end
+// (checkRequestIndexes), and end the binary with 1 where one is lost or could not be judged. A test
+// judges its own statements with WithOwnRequestStatements and RequestStatements.LostIndexes.
 package storetest
 
 import (
@@ -409,6 +414,10 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
+		// A Fill's requests are sent before any clone of its template opens.
+		if err := learnOwnerRunFunctions(ctx, key, opened.Pool); err != nil {
+			return err
+		}
 		idle, err := idleConnections(ctx, opened.Pool)
 		if err != nil {
 			return err
@@ -681,6 +690,10 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	database.FileSearch = store.FileSearchAll
+	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
+		database.Pool.Close()
+		t.Fatal(err)
+	}
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
@@ -1436,8 +1449,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 // second. So past the connect end the wait for a busy pool and that ping get one second, and a new
 // connection's connect has a second of its own. A drop holds a connection while the server holds
 // its login, so a statement whose wait had no bound waited for four such drops past the connect
-// end, into go test's alarm
-// (TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
+// end, into go test's alarm. The statement
 // itself then runs with no bound of this package's, so a test that makes one after its connect
 // end, on a server that answers, still gets its database once its wait has a connection within
 // that second: a deadline on the statement failed docs' leak-check child, whose template, under
@@ -1688,6 +1700,7 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 // the wait for all of them under the teardown's bound, and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, eager bool, from []From, filled []Filled, built []Built) int {
 	shared.main = true
+	observeRequests()
 	processes := most
 	if raw, ok := eagerServer(); ok {
 		slots, ok := testdb.MainSlots(raw, most, fewest)
@@ -1711,6 +1724,9 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	code := UnderWriteOracle(func() int { return run(processes) })
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
+	if !checkRequestIndexes(bound, os.Stderr) {
+		code = max(code, 1)
+	}
 	ended := true
 	if shared.admin != nil {
 		templates.Lock()

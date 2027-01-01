@@ -49,6 +49,7 @@ func seedAccess(t *testing.T) *store.Store {
 	`); err != nil {
 		t.Fatalf("seed access: %v", err)
 	}
+	storetest.TurnRowSecurityOn(t, database)
 	return database
 }
 
@@ -244,6 +245,8 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
+		"SeesEveryRowClause":         SeesEveryRowClause("$1"),
+		"WorkflowWriterClause":       WorkflowWriterClause("e.actor", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
@@ -307,6 +310,7 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 	if len(keys) < 2 {
 		t.Fatalf("seed has %d projects, want at least two", len(keys))
 	}
+	requests := storetest.Request(t, database)
 	for _, tc := range []struct {
 		name   string
 		viewer model.Viewer
@@ -318,13 +322,21 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 		{"server", *model.ServerViewer, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got bool
 			sql := `with projects as (select 'not-a-present-project'::text as key) select ` + EveryProjectClause("$1")
-			if err := database.Pool.QueryRow(ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
-				t.Fatalf("query: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("EveryProjectClause = %v, want %v", got, tc.want)
+			for name, asked := range map[string]struct {
+				ctx  context.Context
+				pool *store.Pool
+			}{
+				"the tables' owner":            {ctx, database.Pool},
+				"a request under the policies": {store.WithViewer(ctx, store.Viewer{Person: "alice@example.com", Open: true, Sees: tc.viewer.Sees}), requests.Pool},
+			} {
+				var got bool
+				if err := asked.pool.QueryRow(asked.ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
+					t.Fatalf("%s: query: %v", name, err)
+				}
+				if got != tc.want {
+					t.Errorf("%s: EveryProjectClause = %v, want %v", name, got, tc.want)
+				}
 			}
 		})
 	}
@@ -426,6 +438,8 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"RoleClause pub-architect", RoleClause("$2", "$1"), "pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause legion-priv-architect", RoleClause("$2", "$1"), "legion-priv-architect", passes(byCarol, byCarolPriv), openAnd()},
 		{"RoleClause legion-priv-planner", RoleClause("$2", "$1"), "legion-priv-planner", passes(byCarol, byCarolPriv), openAnd()},
+		{"RoleClause legion-pub-priv-7-planner", RoleClause("$2", "$1"), "legion-pub-priv-7-planner", passes(byCarol, byCarolPriv), openAnd()},
+		{"RoleClause PRIV.planner", RoleClause("$2", "$1"), "PRIV.planner", passes(byCarol, byCarolPriv), openAnd()},
 		{"RoleClause legion-pub-architect", RoleClause("$2", "$1"), "legion-pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause mixed-architect", RoleClause("$2", "$1"), "mixed-architect", everyone, openAnd(byBob, byBobPriv)},
 		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
@@ -488,7 +502,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	}
 }
 
-func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
+func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 	database := storetest.Open(t)
 	for _, role := range []string{
 		"legion-priv-architect", "legion-priv-planner-2", "legion-pub-x", "legion-infra-infra-12-architect",
@@ -498,14 +512,14 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 	} {
 		want := contracts.RoleProject(role)
 		var got *string
-		if err := database.Pool.QueryRow(context.Background(), `select `+roleProjectSQL("$1::text"), role).Scan(&got); err != nil {
-			t.Fatalf("roleProjectSQL(%q): %v", role, err)
+		if err := database.Pool.QueryRow(context.Background(), `select `+roleProjectsSQL("$1::text")+`[2]`, role).Scan(&got); err != nil {
+			t.Fatalf("roleProjectsSQL(%q)[2]: %v", role, err)
 		}
 		switch {
 		case want == contracts.NoProject && got != nil:
-			t.Errorf("roleProjectSQL(%q) = %q, want null: RoleProject reads it as no project", role, *got)
+			t.Errorf("roleProjectsSQL(%q)[2] = %q, want null: RoleProject reads it as no project", role, *got)
 		case want != contracts.NoProject && (got == nil || *got != want):
-			t.Errorf("roleProjectSQL(%q) = %v, want %q as RoleProject reads it", role, got, want)
+			t.Errorf("roleProjectsSQL(%q)[2] = %v, want %q as RoleProject reads it", role, got, want)
 		}
 	}
 }

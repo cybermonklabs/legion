@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -59,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1262,6 +1264,15 @@ const (
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
+const (
+	pullTakeoverTest   = "TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub"
+	pullTakeoverNumber = 91
+)
+
+var pullTakeoverDone = fmt.Sprintf(`select exists (select from pull_request_heads
+	where repo = 'acme/deploy' and number = %d and pull_request_id = %d and state = 'merged')`,
+	pullTakeoverNumber, pullTakeoverNumber)
+
 var workerTakeovers = []workerTakeover{
 	{name: textversions.HoldName, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/keyword"},
 	{name: search.BM25CountsFillLease, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/BM25 counts"},
@@ -1298,9 +1309,12 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
+	{name: "delivery-consumer-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest},
+	{name: "delivery-intake-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest, doneSQL: pullTakeoverDone},
 	{name: ciRecordWatchHold, otherTest: "TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne"},
 	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
@@ -1354,6 +1368,83 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("takeover row %q has no worker lease or hold", name)
 	}
+}
+
+//nolint:paralleltest // the case cap measures the takeover, without a wait for Dispatch process slots.
+func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	natsServer, natsURL := multiprocessNATS(t)
+	makeCIStateBucket(t, natsURL)
+	nc := testnats.Connect(t, natsURL)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &dispatchPair{database: database, natsServer: natsServer}
+	rig := workerTakeoverRig{t: t, database: database, js: js}
+	const durable = bus.DispatchPullRequestDurable
+	const holdName = "delivery-intake-" + durable
+
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey,
+		Env: map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s"}}
+	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
+	c.waitHealthy(t)
+	reading := testwait.ReadingContext(t)
+	before := testwait.Until(t, "C to bind the pull request durable", func() (durableBinding, bool) {
+		binding := readDurableBinding(reading, pair, js, durable)
+		return binding, binding.bound() && len(deliveryOutcomeFor(c, durable).bound) > 0
+	})
+	testwait.Until(t, "C to run the separate pull replay duty", func() (bool, bool) {
+		ran := rig.sqlBool(`select exists (select from duty_passes where lease = 'delivery-pull-replay')`)
+		return ran, ran
+	})
+
+	c.signal(t, syscall.SIGSTOP)
+	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
+	waitFrozen(t, c, 5*time.Second)
+	publishMergedPullRequests(t, js, "pull-takeover", pullTakeoverNumber, 1, 0)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, next_attempt_at)
+		values ('pull-replay-takeover', 'notifications.github.acme.deploy.pr.76543',
+			json_build_object('kind', 'pr', 'action', 'opened', 'number', '76543', 'repo', 'acme/deploy',
+				'head_repo', 'acme/deploy', 'head_sha', repeat('a', 40), 'head_ref', 'work',
+				'base_ref', 'main', 'pull_request_id', '76543', 'pull_repository_id', '7100')::text,
+			'pr', 'opened', now() + interval '1 hour')`); err != nil {
+		t.Fatalf("keep a pull request envelope while C is frozen: %v", err)
+	}
+	testwait.Until(t, "C's durable to count the pending pull event", func() (*natsgo.ConsumerInfo, bool) {
+		info := rig.consumer(durable)
+		return info, info.NumPending+uint64(info.NumAckPending) > 0
+	})
+	if rig.sqlBool(pullTakeoverDone) || !workerHoldIs(t, database, holdName, before.hold.holder) {
+		t.Fatal("C did not leave a pending pull event under its live hold")
+	}
+	c.signal(t, syscall.SIGKILL)
+	c.WaitExit(t, "SIGKILL")
+
+	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
+	d.waitHealthy(t)
+	testwait.Until(t, "D to bind under a new fenced hold", func() (durableBinding, bool) {
+		binding := readDurableBinding(reading, pair, js, durable)
+		return binding, binding.bound() && binding.hold.holder != before.hold.holder &&
+			len(deliveryOutcomeFor(d, durable).bound) > 0 &&
+			rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, holdName)
+	})
+	testwait.Until(t, "D to acknowledge C's pending pull event", func() (*natsgo.ConsumerInfo, bool) {
+		info := rig.consumer(durable)
+		return info, info.NumPending == 0 && info.NumAckPending == 0
+	})
+	if !rig.sqlBool(pullTakeoverDone) {
+		t.Fatal("D acknowledged C's pending pull event without storing the pull request")
+	}
+	testwait.Until(t, "D to replay the saved pull head while leaving the reader's envelope", func() (bool, bool) {
+		stored := rig.sqlBool(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 76543 and pull_request_id = 76543)
+			and exists (select from delivery_owed_envelopes where delivery_guid = 'pull-replay-takeover' and attempts = 0 and next_attempt_at > now())
+			and not exists (select from duty_passes where lease = 'delivery-reconcile')`)
+		return stored, stored
+	})
 }
 
 //nolint:paralleltest // the take-over of the hold is held to frozenHolderTakeOverWithin.
@@ -1961,8 +2052,12 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
-		`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)`,
+		`with stale as (
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				returning instance
+			)
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,
 		`insert into check_states_owed (issue_key) values ('TAKE-2'), ('TAKE-5')`,
 	} {
 		r.exec(tx, statement)
@@ -2282,7 +2377,8 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, after: (*workerAloneRig).awaitCoverageRecount, check: workerAloneSQL(
+		`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
@@ -2528,6 +2624,7 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
+	activation *duty.Hold
 	told       *atomic.Pointer[cipherwire.AccessLosses]
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
@@ -3105,6 +3202,8 @@ func (r *workerAloneRig) seedRegistry() {
 			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
 			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
 			returning instance
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
 		)
 		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
@@ -3166,6 +3265,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 }
 
 func (r *workerAloneRig) seedCoverage() {
+	r.activation = takeUpkeepLaneHold(r.t, r.db)
 	for _, stmt := range []string{
 		`delete from search_coverage_counts`,
 		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
@@ -3181,9 +3281,11 @@ func (r *workerAloneRig) seedCoverage() {
 	}
 }
 
-func (r *workerAloneRig) checkCoverage() {
-	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
+func (r *workerAloneRig) awaitCoverageRecount() {
 	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
+	if err := r.activation.Release(r.ctx); err != nil {
+		r.t.Fatalf("let the search upkeep activate: %v", err)
+	}
 }
 
 func (r *workerAloneRig) checkCoverageReport() {

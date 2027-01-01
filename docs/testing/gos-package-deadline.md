@@ -135,10 +135,10 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 
 To run the store's Go tests with the same targets as CI, use the remote runner for all 30 shards and the separate `go_test_part` targets listed below.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
-Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
+Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`, and `part_count` to `_DOWN_FILE_PARTS` there.
 Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
-`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; `store_down_files_1_test` to `store_down_files_6_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
-The other targets run under the race detector on PostgreSQL 18.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; each `store_down_files_<part>_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
+`store_policy_rule_postgres17_test` runs under the race detector on PostgreSQL 17, and the other targets do on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
 For example, use `store_generated_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
@@ -152,14 +152,21 @@ Set `owner` to the login or team responsible for the run.
 (
   set -e
   shard_count=30
+  part_count=10
   set -- store_test
   shard=2
   while [ "$shard" -le "$shard_count" ]; do
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
-    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test; do
+  part=1
+  while [ "$part" -le "$part_count" ]; do
+    set -- "$@" "store_down_files_${part}_test"
+    part=$((part + 1))
+  done
+  for target in "$@" store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
+    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test \
+    store_reader_grants_test store_autovacuum_test store_policy_rule_postgres17_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done

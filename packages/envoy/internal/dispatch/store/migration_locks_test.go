@@ -245,8 +245,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261225194952_issue_inheritance_function":         {},
-		"20261225194953_issue_search_function":              {},
+		"20261225194952_issue_inheritance_function": {},
+		"20261225194953_issue_search_function":      {},
+		"20261229080401_issues_open_role": {
+			"issues": {"AccessExclusiveLock"},
+		},
 		"20261227193000_priority_members_lock_shared_grant": {},
 		"20261228185300_rank_revision_readers":              {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
@@ -272,6 +275,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261229230807_workflow_step_aggregate_views":      {},
 		"20261230225200_embedding_window_membership_repair": {},
+		"20261230232000_search_upkeep_switch_functions":     {},
 		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},

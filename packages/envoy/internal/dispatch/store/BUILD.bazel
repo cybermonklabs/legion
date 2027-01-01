@@ -13,7 +13,7 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 6
+_DOWN_FILE_PARTS = 10
 
 # keep
 _BY_SERVICE = {
@@ -40,6 +40,8 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
 _TABLE_CLASSES = [
+    "TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits",
+    "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestEveryTableIsClassedForRowSecurity",
@@ -48,7 +50,11 @@ _TABLE_CLASSES = [
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+    "TestTheTwoListsOfClassesAgree",
 ]
+
+# keep
+_OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
 
 # keep
 _GENERATED_SQL = [
@@ -57,6 +63,8 @@ _GENERATED_SQL = [
     "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
     "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+    "TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection",
+    "TestPrimaryKeyStampReadsPreservePredecessorLocks",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -76,7 +84,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
@@ -118,7 +128,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _OWN_SERVER + _GENERATED_SQL + _CALIBRATION + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -126,6 +136,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
+        "README.md",  # keep
         "sqlfunctions_generated.go",  # keep
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
@@ -147,6 +158,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
@@ -193,6 +207,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -266,6 +281,23 @@ go_test_part(
     services = ["postgres"],
     shared = True,
     tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_reader_grants_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_OWN_SERVER),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql_server"],
 )
 
 # keep
@@ -351,6 +383,7 @@ filegroup(
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/cmd/dispatch-write-counts-test:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -365,6 +398,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "reads_cmd_dispatch_write_counts_test",
+    srcs = [
+        "embeddings_write_counts.go",
+        "embeddings_write_counts_triggers.go",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch-write-counts-test:__pkg__"],
 )
 
 # keep

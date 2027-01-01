@@ -54,6 +54,11 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 // What a test sends there reaches no record of the transaction.
 func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
 
+// PeopleSeeingProjectsSQLForTest is the set form of accessrule.PersonSeesProjectSQL, whose package holds the two equal.
+func PeopleSeeingProjectsSQLForTest(schema, projects string) string {
+	return peopleSeeingProjectsSQL(schema, projects)
+}
+
 // PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
 func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
 
@@ -254,6 +259,26 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 		}
 		return results, nil
 	}
+}
+
+// EventKeyFunctionsForTest names the functions that give a request the ids of the events its policy admits.
+func EventKeyFunctionsForTest() []string {
+	names := make([]string, len(eventKeyReads))
+	for index, read := range eventKeyReads {
+		names[index] = read.function
+	}
+	return names
+}
+
+// SendRequestStatementForTest runs sql with args on q from a production file of package store,
+// so the request index check sees it as a statement that the server sent.
+func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, args ...any) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
 }
 
 // SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its

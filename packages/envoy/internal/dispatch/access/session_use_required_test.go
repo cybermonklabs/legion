@@ -18,6 +18,7 @@ func TestAUseHasToBeRecordedOnlyWhereItsRecordHidesTheAgent(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	exec(`update row_security_switch set turned_on_at = null, seen_at = null`)
 	exec(`update people set member_kind = 'full'`)
 	exec(`update projects set visibility = case key when 'PRIV' then 'private' else 'public' end`)
 	for _, use := range []store.SessionUse{
@@ -55,6 +56,10 @@ func TestAUseHasToBeRecordedOnlyWhereItsRecordHidesTheAgent(t *testing.T) {
 
 	exec(`update projects set visibility = 'public'`)
 	require("while every project is public", "new", []string{"PRIV"}, false)
+	exec(`update row_security_switch set turned_on_at = now()`)
+	require("while row security is on", "in-pub", []string{"PUB"}, true)
+	exec(`update row_security_switch set turned_on_at = null`)
+	require("once row security is off again", "in-pub", []string{"PUB"}, false)
 	exec(`update people set member_kind = 'restricted' where email = 'dave@example.com'`)
 	require("while dave is a limited member", "in-pub", []string{"PUB"}, true)
 }
