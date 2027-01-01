@@ -4,6 +4,12 @@
 # reads over a driver day. Every weight below is that read's share of the loop's reads, and the
 # seven add up to 99: the loop's remaining 1% is reads of no one shape.
 #
+# The reads were counted on 2026-11-03 at the old addresses, where a comments read answered the
+# whole list. Its row reads the first page of 200. The loop's driver is not in this repository,
+# so how many pages it reads is not known here. The seed's proposals hold up to 15,947 comments,
+# and half of them hold 7 or fewer, so on the large ones the row costs less than the old read did.
+# A search row is one page of 20 hits, the server's default on both addresses.
+#
 # Every row's caller is `loop`, the loop's driver, as routes-2026-10-26-1719Z.txt names its
 # callers browser, cli, pod and other. Each row's placeholders resolve against the proposal the
 # request landed on, which the step draws in proportion to that proposal's requirement ids
@@ -18,16 +24,16 @@
 
 # The requirement queries (41): the driver asks for a requirement by its owner, by its target and
 # by its status.
-13.7 loop agent GET /api/v1/issues/{key}/comments
-13.7 loop agent GET /api/v1/search?q={search_term}&project={project}
-13.6 loop agent GET /api/v1/search?q={status_term}&project={project}
+13.7 loop agent GET /api/v2/issues/{key}/comments?limit=200
+13.7 loop agent GET /api/v2/search-results?q={search_term}&project={project}
+13.6 loop agent GET /api/v2/search-results?q={status_term}&project={project}
 
 # The review reads (34): a review page, and the index that lists a proposal's pages.
-24 loop agent GET /api/v1/artifacts/{review_page_artifact_id}/text
-10 loop agent GET /api/v1/artifacts/{review_index_artifact_id}/text
+24 loop agent GET /api/v2/artifacts/{review_page_artifact_id}?include=text
+10 loop agent GET /api/v2/artifacts/{review_index_artifact_id}?include=text
 
 # The document reads (24): the requirement file of one part document, and the part document
-# itself by its file name (GET /api/v1/issues/{key}/artifacts/{slug}/text takes a slug or an
-# unambiguous filename, internal/dispatch/api/documents/route_api_v1_issues_{key}_artifacts_{slug}_text+get.go).
-21 loop agent GET /api/v1/issues/{key}/comments?artifact={part_artifact_id}
-3 loop agent GET /api/v1/issues/{key}/artifacts/{part_slug}/text
+# itself by its file name (slug= takes a slug or a file name,
+# internal/dispatch/api/documents/route_api_v2_issues_{key}_artifacts+get.go).
+21 loop agent GET /api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200
+3 loop agent GET /api/v2/issues/{key}/artifacts?slug={part_slug}&include=text

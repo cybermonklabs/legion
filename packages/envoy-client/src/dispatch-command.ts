@@ -22,12 +22,18 @@ import {
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
+import {
+  type RetiredCommand,
+  retiredCommand,
+  retiredCommandCall,
+} from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
+export { retiredCommand } from "./dispatch-retired-commands";
 
 export interface CommandOutsideTheSpecs {
   readonly name: string;
@@ -93,6 +99,7 @@ export type ParsedCommand =
       readonly dryRun: boolean;
     }
   | { readonly kind: "help"; readonly tool?: string }
+  | { readonly kind: "retired"; readonly command: RetiredCommand }
   | {
       readonly kind: "refused";
       readonly tool?: string;
@@ -151,6 +158,15 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
 };
 
 const USAGES: Readonly<Record<string, readonly string[]>> = {
+  dispatch_doc_read: [
+    "Usage: dispatch doc-read <reference> [flags]",
+    "       dispatch doc-read --ref <reference> [flags]",
+  ],
+  dispatch_read: [
+    "Usage: dispatch read <issue key or reference> [flags]",
+    "       dispatch read --issue <key> [flags]",
+    "       dispatch read --ref <reference> [flags]",
+  ],
   dispatch_search: [
     "Usage: dispatch search <words> [flags]",
     "       dispatch search --query <text> [flags]",
@@ -519,6 +535,8 @@ export function parseCommand(
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
+  const retired = retiredCommand(command);
+  if (retired !== undefined) return { kind: "retired", command: retired };
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
@@ -630,23 +648,32 @@ export function parseCommand(
         }
         continue;
       }
-      if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
+      const bare = BARE_FIRST_ARGUMENTS.find(
+        ({ field, shape, tools }) =>
+          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
+      );
+      if (bare !== undefined) {
+        const { field, noun } = bare;
+        const flag = `--${field}`;
         if (index === 0) {
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
+          if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
-          const earlier = setBy.get("issue");
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = shellQuote(String(args["issue"]));
-          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
-          if (earlier === "--issue") reason = `--issue is already ${current}`;
+          const earlier = setBy.get(field);
+          const current = shellQuote(String(args[field]));
+          let reason = `a bare ${noun} is the ${flag} only as the first argument; otherwise write ${flag} ${shellQuote(token)}`;
+          if (earlier === flag) reason = `${flag} is already ${current}`;
           else if (earlier?.startsWith("--"))
-            reason = `${earlier} already set --issue to ${current}`;
+            reason = `${earlier} already set ${flag} to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
+      const flagged = `-${token.split("=", 1)[0]}`;
+      const reason =
+        words.length > 0 && index === 1 && surface.flags.has(flagged)
+          ? `write ${flagged} for the flag, or --query ${shellQuote([...words, token].join(" "))} to exclude the word`
+          : "every value follows its flag";
+      problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
@@ -811,7 +838,20 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const BARE_FIRST_ARGUMENTS: readonly {
+  readonly field: string;
+  readonly noun: string;
+  readonly shape: RegExp;
+  readonly tools?: readonly string[];
+}[] = [
+  { field: "issue", noun: "issue key", shape: /^[A-Z][A-Z0-9]*-\d+$/ },
+  {
+    field: "ref",
+    noun: "reference",
+    shape: /^(?:dispatch|https?):\/\//i,
+    tools: ["dispatch_read", "dispatch_doc_read"],
+  },
+];
 
 const IDENTIFIER_FIELDS: readonly {
   readonly field: string;
@@ -897,6 +937,15 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
     }
   }
   return words.join(" ");
+}
+
+export function retiredCommandRefusal(
+  command: RetiredCommand,
+  session: string | undefined
+): string {
+  const call = commandLine("dispatch_api", retiredCommandCall(command, session));
+  const rule = command.rule === undefined ? "" : `${command.rule} `;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+// TestWithoutNulRewritesEachNulEscapeAlone: each NUL escape, in a member's name or a value, becomes
+// U+FFFD's escape, and an escaped backslash followed by "u0000" stays, since that is text.
+func TestWithoutNulRewritesEachNulEscapeAlone(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"a":"b"}`:                  `{"a":"b"}`,
+		`{"a":"b\u0000c"}`:           `{"a":"b\ufffdc"}`,
+		`{"a\u0000":["\u0000","x"]}`: `{"a\ufffd":["\ufffd","x"]}`,
+		`{"a":"c\\u0000d"}`:          `{"a":"c\\u0000d"}`,
+		`{"a":"c\\\u0000d"}`:         `{"a":"c\\\ufffdd"}`,
+		`{"a":"\"\u0000"}`:           `{"a":"\"\ufffd"}`,
+	} {
+		if got := string(WithoutNul([]byte(data))); got != want {
+			t.Errorf("WithoutNul(%s) = %s, want %s", data, got, want)
+		}
+	}
+}
+
 func TestNulInJSONFindsTheFirstStringHoldingANulWhereverItStands(t *testing.T) {
 	for _, row := range []struct {
 		name, prefix, data, place, value string

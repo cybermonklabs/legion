@@ -1,5 +1,6 @@
 /** @stack real needs the live frame */
-import { createHandoff, createIssue, createProject } from "./api";
+import { createComment, createHandoff, createIssue, createProject } from "./api";
+import { setDefaultFont } from "./default-font";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -112,6 +113,51 @@ test("the Conversation lists each handoff version, and expanding one shows its f
       fullPage: true,
       path: testInfo.outputPath(`handoff-conversation-${testInfo.project.name}.png`),
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seeds an issue with two handoffs and a comment, and loads its Conversation in a narrow window with a large font
+test("Show fields and Expand thread stay inside their turns in a narrow window with a large font", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  await createComment(key, { body: "A note under the handoffs." }, { login: "bob" });
+
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 280 } });
+  try {
+    const page = await alice.newPage();
+    await setDefaultFont(page, 32);
+    await page.goto(`/issues/${key}/conversation`);
+    const turns = page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator(":scope > li[data-turn]");
+    for (const name of ["Show fields", "Expand thread"]) {
+      const button = turns.getByRole("button", { exact: true, name }).first();
+      await expect(button).toBeVisible();
+      await expect
+        .poll(
+          () =>
+            button.evaluate((drawn) => {
+              const turn = drawn.closest("[data-turn]");
+              if (turn === null) throw new Error("the button stands in no turn");
+              const words = document.createRange();
+              words.selectNodeContents(drawn);
+              const around = turn.getBoundingClientRect();
+              return Math.round(
+                Math.max(
+                  ...[drawn.getBoundingClientRect(), ...words.getClientRects()].flatMap((own) => [
+                    around.left - own.left,
+                    own.right - around.right,
+                  ])
+                )
+              );
+            }),
+          { message: `how far ${name} or its words leave its turn, in px` }
+        )
+        .toBeLessThanOrEqual(0);
+    }
   } finally {
     await alice.close();
   }

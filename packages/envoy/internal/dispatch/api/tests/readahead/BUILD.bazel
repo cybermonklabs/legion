@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "readahead_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["statement_end_test.go"],
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/events/relaytest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

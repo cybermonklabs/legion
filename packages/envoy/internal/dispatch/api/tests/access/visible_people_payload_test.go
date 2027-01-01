@@ -218,8 +218,8 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 		}
 	})
 
-	apitest.NamedPersonStatus(t, "name the project's default recipient", f.Send(t, http.MethodPut,
-		"/api/v1/projects/SEEN/default-assignee", map[string]string{"assignee": fallback}, apitest.AccessOwner), http.StatusOK)
+	apitest.NamedPersonStatus(t, "name the project's default recipient", f.Send(t, http.MethodPatch,
+		"/api/v2/projects/SEEN", map[string]string{"default_assignee": fallback}, apitest.AccessOwner), http.StatusOK)
 	unassigned := apitest.CreatedIssue(t, "create an unassigned issue", f.Send(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "SEEN", "title": "Unassigned work", "spec": "# Unassigned work", "unassigned": true}, apitest.AccessOwner))
 	opened := f.Send(t, http.MethodPost, "/api/v1/issues/"+unassigned.Key+"/asks", map[string]string{"question": "Who owns this?"}, apitest.AccessOwner)

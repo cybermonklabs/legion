@@ -52,9 +52,41 @@ func (b *comparedBatch) replace(t *testing.T, at int, table *pmdoc.Node) {
 	b.last = next
 }
 
+func copiedTree(node *pmdoc.Node) *pmdoc.Node {
+	copied := *node
+	copied.Children = slices.Clone(node.Children)
+	for index, child := range copied.Children {
+		copied.Children[index] = copiedTree(child)
+	}
+	return &copied
+}
+
+func giveMintedIDs(want, settled *pmdoc.Node) {
+	held := map[string]bool{}
+	pmdoc.Walk(want, func(node *pmdoc.Node) bool {
+		held[node.ID()] = true
+		return true
+	})
+	var minted []string
+	pmdoc.Walk(settled, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" && !held[id] {
+			minted = append(minted, id)
+		}
+		return true
+	})
+	given := 0
+	pmdoc.EnsureBlockIDsWith(want, func() string {
+		given++
+		if given > len(minted) {
+			return fmt.Sprintf("block %d without an id in the batch", given)
+		}
+		return minted[given-1]
+	})
+}
+
 func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
 	t.Helper()
-	want = pmdoc.SettleDerived(b.first, b.last, b.whole.of)
+	want = copiedTree(pmdoc.SettleDerived(b.first, b.last, b.whole.of))
 	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last))
 	read = !slices.ContainsFunc(b.last.Children, func(block *pmdoc.Node) bool {
 		return block.Type == "table" && b.whole.of(block).Block == nil
@@ -66,7 +98,8 @@ func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
 	if err != nil {
 		t.Fatalf("%s: settle the batch: %v", b.name, err)
 	}
-	if read && !batch.tree.Equal(want) {
+	giveMintedIDs(want, batch.tree)
+	if read && !batch.tree.EqualWithBlockIDs(want) {
 		t.Errorf("%s: the batch settles its tables otherwise than the whole tables do", b.name)
 	}
 	return want, read
@@ -109,6 +142,30 @@ func TestABatchOnATableSettlesAsTheWholeTable(t *testing.T) {
 				batches, refused, settled, unread)
 			if refused == 0 || settled == 0 {
 				t.Errorf("%d checks refused an edit and %d batches of several edits settled a cell, want some of both", refused, settled)
+			}
+		})
+	}
+
+	for index, test := range pmdoctest.TablesWithUnclearCellIDs() {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+			split := pmdoctest.TablesWithUnclearCellIDs()[index]
+			split.After[0].Children[2].Children[0].Children[0].Children = pmdoctest.LineEnds()[:1]
+			broken := compareBatch(test.Name+", with a row on two lines", split.Before[:]...)
+			broken.replace(t, 0, split.After[0])
+			if broken.refused == 0 {
+				t.Error("no check refuses a row on two lines")
+			}
+
+			batch := compareBatch(test.Name, test.Before[:]...)
+			for at, table := range test.After {
+				batch.replace(t, at, table)
+			}
+			if batch.refused != 0 {
+				t.Errorf("%d checks refuse the edits, want none", batch.refused)
+			}
+			if _, read := batch.settle(t); !read {
+				t.Error("a table does not read back")
 			}
 		})
 	}

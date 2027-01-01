@@ -1,3 +1,4 @@
+import { SESSION } from "../session-judge/context";
 import { answersBehind } from "./page-events";
 import { wayOf } from "./ways";
 import type { World } from "./world";
@@ -13,6 +14,7 @@ export const WRONG_ANSWERS = [
   "mail hears of the mailbox that it names",
   "receipt hears of the mailbox that it names",
   "refuse hears of the mailbox that it names",
+  "list is stored behind a removal",
 ] as const;
 
 /** @internal Plays one of these answers, or gives nothing where the event is another one. */
@@ -52,9 +54,30 @@ export function playWrong(world: World, event: string): boolean | undefined {
       return hearsOfItsOwn(world, "receipt");
     case "refuse hears of the mailbox that it names":
       return hearsOfItsOwn(world, "refuse");
+    case "list is stored behind a removal":
+      return storesOlder(world);
     default:
       return undefined;
   }
+}
+
+function storesOlder(world: World): boolean {
+  const at = wayOf(world, "request", "list");
+  const way = world.ways[at];
+  const list = world.service.list(SESSION);
+  if (way === undefined || !("request" in way) || way.request.verb !== "list") return false;
+  const { request } = way.request;
+  if (list === undefined || !("base" in request) || request.base === null) return false;
+  const { add, base, remove, start, whole } = request;
+  if (start || whole || add.length + remove.length > 0 || list.taken_off.size === 0) return false;
+  if (base.log_id !== list.log_id || base.list_seq >= list.list_seq) return false;
+  answersWith(world, at, {
+    status: "stored",
+    list: { ...list, ...base },
+    added: [],
+    refused: [],
+  });
+  return true;
 }
 
 function namedBy(world: World, at: number): string | undefined {

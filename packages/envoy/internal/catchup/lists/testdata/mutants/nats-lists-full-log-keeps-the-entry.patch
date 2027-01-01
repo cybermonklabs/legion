@@ -1,0 +1,14 @@
+# nats-lists-full-log-keeps-the-entry: an entry that a full log refused stays in the copy as being written
+# package: ./internal/catchup/lists/
+# must fail: TestAFullLogLeavesTheListInForce
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -284,7 +284,7 @@
+ 		mark, gap := r.after(found, why == Change)
+ 		return true, k.adopt(ctx, c, r, found, mark, gap)
+ 	}
+-	if stores.LogFull(got.WriteError) && !again && why != Lost {
++	if stores.LogFull(got.WriteError) && !again && why == Lost {
+ 		next := r.Copy
+ 		next.Writing = nil
+ 		if err := k.copy(ctx, c, r, next); err != nil {

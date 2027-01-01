@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/textproto"
 	"strconv"
@@ -66,7 +65,7 @@ func TakenFrameDedupeKey(key, source string, seq uint64) string {
 	if strings.HasPrefix(key, PublishDedupePrefix) {
 		prefix = PublishDedupePrefix
 		if source == "dispatch" {
-			prefix += "takeover."
+			prefix = DispatchTakeoverKeyPrefix
 		}
 	}
 	return prefix + hex.EncodeToString(sum[:16])
@@ -212,7 +211,7 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 			header.Set(keptIdentityHeader, value)
 		}
 	}
-	physical := c.storageID("envelope", logical)
+	physical := c.storageID(messageStorageKind, logical)
 	if native.LaneMessageIDAllowed(subject, logical) {
 		physical = physicalMessageID(logical)
 	}
@@ -226,10 +225,9 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 }
 
 func recoverOmittedKeepKey(stored *StoredMessage, header nats.Header) {
-	if stored.Sequence != 0 && stored.Keep.For > 0 && len(header.Values(KeptKeepKeyHeader)) == 0 && canonicalStorageID(stored.MsgID) {
+	if stored.Sequence != 0 && stored.Keep.For > 0 && len(header.Values(KeptKeepKeyHeader)) == 0 && KeyedMessageID(stored.MsgID) {
 		role, _, kept := ParseKeptRoleSubject(stored.Subject)
-		var item contracts.Envelope
-		if kept && json.Unmarshal(stored.Data, &item) == nil {
+		if item, err := roleframe.DecodeEnvelope(stored.Data); kept && err == nil {
 			if identity, valid := validatedKeptIdentity(*stored, item, role); valid && identity.Frame != 0 {
 				stored.Keep.Key = identity.Key
 			}
@@ -250,7 +248,7 @@ func validatedKeptIdentity(stored StoredMessage, item contracts.Envelope, role s
 	if !keyedKeptID(stored.MsgID) {
 		return logicalKeptIdentity(stored.MsgID, role, item)
 	}
-	if !canonicalStorageID(stored.MsgID) {
+	if !KeyedMessageID(stored.MsgID) {
 		return KeptCopyIdentity{}, false
 	}
 	owner, _, trusted := ParseKeptRoleSubject(stored.Subject)
@@ -264,7 +262,7 @@ func validatedKeptIdentity(stored StoredMessage, item contracts.Envelope, role s
 	if identity.Frame == 0 && identity.Key == "" {
 		identity.Key = MsgIDKey(item).String()
 	}
-	if !validCopyCoordinates(identity, item, role) || stored.Sequence != 0 && identity.After >= stored.Sequence {
+	if !validCopyCoordinates(identity, item, role) {
 		return KeptCopyIdentity{}, false
 	}
 	return identity, true
@@ -285,13 +283,16 @@ func InvalidKeptIdentity(stored StoredMessage, item contracts.Envelope, role str
 
 // KeptCopyFormer reports whether a former holder may have received this copy.
 func KeptCopyFormer(stored StoredMessage, item contracts.Envelope, role string) bool {
-	if !keyedKeptID(stored.MsgID) {
-		_, _, frame := legacyMarkedKeptID(stored.MsgID, role, keptFrameSeparator)
-		_, _, after := legacyMarkedKeptID(stored.MsgID, role, KeptAfterSeparator)
-		return frame || after
-	}
 	identity, valid := validatedKeptIdentity(stored, item, role)
-	return valid && (identity.Frame != 0 || identity.After != 0)
+	if valid && (identity.Frame != 0 || identity.After != 0) {
+		return true
+	}
+	if keyedKeptID(stored.MsgID) {
+		return false
+	}
+	_, _, frame := legacyMarkedKeptID(stored.MsgID, role, keptFrameSeparator)
+	_, _, after := legacyMarkedKeptID(stored.MsgID, role, KeptAfterSeparator)
+	return frame || after
 }
 
 // KeptFrameOriginal returns the original forward coordinates from a validated kept copy.

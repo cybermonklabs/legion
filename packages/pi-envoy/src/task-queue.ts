@@ -31,7 +31,7 @@ export interface TaskQueue<Handle, Refusal> {
 
 export const createQueue = <Handle, Refusal>(
   deadlineMs: () => number,
-  buildHandle: (live: () => boolean, deadlineAt: number) => RunningTask<Handle, Refusal>
+  buildHandle: (givenUp: AbortSignal, deadlineAt: number) => RunningTask<Handle, Refusal>
 ): TaskQueue<Handle, Refusal> => {
   let tail: Promise<unknown> = Promise.resolve();
   return {
@@ -42,26 +42,25 @@ export const createQueue = <Handle, Refusal>(
       const next = tail.then(
         () =>
           new Promise<T | undefined>((resolve, reject) => {
-            let abandoned = false;
+            const givenUp = new AbortController();
             const taskDeadlineMs = deadlineMs();
             const deadlineAt = performance.now() + taskDeadlineMs;
             const timer = setTimeout(() => {
-              abandoned = true;
-              reject(
-                new AbandonedTaskError(
-                  `a queued task did not settle within ${taskDeadlineMs}ms and was abandoned; the queue moved on`
-                )
+              const abandoned = new AbandonedTaskError(
+                `a queued task did not settle within ${taskDeadlineMs}ms and was abandoned; the queue moved on`
               );
+              givenUp.abort(abandoned);
+              reject(abandoned);
             }, taskDeadlineMs);
-            const running = buildHandle(() => !abandoned, deadlineAt);
+            const running = buildHandle(givenUp.signal, deadlineAt);
             void (async () => task(running.handle))().then(
               (value) => {
                 clearTimeout(timer);
-                if (!abandoned) resolve(value);
+                if (!givenUp.signal.aborted) resolve(value);
               },
               (error: unknown) => {
                 clearTimeout(timer);
-                if (abandoned) return;
+                if (givenUp.signal.aborted) return;
                 if (error instanceof StepRefused) {
                   onRefused?.(running.refusal);
                   resolve(undefined);

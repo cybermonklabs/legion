@@ -17,11 +17,11 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: []string{"notifications.role.>", "notifications.agent.PP.*", "notifications.agent._.*", "notifications.team.>"}},
+		Publish:   testnats.GrantRules{Allow: []string{"notifications.role.>", "notifications.agent.PP.*", "notifications.agent._.*", "notifications.agent.pp.*", "notifications.team.>"}},
 		Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}},
 	}})
 	rig := newRelayRigUnownedOn(t, sourceRuleClient(t, server.AdminURL, true), server.AdminURL, relayPauseFirst, relayPauseMax)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sid, other, follower = "ses_source_destination", "ses_source_other_holder", "ses_source_other_follower"
 	const team, followed = "notifications.team.source-destination", "notifications.team.source-other"
 	reader := startSessionStandIn(t, rig.url, sid, answerDone)
@@ -81,6 +81,7 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 	publish("notifications.role.PP.legion-qq-qq-1-implementer", "notifications.role.legion-qq-qq-1-implementer", "")
 	publish("notifications.role.PP.reviewer", "notifications.role.reviewer", "")
 	publish("notifications.agent.PP."+sid, "notifications.agent._."+sid, "")
+	publish("notifications.agent.pp."+sid, contracts.LegacyAgentSubject(sid), "")
 	for _, subject := range []string{team, "notifications.agent.PP." + sid, "notifications.agent._." + sid} {
 		publish(subject, subject, "PP.other")
 	}
@@ -99,7 +100,7 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 	sourceRuleMarker(t, rig, reader, sid)
 	sourceRuleMarker(t, rig, holder, other)
 	sourceRuleMarker(t, rig, fanout, follower)
-	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 15)
+	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 16)
 	for _, target := range []string{sid, other, follower} {
 		if count, _ := handoffs(t, rig.harness.client, target); count != 0 {
 			t.Errorf("%s has %d daemon handoffs", target, count)
@@ -124,7 +125,7 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 	record := func(source, topic string) contracts.Envelope {
 		item := listenerTestEnvelope(topic, "private-record-"+id.New())
 		item.Source = source
-		item.Payload = payloadJSON(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}))
+		item.Payload = payloadOf(t, dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "private"}, topic, ""))
 		return item
 	}
 	var genuine []contracts.Envelope

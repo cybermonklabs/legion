@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
@@ -63,6 +64,27 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	newest := history[len(history)-1]
 	if newest.ToID != graphstore.StateLive || newest.SourceEvent != graphstore.NoEvent || !newest.At.Equal(created) || newest.Who.ID != alice.ID {
 		t.Errorf("the newest state tuple is %+v, want live at the sentinel, dated at the row's created_at %s and by its author", newest, created)
+	}
+}
+
+func TestTheGoneNodeOfARetiredDocumentIsNoFindingAndTheBackfillLeavesItGone(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedGoneRow(t, database, time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+		select id, now(), now() from artifacts where ref_key = 'GONE-1/notes-md'
+	`); err != nil {
+		t.Fatalf("retire the document: %v", err)
+	}
+	requireComplete(t, ctx, database, "before the backfill")
+	if _, err := Backfill(ctx, database, &bytes.Buffer{}); err != nil {
+		t.Fatalf("run the backfill: %v", err)
+	}
+	requireComplete(t, ctx, database, "after the backfill")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	if err != nil || !held || node.State != graphstore.StateGone {
+		t.Fatalf("after the backfill the retired document's node is %+v (held %t, %v), want it gone", node, held, err)
 	}
 }
 
@@ -189,6 +211,7 @@ const laterObjectState = "proposed"
 
 func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	alice := model.Actor{Kind: "user", ID: "alice"}

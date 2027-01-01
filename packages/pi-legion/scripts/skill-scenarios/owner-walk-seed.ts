@@ -165,7 +165,7 @@ export async function captureScored(file: string, runDir: string): Promise<void>
       let tasks: PlanTask[] | null = null;
       if (newest !== undefined) {
         const live = TextWithBlocks.parse(
-          await agentGet(`/api/v1/artifacts/${encodeURIComponent(artifact.id)}/text?blocks=true`)
+          await agentGet(`/api/v2/artifacts/${encodeURIComponent(artifact.id)}?include=text,blocks`)
         );
         if (live.markdown === newest.markdown) {
           const bytes = Buffer.from(live.markdown);

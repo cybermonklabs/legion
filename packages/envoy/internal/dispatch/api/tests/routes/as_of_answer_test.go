@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -40,8 +40,8 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 			}
 		}()
 		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
-			ResponseWriter: response, Route: route, Absent: apptest.TableRoute(t, route).AbsentFields, Cut: cut,
-			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(false, route, problem) },
+			ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut,
+			Misnamed: func(route, problem string) { requestkit.ReportMisnamedAbsentForTest(route, problem) },
 		})
 		core.PastAnswerServeForTest(answer, request, func(w http.ResponseWriter, r *http.Request) {
 			asof.LeaveOut(r.Context(), "/route_status", "/title")
@@ -92,7 +92,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: response, Route: route, Absent: apptest.TableRoute(t, route).AbsentFields, Cut: cut, Misnamed: func(_, problem string) {
+		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut, Misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}})
 		defer func() { aborted = recover() }()
@@ -181,7 +181,7 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := apitest.ServerLog()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: logger})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
 	testserver.SettleServed(t, served)

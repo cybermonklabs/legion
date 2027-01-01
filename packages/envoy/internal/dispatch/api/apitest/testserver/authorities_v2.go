@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func MountMadeUpRows(served *api.ServerForTest, runs *atomic.Int32, rows ...core.RouteRowForTest) http.Handler {
@@ -19,7 +20,7 @@ func MountMadeUpRows(served *api.ServerForTest, runs *atomic.Int32, rows ...core
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			core.WriteJSON(w, http.StatusOK, map[string]int32{"run": runs.Add(1)})
 		}
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 		}
 	}

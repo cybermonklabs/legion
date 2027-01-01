@@ -5,6 +5,7 @@ import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
+import { useInHeldFoot } from "../ask-body/held-foot";
 import type { MentionField } from "../conversation/MentionField";
 
 interface Answered<Name extends string> {
@@ -21,6 +22,7 @@ type AskAnswerFieldProps = Required<
   Pick<ComponentProps<typeof MentionField>, "onDrop" | "onPaste">;
 
 interface AskAnswerNotesProps {
+  readonly held: { readonly below: boolean; readonly words: string | null };
   readonly mark: Readonly<Record<string, string>> | undefined;
   readonly reasons: readonly { readonly id: string; readonly words: string }[];
   readonly upload: ComponentProps<typeof DraftUploadStatus>["upload"];
@@ -37,28 +39,50 @@ const ON_PAGE = {
   reason: pageQuietText,
 } as const;
 
-export function AskAnswerNotes({ mark, reasons, upload }: AskAnswerNotesProps): ReactNode {
+export function AskAnswerNotes({ held, mark, reasons, upload }: AskAnswerNotesProps): ReactNode {
   const tooltips = useTooltips();
+  const tone = tooltips ? textMutedOnSurface : ON_PAGE.reason;
+  const shown = held.words !== null && !held.below;
   return (
     <>
       <DraftUploadStatus upload={upload} />
       {reasons.map(({ id, words }) => (
-        <p
-          className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
-          id={id}
-          key={id}
-          {...mark}
-        >
+        <p className={`text-xs ${tone}`} id={id} key={id} {...mark}>
           {words}
         </p>
       ))}
+      <div
+        aria-atomic="true"
+        aria-live="polite"
+        className={shown ? `text-xs ${tone}` : "sr-only"}
+        data-held-press={shown ? "" : undefined}
+        role={held.words === null ? undefined : "status"}
+        {...mark}
+      >
+        {held.words}
+      </div>
     </>
+  );
+}
+
+function HeldBelow({ words }: { readonly words: string | null }): ReactNode {
+  const tooltips = useTooltips();
+  if (words === null) return null;
+  return (
+    <p
+      aria-hidden="true"
+      className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+      data-held-press=""
+    >
+      {words}
+    </p>
   );
 }
 
 export function AskAnswerArea<Name extends string, UploadDraft>({
   children,
   draft,
+  heldPress = null,
   keySends,
   onDraftChange,
   readOnly = false,
@@ -71,6 +95,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }: {
   readonly children: (answer: AskAnswerParts<Name>) => ReactNode;
   readonly draft: string;
+  readonly heldPress?: string | null;
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;
   readonly readOnly?: boolean;
@@ -82,6 +107,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   readonly uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const uploading = upload.pending > 0;
+  const below = !useInHeldFoot();
   const reasonBase = useId();
   const names = Object.keys(refusals) as Name[];
   const [answered, setAnswered] = useState<Answered<Name>>(() => ({ draft, names: new Set() }));
@@ -133,10 +159,11 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           readOnly,
           start: "noteTwoByTouch",
         },
-        notes: { mark: reasonMark, reasons, upload },
+        notes: { held: { below, words: heldPress }, mark: reasonMark, reasons, upload },
         reasonId,
         refusedPress,
       })}
+      {below ? <HeldBelow words={heldPress} /> : null}
     </div>
   );
 }

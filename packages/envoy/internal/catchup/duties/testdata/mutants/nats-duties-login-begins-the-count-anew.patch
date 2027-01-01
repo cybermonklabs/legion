@@ -1,0 +1,13 @@
+# nats-duties-login-begins-the-count-anew: each new login begins the count of the refusals anew.
+# package: ./internal/catchup/duties/
+# must fail: TestTheCountOfTheLogsRefusalsOutlivesALogin
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -55,6 +55,7 @@
+ 		if held != of {
+ 			of, next, left = held, c.Now(), nil
+ 		}
++		log.begin()
+ 		for {
+ 			if len(left) == 0 && c.Sleep(ctx, next.Sub(c.Now())) != nil {
+ 				return nil

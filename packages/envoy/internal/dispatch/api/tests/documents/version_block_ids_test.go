@@ -16,10 +16,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -126,25 +126,48 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 	}
 }
 
-func answersANumberedVersion(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}")
+func versionRoutePatterns() []string {
+	var patterns []string
+	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
+		if declaration.Method == http.MethodGet && strings.HasSuffix(declaration.Pattern, "/versions/{number}") {
+			patterns = append(patterns, declaration.Method+" "+declaration.Pattern)
+		}
+	}
+	for _, row := range api.ServerRouteRowsForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if row.Method != http.MethodGet || !strings.HasSuffix(row.Pattern, "/versions/{number}") {
+			continue
+		}
+		if row.Versions != core.OnlyV2ForTest {
+			patterns = append(patterns, row.Method+" /api/v1"+row.Pattern)
+		}
+		patterns = append(patterns, row.Method+" /api/v2"+row.Pattern)
+	}
+	slices.Sort(patterns)
+	return patterns
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
-	server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
-	visits := apptest.VisitsOf(t, false, answersANumberedVersion)
-	var served string
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		server.ServeHTTP(w, r)
-		served = r.Pattern
-	})
-	stableIDs := func(what, target string) map[string]string {
-		t.Helper()
-		ids := requireStableVersionIDs(t, handler, what, target)
-		visits.AddNamed(served)
-		return ids
+	wantRoutes := []string{
+		"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
+		"GET /api/v1/artifacts/{id}/versions/{number}",
+		"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}",
+		"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
+		"GET /api/v2/artifacts/{id}/versions/{number}",
 	}
+	served := versionRoutePatterns()
+	for _, pattern := range served {
+		if !slices.Contains(wantRoutes, pattern) {
+			t.Fatalf("%s answers a numbered version and no reading below covers it; cover it here or say why it carries no tree", pattern)
+		}
+	}
+	for _, pattern := range wantRoutes {
+		if !slices.Contains(served, pattern) {
+			t.Fatalf("the route table no longer serves %s; the table serves %v", pattern, served)
+		}
+	}
+
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const head = "# Release\n\n"
 	const kept = ":::callout{#note kind=\"note\" title=\"\"}\nKeep this.\n:::\n"
@@ -159,7 +182,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	first := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
 		builds := pmdoc.DisplayTreeBuilds()
-		first[number-1] = stableIDs(fmt.Sprintf("version %d", number), byID(number))
+		first[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("version %d", number), byID(number))
 		if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 			t.Errorf("the first read of version %d made %d display trees, want 1", number, built)
 		}
@@ -171,7 +194,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 			"the v2 route":    "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number),
 			"the by-id route": byID(number),
 		} {
-			again := stableIDs(fmt.Sprintf("version %d on %s", number, what), target)
+			again := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d on %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d read again on %s", number, what), first[number-1], again)
 		}
 		if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
@@ -199,7 +222,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 			"blocks=true":    byID(number) + "?blocks=true",
 			"include=blocks": "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + "?include=blocks",
 		} {
-			withBlocks := stableIDs(fmt.Sprintf("version %d with %s", number, what), target)
+			withBlocks := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d with %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d with %s", number, what), first[number-1], withBlocks)
 		}
 	}
@@ -211,8 +234,8 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	const container, typed, changedChild = "2", "2.1", "2.1.1"
 	nested := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
-		target := "/api/v1/artifacts/" + checksID + "/versions/" + strconv.Itoa(number)
-		nested[number-1] = stableIDs(fmt.Sprintf("checks.md version %d", number), target)
+		target := "/api/v2/artifacts/" + checksID + "/versions/" + strconv.Itoa(number)
+		nested[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("checks.md version %d", number), target)
 		shape := make(map[string]string)
 		for _, block := range versionBlocksOf(readVersionTree(t, handler, target).Tree) {
 			shape[block.path] = block.node
@@ -252,20 +275,20 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		apitest.UploadDocument(t, handler, project, "notes.md", text)
 	}
 	builds := pmdoc.DisplayTreeBuilds()
-	owned := stableIDs("the project document's version 2", project+"/artifacts/notes-md/versions/2")
+	owned := requireStableVersionIDs(t, handler, "the project document's version 2", project+"/artifacts/notes-md/versions/2")
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the first read of the project document's version 2 made %d display trees, want 1", built)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	requireSameIDs(t, "the project document's version 2 read again", owned,
-		stableIDs("the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
+		requireStableVersionIDs(t, handler, "the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("reading the project document's version 2 again made %d display trees, want none", built)
 	}
 
 	const agentVersionSession = "01a1058e-f14f-7684-87eb-3dc885955561"
 	image := apitest.PngBytes("version block ids")
-	if upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+agentVersionSession+"/artifacts",
+	if upload := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+agentVersionSession+"/artifacts",
 		map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice"); upload.Code != http.StatusCreated {
 		t.Fatalf("upload the conversation's picture: status=%d body=%s", upload.Code, upload.Body.String())
 	}
@@ -274,7 +297,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		t.Errorf("the conversation's version answers %d bytes of %s, want the picture's own bytes",
 			file.Body.Len(), file.Header().Get("Content-Type"))
 	}
-	visits.AddNamed(served)
 }
 
 func TestTwoDocumentsOfEqualTextShareNoDerivedID(t *testing.T) {
@@ -285,9 +307,9 @@ func TestTwoDocumentsOfEqualTextShareNoDerivedID(t *testing.T) {
 	alpha := apitest.UploadVersionsTo(t, handler, issue.Key, "alpha.md", text)
 	beta := apitest.UploadVersionsTo(t, handler, issue.Key, "beta.md", text)
 
-	alphaIDs := requireStableVersionIDs(t, handler, "document A", "/api/v1/artifacts/"+alpha+"/versions/1")
-	betaIDs := requireStableVersionIDs(t, handler, "document B", "/api/v1/artifacts/"+beta+"/versions/1")
-	alphaAgain := requireStableVersionIDs(t, handler, "document A again", "/api/v1/artifacts/"+alpha+"/versions/1")
+	alphaIDs := requireStableVersionIDs(t, handler, "document A", "/api/v2/artifacts/"+alpha+"/versions/1")
+	betaIDs := requireStableVersionIDs(t, handler, "document B", "/api/v2/artifacts/"+beta+"/versions/1")
+	alphaAgain := requireStableVersionIDs(t, handler, "document A again", "/api/v2/artifacts/"+alpha+"/versions/1")
 	requireSameIDs(t, "document A read twice", alphaIDs, alphaAgain)
 
 	ordinary := func(ids map[string]string) []string {
@@ -331,7 +353,7 @@ func TestAVersionWritingOneIDOnTwoBlocksGivesTheSecondADerivedID(t *testing.T) {
 	})
 	peer.Barrier(t)
 
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]string{"summary": "The repeat"}, "alice")
 	if named.Code != http.StatusCreated {
 		t.Fatalf("name the version: status=%d body=%s", named.Code, named.Body.String())
@@ -339,7 +361,7 @@ func TestAVersionWritingOneIDOnTwoBlocksGivesTheSecondADerivedID(t *testing.T) {
 	number := apitest.DecodeBody[struct {
 		Number int `json:"number"`
 	}](t, named).Number
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/" + strconv.Itoa(number)
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/versions/" + strconv.Itoa(number)
 	download := apitest.DispatchRequest(t, handler, http.MethodGet, target+"?download=true", nil, "alice")
 	if download.Code != http.StatusOK || strings.Count(download.Body.String(), "#region") != 2 {
 		t.Fatalf("the stored version is status=%d %q, want it to write #region twice", download.Code, download.Body.String())
@@ -354,21 +376,21 @@ func TestAVersionWritingOneIDOnTwoBlocksGivesTheSecondADerivedID(t *testing.T) {
 	}
 	requireSameIDs(t, "the version holding the repeat read again", ids,
 		requireStableVersionIDs(t, handler, "the version holding the repeat again", target))
-	requireSameIDs(t, "the version holding the repeat with blocks=true", ids,
-		requireStableVersionIDs(t, handler, "the version holding the repeat with blocks=true", target+"?blocks=true"))
+	requireSameIDs(t, "the version holding the repeat with include=blocks", ids,
+		requireStableVersionIDs(t, handler, "the version holding the repeat with include=blocks", target+"?include=blocks"))
 }
 
 func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 		map[string]any{"name": "Launch notes"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("make the empty document: status=%d body=%s", created.Code, created.Body.String())
 	}
 	empty := apitest.DecodeBody[apitest.UploadedArtifact](t, created)
-	answer := readVersionTree(t, handler, "/api/v1/artifacts/"+empty.Artifact.ID+"/versions/1")
+	answer := readVersionTree(t, handler, "/api/v2/artifacts/"+empty.Artifact.ID+"/versions/1")
 	if answer.Markdown != "" || answer.Tree != nil {
 		t.Errorf("the empty version answers markdown %q and the tree %+v, want no text and no tree", answer.Markdown, answer.Tree)
 	}
@@ -380,7 +402,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + apitest.UnshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
 	artifactID := apitest.UploadVersionsTo(t, handler, issue.Key, "rolled.md", text)
-	target := "/api/v1/artifacts/" + artifactID + "/versions/1"
+	target := "/api/v2/artifacts/" + artifactID + "/versions/1"
 
 	stored := apitest.DecodeBody[versionTreeAnswer](t, apitest.TreesRequest(t, handler, target, false)).Markdown
 	if stored == "" {
@@ -450,12 +472,12 @@ func BenchmarkAPastVersionReadWithTrees(b *testing.B) {
 		bytes int
 		seed  int64
 	}{{name: "150KB", bytes: 150_000, seed: 1}, {name: "400KB", bytes: 400 << 10, seed: 2}} {
-		upload := apitest.DispatchRequest(b, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		upload := apitest.DispatchRequest(b, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": size.name + ".md", "content": realSizeMarkdown(size.bytes, size.seed)}, "alice")
 		if upload.Code != http.StatusCreated {
 			b.Fatalf("upload the %s document: status=%d body=%s", size.name, upload.Code, upload.Body.String())
 		}
-		target := "/api/v1/artifacts/" + apitest.DecodeBody[apitest.UploadedArtifact](b, upload).Artifact.ID + "/versions/1"
+		target := "/api/v2/artifacts/" + apitest.DecodeBody[apitest.UploadedArtifact](b, upload).Artifact.ID + "/versions/1"
 		read := func() *httptest.ResponseRecorder {
 			request := httptest.NewRequest(http.MethodGet, target, nil)
 			request.Header.Set("X-Dispatch-User", "alice")

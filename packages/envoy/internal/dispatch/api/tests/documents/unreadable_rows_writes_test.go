@@ -4,8 +4,10 @@ package documents_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,7 +33,7 @@ type unreadableRowCallers struct {
 
 func newUnreadableRowSeeds(t *testing.T, issuer *apitest.ServiceTokenIssuer) (*testserver.PrivateProjectRig, *testserver.UnreadableRowSeeds) {
 	t.Helper()
-	rig := &testserver.PrivateProjectRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Register: apptest.RegisterModules}, apitest.ServeDelegationForTest),
+	rig := &testserver.PrivateProjectRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t)}, apitest.ServeDelegationForTest),
 		Caller: testserver.NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, unreadableRowRestrictedProject} {
 		apitest.RequireTaken(t, "create project "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -443,7 +445,7 @@ func TestAPersonWhoClosesAHiddenAskForASessionLearnsNothingOfItsAuthor(t *testin
 	rig.MakePrivate(t)
 	caller := newUnreadableRowCallers(t, rig, issuer).personalToken
 	closing := http.NewServeMux()
-	for _, route := range testserver.ServedRoutes(rig.Served) {
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		if name := route.Method + " " + route.Pattern; name == "POST /api/v1/asks/{id}/resolve" {
 			closing.Handle(name, rig.HandlerWithNoGate(t, route))
 		}
@@ -481,21 +483,26 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	by := newUnreadableRowCallers(t, rig, issuer)
 
 	chains := http.NewServeMux()
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool { return route.HidesRow != nil })
-	for _, route := range testserver.ServedRoutes(rig.Served) {
+	unsent := map[string]bool{}
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		if route.HidesRow == nil {
 			continue
 		}
-		chains.Handle(apptest.RouteName(route), rig.HandlerWithNoGate(t, route))
+		name := route.Method + " " + route.Pattern
+		chains.Handle(name, rig.HandlerWithNoGate(t, route))
+		unsent[name] = true
 	}
 	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: uuid.NewString()}
 	for index, write := range writes {
+		delete(unsent, write.Method+" "+write.Path)
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{by.browser, by.personalToken} {
 				sender.Pair(t, caller, write, "a request that no gate before the handler holds", write.Body, rows[index])
 			}
-			visits.AddNamed(write.Method + " " + write.Path)
 		})
+	}
+	if len(unsent) != 0 {
+		t.Errorf("no write of this test names the routes %v, which hide rows", slices.Sorted(maps.Keys(unsent)))
 	}
 }
 
@@ -512,12 +519,12 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	}
 	owner := apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.BrokerTestPerson)}
 	sender := &testserver.UnreadableRowSender{Rig: rig}
-	keyedAndHidesRows := func(route core.ApiRouteForTest) bool { return route.HidesRow != nil && core.KeyedMethodForTest(route) }
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, keyedAndHidesRows)
-	for _, route := range testserver.ServedRoutes(rig.Served) {
-		if !keyedAndHidesRows(route) {
+	guarded := 0
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		if route.HidesRow == nil || !usecases.KeyedMethodForTest(route) {
 			continue
 		}
+		guarded++
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			if len(writes[name]) == 0 {
@@ -543,8 +550,10 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 					t.Errorf("%s: its success is kept as made before the read check, so a repeat replays it to a caller who may no longer read the row", write.Route)
 				}
 			}
-			visits.Add(route)
 		})
+	}
+	if guarded == 0 {
+		t.Fatal("the route table holds no keyed route that hides rows")
 	}
 }
 

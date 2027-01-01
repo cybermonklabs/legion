@@ -421,7 +421,7 @@ func inWorkflow(hook map[string]any, path string) map[string]any {
 	return hook
 }
 
-func (g *ciEventsRows) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
+func (g *statesProof) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
 	g.t.Helper()
 	owner, repo, _ := strings.Cut(liveRepo, "/")
 	entry, err := g.ciRecords.Get(fmt.Sprintf("%s.%s.pr%d.%s", owner, repo, number, head))

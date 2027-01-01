@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -672,6 +673,11 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	awaitAnswers(t, conn)
 	reader := bufio.NewReader(conn)
 	prefix, err := reader.Peek(1)
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) {
+		require.Contains(t, firstLine(t, own), named, "control: %s still greets a client at %s first", name, own)
+		t.Logf("a client at %s reaches a listener that closes without a greeting, not %s, which listens at %s", stray, name, own)
+		return
+	}
 	require.NoError(t, err, "the listener at %s sent no first byte. Whether it is %s is unknown", stray, name)
 	if prefix[0] == 0 {
 		frame, err := http2.NewFramer(nil, reader).ReadFrame()

@@ -40,10 +40,7 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	if _, bounded := t.Deadline(); bounded {
-		return testwait.Context(t)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin()))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -220,7 +217,7 @@ func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
 	stored := publishStored(t, owner, agent, "held")
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	if pull, err := consumers.Pull(ended, session, fixedName(t, session)); !errors.Is(err, context.Canceled) {
+	if pull, err := consumers.Pull(ended, session, fixedName(t, session), nil); !errors.Is(err, context.Canceled) {
 		if pull != nil {
 			pull.Stop()
 		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/harness.go
++++ b/packages/envoy/internal/fanout/fanouttest/harness.go
+@@ -401,7 +401,7 @@
+ 	s.front.stop()
+ 	notPlaced := <-placed
+ 	s.lines.report(&s.result)
+-	s.result.Done = place >= s.front.last && s.result.StillBehind == 0
++	s.result.Done = s.front.passed >= s.front.last && place != 0 && s.result.StillBehind == 0
+ 	s.result.Seconds = time.Since(s.front.start).Seconds()
+ 	if cause := context.Cause(s.ctx); cause != nil && !errors.Is(cause, context.Canceled) && !s.result.Done {
+ 		s.result.Err = cause.Error()

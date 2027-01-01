@@ -18,6 +18,7 @@ import {
   putProjectDefaultAssignee,
   syncArchitectureSource,
 } from "./api";
+import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
@@ -285,7 +286,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -415,7 +416,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => apiPath(get)?.startsWith("issues/"));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);
@@ -713,7 +714,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -768,7 +769,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+        const key = issueKeyOf(get);
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(
@@ -840,6 +841,7 @@ async function projectBoard(
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 3_200, width: 1280 });
     const traffic = watchTraffic(page);
     let cellReads = 0;
     page.on("request", (request) => {
@@ -991,7 +993,7 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     const first = issues[0];
     if (first === undefined) throw new Error("no issues seeded");
     await expect(page.getByText(`${issues.length} of ${issues.length} issues`)).toBeVisible();
-    await expect(page.getByText("No epic").first()).toBeVisible();
+    await expect(table.getByRole("row", { name: `${first.key} ${first.title}` })).toBeVisible();
     let barrier = 0;
     await expect
       .poll(

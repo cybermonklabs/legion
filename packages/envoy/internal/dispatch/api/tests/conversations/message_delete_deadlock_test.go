@@ -54,7 +54,7 @@ func (d *messageDeleteDeadlocks) TraceBatchEnd(_ context.Context, _ *pgx.Conn, d
 	d.record(data.Err)
 }
 
-func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, uint32, *messageDeleteDeadlocks) {
+func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, storetest.CurrentPID, *messageDeleteDeadlocks) {
 	t.Helper()
 	observed := &messageDeleteDeadlocks{}
 	config := deps.Store.Pool.Config()
@@ -275,7 +275,7 @@ func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
 		for _, fault := range []struct {
 			state string
 			tries int64
-		}{{"40P01", 5}, {"40001", 1}} {
+		}{{pgerrcode.DeadlockDetected, 5}, {pgerrcode.SerializationFailure, 1}} {
 			t.Run(version+"/"+fault.state, func(t *testing.T) {
 				t.Parallel()
 				handler, database := testserver.NewTestHandlerWithStore(t)

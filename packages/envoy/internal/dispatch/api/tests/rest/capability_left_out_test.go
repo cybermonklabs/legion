@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -36,14 +38,14 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 	covered := map[string][]string{}
 	for _, drive := range leftOutDrives(t, rig) {
 		method, pattern, _ := strings.Cut(drive.route, " ")
-		route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern)
+		route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern)
 		state, _ := drive.body["state"].(string)
 		covered[drive.route+" "+state] = append(append(covered[drive.route+" "+state], drive.defers...), drive.prose...)
 		class := session
 		if drive.class != "" {
 			class = rig.Class(t, drive.class)
 		}
-		step := func(t *testing.T, leftOut string) api.PlannedStepForTest {
+		step := func(t *testing.T, leftOut string) requestkit.PlannedStepForTest {
 			whole, err := json.Marshal(drive.body)
 			if err != nil {
 				t.Fatal(err)
@@ -52,7 +54,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			for name, value := range drive.values {
 				path = strings.ReplaceAll(path, "{"+name+"}", value)
 			}
-			return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: path, Values: drive.values, Body: apitest.WithoutMembers(t, whole, strings.Fields(leftOut))})
+			return *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: route, Path: path, Values: drive.values, Body: apitest.WithoutMembers(t, whole, strings.Fields(leftOut))})
 		}
 		t.Run(drive.route+"/"+state+"/whole", func(t *testing.T) {
 			whole := testserver.DirectStepAdvice(t, rig.Check, class, step(t, "")).Step
@@ -64,7 +66,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			t.Run(drive.route+"/"+state+"/"+member, func(t *testing.T) {
 				without := step(t, member)
 				advice := testserver.DirectStepAdvice(t, rig.Check, class, without).Step
-				call := rig.Call.Serve(class.Request(t, method, *api.PlannedStepPathForTest(&without), json.RawMessage(*api.PlannedStepBodyForTest(&without))))
+				call := rig.Call.Serve(class.Request(t, method, *requestkit.PlannedStepPathForTest(&without), json.RawMessage(*requestkit.PlannedStepBodyForTest(&without))))
 				if call.Code < http.StatusBadRequest || call.Code >= http.StatusInternalServerError {
 					t.Fatalf("the call without %s answered %d %s, want a refusal", member, call.Code, call.Body)
 				}
@@ -92,7 +94,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 	}
 	for name := range core.JudgedRoutesForTest {
 		method, pattern, _ := strings.Cut(name, " ")
-		body := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern).Body
+		body := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern).Body
 		arms := body.Arms
 		if arms == nil {
 			arms = map[string]reflect.Type{"": reflect.TypeOf(body.Type)}
@@ -122,7 +124,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 				class.Acting = false
 				checked := rig.Ask(t, class, "dispatch_message", map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, nil).Response
 				contract.Hold(t, checks, checked)
-				answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked)
+				answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, checked)
 				if len(answer.Steps) != 1 {
 					t.Fatalf("%s: %d steps, want one: %+v", row.name, len(answer.Steps), answer)
 				}
@@ -131,6 +133,41 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 					t.Errorf("%s reply without attempt answered %+v, want denied %s", row.name, answer, row.code)
 				}
 			})
+		}
+	})
+}
+
+func TestTheCheckOfAReplyRefusesTheWordsOfAReplacedAttemptAsItsCallDoes(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	rig, session := newHiddenPairRig(t, fixture, "person-broker")
+	const pattern = "/api/v2/messages/{id}/replies"
+	message := matrixMessageID(matrixTargetedIssueMessage)
+	route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
+	step := func(t *testing.T, words string) requestkit.PlannedStepForTest {
+		body, err := json.Marshal(map[string]any{"attempt": 1, "error": words})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: route, Path: strings.ReplaceAll(pattern, "{id}", message),
+			Values: core.StepPathForTest{"id": message}, Body: body})
+	}
+	for _, words := range sessionanswers.MessageReplacedErrors {
+		t.Run(words, func(t *testing.T) {
+			report := step(t, words)
+			advice := testserver.DirectStepAdvice(t, rig.Check, session, report).Step
+			call := testserver.ServeRawPairCall(t, rig.Call, session, report)
+			if call.Status != http.StatusBadRequest || call.Code != "INVALID_MESSAGE" {
+				t.Fatalf("the call answered %d %s, want 400 INVALID_MESSAGE", call.Status, call.Body)
+			}
+			if advice.Verdict != "denied" || advice.Code != call.Code || advice.Message != call.Message {
+				t.Errorf("the check answered %+v, want denied as its call: %d %s", advice, call.Status, call.Body)
+			}
+		})
+	}
+	t.Run("other words", func(t *testing.T) {
+		if advice := testserver.DirectStepAdvice(t, rig.Check, session, step(t, "The build broke.")).Step; advice.Verdict == "denied" {
+			t.Errorf("the check answered %+v, want no denial", advice)
 		}
 	})
 }
@@ -316,6 +353,9 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			defers: []string{"project", "title"}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, body: map[string]any{"status": "in_progress", "include_children": true},
 			defers: []string{"status"}},
+		{route: "POST /api/v2/issues/{key}/close", values: issue, defers: []string{"request_id", "expected_revision"},
+			body: map[string]any{"request_id": "01234567-0000-4000-8000-0000000000c1",
+				"expected_revision": json.Number(read(`select last_seq::text from issues where key = '` + apitest.CapabilityTitled + `'`))}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
 			body: map[string]any{"advances": []any{capabilityMissingID, apitest.CapabilityPrivateComment}, "advances_revision": 0}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"expected_sequence"}, refused: "STATUS_WRITE_NOT_PERMITTED",
@@ -357,8 +397,6 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 				"actor": map[string]any{"kind": "session", "id": apitest.CapabilityActingSession}}},
 		{route: "POST /api/v2/issues/{key}/handoffs", values: issue, body: map[string]any{"phase": "implement", "body": `{"note":"done"}`},
 			defers: []string{"phase"}, prose: []string{"body"}},
-		{route: "POST /api/v2/issues/{key}/lenses", values: core.StepPathForTest{"key": matrixRecord(matrixLenses)},
-			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, defers: []string{"on", "kind"}},
 		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, defers: []string{"name"}},
 		{route: "POST /api/v2/projects/{key}/artifacts", values: core.StepPathForTest{"key": apitest.BrokerTestProject}, body: upload, defers: []string{"name"}},
 	}

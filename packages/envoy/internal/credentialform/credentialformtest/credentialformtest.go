@@ -43,6 +43,17 @@ func Planteds(t testing.TB) []Planted {
 	return planteds
 }
 
+// Named is the made-up credential of Planteds with that name.
+func Named(t testing.TB, name string) Planted {
+	t.Helper()
+	planteds := Planteds(t)
+	i := slices.IndexFunc(planteds, func(p Planted) bool { return p.Name == name })
+	if i < 0 {
+		t.Fatalf("no made-up credential here is named %q", name)
+	}
+	return planteds[i]
+}
+
 // Ordinary are texts that hold no credential, and look like a part of one or like a random value.
 var Ordinary = []string{
 	"d4feba47f372d573501fa226c42513b515c4f834",

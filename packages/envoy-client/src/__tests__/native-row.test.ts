@@ -25,7 +25,7 @@ test("a row orders plain values by its caller and keeps a returned value's place
     ],
     before
   );
-  row = putNext(row, { key: "word", item: "word" }, () => false);
+  row = put(row, [{ key: "word", item: "word" }], (one) => one === "word");
   const first = giveNext(row, 0);
   expect(first.give?.item).toBe("word");
   row = takeWord(first.row, first.give?.call ?? 0, "handled", 0, () => true).row;

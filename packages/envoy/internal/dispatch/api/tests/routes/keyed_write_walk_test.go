@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,12 +42,12 @@ func keyedRestore(route core.ApiRouteForTest) bool {
 
 // An outage report is a computation by its kind, and the only one that stores rows.
 func keyedWrite(route core.ApiRouteForTest) bool {
-	return core.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
+	return usecases.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
 		route.Method == http.MethodPost && route.Pattern == "/api/v2/projects/{key}/legion-outages")
 }
 
 func keyedComputation(route core.ApiRouteForTest) bool {
-	return core.KeyedMethodForTest(route) && !keyedWrite(route)
+	return usecases.KeyedMethodForTest(route) && !keyedWrite(route)
 }
 
 // Test hooks are not served to clients that could retry a request.
@@ -354,7 +355,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	if external {
 		call.tour.Secrets.FailAfterChange()
 	}
-	first := call.tour.Serve(sent.WithContext(store.WithRequestWriteCommitObserver(sent.Context(), failed.step)))
+	first := call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), failed.step)))
 	rawRefused := call.State(t)
 	failedTables, failedProblem := failed.Result()
 	if failedProblem != nil {

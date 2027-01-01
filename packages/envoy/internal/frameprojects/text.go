@@ -7,9 +7,11 @@ package frameprojects
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -51,10 +53,17 @@ type Text struct {
 
 // Read reads the text of a message once.
 func Read(data []byte) Text {
+	frame, err := roleframe.Read(data)
+	return ReadFrame(data, frame, err)
+}
+
+// ReadFrame reads the text of a message whose frame a caller has read: frame and err are the answer of
+// roleframe.Read for data.
+func ReadFrame(data []byte, frame roleframe.Frame, err error) Text {
 	text := Text{Data: data}
 	text.Topic, _, text.TopicErr = roleframe.Field(data, "topic")
 	text.RoleMark, _, text.RoleErr = roleframe.Field(data, "role")
-	text.Role, text.roleUnread = readRole(data)
+	text.Role, text.roleUnread = roleOf(frame, err)
 	text.Source, _, text.SourceErr = roleframe.Field(data, "source")
 	if text.SourceErr == nil && text.Source == "dispatch" {
 		text.readEvent()
@@ -62,8 +71,7 @@ func Read(data []byte) Text {
 	return text
 }
 
-func readRole(data []byte) (string, error) {
-	frame, err := roleframe.Read(data)
+func roleOf(frame roleframe.Frame, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
@@ -145,6 +153,31 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, second stri
 		second = project
 	}
 	return owner, second, nil, nil
+}
+
+// UndeliveredProjects returns the projects, beside the event's own, that the delivery of which the event tells is of. A session that
+// may not see each of them does not get the message. For a notice that an event reached no session (UndeliveredEventType) they are
+// those of that event, with "" for one that the notice does not tell. For an event that tells what became of a delivery to a role
+// (contracts.IsDispatchReceiptEvent) they are those that the role's name gives, with "" where its payload cannot be read, and none for
+// the reader whom the delivery reached. It returns nil for every other message.
+func (t Text) UndeliveredProjects(reader Reader) []string {
+	switch kind := roleframe.JSONText(t.Event["type"]); {
+	case contracts.IsDispatchReceiptEvent(kind):
+		payload, err := roleframe.JSONObject(t.Event["payload"])
+		if err != nil {
+			return []string{""}
+		}
+		role, routed := strings.CutPrefix(roleframe.JSONText(payload["target"]), "role:")
+		if session := roleframe.JSONText(payload["session_id"]); !routed || session != "" && reader.is(session) {
+			return nil
+		}
+		return slices.DeleteFunc(legionclaim.RoleProjects(role), func(project string) bool { return project == t.Owner })
+	case kind != UndeliveredEventType:
+		return nil
+	case len(t.Undelivered) == 0:
+		return []string{""}
+	}
+	return t.Undelivered
 }
 
 // EventProjects returns the projects of the message's Dispatch event, and none for a message of

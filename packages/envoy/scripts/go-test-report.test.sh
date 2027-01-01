@@ -90,6 +90,44 @@ check a-failure-beside-a-skip '' 1 "$passed" "$work/skipped.jsonl"
 event pass example.com/a '' > "$work/none.jsonl"
 check a-run-of-no-test '' 0 "$work/none.jsonl"
 
+repeated=$work/repeated.jsonl
+printf '%s\n' \
+  '{"Action":"run","Package":"example.com/r","Test":"TestAgain"}' \
+  '{"Action":"output","Package":"example.com/r","Test":"TestAgain","Output":"run 1\n"}' \
+  '{"Action":"fail","Package":"example.com/r","Test":"TestAgain","Elapsed":2.5}' \
+  '{"Action":"run","Package":"example.com/r","Test":"TestAgain"}' \
+  '{"Action":"pass","Package":"example.com/r","Test":"TestAgain","Elapsed":0.5}' \
+  '{"Action":"run","Package":"example.com/r","Test":"TestCut"}' \
+  '{"Action":"pass","Package":"example.com/r","Test":"TestCut","Elapsed":0.5}' \
+  '{"Action":"run","Package":"example.com/r","Test":"TestCut"}' \
+  '{"Action":"output","Package":"example.com/r","Test":"TestCut","Output":"panic\n"}' \
+  '{"Action":"fail","Package":"example.com/r"}' > "$repeated"
+check runs-of-one-test-where-an-earlier-run-failed-or-the-last-did-not-end $'<testsuites>
+\t<testsuite errors="0" failures="1" skipped="0" tests="1" name="example.com/r.TestAgain">
+\t\t<testcase classname="r" name="TestAgain" time="2.5"><failure message="Failed">run 1
+</failure></testcase>
+\t</testsuite>
+\t<testsuite errors="1" failures="0" skipped="0" tests="1" name="example.com/r.TestCut">
+\t\t<testcase classname="r" name="TestCut" time="0.5"><error message="The test started and did not end">panic
+</error></testcase>
+\t</testsuite>
+</testsuites>' 1 "$repeated"
+
+skipped_once=$work/skipped-once.jsonl
+printf '%s\n' \
+  '{"Action":"run","Package":"example.com/s","Test":"TestSkipOnce"}' \
+  '{"Action":"output","Package":"example.com/s","Test":"TestSkipOnce","Output":"no server in run 1\n"}' \
+  '{"Action":"skip","Package":"example.com/s","Test":"TestSkipOnce","Elapsed":1.5}' \
+  '{"Action":"run","Package":"example.com/s","Test":"TestSkipOnce"}' \
+  '{"Action":"pass","Package":"example.com/s","Test":"TestSkipOnce","Elapsed":0.5}' \
+  '{"Action":"pass","Package":"example.com/s","Elapsed":2}' > "$skipped_once"
+check runs-of-one-test-where-an-earlier-run-skipped-and-the-last-passed $'<testsuites>
+\t<testsuite errors="0" failures="0" skipped="1" tests="1" name="example.com/s.TestSkipOnce">
+\t\t<testcase classname="s" name="TestSkipOnce" time="1.5"><skipped message="Skipped">no server in run 1
+</skipped></testcase>
+\t</testsuite>
+</testsuites>' 0 "$skipped_once"
+
 if env -u XML_OUTPUT_FILE bash "$script" 0 "$passed" > "$work/unset.out" 2>&1 && [ ! -s "$work/unset.out" ]; then
   echo 'PASS: a run outside Bazel writes no report'
 else
