@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -85,8 +86,10 @@ func TestAPreviouslyAcknowledgedCloseLeavesLinkDebtForTheNextRuntime(t *testing.
 	}
 	stopOld()
 
-	fresh := &workflowRuntime{pool: old.pool, records: old.records, log: old.log, dispatch: old.dispatch,
-		dispatchProject: old.dispatchProject, issueReconcileWake: make(chan struct{}, 1), linkDebtWake: make(chan struct{}, 1)}
+	var firstPassLog syncBuffer
+	fresh := &workflowRuntime{pool: old.pool, records: old.records, dispatch: old.dispatch,
+		log: slog.New(slog.NewJSONHandler(&firstPassLog, nil)), dispatchProject: old.dispatchProject,
+		issueReconcileWake: make(chan struct{}, 1), linkDebtWake: make(chan struct{}, 1)}
 	fresh.engine = workflow.New(fresh.records, workflow.Config{Project: fresh.dispatchProject, Repositories: testRepositories}, fresh.log, workflowtest.Core)
 	fresh.taskIssues = &taskIssueQueue{work: fresh}
 	fresh.engine.UseNativeLinks(workflow.NativeLinks{Owns: fresh.nativeLinkIssue, Owed: fresh.wakeLinkDebt})
@@ -110,6 +113,7 @@ func TestAPreviouslyAcknowledgedCloseLeavesLinkDebtForTheNextRuntime(t *testing.
 	testwait.Receive(t, "the replacement runtime to finish boot and arm the link timer", armed)
 	linked(t, rig, key, "boot selection of a committed close's debt without another notification", linkedPull{Repo: "acme/widgets", Number: 8})
 	assertLinkDebt(t, rig, key, 2, 2)
+	t.Log(firstPassLog.String())
 }
 
 func TestGapListingNotesDebtForAnOtherwiseLevelRecordedIssue(t *testing.T) {
