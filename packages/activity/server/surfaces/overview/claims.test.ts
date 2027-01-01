@@ -1011,25 +1011,31 @@ test("claim properties: no source current gives no figure complete", () => {
 });
 
 test("claim properties: making one source worse never makes a figure better", () => {
+  // Each worse case is itself one of the cases, so the claims of each case are worked out once,
+  // not once for each case it is compared with.
+  const keys = Object.keys(options) as (keyof Case)[];
+  const caseKey = (item: Case) => keys.map((key) => item[key]).join(" ");
+  const claimsByCase = new Map<string, ReturnType<typeof claimsOfCase>>();
+  for (const item of cases()) claimsByCase.set(caseKey(item), claimsOfCase(item));
+  expect(claimsByCase.size).toBe([...cases()].length);
+  const claimsOf = (item: Case) => claimsByCase.get(caseKey(item)) ?? expect.unreachable();
+  // One comparison for all the figure pairs: the list of the pairs in which a figure got better.
+  const better: [Case, keyof Case, string, string][] = [];
   let pairs = 0;
   for (const item of cases()) {
-    const claims = claimsOfCase(item);
-    for (const key of Object.keys(options) as (keyof Case)[]) {
+    const claims = claimsOf(item);
+    for (const key of keys) {
       const steps = worse[key] as Partial<Record<string, readonly string[]>>;
       for (const next of steps[item[key]] ?? []) {
-        const worsened = claimsOfCase({ ...item, [key]: next });
+        const worsened = claimsOf({ ...item, [key]: next });
         pairs++;
         for (const figure of figures)
-          expect([
-            item,
-            key,
-            next,
-            figure,
-            rank[worsened[figure].state] <= rank[claims[figure].state],
-          ]).toEqual([item, key, next, figure, true]);
+          if (rank[worsened[figure].state] > rank[claims[figure].state])
+            better.push([item, key, next, figure]);
       }
     }
   }
+  expect(better).toEqual([]);
   expect(pairs).toBeGreaterThan(1_000);
 });
 
