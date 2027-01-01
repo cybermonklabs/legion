@@ -196,12 +196,19 @@ func (s *stubRunner) addParts(t *testing.T, build *buildService, parts []buildPa
 			t.Fatalf("no Job %s in the run", part.Job)
 		}
 		job := build.Jobs[i]
-		files := map[string][]byte{"bep.json": bepLines(t, part.BEP)}
+		files := map[string][]byte{"bep.json": {}}
+		if part.BEP == nil || !part.BEP.Empty {
+			files["bep.json"] = bepLines(t, part.BEP)
+		}
 		if part.Exit != nil {
 			files["group.exit"] = fmt.Appendf(nil, "%d 0\n", *part.Exit)
 		}
 		if part.BaseFiles != nil {
-			spec, err := json.Marshal(map[string]any{"commit": commit, "base": base, "base_files": part.BaseFiles})
+			fields := map[string]any{"commit": commit, "base": base, "base_files": part.BaseFiles}
+			if part.Share != nil {
+				fields["share"] = part.Share
+			}
+			spec, err := json.Marshal(fields)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -644,7 +651,9 @@ func checkBuildObjectsReplay(t *testing.T, command string, liveRecord any) {
 	}
 }
 
-func collectGroupTargetsLive(t *testing.T, edit func(*groupTargetsRecord), objects map[string][]byte) error {
+// collectGroupTargetsLive reads group-targets' pass.json, after edit, from stand-ins. It returns
+// the edited fixture as the record a live read should give, the live read and its error.
+func collectGroupTargetsLive(t *testing.T, edit func(*groupTargetsRecord), objects map[string][]byte) (want, got groupTargetsRecord, err error) {
 	t.Helper()
 	fixture := readFixture[groupTargetsRecord](t, "group-targets", "pass")
 	if edit != nil {
@@ -663,14 +672,17 @@ func collectGroupTargetsLive(t *testing.T, edit func(*groupTargetsRecord), objec
 		return true
 	})
 	t.Cleanup(server.Close)
-	o := options{repo: "acme/widgets", refPrefix: "checks/staged-build/", buildRun: fixture.Run, objects: stubObjects, command: stub.run}
+	dir := t.TempDir()
+	o := options{repo: "acme/widgets", refPrefix: "checks/staged-build/", buildRun: fixture.Run, objects: stubObjects, queryFile: writeQueryFile(t, dir, fixture.Query),
+		queryRun: writeQueryRun(t, dir, fixture.QueryRun), command: stub.run}
 	c := &apiClient{http: server.Client(), github: server.URL, dispatch: server.URL}
-	var got groupTargetsRecord
-	return collectGroupTargets(t.Context(), c, o, &got)
+	fixture.Objects = stubObjects
+	err = collectGroupTargets(t.Context(), c, o, &got)
+	return fixture, got, err
 }
 
 func TestGroupTargetsReadsOnlyBEPAndTestXML(t *testing.T) {
-	err := collectGroupTargetsLive(t, func(r *groupTargetsRecord) {
+	_, _, err := collectGroupTargetsLive(t, func(r *groupTargetsRecord) {
 		for i, job := range r.Push.Build.Jobs {
 			r.Push.Build.Jobs[i].Objects = slices.DeleteFunc(slices.Clone(job.Objects), func(o buildObject) bool {
 				return o.Name == "group.exit" || o.Name == "part.json"
@@ -682,11 +694,49 @@ func TestGroupTargetsReadsOnlyBEPAndTestXML(t *testing.T) {
 	}
 }
 
+// A part the bot gave no target runs no Bazel: it stores part.json with an empty share, exit 4
+// and a bep.json of 0 bytes. group-targets reads that share and exit, so the part is read whole
+// and the run passes. The same part with a share is not read whole.
+func TestGroupTargetsReadsAPartThatTestedNothing(t *testing.T) {
+	const name = "mbb-01a2a77e-1-k3x9q2-p3"
+	for _, tc := range []struct {
+		name    string
+		share   []string
+		unknown string
+	}{
+		{"empty share", []string{}, ""},
+		{"share", []string{"//a:a_test"}, "part " + name + "'s BEP and test.xml files were not read whole"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, got, err := collectGroupTargetsLive(t, func(r *groupTargetsRecord) {
+				job := r.Push.Build.Jobs[2]
+				job.Name, job.Run, job.Part, job.ManagerUID, job.GroupExit = name, name, 3, "uid-"+name, "4"
+				job.Objects = slices.Clone(job.Objects[:3])
+				r.Push.Build.Jobs = append(r.Push.Build.Jobs, job)
+				exit := 4
+				r.Group.Parts = append(r.Group.Parts, buildPartRead{Job: name, Exit: &exit, Commit: r.Staging.SHA, Base: r.Staging.BaseSHA,
+					BaseFiles: map[string]string{}, Share: tc.share,
+					BEP: &bepRead{Empty: true, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}})
+			}, nil)
+			if err != nil {
+				t.Fatalf("collect: %v", err)
+			}
+			if w, h := recordJSON(t, want), recordJSON(t, got); w != h {
+				t.Fatalf("the live read differs from the record:\nwant %s\nhave %s", w, h)
+			}
+			out := checkGroupTargets(&got, options{})
+			if len(out.failures) != 0 || strings.Join(out.unknown, "\n") != tc.unknown {
+				t.Fatalf("check gave failures %q and unknown %q, want no failure and unknown %q", out.failures, out.unknown, tc.unknown)
+			}
+		})
+	}
+}
+
 func TestGroupTargetsUnreadableTestXMLIsUnknown(t *testing.T) {
 	url := objectURL(stubObjects, "mbb-01a2a77e-1-k3x9q2-p2", buildObject{Name: "testlogs/b/b_test/test.xml", Generation: 2004})
 	for name, body := range map[string]string{"zero bytes": "", "not XML": "not xml"} {
 		t.Run(name, func(t *testing.T) {
-			err := collectGroupTargetsLive(t, func(r *groupTargetsRecord) { r.Batches[0].Reports[1].Cases = []testCase{} }, map[string][]byte{url: []byte(body)})
+			_, _, err := collectGroupTargetsLive(t, func(r *groupTargetsRecord) { r.Batches[0].Reports[1].Cases = []testCase{} }, map[string][]byte{url: []byte(body)})
 			if err == nil || !strings.Contains(err.Error(), "test.xml") {
 				t.Fatalf("a test.xml of %s gave %v, want an error naming it", name, err)
 			}
