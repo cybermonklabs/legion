@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// A directory of its own for one test, which goes away with it.
@@ -91,6 +92,27 @@ impl Scratch {
         }
         at
     }
+}
+
+/// Runs this test once for each number below `count`, each in a program of its own and all of them at once. Gives such a program its
+/// number, and `None` to the one that started them, once all have passed.
+pub fn each_alone(test: &str, count: usize) -> Option<usize> {
+    const WHICH: &str = "OBSERVER_TEST_WHICH";
+    if let Ok(which) = std::env::var(WHICH) {
+        return Some(which.parse().expect("a number"));
+    }
+    let start = |which: usize| {
+        let mut one = Command::new(std::env::current_exe().unwrap());
+        one.args(["--exact", test]).env(WHICH, which.to_string());
+        one.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let all: Vec<_> = (0..count).map(start).collect();
+    let ends: Vec<_> = all.into_iter().map(|one| one.wait_with_output().unwrap()).collect();
+    for end in ends {
+        let said = String::from_utf8_lossy(&end.stdout);
+        assert!(end.status.success() && said.contains("1 passed"), "{said}");
+    }
+    None
 }
 
 /// Does this with a table of descriptors of its own. The other tests of this process start programs meanwhile, and until such a
