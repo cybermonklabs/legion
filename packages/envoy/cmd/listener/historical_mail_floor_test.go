@@ -20,9 +20,10 @@ import (
 )
 
 // The floor-only process of the way back runs under exactly the cluster listener's grant. It prints
-// ready only after its own floor request is answered, answers Dispatch's request under exactly
-// Dispatch's grant, and leaves the session consumer's ack floor and delivered sequence as they were.
-// Without the grant's floor subscription it never prints ready and exits 1.
+// ready only after the server accepted its floor subscription, sends no request of its own, answers
+// Dispatch's request under exactly Dispatch's grant, and leaves the session consumer's ack floor and
+// delivered sequence as they were. Without the grant's floor subscription it never prints ready and
+// exits 1.
 func TestTheFloorOnlyProcessAnswersUnderTheListenerGrantAndMovesNoConsumer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

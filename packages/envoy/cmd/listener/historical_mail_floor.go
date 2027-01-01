@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,8 +20,6 @@ import (
 const historicalMailFloorCommand = "serve-historical-mail-floor"
 
 const historicalMailFloorReady = "historical mailbox floor ready"
-
-const historicalMailFloorProbeSession = "ses_historical_mail_floor_probe"
 
 func serveHistoricalMailFloor(ctx context.Context, cfg config.Service, edge *edgeGrant, client *bus.Client) (*nats.Subscription, error) {
 	if edge != nil || cfg.HostListener || cfg.NoSessionConsumerGrant {
@@ -63,8 +62,8 @@ func serveHistoricalMailFloorOnly(ctx context.Context, client *bus.Client, stdou
 		return 1
 	}
 	defer sub.Unsubscribe()
-	if err := answeredOwnFloorRequest(ctx, client, sub); err != nil {
-		fmt.Fprintln(stderr, historicalMailFloorCommand, "did not answer its own floor request:", err)
+	if err := acceptedFloorSubscription(ctx, client.Connection()); err != nil {
+		fmt.Fprintln(stderr, historicalMailFloorCommand, "the server did not accept the floor subscription:", err)
 		return 1
 	}
 	if _, err := fmt.Fprintln(stdout, historicalMailFloorReady); err != nil {
@@ -74,34 +73,15 @@ func serveHistoricalMailFloorOnly(ctx context.Context, client *bus.Client, stdou
 	return 0
 }
 
-func answeredOwnFloorRequest(ctx context.Context, client *bus.Client, sub *nats.Subscription) error {
+func acceptedFloorSubscription(ctx context.Context, conn *nats.Conn) error {
 	ready, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := client.Connection().FlushWithContext(ready); err != nil {
+	if err := conn.FlushWithContext(ready); err != nil {
 		return err
 	}
-	boundary, err := client.HistoricalMailInventoryBoundary(ready)
-	if err != nil {
+	if err := conn.LastError(); errors.Is(err, nats.ErrPermissionViolation) &&
+		strings.Contains(err.Error(), `Subscription to "`+bus.HistoricalMailFloorSubject+`"`) {
 		return err
 	}
-	request := bus.HistoricalMailFloorRequest{StreamID: boundary.StreamID, SessionID: historicalMailFloorProbeSession, Last: max(boundary.LastSequence, 1)}
-	for {
-		before, err := sub.Delivered()
-		if err != nil {
-			return err
-		}
-		if _, err := client.RequestHistoricalMailboxFloor(ready, request); err != nil {
-			return err
-		}
-		after, err := sub.Delivered()
-		if err != nil {
-			return err
-		}
-		if after > before {
-			return nil
-		}
-		if ready.Err() != nil {
-			return errors.New("another member of the queue answered every request")
-		}
-	}
+	return nil
 }
