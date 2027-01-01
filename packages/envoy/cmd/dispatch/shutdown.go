@@ -271,6 +271,7 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 	progress.begin(requestsInFlight)
 	progress.reportPast(exitDeadline, plan.pool)
 	steps := append(slices.Clip(plan.background), plan.intakes.handToShutdown()...)
+	plan.documents.EndWaitsForSpace()
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)

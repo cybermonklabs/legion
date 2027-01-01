@@ -406,22 +406,13 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 
 func TestAPageThatLeftTakesNoSpace(t *testing.T) {
 	t.Parallel()
-	for name, turnTaken := range map[string]bool{"while it waited for the turn": true, "before it took the turn": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service := New(Deps{})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-			if turnTaken {
-				service.limitTurn <- struct{}{}
-				testcleanup.Add(t, func() { <-service.limitTurn })
-			}
-			page, leave := context.WithCancel(t.Context())
-			leave()
-			fits, _ := service.makeSpace(page, page.Done(), "a document", roomHeapFixed)
-			if charged := chargedSum(service); fits || charged != 0 {
-				t.Errorf("a page that left takes space %t with %d bytes charged, want none", fits, charged)
-			}
-		})
+	service := New(Deps{})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	page, leave := context.WithCancel(t.Context())
+	leave()
+	fits, err := service.takeSpace(page, "a document", roomHeapFixed)
+	if charged := chargedSum(service); fits || !errors.Is(err, context.Canceled) || charged != 0 {
+		t.Errorf("a page that left takes space %t (%v) with %d bytes charged, want none and its page's end", fits, err, charged)
 	}
 }
 
