@@ -2084,7 +2084,11 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
+	panes := m.paneDataDirs()
+	if r.SessionFile == "" && m.agentRun() {
+		panes = nil // Its launcher opens the conversation, so the agent names no file.
+	}
+	if err := checkSessionNames(r.Session, r.SessionFile, panes); err != nil {
 		return nil, err
 	}
 	var activate func(context.Context) error
@@ -2396,12 +2400,12 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
+	m.wantPodRound()
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
-	// the claim, so it asks for that walk now rather than at its next sweep.
-	m.wantPodRound()
 	return m.sendPending(ctx)
 }
 
@@ -2425,6 +2429,12 @@ func updateRoundOf(id string) (string, bool) {
 		return "", false
 	}
 	return rest[:cut], true
+}
+
+// UpdateAsk reports whether this delivery is the ask of an older daemon for an update round.
+func (d Delivery) UpdateAsk() bool {
+	_, asks := updateRoundOf(d.ID)
+	return asks
 }
 
 func (m *Machine) dropUpdateTask(ctx context.Context) error {
@@ -2529,11 +2539,8 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
 	m.wantPodRound()
-	return nil
+	return m.persist(ctx)
 }
 
 func foreignRoundRefusal(c Claim, answered string) error {

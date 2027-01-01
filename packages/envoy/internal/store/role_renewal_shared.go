@@ -1,0 +1,275 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+const sharedRenewalDeniedHold = time.Minute
+
+// WithSharedRenewalFailures makes the registry share its record of the failed renewals of role
+// claims (RenewalFailedWithin) with every listener pod of the machine whose delivery durable is
+// durable (bus.ListenerDurable). Each failure it records is also written to
+// bus.ListenerStateBucket, under the machine's key of that role and session
+// (bus.ListenerRenewalFailurePrefix and RenewalFailureDigest), by a writer that runs beside the
+// requests, so no request waits on that bucket. RenewalFailedFor reads that key where this registry
+// holds no failure of its own. cmd/listener passes it on each listener that opened the delivery
+// lease's bucket. An edge listener passes none: it runs one pod per machine, its grant holds no key of
+// that bucket, and it keeps the record in its own memory alone.
+func WithSharedRenewalFailures(durable string) OpenOption {
+	return func(o *openOpts) { o.sharedFailures = durable }
+}
+
+// RenewalFailureDigest is the key token of the shared record of the failed renewals of role's claim
+// for sessionID (bus.ListenerRenewalFailurePrefix): the first 32 hex digits of the SHA-256 of the
+// role's length, the role and the session id, so any role and any session id make one token that
+// nats.go takes as a key, and no two pairs share a spelling.
+func RenewalFailureDigest(role, sessionID string) string {
+	sum := sha256.Sum256([]byte(strconv.Itoa(len(role)) + ":" + role + sessionID))
+	return hex.EncodeToString(sum[:16])
+}
+
+// RenewalFailedFor is the grant guard's read of the failed renewals of role's claim for sessionID
+// (cmd/listener's roleOwnSessionVerdict). It answers this registry's own record first
+// (RenewalFailedWithin), and where that holds no failure inside window, the record any listener pod
+// of the machine shared (WithSharedRenewalFailures), read by key within ctx and the registry's
+// request wait. So once the pod that recorded a failure has written it, a second process of a
+// session gets the same answer from each pod of the machine, whichever pod's renewals failed. A
+// shared failure recorded window or more ago on this registry's clock is no answer, as one of its own
+// is not, and the bucket removes the record 20 minutes after its last write
+// (topology.ListenerStateMaxAge).
+//
+// A renewal that lands clears the registry's own record of that role and session and not the shared
+// one. The guard reads either only for a claim that nobody renewed inside the window, and a failure
+// recorded before the registration that the landed renewal stamped is older than the window by then,
+// so the shared record that stands answers as the cleared one would, but for a failure recorded while
+// that one registration's renewal was in flight.
+//
+// A key that holds no record, and a registry opened without WithSharedRenewalFailures, answer false.
+// A read the server refuses for want of the grant (bus.ErrPublishDenied) answers false too, and is
+// logged at WARN once: the grant that refuses the read refuses each pod's write as well, so no pod
+// of the machine shares a failure, and each pod answers from its own record, as one pod alone does.
+// A refused read is known only once its wait ends, at ctx's deadline or the request wait, whichever
+// comes first, so for a minute after one the registry answers false without a read. Any other failed
+// read, and a record this build cannot decode, is the error: the caller cannot tell whether another
+// pod recorded a failure, and refuses the claim rather than grant it.
+func (r *Registry) RenewalFailedFor(ctx context.Context, role, sessionID string, window time.Duration) (RenewalFailure, bool, error) {
+	if failure, failed := r.RenewalFailedWithin(role, sessionID, window); failed || r.sharedFailures == nil {
+		return failure, failed, nil
+	}
+	return r.sharedFailures.read(ctx, r.now(), role, sessionID, window)
+}
+
+type sharedRenewalRecord struct {
+	Role      string `json:"role"`
+	SessionID string `json:"session_id"`
+	At        int64  `json:"at"`
+	Error     string `json:"error"`
+}
+
+type sharedRenewalFailure string
+
+func (failure sharedRenewalFailure) Error() string { return string(failure) }
+
+type sharedRenewalFailures struct {
+	prefix   string
+	conn     func() *nats.Conn
+	recorded func(renewalFailureKey) (RenewalFailure, bool)
+	wait     time.Duration
+	log      *slog.Logger
+	stop     context.CancelFunc
+	done     chan struct{}
+	wake     chan struct{}
+
+	bucketMu sync.Mutex
+	bucketOn *nats.Conn
+	bucket   bus.KeyValue
+
+	mu       sync.Mutex
+	pending  map[renewalFailureKey]struct{}
+	deniedAt time.Time
+}
+
+func newSharedRenewalFailures(r *Registry, opened *nats.Conn, durable string) *sharedRenewalFailures {
+	ctx, stop := context.WithCancel(context.Background())
+	s := &sharedRenewalFailures{
+		prefix: bus.ListenerRenewalFailurePrefix(durable),
+		conn: func() *nats.Conn {
+			if conn := r.roles().Conn(); conn != nil {
+				return conn
+			}
+			return opened
+		},
+		recorded: r.renewalFailures.get,
+		wait:     r.requestWait,
+		log:      r.log,
+		stop:     stop,
+		done:     make(chan struct{}),
+		wake:     make(chan struct{}, 1),
+		pending:  map[renewalFailureKey]struct{}{},
+	}
+	go s.run(ctx)
+	return s
+}
+
+func (s *sharedRenewalFailures) key(key renewalFailureKey) string {
+	return s.prefix + RenewalFailureDigest(key.role, key.sessionID)
+}
+
+func (s *sharedRenewalFailures) share(key renewalFailureKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pending[key] = struct{}{}
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *sharedRenewalFailures) close() {
+	if s == nil {
+		return
+	}
+	s.stop()
+	<-s.done
+}
+
+func (s *sharedRenewalFailures) run(ctx context.Context) {
+	defer close(s.done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.wake:
+		}
+		s.flush(ctx)
+	}
+}
+
+func (s *sharedRenewalFailures) flush(ctx context.Context) {
+	s.mu.Lock()
+	keys := slices.Collect(maps.Keys(s.pending))
+	clear(s.pending)
+	s.mu.Unlock()
+	for _, key := range keys {
+		failure, held := s.recorded(key)
+		if !held {
+			continue
+		}
+		if err := s.put(ctx, key, failure); err != nil && ctx.Err() == nil {
+			s.log.Warn("listener renewal failure record not shared with the machine's other pods",
+				slog.String("bucket", bus.ListenerStateBucket), slog.String("role", DiagnosticName(key.role)),
+				slog.String("session_id", key.sessionID), slog.String("error", err.Error()))
+		}
+	}
+}
+
+func (s *sharedRenewalFailures) handle(ctx context.Context) (bus.KeyValue, error) {
+	conn := s.conn()
+	s.bucketMu.Lock()
+	on, bucket := s.bucketOn, s.bucket
+	s.bucketMu.Unlock()
+	if on == conn {
+		return bucket, nil
+	}
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(s.wait))
+	if err != nil {
+		return bus.KeyValue{}, fmt.Errorf("open KV bucket %s: %w", bus.ListenerStateBucket, err)
+	}
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.ListenerStateBucket)
+	if err != nil {
+		return bus.KeyValue{}, fmt.Errorf("open KV bucket %s: %w", bus.ListenerStateBucket, err)
+	}
+	s.bucketMu.Lock()
+	s.bucketOn, s.bucket = conn, kv
+	s.bucketMu.Unlock()
+	return kv, nil
+}
+
+func (s *sharedRenewalFailures) put(ctx context.Context, key renewalFailureKey, failure RenewalFailure) error {
+	value, err := json.Marshal(sharedRenewalRecord{Role: key.role, SessionID: key.sessionID, At: failure.At.UnixMilli(), Error: failure.Err.Error()})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.wait)
+	defer cancel()
+	kv, err := s.handle(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = kv.PutWithin(ctx, s.key(key), value)
+	return err
+}
+
+func (s *sharedRenewalFailures) read(ctx context.Context, now time.Time, role, sessionID string, window time.Duration) (RenewalFailure, bool, error) {
+	if s.deniedWithin(now) {
+		return RenewalFailure{}, false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.wait)
+	defer cancel()
+	kv, err := s.handle(ctx)
+	var entry nats.KeyValueEntry
+	if err == nil {
+		entry, err = kv.GetWithin(ctx, s.key(renewalFailureKey{role: role, sessionID: sessionID}))
+	}
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		s.noteGranted()
+		return RenewalFailure{}, false, nil
+	case errors.Is(err, bus.ErrPublishDenied):
+		s.noteDenied(now, err)
+		return RenewalFailure{}, false, nil
+	case err != nil:
+		return RenewalFailure{}, false, fmt.Errorf("read the machine's shared record of role %s's renewal for %s: %w", DiagnosticName(role), sessionID, err)
+	}
+	s.noteGranted()
+	var record sharedRenewalRecord
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		return RenewalFailure{}, false, fmt.Errorf("decode the machine's shared record of role %s's renewal for %s: %w", DiagnosticName(role), sessionID, err)
+	}
+	at := time.UnixMilli(record.At)
+	if record.Role != role || record.SessionID != sessionID || now.Sub(at) >= window {
+		return RenewalFailure{}, false, nil
+	}
+	return RenewalFailure{At: at, Err: sharedRenewalFailure(record.Error)}, true, nil
+}
+
+func (s *sharedRenewalFailures) deniedWithin(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.deniedAt.IsZero() && now.Sub(s.deniedAt) < sharedRenewalDeniedHold
+}
+
+func (s *sharedRenewalFailures) noteDenied(now time.Time, err error) {
+	s.mu.Lock()
+	first := s.deniedAt.IsZero()
+	s.deniedAt = now
+	s.mu.Unlock()
+	if first {
+		s.log.Warn("listener renewal failure records are not granted: each pod answers the grant guard from its own record alone",
+			slog.String("bucket", bus.ListenerStateBucket), slog.String("keys", s.prefix+"*"), slog.String("error", err.Error()))
+	}
+}
+
+func (s *sharedRenewalFailures) noteGranted() {
+	s.mu.Lock()
+	s.deniedAt = time.Time{}
+	s.mu.Unlock()
+}
