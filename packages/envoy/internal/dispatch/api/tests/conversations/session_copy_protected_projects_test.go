@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -83,10 +84,11 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		return apitest.CreateIssueMessage(t, handler, issue, body, "alice").ID
 	}
 	for _, test := range []struct {
-		name   string
-		write  write
-		states string
-		want   []string
+		name       string
+		write      write
+		credential string
+		states     string
+		want       []string
 	}{
 		{
 			name: "a direct post that no hidden project protects", states: hidden,
@@ -136,6 +138,10 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 					where type = 'comment.created' and payload ->> 'id' = $1`, id)
 				return id
 			},
+		},
+		{
+			name: "a direct post that quotes what its agent answered on a credential of a private project, before it moved", states: hidden, want: []string{"OTHER"},
+			credential: "OTHER",
 		},
 		{
 			name: "a direct post from an agent of a private project to an agent that no store holds", states: hidden, want: []string{"OTHER"},
@@ -217,10 +223,25 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			handler, database, deps := rig.Handler, rig.Database, rig.Deps
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 			apitest.SeedExec(t, database, "the other projects", projects)
-			id := test.write(t, handler, database, issue)
+			write := test.write
+			if test.credential != "" {
+				write = func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
+					caller := testserver.NewBrokerCaller(t)
+					token := apitest.LiveNamedToken(caller.Jkt)
+					token.Session, token.Projects = "s2", []string{test.credential}
+					rig.Broker.Says("a-token-of-one-project", token)
+					answered := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/comments/"+post(t, handler, "s2", map[string]any{})+"/direct-replies", "a-token-of-one-project",
+						map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "Done."}))
+					answer := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "answer the direct post", answered, http.StatusCreated)).ID
+					place(t, database, "s2", "OPEN", true)
+					return post(t, handler, "s2", map[string]any{"in_reply_to": answer, "in_reply_to_block": "b1"})
+				}
+			}
+			id := write(t, handler, database, issue)
 			if test.states != "" {
 				apitest.SeedExec(t, database, "the state of the projects", test.states)
 			}
