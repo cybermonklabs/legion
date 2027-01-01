@@ -12,7 +12,7 @@ import (
 
 func LegionBoardOf(t *testing.T, handler http.Handler, project string) core.LegionBoardResponseForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/legion/board", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/legion/board", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET the board of %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}

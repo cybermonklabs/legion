@@ -80,7 +80,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/projects/{key}/legion/daemon": {Target: "/api/v1/projects/$project/legion/daemon", Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
 	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",
 		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
-	"GET /api/v1/projects/{key}/legion/board": {Target: "/api/v1/projects/$project/legion/board", Statement: apitest.StatementOf(`\bfrom\s+legion_reads\b`),
+	"GET /api/v2/projects/{key}/legion/board": {Target: "/api/v2/projects/$project/legion/board", Statement: apitest.StatementOf(`\bfrom\s+legion_reads\b`),
 		Volatile: []apitest.VolatileMember{
 			{Path: "computed_at", Reason: apitest.ReadTime},
 			{Path: "telemetry.window.from", Reason: "seven days before the moment of the read, which each read takes from its own clock"},

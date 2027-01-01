@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { LegionBoardResponse } from "@legion/contracts";
+import type { LegionBoardResponse } from "@legion/contracts/dispatch-api-v2";
 import after from "../../../../contracts/fixtures/live/legion_after.json";
 import delta from "../../../../contracts/fixtures/live/legion_delta.json";
 import snapshot from "../../../../contracts/fixtures/live/legion_snapshot.json";

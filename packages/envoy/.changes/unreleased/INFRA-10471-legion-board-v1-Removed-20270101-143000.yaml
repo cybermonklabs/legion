@@ -1,0 +1,5 @@
+kind: Removed
+body: Dispatch no longer serves `GET /api/v1/projects/{key}/legion/board`, which answers `410 API_V1_ENDED`. Read a project's Legion board at `GET /api/v2/projects/{key}/legion/board`, which answers the same body.
+time: 2027-01-01T14:30:00Z
+custom:
+  Issue: INFRA-10471

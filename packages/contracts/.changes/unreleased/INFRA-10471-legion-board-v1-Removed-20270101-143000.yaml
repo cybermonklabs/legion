@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has `GET /api/v1/projects/{key}/legion/board`, which answers `410 API_V1_ENDED`.
+  - These schemas are in the `/api/v2` document alone, so their types come from `@legion/contracts/dispatch-api-v2`: `DeliveryWindowView`, `IssueSegmentFigure`, `IssueStageFigure`, `IssueTypeSummary`, `LegionBoardCard`, `LegionBoardColumn`, `LegionBoardHeader`, `LegionBoardResponse`, `LegionBoardTelemetry`, `LegionBoardWait`, `LegionBoardWaiting` and `StageStat`.
+time: 2027-01-01T14:30:00Z
+custom:
+  Issue: INFRA-10471

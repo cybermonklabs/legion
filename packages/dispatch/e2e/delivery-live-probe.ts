@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+import type { LegionBoardResponse } from "@legion/contracts/dispatch-api-v2";
 import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {

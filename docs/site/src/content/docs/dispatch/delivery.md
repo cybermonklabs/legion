@@ -188,7 +188,7 @@ first connection does not open by then, or is refused, the probe ends with exit 
 connection that is refused or does not open is dialled again, as the page does. When `--minutes`
 is up, the probe writes an `end` line, `{ at, type: "end" }`; a signal, a refusal or a failure
 writes none. `--compare` takes a `legion` view alone. When the time is up, it reads the project's
-Legion board (`GET /api/v1/projects/<KEY>/legion/board`) and writes whether it equals what the
+Legion board (`GET /api/v2/projects/<KEY>/legion/board`) and writes whether it equals what the
 probe holds, with the path of each value that differs in `differ`; it exits 1 when it does not, when no snapshot arrived to compare, or when a read
 receives nothing for `--read-within <seconds>`, a time that starts over as each piece of the answer
 arrives; without that flag a read has the page's own request deadline, `REQUEST_DEADLINE_MS` (30 s).

@@ -539,7 +539,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, kind string, body json.Ra
 		t.Fatalf("read what the %s body is of: %v", kind, err)
 	}
 	if kind == core.LegionBoardViewForTest {
-		return apitest.GetBody(t, handler, "/api/v1/projects/"+shape.Project+"/legion/board")
+		return apitest.GetBody(t, handler, "/api/v2/projects/"+shape.Project+"/legion/board")
 	}
 	return apitest.GetBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
 }

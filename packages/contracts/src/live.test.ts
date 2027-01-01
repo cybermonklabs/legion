@@ -24,8 +24,6 @@ import {
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
-  type LegionBoardResponse,
-  type LegionBoardTelemetry,
   type LiveAgentFrame,
   type LiveClientFrame,
   type LiveEnded,
@@ -37,6 +35,7 @@ import {
   type LiveSubscribe,
   type LiveUnsubscribe,
 } from "./dispatch-api";
+import type { LegionBoardResponse, LegionBoardTelemetry } from "./dispatch-api-v2";
 
 function allOf<U extends string>() {
   return <const L extends readonly U[]>(

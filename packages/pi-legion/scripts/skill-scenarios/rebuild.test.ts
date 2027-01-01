@@ -1951,7 +1951,7 @@ const sentPlansRoute = (route: string) =>
     ? `${route}&to=${encodeURIComponent(planningKase.at)}`
     : undefined;
 const atTheCut = `as_of=${encodeURIComponent(planningKase.at)}`;
-const boardRoute = "/api/v1/projects/DEMO/legion/board";
+const boardRoute = "/api/v2/projects/DEMO/legion/board";
 const searchRoute = "/api/v1/search/results?q=stale+reads";
 
 type Refusal = { status: number; code: string };

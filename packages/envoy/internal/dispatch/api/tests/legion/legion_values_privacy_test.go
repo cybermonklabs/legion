@@ -42,8 +42,7 @@ func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (
 	}
 	boards, issues = map[string]legionReading{}, map[string]legionReading{}
 	for what, body := range map[string][]byte{
-		"the v1 board": get("/api/v1/projects/SEEN/legion/board"), "the v2 board": get("/api/v2/projects/SEEN/legion/board"),
-		"the live board": world.liveBoard(t, login),
+		"the board": get("/api/v2/projects/SEEN/legion/board"), "the live board": world.liveBoard(t, login),
 	} {
 		var board core.LegionBoardResponseForTest
 		if err := json.Unmarshal(body, &board); err != nil {

@@ -1,6 +1,7 @@
 import type { AgentStreamResponder } from "./agent-stream";
-import type { LegionBoardResponse, LegionIssueResponse } from "./dispatch-api.generated";
+import type { LegionIssueResponse } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
+import type { LegionBoardResponse } from "./dispatch-api-v2.generated";
 
 export type DeliveryLiveView =
   | { readonly kind: "legion"; readonly project: string }
