@@ -72,7 +72,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef])
+		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], false)
 		switch {
 		case err == errPeerReadPending:
 			wait = true
@@ -123,9 +123,14 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
-func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
+func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, deferConflict bool) (Readiness, []GroupTargetCheck, error) {
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
-	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
+	conflictOnly := false
+	if deferConflict {
+		conflictOnly = !found && windowPermitsLandingWithoutAdmission(seen.evaluation, pr)
+		pr.GitHubReadiness = pr.GitHubReadiness.AssumingNoConflict()
+	}
+	peerPending := !conflictOnly && (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
 	var gate *mergewindow.Admission
 	if found && !peerPending {
 		gate = &admission
@@ -134,7 +139,7 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
 		return r, nil, nil
 	}
-	if !found && !peerPending {
+	if !found && !peerPending && !conflictOnly {
 		return Readiness{}, nil, errNoWindowAdmission
 	}
 	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester, nil)
