@@ -3,10 +3,15 @@
 import contextlib
 import hashlib
 import io
+import json
+import os
+import socketserver
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -16,14 +21,22 @@ import score_set
 from measure_test import FakeClock
 from quality_run import PairedHeader, RunRefused
 from quality_set import ClassRule, classify
-from quality_set_test import CLASS_RULE, agent, context, data, header
-from quality_times import keys_alone, length_bucket, read_times, run_paired_times, summarize
+from quality_set_test import CLASS_RULE, agent, context, data, header, held_out
+from quality_times import keys_alone, length_bucket, read_times, run_paired_times, summarize, summary_lines
 from stand_in_dispatch import QuietHandler, serving
 
 RERANK = "Dispatch-Reranker"
 RULE = ClassRule.parse(CLASS_RULE)
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
+ORIGIN = datetime(2027, 1, 2, tzinfo=timezone.utc)
+IDS = [f"A{number:03d}" for number in range(1, 30)]
+HELD = next(qid for qid in IDS if held_out(qid))
+TUNING = [qid for qid in IDS if not held_out(qid)][:3]
+SEARCH = "/api/v2/search-results"
+STOPPED = "paired-times: stopped at 3 or more failures in the last 20 requests\n"
+COMMIT_AFTER = "paired-times: /healthz names another commit after the last search, or cannot be read\n"
+NO_ANSWER = "paired-times: an arm has no answer with status 200\n"
 
 
 def record_id(number):
@@ -39,57 +52,86 @@ def answered(number, text, arm):
                  "search_id": record_id(number), "took_ms": 5}
 
 
+class Site:
+    """What the stand-in Dispatch and the stand-in proxy of one test share."""
+
+    def __init__(self):
+        self.lock, self.in_flight, self.most_in_flight = threading.Lock(), 0, 0
+        self.requests, self.asked, self.commits, self.sleep = [], [], [], []
+        self.clock, self.answer_seconds, self.answer = None, 0.0, answered
+
+
 class TimedHandler(QuietHandler):
     def do_GET(self):
-        server = self.server
-        with server.lock:
-            server.in_flight += 1
-            server.most_in_flight = max(server.most_in_flight, server.in_flight)
-        try:
-            url = urlsplit(self.path)
-            if url.path == "/healthz":
-                self.respond(200, {"commit": server.commits.pop(0)})
-                return
-            text, arm = parse_qs(url.query)["q"][0], self.headers.get(RERANK)
-            server.asked.append((server.clock.now if server.clock else None, text, arm))
-            status, body = server.answer(len(server.asked), text, arm)
-            if server.clock:
-                server.clock.now += server.answer_seconds
-            if server.sleep:
-                time.sleep(server.sleep.pop(0) if server.sleep else 0)
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self.respond(status, body)
-        finally:
-            with server.lock:
-                server.in_flight -= 1
+        site = self.server.site
+        with site.lock:
+            site.in_flight += 1
+            site.most_in_flight = max(site.most_in_flight, site.in_flight)
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        site.requests.append((self.server.route, url.path, query))
+        if url.path == "/healthz":
+            self.answer(*((200, {"commit": site.commits.pop(0)}) if site.commits else (503, {})))
+            return
+        text, arm = query["q"][0], self.headers.get(RERANK)
+        site.asked.append((site.clock.now if site.clock else None, text, arm))
+        status, body = site.answer(len(site.asked), text, arm)
+        if site.clock:
+            site.clock.now += site.answer_seconds
+        if site.sleep:
+            time.sleep(site.sleep.pop(0))
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.answer(status, body)
+
+    def answer(self, status, body):
+        with self.server.site.lock:
+            self.server.site.in_flight -= 1
+        if status is not None:
+            self.respond(status, body)
 
 
 class PairedTimesTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), TimedHandler))
-        server = self.server
-        server.lock, server.in_flight, server.most_in_flight = threading.Lock(), 0, 0
-        server.asked, server.commits, server.sleep = [], [], []
-        server.clock, server.answer_seconds, server.answer = None, 0.0, answered
+        self.server = Site()
+        server = self.stand_in(ThreadingHTTPServer(("127.0.0.1", 0), TimedHandler), "direct")
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.set_path, self.out = self.directory / "set.gz", self.directory / "times.jsonl"
         self.bearer = self.directory / "bearer"
         self.bearer.write_text("stand-in-token\n", encoding="utf-8")
         self.paired = PairedHeader(RERANK, "on", "on", self.out)
 
-    def write_set(self, *searches):
-        rows = [agent(qid, text=text, context=context(), **{"class": classify(text, RULE)}) for qid, text in searches]
+    def stand_in(self, server, route):
+        server.site, server.route = self.server, route
+        return serving(self, server)
+
+    def write_set(self, *searches, filters=None):
+        rows = [agent(qid, text=text, context=context(), filters=filters or {}, **{"class": classify(text, RULE)})
+                for qid, text in searches]
         self.set_path.write_bytes(data(*rows, meta=header(2, frozen=False)))
 
     def run_times(self, **options):
         return run_paired_times(self.set_path, self.url, self.bearer, self.paired, self.out,
                                 **{"gap_s": 0, **options})
 
+    def command(self, *options, bearer=True):
+        out, err = io.StringIO(), io.StringIO()
+        arguments = ["paired-times", "--set", str(self.set_path), "--url", self.url, "--mode", "full", "--gap", "0",
+                     "--paired-header", f"{RERANK}=on", "--out", str(self.out),
+                     *(("--bearer-file", str(self.bearer)) if bearer else ()), *options]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = score_set.main(arguments)
+        return code, out.getvalue(), err.getvalue()
+
+    def answer_at(self, *numbers, answer):
+        self.server.answer = lambda number, text, arm: (
+            answer if number in numbers else answered(number, text, arm))
+
     def fake_clock(self):
-        clock = FakeClock()
-        self.server.clock = clock
-        self.enterContext(patch("quality_times.time", clock))
+        clock = self.server.clock = FakeClock()
+        for module in ("quality_times", "quality_run", "dispatch_read"):
+            self.enterContext(patch(f"{module}.time", clock))
+        self.enterContext(patch("quality_run._wall", lambda: ORIGIN + timedelta(seconds=clock.now)))
         return clock
 
     def test_each_search_is_asked_back_to_back_in_two_rounds_its_id_fixing_the_first_arm_and_round_two_swaps(self):
@@ -126,7 +168,7 @@ class PairedTimesTest(unittest.TestCase):
         on, off = (next(line for line in run.lines if line["arm"] == arm and line["round"] == 1)
                    for arm in ("on", "off"))
         self.assertEqual(set(on), {"search", "arm", "round", "order", "at", "wall_ms", "took_ms", "status", "error",
-                                   "rerank_fallback", "search_record", "chars", "keys_alone", "results"})
+                                   "rerank_fallback", "degraded", "search_record", "chars", "keys_alone", "results"})
         self.assertEqual((on["status"], on["error"], on["rerank_fallback"], off["rerank_fallback"]),
                          (200, None, "timed_out", None))
         self.assertEqual((on["chars"], on["keys_alone"], on["took_ms"]), (10, False, 7))
@@ -138,6 +180,30 @@ class PairedTimesTest(unittest.TestCase):
         written = self.out.read_text(encoding="utf-8")
         for private in ("secret", "café", text):
             self.assertNotIn(private, written)
+
+    def test_a_request_line_holds_the_degraded_reason_of_its_answer(self):
+        self.write_set(("A001", "parcel one"), ("A002", "parcel two"))
+        reasons = {1: "meaning_partial", 2: "", 4: True, 5: ["meaning_timeout"]}
+
+        def answer(number, text, arm):
+            status, body = answered(number, text, arm)
+            return status, body | ({"degraded": reasons[number]} if number in reasons else {})
+
+        self.server.answer = answer
+        run = self.run_times()
+        self.assertEqual([line["degraded"] for line in run.lines],
+                         ["meaning_partial", "", None, "other", "other", None, None, None])
+        self.assertEqual(read_times(self.out), run)
+
+    def test_wall_ms_is_the_time_from_the_request_to_the_answer_and_at_is_the_requests_start(self):
+        self.fake_clock()
+        self.server.answer_seconds = 1.5
+        self.write_set(("A001", "parcel one"))
+        run = self.run_times(gap_s=2)
+        self.assertEqual([line["wall_ms"] for line in run.lines], [1500.0] * 4)
+        self.assertEqual([line["at"] for line in run.lines],
+                         ["2027-01-02T00:00:00Z", "2027-01-02T00:00:03.500000Z", "2027-01-02T00:00:07Z",
+                          "2027-01-02T00:00:10.500000Z"])
 
     def test_one_request_is_in_flight_and_each_starts_the_gap_after_the_answer_before_it(self):
         self.write_set(("A001", "parcel one"), ("A002", "parcel two"))
@@ -152,23 +218,53 @@ class PairedTimesTest(unittest.TestCase):
         self.assertEqual(clock.now, 8 * 1.5 + 7 * 6)
         self.assertEqual(read_times(self.out).header["gap_s"], 6.0)
 
-    def test_the_stop_rule_stops_at_the_first_third_5xx_in_the_last_twenty_requests(self):
+    def test_the_stop_rule_stops_at_the_first_third_failure_in_the_last_twenty_requests(self):
         self.write_set(*((f"A00{n}", f"parcel {n}") for n in range(1, 7)))
-        for failing, stop_on_5xx, asked in (({2: 500, 10: 503, 21: 502}, True, 21),
-                                            ({1: 500, 10: 503, 21: 502}, True, 24),
-                                            ({2: 500, 10: 503, 21: 502}, False, 24)):
-            with self.subTest(failing=failing, stop_on_5xx=stop_on_5xx):
+        failures = ((500, {}), (401, {}), (200, b"<html>not JSON</html>"))
+        for numbers, stop_on_failures, asked in (((2, 10, 21), True, 21), ((1, 10, 21), True, 24),
+                                                 ((2, 10, 21), False, 24)):
+            with self.subTest(numbers=numbers, stop_on_failures=stop_on_failures):
                 self.server.asked = []
+                failing = dict(zip(numbers, failures))
                 self.server.answer = lambda number, text, arm, failing=failing: (
-                    (failing[number], {}) if number in failing else answered(number, text, arm))
+                    failing.get(number) or answered(number, text, arm))
                 self.out.unlink(missing_ok=True)
-                run = self.run_times(stop_on_5xx=stop_on_5xx)
+                run = self.run_times(stop_on_failures=stop_on_failures)
                 self.assertEqual(len(self.server.asked), asked)
                 self.assertEqual(len(run.lines), asked)
-                self.assertEqual([line["status"] for line in run.lines if line["status"] != 200],
-                                 [status for number, status in sorted(failing.items()) if number <= asked])
-                self.assertEqual(run.end["stopped"], "3 or more 5xx in the last 20 requests" if asked == 21 else None)
+                self.assertEqual([(line["status"], line["error"]) for line in run.lines if line["status"] != 200],
+                                 [(500, "HTTPError 500"), (401, "HTTPError 401"), (None, "invalid answer")])
+                self.assertEqual(run.end["stopped"],
+                                 "3 or more failures in the last 20 requests" if asked == 21 else None)
                 self.assertEqual(read_times(self.out), run)
+
+    def test_each_kind_of_failure_counts_toward_the_stop_rule(self):
+        self.write_set(("A001", "parcel one"))
+        for answer, status, error in (((401, {}), 401, "HTTPError 401"), ((429, {}), 429, "HTTPError 429"),
+                                      ((503, {}), 503, "HTTPError 503"), ((204, b""), 204, None),
+                                      ((200, {}), None, "invalid answer"), ((None, None), None, "RemoteDisconnected")):
+            with self.subTest(answer=answer):
+                self.server.answer = lambda number, text, arm, answer=answer: answer
+                self.out.unlink(missing_ok=True)
+                run = self.run_times(stop_on_failures=True)
+                self.assertEqual([(line["status"], line["error"]) for line in run.lines], [(status, error)] * 3)
+                self.assertEqual((run.end["requests"], run.end["stopped"]),
+                                 (3, "3 or more failures in the last 20 requests"))
+
+    def test_three_requests_that_outlast_the_client_timeout_stop_the_run(self):
+        self.write_set(("A001", "parcel one"))
+        self.server.sleep = [0.6] * 4
+        run = self.run_times(client_timeout_s=0.2, stop_on_failures=True)
+        self.assertEqual([(line["status"], line["error"]) for line in run.lines], [(None, "timeout")] * 3)
+        self.assertEqual(run.end["stopped"], "3 or more failures in the last 20 requests")
+
+    def test_a_connect_timeout_is_a_client_timeout_and_counts_toward_the_stop_rule(self):
+        self.write_set(("A001", "parcel one"))
+        fault = urllib.error.URLError(TimeoutError("timed out"))
+        with patch("quality_run._SearchDispatch._answer", side_effect=fault):
+            run = self.run_times(stop_on_failures=True)
+        self.assertEqual([(line["status"], line["error"]) for line in run.lines], [(None, "timeout")] * 3)
+        self.assertEqual(run.end["stopped"], "3 or more failures in the last 20 requests")
 
     def test_a_request_that_outlasts_the_client_timeout_is_counted_as_a_timeout(self):
         self.write_set(("A001", "parcel one"))
@@ -179,6 +275,60 @@ class PairedTimesTest(unittest.TestCase):
         arm = run.lines[0]["arm"]
         arms = summarize(run.lines)["groups"]["all"]["arms"]
         self.assertEqual((arms[arm]["timeouts"], arms[arm]["answered"], arms[arm]["requests"]), (1, 1, 2))
+
+    def test_an_answer_that_is_no_search_answer_is_written_as_a_failure_and_the_run_goes_on(self):
+        item = {"kind": "issue", "id": "ACME-1"}
+        self.write_set(*((f"A00{n}", f"parcel {n}") for n in range(1, 3)))
+        invalid = {2: b"<html>not JSON</html>", 3: {}, 4: {"items": ["ACME-1"]}, 5: {"items": [item, {"id": "ACME-2"}]},
+                   6: {"items": [item | {"owner": "ACME"}]}}
+        self.server.answer = lambda number, text, arm: (
+            (200, invalid[number]) if number in invalid else answered(number, text, arm))
+        run = self.run_times()
+        self.assertEqual([(line["status"], line["error"], len(line["results"])) for line in run.lines],
+                         [(200, None, 1), *[(None, "invalid answer", 0)] * 5, *[(200, None, 1)] * 2])
+        self.assertEqual((run.end["requests"], run.end["stopped"]), (8, None))
+        self.assertEqual(read_times(self.out), run)
+        arms = summarize(run.lines)["groups"]["all"]["arms"].values()
+        self.assertEqual([sum(arm[name] for arm in arms) for name in ("answered", "other", "timeouts", "5xx")],
+                         [3, 5, 0, 0])
+
+    def test_a_file_cut_in_its_last_line_keeps_the_lines_before_it_and_its_summary_says_that_it_was_cut(self):
+        self.write_set(("A001", "parcel one"))
+        run = self.run_times()
+        header, *requests, end = self.out.read_text(encoding="utf-8").splitlines(keepends=True)
+        stopped = end.replace('"stopped": null', '"stopped": "3 or more failures in the last 20 requests"')
+        self.assertNotEqual(stopped, end)
+        cut = "The file has no end line: the run was cut short"
+        short = "The run stopped at 3 or more failures in the last 20 requests"
+        for written, kept, first in (([header, *requests, end], 4, "Paired times: requests 4"),
+                                     ([header, *requests, end[:-9]], 4, cut), ([header, *requests], 4, cut),
+                                     ([header, *requests[:3], requests[3][:40]], 3, cut),
+                                     ([header, *requests[:3], stopped], 3, short)):
+            with self.subTest(kept=kept, first=first):
+                self.out.write_text("".join(written), encoding="utf-8")
+                self.assertEqual(read_times(self.out).lines, run.lines[:kept])
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed):
+                    self.assertEqual(score_set.main(["paired-times-summary", "--times", str(self.out)]), 0)
+                self.assertTrue(printed.getvalue().startswith(first), printed.getvalue()[:80])
+        for written in ([header[:20]], [header, requests[0][:40] + "\n", *requests[1:], end],
+                        [header, *requests, '{"search": "A001"}\n']):
+            with self.subTest(written=len(written)), self.assertRaises(RunRefused):
+                self.out.write_text("".join(written), encoding="utf-8")
+                read_times(self.out)
+
+    def test_a_line_whose_field_is_missing_or_has_another_type_is_refused(self):
+        self.write_set(("A001", "parcel one"))
+        self.run_times()
+        header, first, *rest = self.out.read_text(encoding="utf-8").splitlines(keepends=True)
+        whole = json.loads(first)
+        without = {name: value for name, value in whole.items() if name != "degraded"}
+        for row in (without, *(whole | change for change in (
+                {"degraded": True}, {"degraded": 3}, {"error": 3}, {"status": "200"}, {"wall_ms": None},
+                {"rerank_fallback": "slow"}, {"chars": -1}, {"keys_alone": 1}, {"round": 3}, {"arm": "both"}))):
+            with self.subTest(row=row), self.assertRaisesRegex(RunRefused, "expected a paired times file"):
+                self.out.write_text("".join([header, json.dumps(row) + "\n", *rest]), encoding="utf-8")
+                read_times(self.out)
 
     def test_query_ids_ask_only_those_queries_in_the_sets_order_and_an_unknown_one_is_refused(self):
         self.write_set(("A001", "parcel one"), ("A002", "parcel two"), ("A003", "parcel three"))
@@ -199,36 +349,179 @@ class PairedTimesTest(unittest.TestCase):
             self.run_times(commit=COMMIT)
         self.assertEqual((self.server.asked, self.out.exists()), ([], False))
         self.server.commits = [COMMIT, OTHER_COMMIT]
-        with self.assertRaisesRegex(RunRefused, "/healthz names another commit after the last search"):
-            self.run_times(commit=COMMIT)
+        code, out, err = self.command("--commit", COMMIT)
+        self.assertEqual((code, err), (1, f"Requests: 4 of 4, failures in the last 20: 0\n{COMMIT_AFTER}"))
+        self.assertIn("Paired times: requests 4,", out)
         run = read_times(self.out)
         self.assertEqual(len(run.lines), 4)
         self.assertEqual((run.header["commit"], run.end["healthz_after"]), (COMMIT, OTHER_COMMIT))
 
+    def test_the_summary_of_a_file_says_when_the_commit_changed_or_could_not_be_read_after_the_last_request(self):
+        self.write_set(("A001", "parcel one"))
+        changed = "The server's commit changed or could not be read after the last request\nPaired times: requests 4,"
+        for after, options, first in ((OTHER_COMMIT, ("--commit", COMMIT), changed), (None, ("--commit", COMMIT), changed),
+                                      (COMMIT, ("--commit", COMMIT), "Paired times: requests 4,"),
+                                      (None, (), "Paired times: requests 4,")):
+            with self.subTest(after=after, options=options):
+                self.fake_clock()
+                self.out.unlink(missing_ok=True)
+                self.server.commits = [COMMIT, *([after] if after else [])] if options else []
+                _, printed, _ = self.command(*options)
+                again = io.StringIO()
+                with contextlib.redirect_stdout(again):
+                    self.assertEqual(score_set.main(["paired-times-summary", "--times", str(self.out)]), 0)
+                self.assertEqual(again.getvalue(), printed)
+                self.assertTrue(printed.startswith(first), printed[:120])
+
+    def test_a_healthz_that_cannot_be_read_in_five_tries_is_refused_before_the_first_search(self):
+        self.write_set(("A001", "parcel one"))
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(RunRefused, "/healthz names another commit than --commit"):
+            self.run_times(commit=COMMIT)
+        self.assertEqual(self.server.requests, [("direct", "/healthz", {})] * 5)
+        self.assertEqual((clock.now, self.out.exists()), (1 + 2 + 3 + 4, False))
+
+    def test_bad_settings_are_refused_before_any_request(self):
+        self.write_set(("A001", "parcel one"))
+        for options in ({"limit": 0}, {"limit": 51}, {"gap_s": -1}, {"gap_s": float("nan")},
+                        {"client_timeout_s": 0}, {"client_timeout_s": float("inf")}, {"mode": "both"}):
+            with self.subTest(options=options), self.assertRaises(RunRefused):
+                self.run_times(**options)
+        self.assertEqual((self.server.requests, self.out.exists()), ([], False))
+
+    def test_an_out_that_cannot_be_a_new_file_is_refused_before_any_search(self):
+        self.write_set(("A001", "parcel one"))
+        taken = self.directory / "taken.jsonl"
+        taken.write_text("kept\n", encoding="utf-8")
+        for path, problem, healthz_reads in (
+                (self.directory / "absent" / "times.jsonl", "--out is in a directory that does not exist", 0),
+                (taken, "--out names a file that exists: give a new file", 0),
+                (self.directory / ("n" * 300), "cannot create the file that --out names", 1)):
+            with self.subTest(problem=problem):
+                self.server.requests, self.server.commits = [], [COMMIT]
+                self.assertEqual(self.command("--commit", COMMIT, "--out", str(path)),
+                                 (1, "", f"paired-times: {problem}\n"))
+                self.assertEqual(self.server.requests, [("direct", "/healthz", {})] * healthz_reads)
+        self.assertEqual(taken.read_text(encoding="utf-8"), "kept\n")
+
+    def test_the_progress_is_printed_every_twenty_requests_and_once_at_the_end(self):
+        for searches, failing, lines in ((5, (), ("20 of 20, failures in the last 20: 0",)),
+                                         (6, (), ("20 of 24, failures in the last 20: 0",
+                                                  "24 of 24, failures in the last 20: 0")),
+                                         (6, (18, 19, 20), ("20 of 24, failures in the last 20: 3",))):
+            with self.subTest(searches=searches, failing=failing):
+                self.write_set(*((f"A00{number}", f"parcel {number}") for number in range(1, searches + 1)))
+                self.server.asked = []
+                self.answer_at(*failing, answer=(503, {}))
+                self.out.unlink(missing_ok=True)
+                code, _, err = self.command("--stop-on-failures")
+                self.assertEqual((code, err), (1 if failing else 0, "".join(f"Requests: {line}\n" for line in lines)
+                                               + (STOPPED if failing else "")))
+
+    def test_the_command_sends_each_option_and_saves_it_and_ends_well_on_a_commit_that_stays(self):
+        clock = self.fake_clock()
+        self.write_set(*((qid, f"parcel {qid}") for qid in (*TUNING, HELD)), filters={"project": "ACME"})
+        ids = self.directory / "ids.txt"
+        ids.write_text(f"{TUNING[2]}\n\n {TUNING[0]} \n", encoding="utf-8")
+        self.server.commits = [COMMIT.upper(), COMMIT]
+        code, _, err = self.command("--half", "tuning", "--query-ids", str(ids), "--mode", "keywords_only",
+                                    "--limit", "20", "--commit", COMMIT.upper(), "--gap", "5",
+                                    "--client-timeout", "30", "--stop-on-failures")
+        self.assertEqual((code, err), (0, "Requests: 8 of 8, failures in the last 20: 0\n"))
+        self.assertEqual([query for _, path, query in self.server.requests if path == SEARCH],
+                         [{"q": [f"parcel {qid}"], "limit": ["20"], "project": ["ACME"], "keywords_only": ["true"]}
+                          for _ in (1, 2) for qid in (TUNING[0], TUNING[2]) for _ in (1, 2)])
+        starts = [at for at, _, _ in self.server.asked]
+        self.assertEqual([later - earlier for earlier, later in zip(starts, starts[1:])], [5.0] * 7)
+        self.assertEqual(clock.now, 35.0)
+        saved = read_times(self.out)
+        self.assertEqual({name: value for name, value in saved.header.items() if name != "program_version"},
+                         {"started_at": "2027-01-02T00:00:00Z", "url": self.url,
+                          "header": {"name": RERANK, "value": "on"}, "mode": "keywords_only", "limit": 20,
+                          "half": "tuning", "set_version": 2, "searches": 2, "rounds": 2, "gap_s": 5.0,
+                          "client_timeout_s": 30.0, "stop_on_failures": True, "commit": COMMIT})
+        self.assertEqual(saved.end, {"ended_at": "2027-01-02T00:00:35Z", "requests": 8, "stopped": None,
+                                     "healthz_after": COMMIT})
+
+    def test_the_tuning_half_without_query_ids_asks_each_of_its_queries_and_no_held_out_one(self):
+        self.write_set(*((qid, f"parcel {qid}") for qid in (*TUNING, HELD)))
+        code, _, err = self.command("--half", "tuning")
+        self.assertEqual(code, 0, err)
+        self.assertEqual({text for _, text, _ in self.server.asked}, {f"parcel {qid}" for qid in TUNING})
+        self.assertEqual([query for _, _, query in self.server.requests if "keywords_only" in query], [])
+
+    def test_a_stopped_command_prints_its_summary_reads_healthz_again_and_exits_1(self):
+        self.write_set(("A001", "parcel one"), ("A002", "parcel two"))
+        self.server.commits = [COMMIT, COMMIT]
+        self.answer_at(3, 4, 5, answer=(503, {}))
+        code, out, err = self.command("--commit", COMMIT, "--stop-on-failures")
+        self.assertEqual((code, err), (1, f"Requests: 5 of 8, failures in the last 20: 3\n{STOPPED}"))
+        self.assertTrue(out.startswith("The run stopped at 3 or more failures in the last 20 requests\n"
+                                       "Paired times: requests 5,"), out)
+        run = read_times(self.out)
+        self.assertEqual([line["status"] for line in run.lines], [200, 200, 503, 503, 503])
+        self.assertEqual((run.end["requests"], run.end["stopped"], run.end["healthz_after"]),
+                         (5, "3 or more failures in the last 20 requests", COMMIT))
+
+    def test_an_outage_that_also_hides_healthz_prints_the_summary_and_names_each_fault(self):
+        self.fake_clock()
+        self.write_set(("A001", "parcel one"))
+        self.server.commits = [COMMIT]
+        self.server.answer = lambda number, text, arm: (503, {})
+        code, out, err = self.command("--commit", COMMIT, "--stop-on-failures")
+        self.assertEqual((code, err), (1, "Requests: 3 of 4, failures in the last 20: 3\n"
+                                          f"{STOPPED}{COMMIT_AFTER}{NO_ANSWER}"))
+        self.assertIn("Paired times: requests 3,", out)
+        self.assertIsNone(read_times(self.out).end["healthz_after"])
+
+    def test_a_run_whose_arm_has_no_200_answer_prints_its_summary_and_exits_1(self):
+        self.write_set(("A001", "parcel one"))
+        for failing in (None, "on"):
+            with self.subTest(failing=failing):
+                self.out.unlink(missing_ok=True)
+                self.server.answer = lambda number, text, arm, failing=failing: (
+                    (401, {}) if arm == failing else answered(number, text, arm))
+                code, out, err = self.command()
+                self.assertEqual((code, err), (1, f"Requests: 4 of 4, failures in the last 20: 2\n{NO_ANSWER}"))
+                self.assertIn(f"  Arm {failing or 'off'}: requests 2, answered 0,", out)
+                self.assertIsNone(read_times(self.out).end["stopped"])
+
+    def test_without_a_bearer_the_searches_go_through_dispatch_proxy_and_its_faults_stop_the_run(self):
+        self.write_set(("A001", "parcel one"), ("A002", "parcel two"))
+        self.server.commits = [COMMIT, COMMIT]
+        self.answer_at(3, 4, 5, answer=(502, {"code": "PROXY_TRADE_REFUSED"}))
+        path = str(self.directory / "proxy.socket")
+        self.stand_in(socketserver.ThreadingUnixStreamServer(path, TimedHandler), "proxy")
+        with patch.dict(os.environ, {"DISPATCH_URL": self.url, "DISPATCH_PROXY_SOCKET": path}):
+            code, out, err = self.command("--commit", COMMIT, "--stop-on-failures", bearer=False)
+        self.assertEqual((code, err), (1, f"Requests: 5 of 8, failures in the last 20: 3\n{STOPPED}"))
+        self.assertEqual([(route, url) for route, url, _ in self.server.requests],
+                         [("direct", "/healthz"), *[("proxy", SEARCH)] * 5, ("direct", "/healthz")])
+        run = read_times(self.out)
+        self.assertEqual([arm or "off" for _, _, arm in self.server.asked], [line["arm"] for line in run.lines])
+        self.assertEqual([(line["status"], line["error"]) for line in run.lines],
+                         [(200, None)] * 2 + [(None, "PROXY_TRADE_REFUSED")] * 3)
+
     def test_the_command_runs_the_searches_prints_the_summary_and_reads_the_file_again(self):
         self.write_set(("A001", "parcel one"), ("A002", "ACME-1"))
-        arguments = ["paired-times", "--set", str(self.set_path), "--url", self.url, "--bearer-file",
-                     str(self.bearer), "--mode", "full", "--paired-header", f"{RERANK}=on", "--out", str(self.out),
-                     "--gap", "0", "--seed", "3"]
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(score_set.main(arguments), 0)
+        code, printed, _ = self.command("--seed", "3")
+        self.assertEqual(code, 0)
         self.assertEqual(len(self.server.asked), 8)
-        self.assertIn("Group all: searches 2", printed.getvalue())
-        self.assertIn("Group keys alone, the control: searches 1", printed.getvalue())
+        self.assertIn("Group all: searches 2", printed)
+        self.assertIn("Group keys alone, the control: searches 1", printed)
         again = io.StringIO()
         with contextlib.redirect_stdout(again):
             self.assertEqual(score_set.main(["paired-times-summary", "--times", str(self.out), "--seed", "3"]), 0)
-        self.assertEqual(again.getvalue(), printed.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(score_set.main(arguments), 1)
+        self.assertEqual(again.getvalue(), printed)
+        self.assertEqual(self.command("--seed", "3"),
+                         (1, "", "paired-times: --out names a file that exists: give a new file\n"))
         self.assertEqual(len(self.server.asked), 8)
 
 
 def line(search, arm, round_, wall_ms, *, chars=20, keys=False, status=200, error=None, fallback=None):
     return {"search": search, "arm": arm, "round": round_, "order": 1, "at": "2027-01-02T00:00:00Z",
             "wall_ms": wall_ms, "took_ms": None, "status": status, "error": error, "rerank_fallback": fallback,
-            "search_record": None, "chars": chars, "keys_alone": keys, "results": []}
+            "degraded": None, "search_record": None, "chars": chars, "keys_alone": keys, "results": []}
 
 
 class SummaryTest(unittest.TestCase):
@@ -245,6 +538,12 @@ class SummaryTest(unittest.TestCase):
         rows += [line("S6", "off", 1, 100.0, chars=15),
                  line("S6", "on", 1, 60000.0, chars=15, status=None, error="timeout"),
                  line("S6", "off", 2, 110.0, chars=15), line("S6", "on", 2, 20.0, chars=15, status=503)]
+        return rows
+
+    def hundred(self):
+        rows = []
+        for number in range(1, 101):
+            rows += [line(f"S{number:03d}", "off", 1, 100.0), line(f"S{number:03d}", "on", 1, 100.0 + number)]
         return rows
 
     def test_the_summary_gives_each_arm_the_paired_difference_the_fallbacks_and_the_failures(self):
@@ -286,6 +585,54 @@ class SummaryTest(unittest.TestCase):
                             ("INFRA-5540_", False), ("INFRA-5540\u0301", False), ("ACME-1 ACME-2.", True)):
             with self.subTest(text=text):
                 self.assertIs(keys_alone(text), alone)
+
+    def test_the_p95_is_not_the_maximum_and_the_interval_holds_95_percent(self):
+        whole = summarize(self.hundred(), seed=11)["groups"]["all"]
+        self.assertEqual(whole["arms"]["on"]["p95_ms"], 195.0)
+        self.assertEqual((whole["difference"]["searches"], whole["difference"]["p95_ms"]), (100, 95.0))
+        low, high = whole["difference"]["median_interval"]
+        self.assertTrue(38 <= low <= 42 and 59 <= high <= 63, (low, high))
+
+    def test_each_failure_and_each_fallback_is_counted_as_its_own_kind(self):
+        rows = [line("S1", "off", 1, 1.0, status=500), line("S1", "on", 1, 1.0, status=503),
+                line("S2", "off", 1, 1.0, status=404), line("S2", "on", 1, 1.0, status=None, error="URLError"),
+                line("S3", "off", 1, 1.0, status=502), line("S3", "on", 1, 1.0, status=None, error="timeout"),
+                line("S4", "off", 1, 10.0), line("S4", "on", 1, 30.0, fallback="failed"),
+                line("S5", "off", 1, 10.0), line("S5", "on", 1, 50.0, fallback="other")]
+        whole = summarize(rows, seed=11)["groups"]["all"]
+        kinds = ("5xx", "503", "timeouts", "other", "answered")
+        self.assertEqual([whole["arms"]["off"][kind] for kind in kinds], [2, 0, 0, 1, 2])
+        self.assertEqual([whole["arms"]["on"][kind] for kind in kinds], [1, 1, 1, 1, 2])
+        self.assertEqual(whole["fallbacks"], {"answered": 2, "fell_back": 2, "rate": 1.0, "timed_out": 0, "failed": 1})
+        self.assertEqual((whole["difference"]["searches"], whole["difference"]["median_ms"]), (2, 30.0))
+
+    def test_the_printed_summary_names_each_number_of_each_group(self):
+        rows = self.hundred()
+        rows[1]["rerank_fallback"] = "timed_out"
+        rows[2] |= {"status": 503}
+        rows[4] |= {"status": None, "error": "timeout"}
+        rows[7] |= {"status": None, "error": "invalid answer"}
+        summary = summarize(rows, seed=11)
+        difference = summary["groups"]["all"]["difference"]
+        (low, high), (first, last) = difference["median_interval"], difference["p95_interval"]
+        self.assertTrue(low < high and first < last)
+        filled = ["  Arm off: requests 100, answered 98, median 100.0 ms, p95 100.0 ms, 5xx 1, 503 1, client timeouts 1, "
+                  "other failures 0",
+                  "  Arm on: requests 100, answered 99, median 151.0 ms, p95 196.0 ms, 5xx 0, 503 0, client timeouts 0, "
+                  "other failures 1",
+                  f"  On minus off, per search: searches 97, median 52.0 ms (95% interval {low} to {high}), p95 96.0 ms "
+                  f"(95% interval {first} to {last})",
+                  "  Reranker fell back: 1 of 99 answered on-requests (1.0%), timed out 1, failed 0"]
+        empty = [*(f"  Arm {arm}: requests 0, answered 0, median none ms, p95 none ms, 5xx 0, 503 0, client timeouts 0, "
+                   "other failures 0" for arm in ("off", "on")),
+                 "  On minus off, per search: searches 0, median none ms (95% interval none), p95 none ms "
+                 "(95% interval none)",
+                 "  Reranker fell back: 0 of 0 answered on-requests (none), timed out 0, failed 0"]
+        self.assertEqual(summary_lines(summary), [
+            "Paired times: requests 200, bootstrap seed 11, 2000 resamples",
+            "Group all: searches 100", *filled, "Group keys alone, the control: searches 0", *empty,
+            "Group 1-12 characters: searches 0", *empty, "Group 13-24 characters: searches 100", *filled,
+            "Group 25-48 characters: searches 0", *empty, "Group 49 characters or more: searches 0", *empty])
 
     def test_the_length_buckets_split_at_twelve_twenty_four_and_forty_eight_characters(self):
         self.assertEqual([length_bucket(chars) for chars in (1, 12, 13, 24, 25, 48, 49, 5000)],

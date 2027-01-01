@@ -439,6 +439,8 @@ class _SearchDispatch(ReadOnlyDispatch):
             raise RunRefused("search answered 200 without an object")
         if status == 200 and not isinstance(body.get("items"), list):
             raise RunRefused("search answered 200 without a list of items")
+        if status == 200 and not all(map(_is_result, body["items"])):
+            raise RunRefused("search answered 200 with an item that is no search result")
         body = body or {}
         results = body.get("items", [])
         receipt = {
@@ -449,6 +451,10 @@ class _SearchDispatch(ReadOnlyDispatch):
         if isinstance(search_id, str) and re.fullmatch(_UUID, search_id):
             receipt["search_id"] = search_id
         return started, receipt, [_result(row, rank) for rank, row in enumerate(results, 1)]
+
+
+def _is_result(row):
+    return isinstance(row, dict) and "id" in row and "kind" in row and isinstance(row.get("owner") or {}, dict)
 
 
 def _result(row, rank):

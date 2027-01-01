@@ -44,7 +44,7 @@ from quality_score import (MEASURES, TOP, ScoreRefused, UngradedItems, bootstrap
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text, validate_run_queries)
 from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
                          diagnostic_id, format_diagnostic, item_key, read_set, select_half, with_diagnostics)
-from quality_times import print_summary, read_times, run_paired_times
+from quality_times import print_summary, read_times, run_faults, run_paired_times
 
 
 def _answers_name(label):
@@ -499,14 +499,15 @@ def _paired_times(args):
     times = run_paired_times(args.set, args.url, args.bearer_file, PairedHeader(name, value, "on", args.out), args.out,
                              mode=args.mode, limit=args.limit, half=args.half, set_issue=args.set_issue,
                              query_ids=_listed(args.query_id_file), gap_s=args.gap,
-                             client_timeout_s=args.client_timeout, stop_on_5xx=args.stop_on_5xx, commit=args.commit)
-    print_summary(times.lines, seed=args.seed)
-    if times.end["stopped"] is not None:
-        raise refused("paired-times", "stopped at 3 or more 5xx in the last 20 requests")
+                             client_timeout_s=args.client_timeout, stop_on_failures=args.stop_on_failures,
+                             commit=args.commit)
+    print_summary(times, seed=args.seed)
+    if faults := run_faults(times):
+        raise with_diagnostics(RunRefused("\n".join(faults)), *(Diagnostic("paired-times", fault) for fault in faults))
 
 
 def _paired_times_summary(args):
-    print_summary(read_times(args.times).lines, seed=args.seed)
+    print_summary(read_times(args.times), seed=args.seed)
 
 
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
@@ -1028,12 +1029,13 @@ def main(argv=None):
                        help="the request header whose time is measured: the on arm sends it, the off arm does not")
     times.add_argument("--out", required=True, type=Path, help="a new file for one JSON line for each request")
     times.add_argument("--gap", type=float, default=6.0, metavar="SECONDS",
-                       help="start each request at least SECONDS after the answer before it; one request is in "
-                            "flight at a time")
+                       help="start each request at least SECONDS after the answer before it, or after the client "
+                            "gave up on that answer; the client sends one request at a time")
     times.add_argument("--client-timeout", type=float, default=60.0, metavar="SECONDS",
                        help="give up on an answer after SECONDS and count the request as a client timeout")
-    times.add_argument("--stop-on-5xx", action="store_true",
-                       help="stop at the first request after which 3 or more of the last 20 answered 5xx")
+    times.add_argument("--stop-on-failures", action="store_true",
+                       help="stop at the first request after which 3 or more of the last 20 got no search answer "
+                            "with status 200")
     times.add_argument("--commit", help="the commit that /healthz must name before the first search and after the last")
     times.add_argument("--seed", type=int, default=7, help="seed of the bootstrap intervals of the summary")
 

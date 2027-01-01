@@ -236,7 +236,10 @@ the two sides of a paired run do not match
 --out names a file that exists: give a new file
 --query-ids must name each query once, and only queries of the set
 expected a paired times file
-stopped at 3 or more 5xx in the last 20 requests
+stopped at 3 or more failures in the last 20 requests
+an arm has no answer with status 200
+--out is in a directory that does not exist
+cannot create the file that --out names
 the client timeout must be positive and finite
 a mode without a mark needs two sides with different pipeline versions
 an answered search has no search record 30 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit

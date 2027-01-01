@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-import math
+import os
 import random
 import re
 import statistics
@@ -20,19 +20,20 @@ from quality_output import token as public_token
 from quality_run import (MODES, RERANK_FALLBACKS, RunRefused, _now, _run_input, _SearchDispatch, bounded_number,
                          check_search_url, refused, search_parameters, search_token, server_address)
 from quality_score import BOOTSTRAP_RESAMPLES
-from quality_set import REFERENCE_SET_ISSUE, Diagnostic, jsonl_object_lines, with_diagnostics
+from quality_set import REFERENCE_SET_ISSUE, jsonl_object_lines
 
 ARMS = ("off", "on")
 ROUNDS = (1, 2)
 RESULTS_KEPT = 20
 STOP_WINDOW = 20
-STOP_5XX = 3
-STOPPED = "3 or more 5xx in the last 20 requests"
+STOP_FAILURES = 3
+STOPPED = "3 or more failures in the last 20 requests"
+INVALID_ANSWER = "invalid answer"
 KEYS_ALONE = "keys alone"
 LENGTH_BUCKETS = ((12, "1-12"), (24, "13-24"), (48, "25-48"), (None, "49+"))
 GROUPS = ("all", KEYS_ALONE, *(label for _, label in LENGTH_BUCKETS))
 LINE_FIELDS = frozenset(("search", "arm", "round", "order", "at", "wall_ms", "took_ms", "status", "error",
-                         "rerank_fallback", "search_record", "chars", "keys_alone", "results"))
+                         "rerank_fallback", "degraded", "search_record", "chars", "keys_alone", "results"))
 SOURCE = "paired-times"
 _WRITTEN_KEY = re.compile(r"([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})")
 _COMMIT = re.compile(r"[a-fA-F0-9]{40}")
@@ -44,7 +45,7 @@ _GROUP_NAMES = {"all": phrase("all"), KEYS_ALONE: phrase("keys alone, the contro
 @dataclass
 class PairedTimes:
     header: dict
-    lines: list
+    lines: list[dict]
     end: dict | None
 
 
@@ -53,22 +54,27 @@ def _continues(character):
     return category[0] in "LM" or category in ("Nd", "Pc")
 
 
+def _is_word_character(character):
+    category = unicodedata.category(character)
+    return category[0] == "L" or category == "Nd"
+
+
 def _has_word_character(text):
-    return any(unicodedata.category(character)[0] == "L" or unicodedata.category(character) == "Nd"
-               for character in text)
+    return any(map(_is_word_character, text))
 
 
 def keys_alone(text):
-    """Whether every word of text is issue keys, as Dispatch reads a search that it never reranks.
+    """Whether text is written as issue keys alone, the form of a search that Dispatch may leave in its own order.
 
-    Dispatch also needs the caller to read each key's project, which the client cannot see.
+    Dispatch does so only when each key names a project that exists and that the caller can read, which the
+    client cannot see.
     """
     found = False
     for word in text.split():
         last = 0
         for match in _WRITTEN_KEY.finditer(word):
             start, end = match.span()
-            before, after = start and _continues(word[start - 1]), end < len(word) and _continues(word[end])
+            before, after = start > 0 and _continues(word[start - 1]), end < len(word) and _continues(word[end])
             if before or after or not int(match[2]):
                 continue
             if _has_word_character(word[last:start]):
@@ -91,9 +97,8 @@ def first_arm(search_id):
 
 def pair_order(search_id, round_):
     """The two arms of one search in the order a round asks them; round 2 asks them the other way."""
-    first = first_arm(search_id)
-    other = "off" if first == "on" else "on"
-    return (first, other) if round_ == 1 else (other, first)
+    order = ("on", "off") if first_arm(search_id) == "on" else ("off", "on")
+    return order if round_ == 1 else order[::-1]
 
 
 class _TimedDispatch(_SearchDispatch):
@@ -118,20 +123,19 @@ def _healthz(dispatch):
 def _selected(queries, query_ids):
     if query_ids is None:
         return queries
-    wanted = list(query_ids)
-    if not wanted or len(set(wanted)) != len(wanted) or not set(wanted) <= {qid for qid, _, _ in queries}:
+    wanted, chosen = list(query_ids), set(query_ids)
+    if not wanted or len(chosen) != len(wanted) or not chosen <= {qid for qid, _, _ in queries}:
         raise refused(SOURCE, "--query-ids must name each query once, and only queries of the set")
-    return [query for query in queries if query[0] in set(wanted)]
+    return [query for query in queries if query[0] in chosen]
 
 
 def _line(qid, text, arm, round_, order, receipt, results):
-    status, error, fallback = receipt["status"], receipt["error"], receipt["rerank_fallback"]
-    if status is None and error == "TimeoutError":
-        error = "timeout"
+    error, fallback, degraded = receipt["error"], receipt["rerank_fallback"], receipt["degraded"]
     return {"search": qid, "arm": arm, "round": round_, "order": order, "at": receipt["at"],
-            "wall_ms": receipt["wall_ms"], "took_ms": bounded_number(receipt["took_ms"]), "status": status,
-            "error": error,
-            "rerank_fallback": None if fallback is None else fallback if fallback in RERANK_FALLBACKS else "other",
+            "wall_ms": receipt["wall_ms"], "took_ms": bounded_number(receipt["took_ms"]),
+            "status": receipt["status"], "error": "timeout" if error == "TimeoutError" else error,
+            "rerank_fallback": fallback if fallback is None or fallback in RERANK_FALLBACKS else "other",
+            "degraded": degraded if degraded is None or isinstance(degraded, str) else "other",
             "search_record": receipt.get("search_id"), "chars": len(text), "keys_alone": keys_alone(text),
             "results": [{"kind": str(row["kind"]), "id": row["id"]} for row in results[:RESULTS_KEPT]]}
 
@@ -147,30 +151,40 @@ def _write(stream, record):
 
 def _progress(number, total, recent):
     PublicOutput(lambda text: print(text, file=sys.stderr, flush=True)).line(
-        message("Requests: {} of {}, 5xx in the last 20: {}", number, total, sum(map(_is_5xx, recent))))
+        message("Requests: {} of {}, failures in the last 20: {}", number, total, sum(recent)))
+
+
+def _check_out(path):
+    if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
+        raise refused(SOURCE, "--out is in a directory that does not exist")
+    if os.path.exists(path):
+        raise refused(SOURCE, "--out names a file that exists: give a new file")
 
 
 def run_paired_times(set_path, base_url, bearer_file, paired, out_path, *, mode="full", limit=50, half="all",
                      set_issue=REFERENCE_SET_ISSUE, query_ids=None, gap_s=6.0, client_timeout_s=60.0,
-                     stop_on_5xx=False, commit=None):
+                     stop_on_failures=False, commit=None):
     """Ask each search of the set without and with paired's header, one directly after the other, in two rounds,
     and write one JSON line for each request to out_path, a new file.
 
-    The arm asked first in round 1 follows from the search's id, and round 2 asks the other first. One request
-    is in flight at a time, and each starts gap_s seconds or more after the answer before it. With stop_on_5xx
-    the run stops at the first request after which 3 or more of the last 20 answered 5xx. With commit, /healthz
-    must name it before the first search and after the last.
+    The arm asked first in round 1 follows from the search's id, and round 2 asks the other first. The client
+    sends one request at a time and none of them again, and each starts gap_s seconds or more after the answer
+    before it, or after the client gave up on that answer: Dispatch may then still run the request before. A
+    request that gets no search answer with status 200 is written as a failure, and the run goes on; with
+    stop_on_failures it stops at the first request after which 3 or more of the last 20 failed. With commit,
+    /healthz must name it before the first search, and the end line keeps what /healthz names after the last.
     """
     paired.check()
     if mode not in MODES:
         raise RunRefused(f"mode: expected one of {', '.join(MODES)}")
     if type(limit) is not int or not 1 <= limit <= 50:
         raise refused(SOURCE, "--limit must be an integer from 1 to 50")
-    if type(gap_s) not in (int, float) or not math.isfinite(gap_s) or gap_s < 0:
+    if bounded_number(gap_s) is None or gap_s < 0:
         raise refused(SOURCE, "expected finite nonnegative seconds")
-    if type(client_timeout_s) not in (int, float) or not math.isfinite(client_timeout_s) or client_timeout_s <= 0:
+    if bounded_number(client_timeout_s) is None or client_timeout_s <= 0:
         raise refused(SOURCE, "the client timeout must be positive and finite")
     check_search_url(base_url, "--url")
+    _check_out(out_path)
     token = search_token(base_url, bearer_file, "--bearer-file", SOURCE)
     version, queries = _run_input(set_path, half=half, set_issue=set_issue)
     queries = _selected(queries, query_ids)
@@ -187,11 +201,11 @@ def run_paired_times(set_path, base_url, bearer_file, paired, out_path, *, mode=
     header = {"started_at": _now(), "program_version": SEARCH_QUALITY_VERSION, "url": server_address(base_url),
               "header": {"name": paired.name, "value": paired.value}, "mode": mode, "limit": limit, "half": half,
               "set_version": version, "searches": len(queries), "rounds": len(ROUNDS), "gap_s": float(gap_s),
-              "client_timeout_s": float(client_timeout_s), "stop_on_5xx": stop_on_5xx, "commit": commit}
+              "client_timeout_s": float(client_timeout_s), "stop_on_failures": stop_on_failures, "commit": commit}
     try:
         stream = open(out_path, "x", encoding="utf-8")
-    except FileExistsError:
-        raise refused(SOURCE, "--out names a file that exists: give a new file") from None
+    except OSError:
+        raise refused(SOURCE, "cannot create the file that --out names") from None
     lines, recent, stopped, last_end = [], deque(maxlen=STOP_WINDOW), None, None
     with stream:
         _write(stream, {"paired_times": header})
@@ -199,43 +213,70 @@ def run_paired_times(set_path, base_url, bearer_file, paired, out_path, *, mode=
             if last_end is not None and (remaining := last_end + gap_s - time.monotonic()) > 0:
                 time.sleep(remaining)
             headers = {paired.name: paired.value} if arm == "on" else None
+            at, started = _now(), time.monotonic()
             try:
                 _, receipt, results = dispatch.search(search_parameters(text, filters, mode, limit), headers=headers)
-            except RunRefused as error:
-                raise with_diagnostics(RunRefused(f"search {qid} ({arm}): {error}"),
-                                       Diagnostic("search", "invalid response")) from None
+            except RunRefused:
+                receipt, results = {"at": at, "wall_ms": (time.monotonic() - started) * 1000, "took_ms": None,
+                                    "status": None, "error": INVALID_ANSWER, "rerank_fallback": None,
+                                    "degraded": None}, []
             last_end = time.monotonic()
             lines.append(_line(qid, text, arm, round_, order, receipt, results))
             _write(stream, lines[-1])
-            recent.append(receipt["status"])
-            if stop_on_5xx and sum(map(_is_5xx, recent)) >= STOP_5XX:
+            recent.append(receipt["status"] != 200)
+            if stop_on_failures and sum(recent) >= STOP_FAILURES:
                 stopped = STOPPED
                 break
             if number % STOP_WINDOW == 0:
                 _progress(number, len(plan), recent)
-        _progress(len(lines), len(plan), recent)
+        if stopped is not None or len(lines) % STOP_WINDOW:
+            _progress(len(lines), len(plan), recent)
         end = {"ended_at": _now(), "requests": len(lines), "stopped": stopped}
         if commit is not None:
             end["healthz_after"] = _healthz(dispatch)
         _write(stream, {"paired_times_end": end})
-    if commit is not None and end["healthz_after"] != commit:
-        raise refused(SOURCE, "/healthz names another commit after the last search, or cannot be read")
     return PairedTimes(header, lines, end)
 
 
+def _commit_changed(times):
+    commit = times.header.get("commit")
+    return commit is not None and times.end.get("healthz_after") != commit
+
+
+def run_faults(times):
+    """Why a run that came to its end is no good measure: each reason as the text of a refusal."""
+    reasons = (
+        (times.end["stopped"] is not None, f"stopped at {STOPPED}"),
+        (_commit_changed(times), "/healthz names another commit after the last search, or cannot be read"),
+        (not all(any(line["arm"] == arm and line["status"] == 200 for line in times.lines) for arm in ARMS),
+         "an arm has no answer with status 200"))
+    return [text for applies, text in reasons if applies]
+
+
+def _is_line(row):
+    return (set(row) == LINE_FIELDS and isinstance(row["search"], str) and row["arm"] in ARMS
+            and type(row["round"]) is int and row["round"] in ROUNDS
+            and (row["status"] is None or type(row["status"]) is int)
+            and all(row[name] is None or isinstance(row[name], str) for name in ("error", "degraded"))
+            and bounded_number(row["wall_ms"]) is not None
+            and row["rerank_fallback"] in (None, *RERANK_FALLBACKS, "other")
+            and type(row["chars"]) is int and row["chars"] >= 0 and type(row["keys_alone"]) is bool)
+
+
 def read_times(path):
-    """Read a file that run_paired_times wrote, whole or cut short."""
+    """Read a file that run_paired_times wrote, whole or cut short: a last line without its newline is left out."""
     header, lines, end = None, [], None
     try:
         with open(path, encoding="utf-8") as stream:
-            for number, row in jsonl_object_lines(stream, "paired times", RunRefused):
+            whole = (line for line in stream if line.endswith("\n"))
+            for number, row in jsonl_object_lines(whole, "paired times", RunRefused):
                 if number == 1:
                     header = row.get("paired_times")
                     if not isinstance(header, dict):
                         raise refused(SOURCE, "expected a paired times file")
                 elif end is None and isinstance(row.get("paired_times_end"), dict) and len(row) == 1:
                     end = row["paired_times_end"]
-                elif end is None and set(row) == LINE_FIELDS:
+                elif end is None and _is_line(row):
                     lines.append(row)
                 else:
                     raise refused(SOURCE, "expected a paired times file")
@@ -357,9 +398,17 @@ def summary_lines(summary):
     return lines
 
 
-def print_summary(lines, *, seed=7):
-    """Summarize lines and print the summary."""
+def print_summary(times, *, seed=7):
+    """Print the summary of times, after a line for each that holds: the run was cut short, it stopped early, or
+    the server's commit was not the run's after the last request."""
     out = PublicOutput(print)
-    for text in summary_lines(summarize(lines, seed=seed)):
+    if times.end is None:
+        out.line(message("The file has no end line: the run was cut short"))
+    else:
+        if times.end.get("stopped") is not None:
+            out.line(message("The run stopped at 3 or more failures in the last 20 requests"))
+        if _commit_changed(times):
+            out.line(message("The server's commit changed or could not be read after the last request"))
+    for text in summary_lines(summarize(times.lines, seed=seed)):
         out.line(text)
 
