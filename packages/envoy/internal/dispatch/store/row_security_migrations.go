@@ -104,8 +104,7 @@ var contentStampsAlone = tableStage{
 // RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
 func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	classes := contentSQLRegistry()
-	maps.Copy(classes, droppedTables)
-	statements, err := rowSecuritySQL(classes, contentMigrationTables(), contentStampedLater...)
+	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
 	if err != nil {
 		return nil, err
 	}
@@ -295,19 +294,15 @@ end if;
 `
 
 func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
-	})
-}
-
-func contentMigrationTables() []string {
-	names := contentSQLTables()
+	names := slices.Clone(contentRelations)
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
 		}
 	}
-	return names
+	return slices.DeleteFunc(names, func(name string) bool {
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
+	})
 }
 
 var rowSecurityInitialActivation = func() map[string]bool {
@@ -571,10 +566,9 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"doc_conditional_edit_queue": {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
-	"project_role_holder_marks":  {Class: RowSecurityProject, Placed: projectsOwn, Surface: "content", Activated: true},
-	"search_builtin_ranking":     {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":        {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"project_role_holder_marks": {Class: RowSecurityProject, Placed: projectsOwn, Surface: "content", Activated: true},
+	"search_builtin_ranking":    {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":       {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
@@ -598,6 +592,7 @@ func contentMigrationRegistry() RowSecurityList {
 	}
 	classes = beforeLaterStages(beforeIssueNames(classes))
 	delete(classes, "check_ins")
+	maps.Copy(classes, droppedTables)
 	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}

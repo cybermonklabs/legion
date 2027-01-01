@@ -61,7 +61,7 @@ var contentRelations = []string{
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
 	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
-	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources",
+	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
 	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",

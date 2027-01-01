@@ -100,7 +100,7 @@ var closedAfterContentPolicies = []string{
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
-	for _, name := range contentMigrationTables() {
+	for _, name := range contentSQLTables() {
 		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) {
 			continue
 		}

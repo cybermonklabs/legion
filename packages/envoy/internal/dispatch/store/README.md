@@ -129,9 +129,6 @@ It deletes the row of a later migration that revokes one of the table's columns 
 Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
-Once `20270101142002_drop_doc_conditional_edit_queue` has run, `20261231060000_one_plan.down.sql` and `20261231231143_primary_key_stamp_read.down.sql` fail whole and change nothing, because each names an object that it dropped.
-Do not run `20270101125500_insert_pass.down.sql` after that drop either: it ends without an error and puts back a function that writes to the dropped table, so each later change of a document's project or owner fails with SQLSTATE `42P01`.
-A rollback to the rollback floor or a later release needs none of the three files: each of those releases runs on the functions that the migrations leave.
 
 **A cold migration of the whole set stays under 40 s.**
 `cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).

@@ -63,10 +63,10 @@ func Call(name string, migration Function) Class {
 }
 
 var bookkeepingTables = [...]string{
-	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps",
+	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "doc_conditional_edit_queue",
 }
 
-// BookkeepingTables is the tables that hold request keys and invocations:
+// BookkeepingTables is the tables that hold request keys, invocations and queued conditional edits:
 // a statement of the class Bookkeeping changes the rows of no other table.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 

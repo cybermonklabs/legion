@@ -174,8 +174,8 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = withoutDroppedTables(slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
-	"comments_direct_row_security_stamp()"}))
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
+	"comments_direct_row_security_stamp()"})
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {
@@ -191,14 +191,6 @@ func stampTables(functions []string) []string {
 		}
 	}
 	return tables
-}
-
-func withoutDroppedTables(functions []string) []string {
-	return slices.DeleteFunc(functions, func(function string) bool {
-		table, stamp := tableOfStamp(function)
-		_, dropped := droppedTables[table]
-		return stamp && dropped
-	})
 }
 
 func markOnePlan(classes RowSecurityList, marked bool) {
@@ -322,7 +314,6 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
 	classes, installedClasses := beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses)), contentInstalledRegistry()
-	maps.Copy(classes, droppedTables)
 	for _, name := range tables {
 		installed, found := installedClasses[name]
 		if !found {
@@ -330,7 +321,6 @@ func primaryKeyReadStatements(down bool) (string, error) {
 		}
 		table := classes[name]
 		table.OneArtifactSearch = installed.OneArtifactSearch
-		table.onePlan, table.primaryKeyRead = true, true
 		classes[name] = table
 	}
 	predecessor := beforePrimaryKeyRead(classes)

@@ -112,8 +112,6 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		if _, err := readLaneProjects(current, "Written by the restarted build"); err != nil {
 			t.Errorf("candidate: %v", err)
 		}
-		_, document := createDocument(t, old, "UNDO", "Notes of the restarted build", "# Notes\n\nBefore the edit.\n")
-		old.editWhatItRead(t, document, "Before the edit.", "After the edit.")
 		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
 			t.Errorf("registry after rollback = %v, want restarted earlier build beside %v", got, before)
 		}

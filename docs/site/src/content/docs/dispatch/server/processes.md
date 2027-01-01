@@ -20,8 +20,8 @@ An earlier release can lack the room bus, the room state row or the owner fence,
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
-This version drops tables that earlier builds use: a build without cybermonklabs/legion#17591 fails each document edit that has a `precondition`, and a build without cybermonklabs/legion#19099 fails each search for lost CI events.
-Before you deploy this version, deploy a release that holds both changes to every serving Dispatch process; `legion-envoy-v79.0.0` is the first.
+A build without cybermonklabs/legion#19099 fails each search for lost CI events, because this version drops a table that such a build uses.
+Before you deploy this version, deploy a release that holds that change to every serving Dispatch process; `legion-envoy-v79.0.0` is the first.
 A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).

@@ -314,7 +314,6 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,
 		RowSecurityDirectPostLookupsSQL,
-		RowSecurityKeyFillLeavesSQL,
 		RowSecurityClosedRowsSQL,
 		RowSecurityReplyPreviewsSQL,
 	} {
@@ -336,18 +335,7 @@ func generatedStatements(t *testing.T) []string {
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
-	return onStandingTables(statements)
-}
-
-func onStandingTables(statements []string) []string {
-	return slices.DeleteFunc(statements, func(statement string) bool {
-		for name := range droppedTables {
-			if strings.Contains(statement, name) {
-				return true
-			}
-		}
-		return false
-	})
+	return statements
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {

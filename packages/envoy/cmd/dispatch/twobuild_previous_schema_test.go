@@ -4,7 +4,6 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -47,16 +46,5 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	previous.editWhatItRead(t, document, "The first block of this document.", "The previous release edits the text that it read.")
-}
-
-func (p *dispatchProcess) editWhatItRead(t *testing.T, document, find, with string) {
-	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", jsonBody(t, map[string]any{
-		"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
-		"precondition": map[string]string{"document": p.documentToken(t, document)},
-	}), http.StatusOK)
-	if text := p.documentText(t, document); !strings.Contains(text, with) {
-		t.Errorf("the edit %q is not in the text that its server reads:\n%s", with, text)
-	}
+	previous.documentText(t, document)
 }
