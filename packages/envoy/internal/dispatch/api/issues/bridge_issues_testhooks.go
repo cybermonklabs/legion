@@ -9,6 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
 type DecisionReadingForTest = decisionReading
 
 type EntryJSONFieldsForTest struct {
@@ -165,6 +168,9 @@ type TreeCursorForTest = TreeCursor
 
 var ZeroPriorityStatusCountsForTest = zeroPriorityStatusCounts
 
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
 var BacklogMoveLateralForTest = BacklogMoveLateral
 
 type IssueDetailForTest = IssueDetail
@@ -182,3 +188,6 @@ var PriorityBacklogStatusesForTest = PriorityBacklogStatuses
 var ServerPrioritySideDropsForTest = func(s *core.Server, ctx apicontext.Context, levels []int16, none bool) bool {
 	return Of(s).PrioritySideDrops(ctx, levels, none)
 }
+
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

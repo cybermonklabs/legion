@@ -391,6 +391,9 @@ func (r *IssueSummaryRow) Targets(leading ...any) []any {
 	return append(targets, &r.Issue.DueDate, &r.Issue.ClosedAt, &r.Issue.CancelledCloseSeq)
 }
 
+// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
+// reader sees: a null among them is an unmet blocker the reader does not see
+// (issueKeyedSummaryJoins), which holds the issue and is named to nobody.
 func summaryEligibility(unmet []*string) model.IssueEligibility {
 	seen := make([]string, 0, len(unmet))
 	for _, key := range unmet {

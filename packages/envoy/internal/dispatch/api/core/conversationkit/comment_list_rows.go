@@ -73,7 +73,7 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner c
 		return nil, err
 	}
 	if basis.Keeps() && !answer.Unstored {
-		s.CommentLists.KeepFrom(key, answer, basis.generation)
+		s.Hooks.AroundListKeep(basis.Begun, func() { s.CommentLists.Put(key, answer) })
 	}
 	return answer, nil
 }

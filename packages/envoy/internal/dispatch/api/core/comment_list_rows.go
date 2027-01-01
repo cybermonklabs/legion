@@ -82,12 +82,11 @@ type CommentList struct {
 type CommentListCache struct {
 	Limit int64 `json:"-" dispatch:"private"`
 
-	mu         sync.Mutex
-	held       int64
-	Items      map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
-	Order      *list.List                       `json:"-" dispatch:"private"`
-	evicted    int
-	generation uint64
+	mu      sync.Mutex
+	held    int64
+	Items   map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
+	Order   *list.List                       `json:"-" dispatch:"private"`
+	evicted int
 }
 
 type commentListEntry struct {
@@ -114,43 +113,13 @@ func (c *CommentListCache) Get(key CommentListKey) *CommentList {
 	return element.Value.(*commentListEntry).list
 }
 
-// KeepFrom keeps the list a read built unless Forget ran after the read took generation
-// (GenerationNow): after a test restore, the same basis can come again with other rows behind it.
-func (c *CommentListCache) KeepFrom(key CommentListKey, kept *CommentList, generation uint64) {
+func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if generation == c.generation {
-		c.putLocked(key, kept)
-	}
-}
-
-func (c *CommentListCache) GenerationNow() uint64 {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.generation
-}
-
-// Forget drops every kept list, and the lists of the reads begun before it (KeepFrom).
-func (c *CommentListCache) Forget() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.generation++
-	c.Items = map[CommentListKey]*list.Element{}
-	c.Order = list.New()
-	c.held, c.evicted = 0, 0
-}
-
-func (c *CommentListCache) putLocked(key CommentListKey, kept *CommentList) {
 	size := commentListEntrySize(key, kept)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	element, held := c.Items[key]
 	switch {
 	case size > c.Limit && held:

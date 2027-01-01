@@ -8,6 +8,7 @@ Run commands from this package:
 
 ```bash
 bun run ui
+bun run ui:shot /
 bun run dev
 bun run build:web
 bun run typecheck
@@ -34,6 +35,27 @@ the group or scenario of each and how to fix it; the fake also prints each one w
 `offContract` also names a successful or 304 answer without a header the page needs and the
 contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a strong `ETag` on
 `GET /api/v2/comments/{id}/body`.
+
+`bun run ui:shot <route>` checks one page of a running `bun run ui` at desktop size (1440x900) and
+at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
+`bun run ui:shot / --expect Inbox --dark` opens the Inbox in dark mode and prints, for each size,
+the PNG path, the time the page took to settle, and the checks it ran.
+The command exits 1 if a size has a stuck loading indicator, an unresponsive renderer, a closed or
+missing live socket in the main page, a different origin, a blank image, or missing `--expect` text.
+It also fails if the page goes back to loading or loses expected text during capture.
+Text in fixture data can resemble a loading message. If an unmarked loading message matches fixture
+text exactly, the command may treat it as content. Mark app loading messages with `LoadingLine`.
+
+Each size must supply at least one fresh response checked against the API contract.
+Server errors in the captured main document fail on any same-origin path, including paths outside
+the API contract.
+An unreadable API response fails that size and names its request, including the query string.
+The fake's shared report can fail the run for a problem the command could not attribute to a
+captured response.
+
+The command finds the launch by `--port` or uses the only launch it finds.
+The first run starts a browser, which stays until `bun run ui` stops or no run comes for 30 minutes.
+`--only desktop|phone` checks one size and `--out DIR` names the directory for the PNGs.
 
 `bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy

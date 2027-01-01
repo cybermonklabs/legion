@@ -86,6 +86,7 @@ type IssueReadParts struct {
 
 	Blocks, openAsks, Children, CommentCount, ConversationNodes, DesignGates, ReferencedByCount, PullRequest, ApprovalGate bool `json:"-" dispatch:"private"`
 
+	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
 	PlanNeeds bool `json:"-" dispatch:"private"`
 }
 
@@ -279,7 +280,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	if parts.ReferencedByCount && !atCut {
 		store.QueueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
 		store.QueueLocalSetting(first, "work_mem", "8MB")
-		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, issueCounts); err != nil {
 			return IssueRead{}, err
 		}
 	}
@@ -317,6 +318,9 @@ func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
 	}
 }
 
+// readIssueDetails reads, in one batch, the details of what the first batch listed: the
+// artifacts' versions or heads, the asks' details, and, where childPlanNeeds is set, the stored
+// qualified plan needs of the children.
 func (s *Server) readIssueDetails(ctx context.Context, who model.Actor, read *IssueRead, artifacts issueArtifactsRead, childPlanNeeds bool) error {
 	batch := &pgx.Batch{}
 	listed := documentkit.ArtifactPointers(read.Artifacts)
@@ -514,7 +518,11 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 
 type IssueDetail struct {
 	model.Issue
-	Blocks       []string               `json:"blocks,omitzero"`
+	Blocks []string `json:"blocks,omitzero"`
+	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
+	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
+	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those
+	// whose far-end issue the caller cannot see; nil, and left out, where the read read none.
 	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
 	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
 	model.IssueRouteReach

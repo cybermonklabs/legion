@@ -132,7 +132,7 @@ func (r *discoveryRig) startClaimDiscovery(t *testing.T, ctx context.Context, ca
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer := httptest.NewRecorder()
-		body, _, err := api.ServerReadIssueChecksForTest(r.served, poolguard.WithTransactionTracking(ctx), r.issue, checkkit.NoCommitNamed, false, nil, nil)
+		body, _, err := api.ServerReadIssueChecksForTest(r.served, poolguard.WithTransactionTracking(ctx), r.issue, checkkit.NoCommitNamed, nil)
 		if err != nil {
 			http.Error(answer, err.Error(), http.StatusInternalServerError)
 		} else {
