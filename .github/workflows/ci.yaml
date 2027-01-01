@@ -14,6 +14,8 @@ on:
     branches: ['automation/merge-bot/**']
 
 permissions:
+  # The ci job reads the Daemon rollback run of its pull request (daemon-rollback.yaml).
+  actions: read
   contents: read
   id-token: write
 
@@ -1123,6 +1125,27 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
+
+      # A pull request that changes daemon migrations or the rollback check (CHECK in
+      # .github/scripts/ci-daemon-rollback.py, or this step) passes only with the Daemon rollback run
+      # for the same pull request and head. The wait comes last, after the test reports are uploaded,
+      # so a slow run cannot cost them. Any other pull request waits for nothing here. The if: reads the
+      # event and the selection, as prepare-packages' does, and no env, which an earlier step could change
+      # through $GITHUB_ENV.
+      - name: Wait for the daemon rollback check
+        if: github.job == 'ci' && github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required')
+        timeout-minutes: 80
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          waiter=.github/scripts/ci-daemon-rollback.py
+          if [[ -f "$GITHUB_WORKSPACE/$waiter" ]]; then
+            waiter="$GITHUB_WORKSPACE/$waiter"
+          fi
+          # -u: the step log shows each line as it is printed, not when the step ends.
+          exec python3 -I -u "$waiter" wait
 
   package-part:
     needs: prepare-packages

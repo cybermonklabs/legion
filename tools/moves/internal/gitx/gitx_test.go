@@ -84,6 +84,80 @@ func TestEditTreeMovesAndDeletes(t *testing.T) {
 	}
 }
 
+func TestEditTreeAnswersWhatAnIndexDoes(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"a/b/c/one": "1\n", "a/b/two": "2\n", "a/three": "3\n", "four": "4\n",
+		":x/five": "5\n", "-y/z/six": "6\n", "g*b/seven": "7\n", "gab/eight": "8\n", "line\nname/nine": "9\n"}
+	everyFile := make([]gitx.Edit, 0, len(files))
+	for p := range files {
+		everyFile = append(everyFile, gitx.Edit{Path: p, Delete: true})
+	}
+	put := func(p string) gitx.Edit { return gitx.Edit{Path: p, Mode: "100755"} }
+	gone := func(p string) gitx.Edit { return gitx.Edit{Path: p, Delete: true} }
+	for _, tc := range []struct {
+		name  string
+		edits []gitx.Edit
+	}{
+		{"new directories below an old one", []gitx.Edit{put("a/b/new/deep/file"), put("top/file")}},
+		{"a file changed and one beside it deleted", []gitx.Edit{put("a/b/two"), gone("a/b/c/one")}},
+		{"the last file of nested directories", []gitx.Edit{gone("-y/z/six")}},
+		{"a file where a directory was", []gitx.Edit{put("a/b")}},
+		{"a file where a directory was, then a file below it", []gitx.Edit{put("a/b"), put("a/b/again")}},
+		{"a directory where a file was", []gitx.Edit{put("four/below/it")}},
+		{"a deletion listed after the file of its directory", []gitx.Edit{put("a/b"), gone("a/b/two"), gone("a/b/c/one")}},
+		{"deletions of what is no file", []gitx.Edit{gone("a/b"), gone("four/below"), gone("nowhere/at/all"), gone("none")}},
+		{"names that git could read as a pattern or an option", []gitx.Edit{put(":x/new"), put("-y/z/new"), put("g*b/new"), put("line\nname/new")}},
+		{"every file deleted", everyFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testrepo.Context(context.Background())
+			dir := testrepo.Init(t, files)
+			r := open(t, dir)
+			oid, err := r.HashBlob(ctx, []byte("new\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.edits {
+				if !tc.edits[i].Delete {
+					tc.edits[i].OID = oid
+				}
+			}
+			tree := testrepo.Git(t, dir, "rev-parse", "HEAD^{tree}")
+			got, err := r.EditTree(ctx, tree, tc.edits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, deletes := range []bool{true, false} {
+				for _, e := range tc.edits {
+					if e.Delete && deletes {
+						testrepo.Git(t, dir, "update-index", "--force-remove", "--", e.Path)
+					}
+					if !e.Delete && !deletes {
+						testrepo.Git(t, dir, "update-index", "--add", "--replace", "--cacheinfo", e.Mode+","+e.OID+","+e.Path)
+					}
+				}
+			}
+			if want := testrepo.Git(t, dir, "write-tree"); got != want {
+				t.Errorf("EditTree answers the files %q, an index %q", testrepo.Paths(t, dir, got), testrepo.Paths(t, dir, want))
+			}
+		})
+	}
+}
+
+func TestEditTreeRefusesAPathNoTreeHolds(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n"})
+	r := open(t, dir)
+	x := testrepo.Git(t, dir, "rev-parse", "HEAD:a/x.txt")
+	for _, p := range []string{"", "/a", "a/", "a//b", "./a", "a/../b", ".git/config", "a/.GIT/config"} {
+		if got, err := r.EditTree(ctx, "HEAD^{tree}", []gitx.Edit{{Path: p, Mode: "100644", OID: x}}); err == nil {
+			t.Errorf("EditTree put a file at %q and answered %s, want a refusal", p, got)
+		}
+	}
+}
+
 func TestEditTreeInABareStore(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())
