@@ -155,6 +155,7 @@ func (r pendingIndexDeletion) deadlines() (earliest, running time.Time) {
 		deadline := r.indexDeadline("")
 		return deadline, deadline
 	}
+	held := r.heldIndexes()
 	for _, name := range names {
 		deadline := r.indexDeadline(name)
 		if deadline.IsZero() {
@@ -163,11 +164,22 @@ func (r pendingIndexDeletion) deadlines() (earliest, running time.Time) {
 		if earliest.IsZero() || deadline.Before(earliest) {
 			earliest = deadline
 		}
-		if !r.Holders[name].Held && (running.IsZero() || deadline.Before(running)) {
+		target, confirmable := held[name]
+		if (!confirmable || !target.present()) && (running.IsZero() || deadline.Before(running)) {
 			running = deadline
 		}
 	}
 	return earliest, running
+}
+
+func (t retirementHoldTarget) present() bool {
+	dir, err := unix.Open(t.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(dir)
+	var stat unix.Stat_t
+	return unix.Fstat(dir, &stat) == nil && (retirementIdentity{uint64(stat.Dev), stat.Ino}) == t.identity
 }
 
 func (r pendingIndexDeletion) deadline() time.Time {
