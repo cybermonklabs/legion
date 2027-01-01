@@ -38,6 +38,7 @@ import {
 } from "../../api/client";
 import {
   artifactBlocksQuery,
+  artifactQueryOptions,
   issueAsksQuery,
   issueDocumentAsksQuery,
   type SignedInUser,
@@ -468,9 +469,8 @@ export function ProofDocument({
       : undefined;
   const withVersions = "versions" in artifact ? artifact : undefined;
   const artifactQuery = useQuery({
+    ...artifactQueryOptions(artifact.id),
     enabled: versionCount === undefined,
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifactWithVersions(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };

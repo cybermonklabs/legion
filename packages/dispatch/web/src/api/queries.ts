@@ -54,6 +54,7 @@ import type {
   PriorityAct,
   PriorityRow,
   ReferenceTarget,
+  ShownArtifact,
 } from "./types";
 import { WALKS, wholeList } from "./whole-list";
 
@@ -478,7 +479,7 @@ export const artifactQueryOptions = (artifactId: string) =>
 
 export const artifactRowQuery = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
+    queryFn: (): Promise<ShownArtifact> => api.getArtifact(artifactId),
     queryKey: ["artifact", artifactId, "row"],
   });
 

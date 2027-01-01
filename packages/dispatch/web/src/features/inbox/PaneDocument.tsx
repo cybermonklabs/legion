@@ -11,7 +11,13 @@ import {
   useState,
 } from "react";
 
-import { artifactRowQuery, issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  artifactRowQuery,
+  issueQuery,
+  type SignedInUser,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { ShownArtifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -213,7 +219,18 @@ function useDocumentAtBlock({
     ...issueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
-  const artifactQuery = useQuery({ ...artifactRowQuery(artifactId), enabled: settled });
+  const queryClient = useQueryClient();
+  const readWithVersions = () =>
+    queryClient.getQueryState(artifactQueryOptions(artifactId).queryKey);
+  const artifactQuery = useQuery({
+    ...artifactRowQuery(artifactId),
+    enabled: settled,
+    initialData: () => readWithVersions()?.data,
+    initialDataUpdatedAt: () => {
+      const read = readWithVersions();
+      return read?.isInvalidated === true ? 0 : read?.dataUpdatedAt;
+    },
+  });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
@@ -315,7 +332,6 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const queryClient = useQueryClient();
   const retry = () => {
     setBusy(undefined);
     setUnavailable(undefined);
