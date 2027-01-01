@@ -612,13 +612,16 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 	if _, declared := chosen.query.Field(dryRunKey); !declared {
 		parameters = append(parameters, dryRunKey)
 	}
-	cut := url.Values{}
+	cut, taken := url.Values{}, url.Values{}
 	for name, given := range entry.URL.Query() {
 		if slices.Contains(parameters, name) {
 			cut[name] = given
+			if slices.Contains(chosen.takes, name) {
+				taken[name] = given
+			}
 		}
 	}
-	entry = core.WithCutParameters(entry, cut)
+	entry = core.WithTakenParameters(core.WithCutParameters(entry, cut), taken)
 	entry.URL.RawQuery = core.WithoutParameters(entry.URL.RawQuery, parameters)
 	if !served.inBody {
 		return entry
