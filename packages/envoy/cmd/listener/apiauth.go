@@ -455,7 +455,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
 			}
-			if r.URL.Path == listenerwire.CheckWaitPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if (r.URL.Path == listenerwire.CheckWaitPath || r.URL.Path == listenerwire.EventWaitPath) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 				ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(ctx context.Context) error {
 					return auth.brokers.recheckWaitCredential(ctx, r, caller)
 				})

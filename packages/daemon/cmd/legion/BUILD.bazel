@@ -318,6 +318,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
