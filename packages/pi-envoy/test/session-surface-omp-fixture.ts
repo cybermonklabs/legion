@@ -92,7 +92,7 @@ export function conversation(request: Request): string {
 interface Turn {
   readonly request: Request;
   readonly index: number;
-  reply(blocks: readonly Block[], inputTokens?: number): void;
+  reply(blocks: readonly Block[], inputTokens?: number, outputTokens?: number): void;
 }
 
 export const RpcStateSchema = z.object({
@@ -195,8 +195,8 @@ async function startSession(
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
+        reply: (blocks, inputTokens, outputTokens) =>
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens)),
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
