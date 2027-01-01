@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 const deliverHistoricalMailUsage = `usage: envoy-dispatch deliver-historical-mail --stream-id ID --sequence N --operator ID
@@ -26,7 +28,9 @@ this copy was deliberate or records the owner's decision to deliver it. For an i
 copy, hold the old writers and original consumers at the cutover fence through this operation.
 Dispatch checks that the original is still pending before binding the permit and again before
 publishing. Direct copies go to the original mailbox or its named current controller successor.
-Kept role copies stay on their original role's kept delivery route. Omit --destination-session for them.
+A kept role copy goes to the direct mailbox of the live session that holds its role, with that
+session's take as its receipt; with no live holder it stays on the role's kept delivery route until
+its own keep time ends. Omit --destination-session for kept role copies.
 The receipt is the recipient session's take of the released copy, which its listener reports to
 Dispatch once the session answered the copy; a consumer past the copy is no receipt, since a
 listener acknowledges a copy it drops as well. The command waits up to --receipt-wait (30s) for it.
@@ -64,6 +68,19 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	defer database.Pool.Close()
 	defer client.Close()
 
+	live, horizon, err := envconf.SessionWindows(slog.Default(), env.lookup)
+	if err != nil {
+		fmt.Fprintln(errOut, "deliver-historical-mail:", err)
+		return 2
+	}
+	holders := roles.NewBuckets(client, roles.Windows{Live: live, Horizon: horizon})
+	in.RoleHolder = func(ctx context.Context, role string) (string, error) {
+		resolution, err := roles.ResolveHolder(ctx, holders, holders, role)
+		if err != nil || resolution.State != roles.Live {
+			return "", err
+		}
+		return resolution.Holder, nil
+	}
 	gate := store.NewControllerDeliveryGate(database.Pool)
 	result, err := gate.DeliverHistoricalDispatchMail(ctx, client, in)
 	switch {
@@ -88,7 +105,7 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	released := fmt.Sprintf("copy %s/%d at broker sequence %d", in.StreamID, in.Sequence, result.Sequence)
 	switch {
 	case receipt.TakenBy == "" && receipt.Recipient == "":
-		fmt.Fprintf(out, "published %s to its kept role; no session's take of it is recorded\n", released)
+		fmt.Fprintf(out, "published %s to its kept role, which no live session holds; it stays kept until its own keep time ends\n", released)
 		return 4
 	case receipt.TakenBy == "":
 		fmt.Fprintf(out, "published %s; session %s has not taken it\n", released, receipt.Recipient)
