@@ -71,14 +71,17 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	if f.Issue == "" || limit <= 0 {
 		return nil
 	}
-	var ready, turn, stopped, told, since time.Time
+	since, err := record.PodCountSince(ctx, tx, f.Issue)
+	if err != nil {
+		return err
+	}
+	var ready, turn, stopped, told time.Time
 	if err := tx.QueryRow(ctx, `select coalesce(max(last_ready), 'epoch'),
 		coalesce(max((session_run->>'turnFinishedAt')::timestamptz), 'epoch'),
 		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $2 and event_id = $1),
-		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $3 and event_id = $1),
-		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $4 and event_id = $1)
-		from claims where issue = $1`, f.Issue, record.PodTriesStoppedSource, record.PodTroubleToldSource, record.PodCountSinceSource).
-		Scan(&ready, &turn, &stopped, &told, &since); err != nil {
+		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $3 and event_id = $1)
+		from claims where issue = $1`, f.Issue, record.PodTriesStoppedSource, record.PodTroubleToldSource).
+		Scan(&ready, &turn, &stopped, &told); err != nil {
 		return fmt.Errorf("read what the agents of %s did since its pod failed: %w", f.Issue, err)
 	}
 	if stopped.Unix() > 0 && ready.After(stopped) {
@@ -109,7 +112,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	if stopped.After(ready) {
 		return nil
 	}
-	count, err := countPodFailures(ctx, tx, f.Issue, latest(turn, stopped), latest(ready, told), latest(f.At.Add(-podFreezesCountFor), told))
+	count, err := countPodFailures(ctx, tx, f.Issue, latest(turn, stopped, since), latest(ready, told, since), latest(f.At.Add(-podFreezesCountFor), told, since))
 	if err != nil {
 		return err
 	}
