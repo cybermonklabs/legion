@@ -128,11 +128,7 @@ var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
 		rows = append(rows, build(&core.Server{}))
 	}
 	for _, row := range rows {
-		stated := row.EntriesOfCases()
-		if !row.HasCases() {
-			stated = append(stated, row)
-		}
-		for _, one := range stated {
+		for _, one := range append(row.EntriesOfCases(), row) {
 			reads[one.Method+" "+one.Pattern] = one.Read
 		}
 	}
