@@ -13,7 +13,15 @@ func (p *Program) Check(program string) (seen, wrong, other int, example string,
 	if err != nil {
 		return 0, 0, 0, "", err
 	}
-	first := map[string]bool{}
+	first, ours := map[string]bool{}, map[string]bool{}
+	for _, o := range p.objects {
+		for i := o.starts[3]; i < o.defined(); i++ {
+			if name := o.name(i); !ours[name] && o.isText(i) && o.oneOfMany(i) && o.version(i) != staticABI {
+				stands, is := code[name]
+				ours[name] = is && sameCode(o, i, stands)
+			}
+		}
+	}
 	for _, o := range p.objects {
 		for i := o.starts[3]; i < o.defined(); i++ {
 			name := o.name(i)
@@ -25,7 +33,9 @@ func (p *Program) Check(program string) (seen, wrong, other int, example string,
 			seen++
 			if q, j := p.at(int(o.used[i-o.starts[3]])); !sameCode(q, j, stands) {
 				wrong++
-				example = name + " of " + q.pkg
+				if ours[name] {
+					example += "OURS WOULD FIT: " + name + " of " + q.pkg + "; "
+				}
 			}
 			if !sameCode(o, i, stands) {
 				other++
