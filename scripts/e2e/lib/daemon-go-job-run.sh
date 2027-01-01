@@ -83,7 +83,7 @@ daemon_go_results() {
 
 # daemon_go_batch_program is the batcher. It writes each batch as one line, a JSON object with one key,
 # daemon_go_batch, whose value is the list of the batch's lines: an event as its JSON object, any other line as
-# a JSON string. The key marks a batch for every reader (scripts/e2e/docs/daemon-go-job.md); no other line that
+# a JSON string. The key marks a batch for every reader; no other line that
 # reaches stdout has it. A batch line is at most LIMIT bytes long before its newline, and LIMIT is at most 16,383,
 # because the container runtime splits a log line of 16 KiB or more; a line that does not fit in a batch of its
 # own goes to stdout unchanged.
