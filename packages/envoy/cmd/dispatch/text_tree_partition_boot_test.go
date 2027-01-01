@@ -431,6 +431,9 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEXT_TREE_FILL"] = "off"
+	releaseResult(t, env, 0, "", "migrate")
 	if _, err := database.Pool.Exec(ctx, `drop table public.text_trees`); err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +442,9 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 		created_at timestamptz not null default now(), primary key (sum, mode, version))`); err != nil {
 		t.Fatal(err)
 	}
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
+	const causeBegins = "text_trees is not partitioned (relkind "
+	releaseResult(t, env, 1, "migrate: "+causeBegins, "migrate")
+	process := stepProcess(t, database, env)
 	process.WaitExit(t, "booting over a text_trees a revert left plain")
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
@@ -448,7 +453,6 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if len(refused) != 1 {
 		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
-	const causeBegins = "text_trees is not partitioned (relkind "
 	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
 		t.Errorf("the refusal's error is\n%s\nwant it to end with the command as written:\n%s", cause, store.TextTreesRecoveryCommand)
 	}

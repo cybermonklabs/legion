@@ -333,14 +333,16 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			_, natsURL := testnats.Start(t)
-			env := map[string]string{
+			env := stepEnvironment(t, database)
+			releaseResult(t, env, 0, "", "migrate")
+			maps.Copy(env, map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + row.mode,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
-			}
+			})
 			maps.Copy(env, row.env)
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 			if row.starts {
 				process.waitHealthy(t)
 			} else {

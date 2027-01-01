@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -62,6 +65,8 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	if cfg.Dispatch != nil {
 		serverURL = cfg.Dispatch.ServerURL
 	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if err := migrateRelease(ctx, boot, serverURL, stdout); err != nil {
 		printCommandOutput(stderr, "migrate: %v\n", err)
 		return 1

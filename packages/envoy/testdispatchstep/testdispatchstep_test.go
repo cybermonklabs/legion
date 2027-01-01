@@ -38,6 +38,8 @@ func TestTheStepOfDispatchRunsUnlessTheBuildMigratesAtItsStart(t *testing.T) {
 		{"off by default, on for this server", listing(offByDefault), []string{"DISPATCH_MIGRATE_STEP=on"}, true},
 		{"the setting is not listed", listing(""), nil, false},
 		{"no settings command", "exit 2", nil, false},
+		{"a test binary that serves under a variable", `[ "$SERVE" = 1 ] || exit 2; ` + listing(`,{"name":"DISPATCH_MIGRATE_STEP","default":null}`), []string{"SERVE=1"}, true},
+		{"a build that reads no arguments", `[ -z "$DATABASE_URL" ] || exec sleep 60; exit 2`, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

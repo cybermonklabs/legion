@@ -750,7 +750,7 @@ func TestAPassReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 		return migrateRead[bool](t, db, `select exists (select 1 from pg_stat_activity
 			where datname = current_database() and application_name = $1 and query = 'rollback')`, waiterName)
 	})
-	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: b, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
+	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{WithoutStep: true, Binary: b, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p, "pass "+readiness.PassParentStatusRepair)
 	select {
 	case <-wait.Exited:

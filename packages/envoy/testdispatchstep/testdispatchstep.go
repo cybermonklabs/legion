@@ -25,30 +25,36 @@ func Run(ctx context.Context, binary string, server *exec.Cmd) error {
 	if env == nil {
 		env = os.Environ()
 	}
-	value, listed := Settings(ctx, binary)[migrateStepSetting]
+	value, listed := Settings(ctx, binary, env)[migrateStepSetting]
 	if !listed || value == "`off`" && !slices.Contains(env, migrateStepSetting+"=on") {
 		return nil
 	}
 	step := exec.CommandContext(ctx, binary, "migrate")
 	step.Dir = server.Dir
-	step.Env = slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_LISTEN_FD=") })
+	step.Env = without(env, "DISPATCH_LISTEN_FD")
 	if output, err := step.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s migrate: %w\n%s", binary, err, output)
 	}
 	return nil
 }
 
+func without(env []string, name string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
+}
+
 var listings sync.Map
 
 // Settings answers the default of each setting that the `settings` command of binary, an
-// envoy-dispatch, lists, by the setting's name, and nil for a build that has no such command. It
-// reads each binary once.
-func Settings(ctx context.Context, binary string) map[string]string {
+// envoy-dispatch, lists, by the setting's name, and nil for a build that has no such command. The
+// command gets env, since a test binary serves as an envoy-dispatch only under a variable of its
+// own, but not its DATABASE_URL, without which a build that reads no arguments ends instead of
+// serving. Settings reads each binary once.
+func Settings(ctx context.Context, binary string, env []string) map[string]string {
 	if read, ok := listings.Load(binary); ok {
 		return read.(map[string]string)
 	}
 	command := exec.CommandContext(ctx, binary, "settings")
-	command.Env = []string{}
+	command.Env = without(env, "DATABASE_URL")
 	output, err := command.Output()
 	if ctx.Err() != nil {
 		return nil

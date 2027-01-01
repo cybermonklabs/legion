@@ -182,12 +182,11 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 		t.Logf("the hub's topology: %s", change)
 	}
 	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
-	_, js := streamCheckBus(t, s.natsURL)
-	provisionRedeliveryBucket(t, js)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	provisionRedeliveryBucket(t, js)
 	if _, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable); err != nil {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}

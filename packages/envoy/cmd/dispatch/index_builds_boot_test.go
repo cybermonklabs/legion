@@ -164,8 +164,9 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 // and graph_tuples_current_in, which it gets inside the baseline, so it holds no row for either.
 // The other migrates through the set's files without its baselines (MigrateVersions), so the step
 // builds every marked build whatever the machine's load and declares graph_tuples_current_in. The
-// process's boot, at bound 1, records the extra marked build ib_empty_k, on ib_empty_t, a table with
-// rows, as owed, and with the job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and
+// test builds the search indexes itself: a server builds them in the background once it is ready,
+// which is after an overdue bound of a second. The process's step, at bound 1, records the extra
+// marked build ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, each read of the overdue check, a second apart,
 // reports it. The check writes each read's lines whole before its next read begins, so the third
 // line of ib_empty_k follows every line of two whole reads, and over those the process writes no
@@ -238,6 +239,9 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 				if version != 20261220000107 || schema != "public" || table != "graph_tuples" || !owedSinceApplied {
 					t.Errorf("after every file graph_tuples_current_in is declared by version %d on %s.%s, owed since that version's applied_at = %t; want 20261220000107 on public.graph_tuples, true", version, schema, table, owedSinceApplied)
 				}
+			}
+			if _, err := database.BuildSearchIndexes(ctx); err != nil {
+				t.Fatalf("build the search indexes: %v", err)
 			}
 			tableWithRows(t, database, "ib_empty_t")
 			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{

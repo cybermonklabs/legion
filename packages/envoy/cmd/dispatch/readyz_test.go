@@ -196,7 +196,7 @@ const (
 	attemptKeyCutoverGate = 729012
 )
 
-func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
+func TestAttemptKeyListsWaitForMigrateToFinishTheFill(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	db := storetest.Open(t)

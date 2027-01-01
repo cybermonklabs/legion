@@ -177,7 +177,7 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 // none. It reads each binary's list once.
 func listsSetting(t *testing.T, binary, name string) (listed, read bool) {
 	t.Helper()
-	defaults := testdispatchstep.Settings(testwait.Context(t), binary)
+	defaults := testdispatchstep.Settings(testwait.Context(t), binary, nil)
 	_, listed = defaults[name]
 	return listed, defaults != nil
 }

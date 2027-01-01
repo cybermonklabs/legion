@@ -162,8 +162,8 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 	}{{"without-hooks", false}, {"with-hooks", true}} {
 		t.Run(mount.name, func(t *testing.T) {
 			process, database := startOpenAPILive(t, settings, mount.hooks)
-			if renders, beforeListening := process.openAPIRenders(); renders != 1 || !beforeListening {
-				t.Errorf("the process rendered its document %d times (before it listened: %t); want once, before", renders, beforeListening)
+			if renders, beforeReady := process.openAPIRenders(); renders != 1 || !beforeReady {
+				t.Errorf("the process rendered its document %d times (before it was ready: %t); want once, before", renders, beforeReady)
 			}
 			host := strings.TrimPrefix(devSignInOrigin, "http://")
 			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
@@ -230,8 +230,8 @@ func TestOpenAPIDocumentRendersOnTheFirstRequest(t *testing.T) {
 	openAPILiveBodies(t, "server rendering on the first request and committed document", plain.body, committed)
 	process.awaitLinesQueuedSoFarAt(t, host)
 	requireNoDiagnosticDrops(t, process)
-	if renders, beforeListening := process.openAPIRenders(); renders != 1 || beforeListening {
-		t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after its first requests, the process had rendered its document %d times (before it listened: %t); want once, after", renders, beforeListening)
+	if renders, beforeReady := process.openAPIRenders(); renders != 1 || beforeReady {
+		t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after its first requests, the process had rendered its document %d times (before it was ready: %t); want once, after", renders, beforeReady)
 	}
 }
 
@@ -245,10 +245,10 @@ func openAPILiveSettings(t *testing.T, brokerURL string) map[string]string {
 	}
 }
 
-func (p *dispatchProcess) openAPIRenders() (renders int, beforeListening bool) {
+func (p *dispatchProcess) openAPIRenders() (renders int, beforeReady bool) {
 	rendered := logLine("dispatch: rendered an OpenAPI document", "root", "/api/v2")
-	first, listening := p.logIndex(rendered), p.logIndex(logLine(listeningMessage))
-	return len(p.linesMatching(rendered)), first >= 0 && (listening < 0 || first < listening)
+	first, ready := p.logIndex(rendered), p.logIndex(gateOpenedLine)
+	return len(p.linesMatching(rendered)), first >= 0 && (ready < 0 || first < ready)
 }
 
 func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatchProcess, database *store.Store, caller *ciphertokentest.Caller, host string) {

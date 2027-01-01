@@ -696,15 +696,10 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed a project with no owner: %v", err)
 	}
-	refused := startDispatchProcess(t, database.Pool.Config().ConnString())
-	refused.WaitExit(t, "its start over a project with no owner")
-	output := refused.Output.String()
-	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("unset: Dispatch exited %d over a project with no owner, want 1:\n%s", code, output)
-	}
-	for _, named := range []string{"STRAY", "DISPATCH_PROJECT_OWNER_FALLBACK", "envoy-dispatch project-owner <KEY> <email>"} {
+	output := releaseResult(t, stepEnvironment(t, database), 1, "STRAY", "migrate")
+	for _, named := range []string{"DISPATCH_PROJECT_OWNER_FALLBACK", "envoy-dispatch project-owner <KEY> <email>"} {
 		if !strings.Contains(output, named) {
-			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
+			t.Errorf("unset: migrate refused without naming %q:\n%s", named, output)
 		}
 	}
 	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
