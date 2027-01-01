@@ -604,7 +604,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
-- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
+- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), from the role's shim or, for an agent that the pod's launcher runs, from a command beside it (`internal/launcher/agentrun.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
