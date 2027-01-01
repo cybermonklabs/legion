@@ -88,7 +88,7 @@ export async function commandContext(
     to.kind === "project"
       ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload))
       : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload));
-  const { hostSession } = session;
+  const localSession = input.localSessionId ?? session.hostSession;
   return {
     ...session,
     client,
@@ -101,6 +101,6 @@ export async function commandContext(
       withUploadedPictures(text, await uploadToOwner(owner, upload)),
     writePictures: async (to, text) => withUploadedPictures(text, await uploadTo(to)),
     uploadPictures: uploadTo,
-    shown: hostSession ? shownPictures(hostSession) : undefined,
+    shown: localSession ? shownPictures(localSession) : undefined,
   };
 }

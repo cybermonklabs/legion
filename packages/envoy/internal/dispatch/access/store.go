@@ -211,19 +211,9 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // the owner, hold what they read to it too: a stored owner who is not a full member does not act as
 // one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, memberKindQuery+` for share`)
-}
-
-// OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
-// capability check can ask it on its read-only transaction.
-func OwnerAllowedRead(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, memberKindQuery)
-}
-
-func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string) (string, error) {
 	login := model.CanonicalLogin(owner)
 	var kind string
-	err := q.QueryRow(ctx, statement, login).Scan(&kind)
+	err := q.QueryRow(ctx, memberKindQuery+` for share`, login).Scan(&kind)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("read a person's member kind: %w", err)
 	}
