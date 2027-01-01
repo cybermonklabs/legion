@@ -35,7 +35,7 @@ func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *test
 	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepMigrations))
 	f := &fixture{Store: db}
 	older := registerOlder(t, f)
-	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepSwitch))
+	must(t, storetest.MigrateWithout(t.Context(), db, upkeepSwitch))
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
 	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 	addMarks(t, f, 1)

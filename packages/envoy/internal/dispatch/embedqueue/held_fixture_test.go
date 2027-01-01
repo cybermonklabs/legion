@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-const beforeUpkeepSwitch = 20261230225300
+const upkeepSwitch = 20261230232000
 
 func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenThrough(t, beforeUpkeepSwitch)
+	return storetest.OpenWithout(t, upkeepSwitch)
 }
 
 func activateTestQueue(t testing.TB, db *store.Store) {
