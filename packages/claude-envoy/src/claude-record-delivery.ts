@@ -40,6 +40,7 @@ import {
   sayingRepeat,
   wordsKey,
 } from "@legion/envoy-client/host/identity"
+import { MessageStopped } from "@legion/envoy-client/host/placed"
 import {
   type CommandStarters,
   createDeliveryCoordinator,
@@ -105,7 +106,8 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { type MessageEnd, MessageStopped, SHOW_TIMEOUT_MS } from "./mod-session"
+import { ModRequestGoneError } from "./mod-link"
+import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
@@ -1323,7 +1325,7 @@ export function createClaudeRecordDelivery(
         }
       }
 
-      const writeCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
+      const giveCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
         const whole =
           input.dispatch === undefined
             ? rendered
@@ -1388,6 +1390,15 @@ export function createClaudeRecordDelivery(
           kind: "conversation",
           shown: true,
           effect: await runtime.row(identity, check, undefined, isHeld),
+        }
+      }
+
+      const writeCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
+        try {
+          return await giveCard(admit)
+        } catch (error) {
+          if (error instanceof ModRequestGoneError) runtime.mayHaveShown(identity)
+          throw error
         }
       }
 
