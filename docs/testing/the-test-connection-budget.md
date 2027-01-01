@@ -2,7 +2,7 @@
 
 Dispatch test binaries that use one Postgres server and one budget directory share one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
 `packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
-`storetest.Main` and `Run`, each `MainEager…` and `RunEager…` form, and `RunBesideFrom`, take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
+`storetest.Main` and `Run`, each `MainEager…` and `RunEager…` form, `RunBesideFrom` and `RunFromBeside` take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
 `internal/dispatch/store`, `internal/pgmigrate` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
@@ -35,7 +35,7 @@ A binary whose process floor is below its ceiling also runs fewer Dispatch proce
 In `cmd/dispatch`, `testlimits.FewestProcesses` equals `testlimits.MaxProcessesAtOnce` (8), because `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`cmd/dispatch/connection_budget_test.go`, in every build of `cmd/dispatch` with `testhooks`) runs all 8 processes at once in a serial test.
 So `cmd/dispatch` keeps all 8 process slots and lowers only `-test.parallel` on a partial take.
 A parallel test calls `t.Parallel` before its first process starts, so no process slot is held across that pause.
-A binary uses more connections than its slots in four cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; `cmd/dispatch`, which keeps all 8 process slots however few slots it took; a binary that took no slot because nothing listened at its server, once that server listens again, as after a restart of `legion-testpg`; and a binary that makes templates beside its tests (`storetest.RunBesideFrom`), whose builds, up to `max(2, GOMAXPROCS/2)` at a time, use connections beside the slot of the one test that waits for them.
+A binary uses more connections than its slots in four cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; `cmd/dispatch`, which keeps all 8 process slots however few slots it took; a binary that took no slot because nothing listened at its server, once that server listens again, as after a restart of `legion-testpg`; and a binary that makes templates beside its tests (`storetest.RunBesideFrom`, `storetest.RunFromBeside`), whose builds, up to `max(2, GOMAXPROCS/2)` at a time, use connections beside the slot of the one test that waits for them.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
 At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take, except the one below, it writes the error alone.
