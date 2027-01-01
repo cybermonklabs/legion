@@ -615,6 +615,60 @@ func TestANotedHoldRefusesAndThenAcceptsATokenMintedBeforeTheNote(t *testing.T) 
 	}
 }
 
+func TestANoteWithoutTheHoldMarkEndsTheTokensItNames(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d := newHoldDispatch(t, nil, person)
+	f := newPersonPodFixture(t, d.configure)
+	d.keepsIn(f.fixture)
+	standingStore := &cipherstore.Store{Pool: f.pool}
+	token := f.exchanged(t, f.adasPodForm(t, "pod-uid-ada", agentSession), newKey(t))
+	before := f.introspectedAs(t, token)
+	if !before.Active || before.Held || before.Person != person || before.Records.Request == "" {
+		t.Fatalf("before the unmarked note introspection = %+v, want an active, not-held token and its request ID", before)
+	}
+	awaitKept(t, d)
+	saved, found, err := standingStore.PersonStanding(ctx, person)
+	if err != nil || !found || saved.Held {
+		t.Fatalf("standing before the unmarked note = %+v (found %t, %v), want a saved not-held answer", saved, found, err)
+	}
+	note := lossOf(wire.AccessLoss{Person: person})
+	encoded, err := json.Marshal(note[0])
+	if err != nil || bytes.Contains(encoded, []byte(`"held"`)) {
+		t.Fatalf("the ordinary loss must omit held: %s, %v", encoded, err)
+	}
+	d.standIn.SetHeld(person, true)
+	if err := f.provider.EndLost(ctx, note); err != nil {
+		t.Fatal(err)
+	}
+	var active bool
+	err = f.pool.QueryRow(ctx, `select active from oauth_access_tokens where request_id = $1`, before.Records.Request).Scan(&active)
+	if err != nil || active {
+		t.Errorf("token row after the unmarked note: active=%t, error=%v, want an inactive row", active, err)
+	}
+	if next, found, err := standingStore.PersonStanding(ctx, person); err != nil || !found || next.Held || !next.AsOf.Equal(saved.AsOf) {
+		t.Errorf("standing after the unmarked note = %+v (found %t, %v), want the original not-held answer", next, found, err)
+	}
+
+	d.standIn.SetDown(true)
+	again := d.restarted(d.standIn.URL, nil).keepsIn(f.fixture)
+	replica := f.replicaWith(t, again.configure)
+	if got := replica.introspectedAs(t, token); got.Active {
+		t.Errorf("the unmarked note left the original token active during the outage: %+v", got)
+	}
+	d.standIn.SetHeld(person, false)
+	d.standIn.SetDown(false)
+	again.pastCache()
+	live, err := again.access.Person(projectaccess.Fresh(ctx), person)
+	if err != nil || live.Held || !live.AsOf.After(note[0].RecordedAt) {
+		t.Fatalf("Dispatch standing at release = %+v, %v, want a later not-held answer", live, err)
+	}
+	awaitKept(t, again)
+	if got := replica.introspectedAs(t, token); got.Active {
+		t.Errorf("the original token became active after the release of an unmarked note: %+v", got)
+	}
+}
+
 func TestANoteOfAHoldKeepsThePersonHeldWhileDispatchCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person)
