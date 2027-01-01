@@ -88,7 +88,8 @@ type listedProofRig struct {
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, logs := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	t.Cleanup(func() { t.Log("TRACELOG\n" + logs.String()) })
 	w.dispatch = listedProofLog{client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)

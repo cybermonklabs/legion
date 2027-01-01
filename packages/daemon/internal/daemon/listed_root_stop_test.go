@@ -357,8 +357,10 @@ func TestListingsReadTheStopNoticeOfAClosedRootOnceWhereNoTodoCanStartIt(t *test
 		t.Fatalf("three listings read the notice of the closed root %d times and leave it at phase %s, stopped by %q; want it read once, phase done and no stop",
 			notice.reads, got.Phase, got.StoppedBy)
 	}
-	for range 2 {
+	for n := range 4 {
 		r.listingShows(7, "todo", true)
+		got := r.child()
+		t.Logf("TRACE listing %d at 7: phase %s generation %d stopped by %q readmitted %d cursor %d slot %t reads %d", n+1, got.Phase, got.Generation, got.StoppedBy, got.ReadmittedSeq, got.LastDispatchSeq, slotHeld(t, r.w.pool, writeChild), notice.reads)
 	}
 	if got := r.child(); got.StoppedBy != "" || got.Generation != child.Generation+1 || !slotHeld(t, r.w.pool, writeChild) {
 		t.Fatalf("a person's later todo leaves the root stopped by %q at generation %d with its slot %t; want it started once more",
