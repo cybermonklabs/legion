@@ -1153,6 +1153,19 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		reopened := above.keys()
+		if reopening {
+			reopened = append([]string{key}, reopened...)
+		}
+		for _, issue := range reopened {
+			released, err := s.settleReopenedTaskCI(ctx, tx, issue, call.Writer.CallerProject, actor)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			for i := range released {
+				appended = append(appended, &released[i])
+			}
+		}
 		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -1532,6 +1545,13 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
+}
+
+func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
+	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
+		return nil, err
+	}
+	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
 }
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
