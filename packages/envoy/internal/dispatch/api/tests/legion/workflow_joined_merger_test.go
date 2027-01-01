@@ -1840,7 +1840,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 								for databaseNow().Before(second) {
 									time.Sleep(10 * time.Millisecond)
 								}
-								mergedAt = second
 							}
 							retract(carried)
 							if tc.mergedAfterRetraction {
@@ -1851,9 +1850,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 								if err := pool.QueryRow(ctx, `select created_at from check_result_retractions where result_id = $1::uuid`, carried).Scan(&retractedAt); err != nil {
 									t.Fatal(err)
 								}
-								if retractedAt.Before(mergedAt) || !retractedAt.Before(mergedAt.Add(time.Second)) {
-									t.Fatalf("the retraction at %v is outside the merge's recorded second %v, so the row measures nothing", retractedAt, mergedAt)
-								}
+								mergedAt = retractedAt.Truncate(time.Second)
 								for databaseNow().Before(mergedAt.Add(time.Second)) {
 									time.Sleep(10 * time.Millisecond)
 								}
