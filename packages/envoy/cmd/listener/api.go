@@ -1918,6 +1918,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	rows := make([]listenerwire.InterestRow, 0, len(items))
 	for _, item := range items {
 		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		if errors.Is(err, errRecordUnread) {
+			continue
+		}
 		if err == nil && !hidden {
 			item.Topics, err = hold.topics(item.SessionID, item.Topics)
 		}
@@ -3887,6 +3890,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				logger.Error("listener session registry put failed", slog.String("session_id", body.SessionID), slog.String("error", entryErr.cause.Error()))
 				refusals.writeStoreError(ctx, w, r, refusal.RegistryUnavailable, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
+			}
+			if (errors.Is(err, store.ErrInterestPlanConflict) || errors.Is(err, bus.ErrUnreadableSubject)) && d.registry.InterestUnreadable(ctx, body.SessionID) {
+				renewing := hold
+				if renewing == nil {
+					renewing = &edgeTopicHold{sessionID: body.SessionID, tokenProjects: projects.Named, logger: logger, budgetEnds: budgetEnds, checkCounters: d.checkCounters, presence: d.presence}
+				}
+				renewing.renewThroughOutage(ctx, d.sessions, rule, present, nil)
 			}
 			logger.Warn("listener could not register the session's interest",
 				slog.String("session_id", body.SessionID),

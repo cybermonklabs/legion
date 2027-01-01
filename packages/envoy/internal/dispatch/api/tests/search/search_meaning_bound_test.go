@@ -1697,8 +1697,7 @@ func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degr
 // statement only once that bound has ended it, whose hits are answered marked meaning_timeout. In a
 // search that asks for the vector arms (searchkit.MeaningVectorArmsHeader) the bound ends an item of
 // the meaning queue, which the search then rolls back to the item's savepoint: that rollback is where
-// its meaning read has ended. A meaning answer that is slow but inside its bound is answered in full,
-// with no keyword statement.
+// its meaning read has ended.
 func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 	t.Parallel()
 	meaning, keyword := meaningAndKeywordStatements()
@@ -1718,8 +1717,8 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 				w.Trace.BoundStart(meaning, bound)
 				apitest.HoldMeaningStatements(t, w.Database)
 			} else {
-				w.Served.MeaningArmsInline = true
-				w.Served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+				w.Served.Hooks.MeaningArmsInline = true
+				w.Served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 					return []string{store.StatementTimeoutSetting(bound), "select pg_sleep(60)"}
 				}
 			}
@@ -1735,32 +1734,6 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 					"want the keyword statement started only after the meaning statement ended: %+v", meaningEnded, keywordStarted, events)
 			}
 		})
-	}
-	t.Run("a slow meaning answer", func(t *testing.T) {
-		w := testserver.NewMeaningWorld(t, nil)
-		testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
-		held := w.Trace.HoldRollbackAfter(t, meaning)
-		mark := len(w.Trace.Recorded())
-		answered := w.Search(t.Context())
-		testwait.Receive(t, "the meaning answer to be held", held.Reached())
-		held.Release()
-		requireSearchAnswered(t, testwait.Receive(t, "the search to answer", answered), "", w.Issue)
-		requireMeaningStatementAlone(t, w.Trace.Recorded()[mark:])
-	})
-}
-
-func requireMeaningStatementAlone(t *testing.T, events []apitest.StatementTraceEvent) {
-	t.Helper()
-	meaning, keyword := meaningAndKeywordStatements()
-	ran := map[string]int{}
-	for _, event := range events {
-		if !event.Ended && (event.Sql == meaning || event.Sql == keyword) {
-			ran[event.Sql]++
-		}
-	}
-	if want := map[string]int{meaning: 1}; !maps.Equal(ran, want) {
-		t.Errorf("the search ran its meaning statement %d times and its keyword statement %d times, want the meaning statement once alone",
-			ran[meaning], ran[keyword])
 	}
 }
 

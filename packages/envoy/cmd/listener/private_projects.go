@@ -950,10 +950,12 @@ func weighsEntry(entry session.SessionEntry) bool {
 
 var errSessionUnjudged = fmt.Errorf("read a session's known-session record, which says whose session it is: %w", session.ErrKnownSessionsUnavailable)
 
-func (h *privateHold) unjudged(sessionID string) error {
+var errRecordUnread = errors.New("read a session's known-session record, which says whose session it is: the stream's leader cannot read it")
+
+func (h *privateHold) unjudged(sessionID string, err error) error {
 	h.source.logger.Warn("listener could not judge whether a broker token's caller may see a session; the answer does not name it",
-		slog.String("session_id", sessionID), slog.String("error", errSessionUnjudged.Error()))
-	return errSessionUnjudged
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	return err
 }
 
 func stoppedScopes(records session.KnownLook, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
@@ -1021,13 +1023,17 @@ func (h *privateHold) hidesRecorded(records session.KnownLook, sessionID string,
 	scopes, held, err := stoppedScopes(records, entry, record, recorded)
 	switch {
 	case err != nil:
-		return false, h.unjudged(sessionID)
+		return false, h.unjudged(sessionID, err)
 	case !held && !unheld:
 		return false, nil
 	case !held:
 		scopes = []sessionScope{{}}
 	}
-	return h.hidesSessionScope(sessionID, scopes...)
+	hidden, err := h.hidesSessionScope(sessionID, scopes...)
+	if err == nil && !hidden && records.Unread(sessionID) && h.over(sessionID).mayHide() {
+		return false, h.unjudged(sessionID, errRecordUnread)
+	}
+	return hidden, err
 }
 
 func (h *privateHold) shownRecord(records session.KnownLook, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded bool) (held session.KnownSession, shown, hidden bool, err error) {
@@ -1054,7 +1060,7 @@ func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *ses
 func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
 	hidden, err := h.hidesSession(sessions, known, sessionID)
 	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && known.Look().Err() != nil {
-		return false, h.unjudged(sessionID)
+		return false, h.unjudged(sessionID, errSessionUnjudged)
 	}
 	return hidden, err
 }
