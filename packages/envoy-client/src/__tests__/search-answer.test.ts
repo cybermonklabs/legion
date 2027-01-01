@@ -595,7 +595,7 @@ describe("searchAnswer: an answer whose keyword half left words out", () => {
     );
 
     expect(text.split("\n").slice(0, 2)).toEqual(['1 result for "astrolabe" (9 ms)', line]);
-    expect(details.words_left_out).toBe(count);
+    expect(details["words_left_out"]).toBe(count);
   });
 
   test("an answer that used every word has no such line and no such detail", () => {
