@@ -1,0 +1,14 @@
+# nats-lists-old-list-counts-where-a-login-cuts-the-pass: an old list counts where a new login cut the pass, which goes on with that list at once.
+# package: ./internal/catchup/lists/
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/a_new_login_cuts_the_pass
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -91,7 +91,7 @@
+ 
+ func (k *Keeper) countOld(ctx context.Context, c *call, session string, facts mailrules.RenewalFacts, err error) {
+ 	old := mailrules.RenewList(facts) && facts.Now-facts.LastWritten > listOldAfter.Milliseconds()
+-	if old && !c.took && !errors.Is(err, ErrBeingWritten) && !errors.Is(ctx.Err(), context.Canceled) {
++	if old && !c.took && !errors.Is(err, ErrBeingWritten) {
+ 		k.settings.Found(ListOld, session)
+ 	}
+ }

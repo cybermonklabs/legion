@@ -94,7 +94,8 @@ func newStopCutRig(t *testing.T, root, child record.Issue) *stopCutRig {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	runLanes(t, runner, r.clock)
 	r.engine = workflow.New(projectRecords{Store: r.records, project: "LEGION", wake: runner.wake},
-		workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
+		workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+			Linger: time.Hour, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	runner.handlers = []intake.Handler{r.engine}
 	_, r.sweeps = r.clock.armed(outboxLease)
 	return r

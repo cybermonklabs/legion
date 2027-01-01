@@ -33,6 +33,8 @@ const releaseBeforeMigration = "_merged_new_work.up.sql"
 
 const releaseBeforeEntry = 20261130235917
 
+const leftIssueWait = 40 * time.Second
+
 const releaseTitle = "Task left mid-walk at the upgrade"
 
 type leftIssue struct {
@@ -79,14 +81,14 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		t.Fatal(err)
 	}
 	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), waitBound: leftIssueWait}, specs: map[string]string{}}
 	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
+	r.person(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	created, spec := r.approvedIssue(releaseTitle)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
 		http.StatusOK, &created)
@@ -323,11 +325,12 @@ func (r *leftIssueRig) queued() []string {
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+	bound := r.stepWait()
+	if !testwait.Holds(bound, 50*time.Millisecond, func() bool {
 		r.attach()
 		return r.claims[token] != nil
 	}) {
-		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, stepRecordsWait)
+		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, bound)
 	}
 	return r.claims[token]
 }

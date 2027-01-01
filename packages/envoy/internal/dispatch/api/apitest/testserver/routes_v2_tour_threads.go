@@ -73,7 +73,7 @@ func threadsTourSteps() []TourStep {
 				if deleted := apitest.DispatchRequest(t, tour.Handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
 					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
 				}
-				after := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + ",1"
+				after := apitest.DriveClock(-time.Hour, time.RFC3339Nano) + ",1"
 				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"after": {after}, "limit": {"1"}}, As: alice}
 			},
 			Missing: commentMissing,
@@ -190,7 +190,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Name: "a direct conversation read as its session, with the blocks",
-			Status: http.StatusOK,
+			Status: http.StatusOK, Unowned: true,
 			Setup: on("id", func(t *testing.T, tour *RouteTour) string { return tour.DirectMessage(t) },
 				url.Values{"session": {apitest.TourRecipient}, "include": {"blocks"}}, nil, recipient),
 			Missing: messageMissing,
@@ -200,7 +200,7 @@ func threadsTourSteps() []TourStep {
 			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"id": tour.DirectMessage(t), "attempt": "1"},
@@ -336,6 +336,17 @@ func threadsTourSteps() []TourStep {
 				return TourRequest{
 					Path:  map[string]string{"key": issue.Key},
 					Query: url.Values{"phase": {"plan"}, "sort": {"-version"}, "limit": {"1"}, "include": {"body"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				return TourRequest{
+					Path:  map[string]string{"key": issue.Key},
+					Query: url.Values{"ids": {tour.Handoff(t, issue) + "," + uuid.NewString()}}, As: alice,
 				}
 			},
 			Missing: issueMissing,

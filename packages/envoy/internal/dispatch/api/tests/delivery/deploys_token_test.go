@@ -507,7 +507,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		{"an approval on /api/v2", http.MethodPost, "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/reviews", map[string]any{"state": "approved"}},
 		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", send},
 		{"a broadcast on /api/v2", http.MethodPost, "/api/v2/broadcasts", send},
-		{"an issue read", http.MethodGet, "/api/v1/issues/" + issue.Key, nil},
+		{"an issue read", http.MethodGet, "/api/v2/issues/" + issue.Key, nil},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			refused := rig.Serve(caller.Presenting(t, write.method, write.path, token, write.body))
