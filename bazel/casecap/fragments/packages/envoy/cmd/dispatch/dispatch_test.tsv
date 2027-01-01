@@ -47,14 +47,12 @@
 ["TestAReadingThatFailsKeepsItsInstallationsKnownResets"]	120
 ["TestAReadyServerReadsNoReleasePrerequisiteAgain"]	120
 ["TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable"]	120
-["TestARecountCutOffByAStopRunsAgainAtTheNextStart"]	120
 ["TestARefusedListWritesALineForEachHeldInstallation"]	120
 ["TestAReinstallRefreshesThisProcesssRegistryRow"]	120
 ["TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass"]	120
 ["TestAReusedEmailUnderAnotherSubjectEndsTheOldPrincipal"]	120
 ["TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes"]	120
 ["TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds"]	120
-["TestAServerListensBeforeItsRecountEnds"]	120
 ["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120
 ["TestAServerWhoseBusDoesNotAnswerServes"]	120
 ["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120
