@@ -197,6 +197,41 @@ func TestTheAgentOfAFrozenPodGoesOnInItsNewPod(t *testing.T) {
 	}
 }
 
+func TestASearchForAnUnrecordedProcessEndsAFrozenPodAndFindsNoneInIt(t *testing.T) {
+	t.Parallel()
+	told := make(chan runtime.PodFailure, 4)
+	g := newRig(t, nil, withPodFailures(told))
+	g.suspendDelay.Store(int64(time.Hour))
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	name, uid := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.answers(name)
+	dropLauncher(t, g, spec.Claim)
+	if _, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation); err == nil || found {
+		t.Fatalf("the search found a process %t with error %v, want an error while the launcher is only not connected", found, err)
+	}
+	if mode := g.sandbox(name).mode(); mode != modeRunning {
+		t.Fatalf("the Sandbox is %s, want a pod that answers its probe to stay", mode)
+	}
+	g.freeze(name, uid)
+
+	g.eventually("the search to say that no process is left", func() bool {
+		_, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
+		return !found && err == nil
+	})
+
+	if !g.endedAsFrozen(name) || g.pod(name) == nil {
+		t.Errorf("the Sandbox is %s with %v and the pod is there: %t; want it suspended over a pod that is still there",
+			g.sandbox(name).mode(), g.sandbox(name).Annotations, g.pod(name) != nil)
+	}
+	if f := testwait.Receive(t, "the word of the frozen pod", told); !f.Frozen || f.PodUID != uid {
+		t.Errorf("the daemon was told %+v, want frozen pod %s", f, uid)
+	}
+	if len(told) != 0 {
+		t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
+	}
+}
+
 func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 	t.Parallel()
 	told := make(chan runtime.PodFailure, 4)

@@ -52,6 +52,9 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+// FindTaskProcess looks for the process of a launch that the claim does not name. A launcher that does not
+// answer proves nothing, except in a pod that the daemon ends: no process of that pod goes on, and the next
+// start waits until the pod is gone. So a frozen pod is ended here too, because nothing else looks at it.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	name := r.sandboxOf(token)
 	s, err := r.readSandbox(ctx, name)
@@ -68,13 +71,21 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	if !ownedBy(pod, s.UID) || terminal(pod) {
 		return runtime.Locator{}, false, nil
 	}
+	slot, _ := token.Slot()
+	loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
 	state, connected := r.launchers.State(token, string(pod.UID))
-	if !connected {
+	switch {
+	case connected:
+	case endAskedFor(s, loc):
+		return runtime.Locator{}, false, nil
+	case frozen(pod):
+		r.endIfFrozen(ctx, loc)
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s no longer answers in pod %s, and the daemon is ending the pod", token, pod.UID)
+	default:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
-		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
