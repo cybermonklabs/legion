@@ -894,4 +894,106 @@ describe("CheckInTimer", () => {
     expect(posted).toHaveLength(2);
     expect(posted[1]).not.toBe(posted[0]);
   });
+
+  test("a refusal that does not echo the record's key is sent again with that key, and a good credential then gives one reminder", async () => {
+    const { dispatch, clock, logged } = rig(1);
+    const checkIn = dispatch.turnOn(SESSION);
+    const keys: string[] = [];
+    let readOnly = true;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      (async (_: string | URL | Request, init?: RequestInit) => {
+        const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        keys.push(key);
+        if (readOnly) {
+          return Response.json(
+            { code: "READ_ONLY_TOKEN", error: "this token may only read" },
+            { status: 403 }
+          );
+        }
+        const { check_in_id: id } = JSON.parse(String(init?.body)) as { check_in_id: string };
+        const { kind, ...recorded } = dispatch.recordAs(SESSION, id);
+        expect(kind).toBe("recorded");
+        return Response.json(recorded, { status: 201, headers: { [IDEMPOTENCY_KEY_HEADER]: key } });
+      }) as typeof fetch,
+      { sleep: async () => undefined }
+    );
+    const { given, host } = clock.host();
+    const timer = new CheckInTimer({
+      dispatch: {
+        list: dispatch.client().list,
+        record: (session, issueKey, id, key) =>
+          client.recordCheckInReminder(session, issueKey, id, key),
+      },
+      host,
+      session: () => SESSION,
+      log: (line) => logged.push(line),
+      unrouted,
+    });
+    await timer.start();
+
+    await clock.advance(HOUR);
+    expect(keys).toHaveLength(1);
+    expect(given).toEqual([]);
+
+    readOnly = false;
+    await clock.advance(MINUTE);
+    expect(keys).toEqual([keys[0], keys[0]]);
+    expect(given).toHaveLength(1);
+    expect(given[0]).toContain(checkIn.issueKey);
+
+    await clock.advance(10 * MINUTE);
+    expect(keys).toHaveLength(2);
+    expect(given).toHaveLength(1);
+  });
+
+  test("a kept refusal of one check-in holds while another check-in's answer reads the list again, and its next due time frees it", async () => {
+    const { dispatch, issue, clock, logged } = rig(1);
+    dispatch.issue("ABC-2", 2);
+    const first = dispatch.turnOn(SESSION);
+    const second = dispatch.turnOn(SESSION, "ABC-2");
+    const standIn = dispatch.client();
+    const posted: { readonly id: string; readonly key: string; readonly at: number }[] = [];
+    let secondNotDue = 2;
+    const { host } = clock.host();
+    const timer = new CheckInTimer({
+      dispatch: {
+        list: standIn.list,
+        record: async (session, issueKey, id, key) => {
+          posted.push({ id, key, at: dispatch.now });
+          if (id === first.id && posted.filter((post) => post.id === id).length === 1) {
+            return { kind: "refused", code: "INVALID_INPUT" };
+          }
+          if (id === second.id && secondNotDue > 0) {
+            secondNotDue -= 1;
+            second.anchor = dispatch.now + 30 * MINUTE - 2 * HOUR;
+            return {
+              kind: "not_due",
+              due_at: iso(second.anchor + 2 * HOUR),
+              now: iso(dispatch.now),
+            };
+          }
+          return standIn.record(session, issueKey, id, key);
+        },
+      },
+      host,
+      session: () => SESSION,
+      log: (line) => logged.push(line),
+      unrouted,
+    });
+    await timer.start();
+    const postsOf = (id: string) => posted.filter((post) => post.id === id);
+
+    await clock.advance(2 * HOUR + MINUTE);
+    expect(postsOf(second.id)).toHaveLength(1);
+    expect(postsOf(first.id)).toHaveLength(1);
+
+    issue.hours = 4;
+    await clock.advance(2 * HOUR);
+    const [refused, next] = postsOf(first.id);
+    expect(postsOf(first.id)).toHaveLength(2);
+    expect(next?.at).toBe(START + 4 * HOUR);
+    expect(next?.key).not.toBe(refused?.key);
+  });
 });

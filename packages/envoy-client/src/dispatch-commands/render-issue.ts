@@ -550,6 +550,7 @@ const CHECK_IN_MARK_WORDS: Readonly<Partial<Record<IssueCheckIn["mark"]["kind"],
 };
 
 function checkInMarkText({ mark, now }: IssueCheckIn): string {
+  if (mark === undefined) return "";
   const words = CHECK_IN_MARK_WORDS[mark.kind];
   if (words === undefined) return "";
   const elapsed = Date.parse(now) - Date.parse(mark.since ?? "");

@@ -26,12 +26,15 @@ const NO_WAITS = {
   writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
 };
 
-function clientAnswering(answer: (call: FakeDispatchCall) => Response) {
+function clientAnswering(
+  answer: (call: FakeDispatchCall) => Response,
+  { echoKey = true }: { readonly echoKey?: boolean } = {}
+) {
   const fake = fakeDispatchFetch({
     handler: (call) => {
       const response = answer(call);
       const key = call.headers.get(IDEMPOTENCY_KEY_HEADER);
-      if (key !== null) response.headers.set(IDEMPOTENCY_KEY_HEADER, key);
+      if (key !== null && echoKey) response.headers.set(IDEMPOTENCY_KEY_HEADER, key);
       return response;
     },
   });
@@ -256,6 +259,7 @@ describe("the check-in calls", () => {
       [409, "SOMETHING_NEW"],
       [400, "INVALID_INPUT"],
       [403, "OAUTH_SCOPE_REQUIRED"],
+      [403, "READ_ONLY_TOKEN"],
       [409, "CHECK_IN_NOT_DUE"],
     ] as const) {
       expect(await recordAnswered(status, { code, error: `refused: ${code}` }), code).toEqual({
@@ -314,5 +318,23 @@ describe("the check-in calls", () => {
       throw new TypeError("fetch failed");
     });
     await expect(client.recordCheckInReminder(SESSION, ISSUE, CHECK_IN)).rejects.toThrow();
+  });
+
+  test("recordCheckInReminder throws a refusal that does not echo the request's key, since Dispatch kept nothing under it", async () => {
+    for (const [status, code] of [
+      [403, "READ_ONLY_TOKEN"],
+      [403, "CHECK_IN_OTHER_SESSION"],
+      [404, "CHECK_IN_NOT_FOUND"],
+      [409, "CHECK_IN_PAUSED"],
+    ] as const) {
+      const { client, calls } = clientAnswering(
+        () => Response.json({ code, error: `refused: ${code}` }, { status }),
+        { echoKey: false }
+      );
+      await expect(client.recordCheckInReminder(SESSION, ISSUE, CHECK_IN), code).rejects.toThrow(
+        `refused: ${code}`
+      );
+      expect(sent(calls), code).toEqual(["POST /api/v2/issues/ABC-1/check-in/reminders"]);
+    }
   });
 });

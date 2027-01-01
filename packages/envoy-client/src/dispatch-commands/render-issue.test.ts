@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { IssueDetails } from "@legion/contracts";
+import { type IssueDetails, NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { BEFORE_THE_FILTER, WITH_THE_FILTER } from "../../test/check-in-answers";
 import { issueBody } from "../__tests__/dispatch-command-surface-responses";
 import { bearerCredential } from "../bearer";
@@ -133,6 +133,22 @@ describe("the check-in line of dispatch read --issue", () => {
     ]);
   });
 
+  test("a check-in that Dispatch gives without its mark still gets its line", async () => {
+    const { mark: _, ...withoutMark } = WITH_THE_FILTER.issue_read.body.check_in;
+    const read = await readIssueCheckIn(
+      clientAnswering({
+        status: 200,
+        body: { ...WITH_THE_FILTER.issue_read.body, check_in: withoutMark },
+      }),
+      "ANS-1",
+      undefined
+    );
+
+    expect(checkInLines(summaryWith(read))).toEqual([
+      `Check-in: dispatch://ANS-1/comment/${withoutMark.thread_id} · ${withoutMark.session_id} · every 2 h · active · next due ${withoutMark.next_due_at}`,
+    ]);
+  });
+
   test("an issue without a check-in has no line, and a failed read is named", async () => {
     expect(checkInLines(summaryWith({ check_in: null }))).toEqual([]);
 
@@ -159,6 +175,13 @@ describe("the check-in line of dispatch read --issue", () => {
         {
           status: 400,
           body: { code: "QUERY_KEY_UNKNOWN", error: "unknown key", key: "include", declared: [] },
+        },
+      ],
+      [
+        "has no v2 issue read",
+        {
+          status: 404,
+          body: { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}GET /api/v2/issues/ANS-1` },
         },
       ],
     ] as const;

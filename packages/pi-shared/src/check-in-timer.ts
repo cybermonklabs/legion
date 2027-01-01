@@ -63,6 +63,7 @@ export class CheckInTimer {
   #outage = false;
   #unroutedLogged = false;
   readonly #waits = new Map<string, Wait>();
+  readonly #refusedDue = new Map<string, string | null>();
   #listRetry: unknown;
 
   constructor(deps: CheckInTimerDeps) {
@@ -81,10 +82,13 @@ export class CheckInTimer {
   }
 
   onNotice(type: string): void {
-    if (type === CHECK_IN_CHANGED) this.#background(this.#refresh());
+    if (type !== CHECK_IN_CHANGED) return;
+    this.#refusedDue.clear();
+    this.#background(this.#refresh());
   }
 
   onConnection(): void {
+    this.#refusedDue.clear();
     this.#background(this.#refresh());
   }
 
@@ -98,10 +102,11 @@ export class CheckInTimer {
     this.#outage = false;
     this.#unroutedLogged = false;
     this.#clearWaits();
+    this.#refusedDue.clear();
     this.#clearListRetry();
   }
 
-  async #refresh(refused?: string): Promise<void> {
+  async #refresh(): Promise<void> {
     if (this.#stopped) return;
     const run = this.#run;
     this.#lists += 1;
@@ -125,13 +130,15 @@ export class CheckInTimer {
     this.#answered();
     if (run !== this.#run || list !== this.#lists) return;
     this.#clearWaits(new Set(listed.check_ins.filter(takesReminders).map(({ id }) => id)));
-    this.#arm(listed, refused);
+    this.#arm(listed);
   }
 
-  #arm(listed: SessionCheckIns, refused?: string): void {
+  #arm(listed: SessionCheckIns): void {
     for (const checkIn of listed.check_ins) {
       if (!takesReminders(checkIn) || checkIn.next_due_at === null) continue;
-      if (checkIn.id === refused || this.#waits.has(checkIn.id)) continue;
+      if (this.#waits.has(checkIn.id)) continue;
+      if (this.#refusedDue.get(checkIn.id) === checkIn.next_due_at) continue;
+      this.#refusedDue.delete(checkIn.id);
       this.#wait(checkIn.id, msUntil(checkIn.next_due_at, checkIn.now));
     }
   }
@@ -146,6 +153,7 @@ export class CheckInTimer {
     if (session === undefined) return;
     const retryingRecord = wait.key !== undefined;
     let result: RecordReminderResult;
+    let due: string | null = null;
     try {
       const listed = await this.#dispatch.list(session);
       if (this.#waits.get(id) !== wait) return;
@@ -156,6 +164,7 @@ export class CheckInTimer {
         return;
       }
       wait.key ??= crypto.randomUUID();
+      due = checkIn.next_due_at;
       result = await this.#dispatch.record(session, checkIn.issue_key, id, wait.key);
     } catch (error) {
       if (this.#waits.get(id) !== wait) return;
@@ -175,7 +184,7 @@ export class CheckInTimer {
         this.#waits.delete(id);
         this.#background(this.#refresh());
       } else {
-        this.#next(id, result);
+        this.#next(id, result, due);
       }
     }
     if (result.kind === "recorded") await this.#hand(session, id, result.reminder);
@@ -207,7 +216,7 @@ export class CheckInTimer {
     );
   }
 
-  #next(id: string, result: RecordReminderResult): void {
+  #next(id: string, result: RecordReminderResult, due: string | null): void {
     switch (result.kind) {
       case "recorded":
         this.#wait(id, msUntil(result.next_due_at, result.now));
@@ -225,15 +234,14 @@ export class CheckInTimer {
           `check-in timer: Dispatch refused the reminder of check-in ${id}: ${result.code}`
         );
         this.#waits.delete(id);
-        this.#background(
-          this.#refresh(
-            result.code === "CHECK_IN_PAUSED" ||
-              result.code === "ISSUE_CLOSED" ||
-              result.code === "CHECK_IN_OTHER_SESSION"
-              ? undefined
-              : id
-          )
-        );
+        if (
+          result.code !== "CHECK_IN_PAUSED" &&
+          result.code !== "ISSUE_CLOSED" &&
+          result.code !== "CHECK_IN_OTHER_SESSION"
+        ) {
+          this.#refusedDue.set(id, due);
+        }
+        this.#background(this.#refresh());
         return;
     }
   }

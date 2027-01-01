@@ -311,6 +311,7 @@ export class DispatchServiceError extends Error {
   readonly dueAt: string | undefined;
   readonly now: string | undefined;
   readonly textRefusal: boolean;
+  readonly keptUnderKey: boolean;
   readonly hint: string | undefined;
 
   constructor(
@@ -321,6 +322,7 @@ export class DispatchServiceError extends Error {
       readonly [Member in keyof RefusalMembers]?: RefusalMembers[Member] | undefined;
     } & {
       readonly textRefusal?: boolean | undefined;
+      readonly keptUnderKey?: boolean | undefined;
     } = {},
     readonly retryAfterMs: number | null = null
   ) {
@@ -336,6 +338,7 @@ export class DispatchServiceError extends Error {
     this.dueAt = details.dueAt;
     this.now = details.now;
     this.textRefusal = details.textRefusal ?? false;
+    this.keptUnderKey = details.keptUnderKey ?? false;
     this.hint = details.hint;
   }
 }
@@ -1289,13 +1292,14 @@ const WAIT_OUT_SEND_RESERVE_MS = 1_000;
 function refusalError(
   response: Response,
   refusal: DispatchRefusal,
-  message = refusal.error
+  message = refusal.error,
+  keptUnderKey = false
 ): DispatchServiceError {
   return new DispatchServiceError(
     refusal.code ?? `HTTP_${response.status}`,
     response.status,
     message,
-    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER) },
+    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER), keptUnderKey },
     retryAfterMs(response.headers) || null
   );
 }
@@ -2979,6 +2983,7 @@ export class DispatchClient {
       );
     } catch (error) {
       if (
+        answeredByOlderBuild(error) ||
         queryKeyUnknown(error, "include") ||
         (error instanceof DispatchServiceError &&
           error.status === 400 &&
@@ -3065,7 +3070,7 @@ export class DispatchClient {
         ) {
           return { kind: "not_due", due_at: error.dueAt, now: error.now };
         }
-        if (refusedForGood(error)) return { kind: "refused", code: error.code };
+        if (error.keptUnderKey) return { kind: "refused", code: error.code };
       }
       throw error;
     }
@@ -3610,7 +3615,14 @@ export class DispatchClient {
     if (!answer.response.ok) {
       if (!stores && answer.echoed && answer.code === IDEMPOTENCY_KEY_COMMITTED)
         throw this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
-      return this.#payloadOf<T>(method, url, answer, stores, write.refusals);
+      return this.#payloadOf<T>(
+        method,
+        url,
+        answer,
+        stores,
+        write.refusals,
+        stores && answer.echoed
+      );
     }
     if (NULL_BODY_STATUSES.has(answer.response.status) && !stores)
       return this.#payloadOf<T>(method, url, answer, stores);
@@ -4886,7 +4898,8 @@ export class DispatchClient {
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
     writes: boolean,
-    refusals: readonly RefusalWording[] = []
+    refusals: readonly RefusalWording[] = [],
+    keptUnderKey = false
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;
@@ -4901,7 +4914,8 @@ export class DispatchClient {
             requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
           );
         }
-        throw refusalError(response, inWords(refusal, refusals));
+        const worded = inWords(refusal, refusals);
+        throw refusalError(response, worded, worded.error, keptUnderKey);
       }
       throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes);
     }
