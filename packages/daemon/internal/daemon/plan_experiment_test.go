@@ -171,6 +171,9 @@ type planAnswer struct {
 func bootExperimentRig(t *testing.T, board *scratchDispatch, project string, experiments []config.Experiment, admissionCap int, logPhase func(string)) *personHandoverRig {
 	t.Helper()
 	r := newProjectRigOn(t, board, board.natsURL, project, "acme/widgets", admissionCap)
+	if project == "EXPCHILD" {
+		r.cfg.Project = "EXPOWNER"
+	}
 	if r.cfg.Project != project {
 		t.Fatalf("experiment fixture has project %q, want its own project %q", r.cfg.Project, project)
 	}
