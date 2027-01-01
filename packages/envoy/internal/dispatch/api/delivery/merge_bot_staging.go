@@ -46,9 +46,10 @@ type mergeBotStagingV2 struct {
 }
 
 // mergeBotStagingPushV2 is one push of a staging. CompletedAt is the database time at which the bot
-// first saw the push's run end, null before that and for a push whose lost work the bot stored
-// first. TimedOut is the jobs of the run that GitHub ended at their time limit, stored with the
-// run's end. Cancel is the push's stored lost work, null where the bot stored none.
+// first saw the push's GitHub run end, null before that, for a push whose lost work the bot stored
+// first, and for a build-service push, whose end is its build result's recorded_at. TimedOut is the
+// jobs of the run that GitHub ended at their time limit, stored with the run's end, empty where the
+// bot stored none. Cancel is the push's stored lost work, null where the bot stored none.
 type mergeBotStagingPushV2 struct {
 	N           int                          `json:"n"`
 	Ref         string                       `json:"ref"`
@@ -66,12 +67,13 @@ type mergeBotStagingPushV2 struct {
 }
 
 // mergeBotStagingPushCancelV2 is the lost work the bot stored for a push. Reason is the reason of
-// the push after it, outside_cancel where an earlier build stored the lost work with no reason.
-// Named is the pull requests that the departures of a third such end name, empty where none are
-// stored. Works is each lost work, ordered by work.
+// the push after it as stored, null where an earlier build stored the lost work with no reason.
+// Named is the pull requests that the departures of a third such end name, as stored: null where
+// Dispatch stored none (not known), empty where it stored an empty list (names none). Works is each
+// lost work, ordered by work.
 type mergeBotStagingPushCancelV2 struct {
-	Reason string                            `json:"reason"`
-	Named  []int                             `json:"named" nullable:"false"`
+	Reason *string                           `json:"reason"`
+	Named  []int                             `json:"named"`
 	Works  []mergeBotStagingPushCancelWorkV2 `json:"works" nullable:"false"`
 }
 
@@ -320,12 +322,13 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 }
 
 // mergeBotStagingPushCancelOf is the lost work the bot stored for push, nil where it stored none.
+// Its reason and names are as stored, so a stored null stays null and a stored empty list empty.
 func mergeBotStagingPushCancelOf(push mergebot.StagingPush) *mergeBotStagingPushCancelV2 {
 	if len(push.CancelWorks) == 0 {
 		return nil
 	}
 	cancel := &mergeBotStagingPushCancelV2{
-		Reason: push.CancelReason, Named: append([]int{}, push.CancelNamed...),
+		Reason: push.StoredCancelReason, Named: push.CancelNamed,
 		Works: make([]mergeBotStagingPushCancelWorkV2, len(push.CancelWorks)),
 	}
 	for i, work := range push.CancelWorks {

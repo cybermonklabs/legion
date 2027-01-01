@@ -41,10 +41,12 @@ const stagingSelectSuffix = `) order by p.n)
 
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
 
-// stagingHistorySelect also reads each push's retry pairs, its run's base runs, and its lost work
-// row by row, ordered by work: the work, the run it was lost from and when the bot stored it.
+// stagingHistorySelect also reads each push's retry pairs, its run's base runs, its stored cancel
+// reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost
+// from and when the bot stored it.
 const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
  (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb),
+ 'StoredCancelReason',p.cancel_reason,
  'CancelWorks',(select jsonb_agg(jsonb_build_object('Work',c.work,'Run',c.run,'ObservedAt',c.observed_at) order by c.work)
  from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)` + stagingSelectSuffix
 

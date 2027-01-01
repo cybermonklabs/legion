@@ -432,7 +432,13 @@ type StagingPush struct {
 	TimedOut     []string
 	Cancelled    []string
 	CancelReason string
-	CancelNamed  []int
+	// CancelNamed is merge_bot_staging_pushes.cancel_named_pull_requests as stored: nil where it is
+	// null (an earlier build stored the lost work), empty where the bot stored no names.
+	CancelNamed []int
+	// StoredCancelReason is merge_bot_staging_pushes.cancel_reason as stored, nil where an earlier
+	// build stored the lost work with no reason; CancelReason reads such lost work as an outside
+	// cancel's. Only the reads of a day's stagings fill it.
+	StoredCancelReason *string
 	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
 	// from and when the bot stored it. Only the reads of a day's stagings fill it.
 	CancelWorks []StagingCancelWork

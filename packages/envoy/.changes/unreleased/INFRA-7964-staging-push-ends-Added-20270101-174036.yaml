@@ -1,16 +1,19 @@
 kind: Added
 body: |-
   `GET /api/v2/merge-bot/staging` gives each push how it ended. `completed_at` is the database
-  time at which the bot first saw the push's run end, or null. `timed_out` is the jobs of the run
-  that GitHub ended at their time limit, or an empty list. `cancel` is the lost work the bot stored
-  for the push, or null: its `reason` (the reason of the push after it; `outside_cancel` where an
-  earlier build stored no reason), `named` (the pull requests its departures name) and `works`,
-  each lost work with its `run` and `observed_at`, ordered by work. A staging that holds a pull
-  request the reader does not see gives these works and jobs with empty names, as its `cancels`
-  already do. Each staging also gives `tested_at`, the database time at which the bot stored a
-  `passed` or `lands` verdict (`merge_bot_stagings.tested_at`) as stored, or null. Dispatch
-  already stored these values, so the release needs no migration. `merge-bot-check` reads the new
-  members in its mirror of the staging answer.
+  time at which the bot first saw the push's GitHub run end, or null; a build-service push never
+  gets one, as its end is `build.result.recorded_at`. `timed_out` is the jobs of the run that
+  GitHub ended at their time limit; an empty list means the bot stored none. `cancel` is the lost
+  work the bot stored for the push, or null: its `reason` (the reason of the push after it as
+  stored; null where an earlier build stored no reason), `named` (the pull requests its departures
+  name, as stored: null means Dispatch stored no list, so the names are not known, and an empty
+  list means they name none) and `works`, each lost work with its `run` and `observed_at`, ordered
+  by work. A staging that holds a pull request the reader does not see gives these works and jobs
+  with empty names, as its `cancels` already do. Each staging also gives `tested_at`, the database
+  time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`) as
+  stored, or null. Dispatch already stored these values, so the release needs no migration.
+  `merge-bot-check` reads the new members in its mirror of the staging answer, with a null
+  `reason` and `named` as Dispatch gives them.
 time: 2027-01-01T17:40:36Z
 custom:
   Issue: INFRA-7964
