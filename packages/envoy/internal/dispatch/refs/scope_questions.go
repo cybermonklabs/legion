@@ -48,7 +48,7 @@ func ReadScopeChange(ctx context.Context, q store.Queryer, doc string) (ScopeCha
 	if settled && err != nil {
 		return ScopeChange{}, fmt.Errorf("read the questions that the scope of document %s was settled against: %w", doc, err)
 	}
-	meta, err := questionMap(ctx, q, nil, doc, defaultQuestionBlocksCache)
+	meta, err := questionMap(ctx, q, doc, defaultQuestionBlocksCache)
 	if err != nil {
 		return ScopeChange{}, err
 	}

@@ -348,7 +348,7 @@ func (r *twoWakingParents) wake(i int) {
 		!strings.Contains(message.Message, p.reason) || message.Handoff == nil || *message.Handoff || message.IdempotencyKey == "" {
 		t.Fatalf("wake request for %s was %+v, want wait %s delivered directly to %s", p.issue, message, p.wait.ID, p.wait.Session)
 	}
-	p.fixture.ended(p.wait)
+	p.fixture.ended(p.wait, "deadline")
 	p.fixture.timerFinished(p.wait)
 	if i == 0 {
 		r.parents[1].fixture.standing(r.parents[1].wait)
