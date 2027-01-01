@@ -14,6 +14,9 @@
 -- 20261231191500 that replaced these functions would run after it on a database that recorded it,
 -- and the CI marks would be lost.
 --
+-- ci_check_map_heads_owe runs as its owner, as 20261231191501_ci_mark_trigger_owners made it: a
+-- create or replace sets the rights and the search_path that it names, so it names them again.
+--
 -- Both keep their signatures and every arm they had, so the release before, which calls them, reads
 -- a superset. Rolling back past this migration is an image rollback
 -- (internal/dispatch/store/README.md, "Rolling releases"); its down file puts back the two
@@ -48,7 +51,8 @@ begin
   ) at_commit;
 end $$;
 
-create or replace function ci_check_map_heads_owe() returns trigger language plpgsql as $$
+create or replace function ci_check_map_heads_owe() returns trigger language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform check_states_owe_ci_pull_request(pr.repo, pr.number)
   from (select lower(h.repo) as repo, h.number from pull_request_heads h
