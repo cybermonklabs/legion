@@ -33,18 +33,14 @@ const requestWriterSeed = `
 const storeAWindowsVector = `insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedding)
 	values ('comment_block', 'comment/one#b1', 'Stored text.', $1, '{b1}', 'SEEN', $1, 'test-model', $2::text::vector)`
 
-const upkeepWithItsCallersRights = `do $$
-declare
-  function regprocedure;
-begin
-  for function in
-    select p.oid from pg_catalog.pg_proc p
-     where p.pronamespace = 'public'::regnamespace and p.proname ~ '^(search_upkeep|embedding_windows)_'
-  loop
-    execute format('alter function %s security invoker reset all', function);
-    execute format('grant execute on function %s to public', function);
-  end loop;
-end $$`
+func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	var change string
+	must(t, pool.QueryRow(t.Context(), `select string_agg(format('alter function %1$s security invoker reset all; grant execute on function %1$s to public', p.oid::regprocedure), '; ')
+		from pg_catalog.pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.proname ~ '^(search_upkeep|embedding_windows)_'`).Scan(&change))
+	return change
+}
 
 const (
 	hideTheState     = `alter table search_upkeep_state enable row level security;`
@@ -214,7 +210,7 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 			}{
 				{"the owner's write", "none", row.hides, row.want},
 				{"the request's write", store.RequestRole, row.hides, row.want},
-				{"control: the request's write, with functions that have their caller's rights", store.RequestRole, row.hides + upkeepWithItsCallersRights, row.control},
+				{"control: the request's write, with functions that have their caller's rights", store.RequestRole, row.hides + upkeepWithItsCallersRights(t, f.Pool), row.control},
 			} {
 				before := keptBySearchUpkeep(t, f.Pool)
 				tx := beginWrite(t, writer, request, as.role, as.prepare, row.write)
@@ -230,14 +226,18 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 func TestTheCountsStandForTheirSourceAfterARequestsWrites(t *testing.T) {
 	t.Parallel()
 	for _, rights := range []struct {
-		name, change string
-		counted      bool
-	}{{"as released", `select`, true}, {"control: with its caller's rights", upkeepWithItsCallersRights, false}} {
+		name    string
+		change  func(*testing.T, *store.Pool) string
+		counted bool
+	}{{"as released", nil, true}, {"control: with its caller's rights", upkeepWithItsCallersRights, false}} {
 		t.Run(rights.name, func(t *testing.T) {
 			t.Parallel()
 			f, w, request, writer := openRequestWriter(t)
-			for _, statement := range []string{hideTheState, hideTheDocuments, hideTheVectors, rights.change} {
+			for _, statement := range []string{hideTheState, hideTheDocuments, hideTheVectors} {
 				exec(t, f.Pool, statement)
+			}
+			if rights.change != nil {
+				exec(t, f.Pool, rights.change(t, f.Pool))
 			}
 			for _, write := range []string{
 				`update issues set title = 'New title' where key = 'SEEN-1'`,
