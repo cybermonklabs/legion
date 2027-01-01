@@ -12,11 +12,20 @@ Without `--case`, `claude`, `codex` and `omp` run each case but `fourth-program`
 
 [`agent-roles-client.ts`](../agent-roles-client.ts) runs in the agent's pod, on the socket that the launcher opens for more ACP clients.
 It reads the conversation, writes messages as a person, and reads the name that the program gives itself.
+That name must be exactly the one of the program.
+For another program than `claude`, `codex` and `omp`, `AGENT_ROLES_AGENT_NAME` gives it.
 So the script needs no code for the files of one program.
 A role that the launcher does not run has no such socket, and the script says so.
 
+The client also tells which commands an agent ran.
+It counts only a command that a call of the program's shell ran and that ended without an error.
+A command in a text, in a comment or in a tool of a plugin does not count.
+
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
 The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
+
+The script finds the daemon by its namespace and its Deployment, and the pods by their labels `legion.dev/issue` and `legion.dev/role=controller`.
+It needs exactly one running pod for each, with a container `roles` that has Bun.
 
 The script finds out what the system can do, and keeps no list of it:
 
@@ -28,18 +37,21 @@ The script finds out what the system can do, and keeps no list of it:
 
 - It looks in `legion config reference` for the setting of a program's configuration file, and in the daemon's database for the table of the ends of turns.
 
+The names of the commands are in the script's function `needs`, one line for each operation.
+When a command gets another name, change it there.
+
 ## The cases
 
 |Case|What the script does|What it judges|
 |---|---|---|
-|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program, the pull request is merged, each operation has its effect, and the agent used the command for it|
+|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program. The agent whose session sent the report of a task has the task's text in its conversation, and sent the report with `dispatch report`. The pull request is merged, each operation has its effect, and the agent used the command for it|
 |`envoy`|It asks the implementer to find the architect, to write to it, to take a role, to read its inbox and to follow a topic. The architect writes to the role and to the topic|The other agent's conversation has the message, and the implementer has those to its role and its topic|
-|`questions`|It has the agent start a subagent, compacts it, and tries to turn the plan mode on|No model request before the compaction, after it or of the subagent has the question tool, the agent asked in Dispatch, and the launcher refuses the plan mode|
+|`questions`|It has the agent start a subagent, compacts it, and tries to turn the plan mode on|No model request before the compaction, after it or of the subagent has the question tool, the agent asked in Dispatch, and the launcher refuses the plan mode with the answer that is for that alone|
 |`same-conversation`|It tells the agent a word, stops it and starts it again, and has the controller compact it|The conversation is the same, and the agent gives the word each time without a tool|
-|`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The number of tries is the same, the architect is told once each time with the error, and both refusals have their reason in the daemon's record|
+|`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 for each try, the number of tries is the same in the three runs, the architect is told once each time with the error, and both refusals have their reason in the daemon's record|
 |`model-and-cost`|It has the implementer end a few turns|Each completed turn of the implementer has the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
-|`fourth-program`|It gives the daemon one new file, and a person watches the agent, writes to it and stops a turn|No file of ours names the program, the report counts, and the live view shows, writes and stops|
+|`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, no file of ours names the program, the report counts, and the live view shows, writes and stops|
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
 The judge reads the error code to see that it was so.
@@ -49,13 +61,17 @@ The project must then be configured before the case can show more.
 
 ## What it changes on staging
 
+Before it changes anything, the script compares the configuration of the daemon with the `STAGING_RUN_*` settings.
+It goes on only if the daemon works for that Dispatch and for that project alone, the Dispatch has an address of staging, and the repository is staging's test repository.
+Else it ends as `UNKNOWN`, so a wrong `AGENT_ROLES_DAEMON` pauses or stops no other daemon.
+
 `whole-issue` pauses the project for a moment, and resumes it at the end if the controller did not.
 `model-errors` scales the daemon's Deployment to zero for the time of one try, and deletes the pod of its own issue.
 It puts both the daemon and the model route back, also when it breaks off.
 So these two cases need a time in which nobody else uses the project.
 
 Each case stops and cleans up its own issue.
-A line that begins with `AFTER THE RUN` names what could not be put back.
+A line with `AFTER THE RUN` names what could not be put back, and the case is then `UNKNOWN`.
 
 ## Results
 
@@ -67,6 +83,7 @@ A refusal of the daemon is a fault only when the image has the program and the c
 A case that looked at nothing is `UNKNOWN`.
 
 `scripts/e2e/agent-roles.sh --self-test` gives the judge of each case good records, records with one fault and records with one gap, and needs no cluster.
+It also checks the script's own steps: which commands count, whose report counts, which daemon is the one of staging, and that the end of a run puts everything back.
 Each run starts with the same check.
 
 Two of these records are the controls:

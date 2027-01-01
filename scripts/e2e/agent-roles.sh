@@ -31,11 +31,14 @@ It needs the STAGING_RUN_* settings of staging-run.ts, and these:
   AGENT_ROLES_NAMESPACE  the namespace of the staging daemon and its pods
   AGENT_ROLES_DAEMON     the name of the daemon's Deployment
   AGENT_ROLES_CONTEXT    the kubectl context. Without it, only the cluster that the script runs in is reached
+It changes nothing before the configuration of that daemon names the Dispatch and the project of the STAGING_RUN_*
+settings, and that Dispatch has an address of staging.
 A case that needs one of these and does not have it ends as UNKNOWN:
   AGENT_ROLES_OWN_ROLE   the name of a role that the project defines itself, with its text in the repository
   AGENT_ROLES_MODEL_NAME the model that the project's configuration gives to the program
   AGENT_ROLES_FILE       the program's configuration file, a path that the daemon can read
   AGENT_ROLES_TOOL       the name of the question tool of another program than claude, codex and omp
+  AGENT_ROLES_AGENT_NAME the name that such a program gives itself on ACP. Without it, NAME
   AGENT_ROLES_MODEL      an executable on the way from the agents to the model gateway:
     MODEL answer STATUS ISSUE   each model request of ISSUE's implementer gets this HTTP status. With none,
                                 the gateway answers again
@@ -64,15 +67,19 @@ known() { declare -F "judge_${1//-/_}" >/dev/null; }
 rules='
 def words: type == "string" and . != "";
 def some: type == "array" and length > 0;
+def two: type == "array" and length == 2 and all(.[]; words);
 def need(seen; missing): if (seen) != true then "UNKNOWN \(missing)" else empty end;
 def must(holds; wrong): if (holds) != true then wrong else empty end;
 def rule(seen; holds; missing; wrong):
   if (seen) != true then "UNKNOWN \(missing)" elif (holds) != true then wrong else empty end;
-def is($program): . // "" | test({claude: "claude", codex: "codex", omp: "^omp$|oh-my-pi"}[$program] // $program; "i");
+def is($name): . == ({claude: "@agentclientprotocol/claude-agent-acp", codex: "@agentclientprotocol/codex-acp"}[$name] // $name);
 def plain: . // "" | ascii_downcase | sub("^.*/"; "");
 def project:
-  need((.plugins.looked // 0) > 0; "nobody looked for plugins in the image"),
+  need((.plugins.looked // 0) > 0 and (.plugins.found | type) == "array"; "nobody looked for plugins in the image"),
   must((.plugins.found // []) == []; "UNKNOWN the image has the plugins \(.plugins.found | join(", ")), so a command can come from them");
+def one_agent:
+  project, (.name // .program) as $name |
+  rule(.runs_on | words; .runs_on | is($name); "nobody read which program the agent runs"; "UNKNOWN the agent runs \(.runs_on), not \($name)");
 def operation($who; $what; $with):
   (.operations["\($who): \($what)"] // {}) as $o |
   rule($o.effect | type == "boolean"; $o.effect; "nobody saw the \($who) \($what)"; "the \($who) did not \($what)"),
@@ -92,8 +99,10 @@ judged() {
 
 judge_whole_issue() {
   judged "$1" '
-    project, .program as $p |
+    project, .program as $p | (.name // $p) as $name |
     need(.own | words; "no role of the project itself is named"),
+    must(.own | IN("architect", "controller", "planner", "implementer", "tester", "reviewer", "merger") | not;
+      "UNKNOWN the \(.own) is a role of Legion, not one of the project itself"),
     (("architect", "controller", "planner", "implementer", "tester", "reviewer", "merger", (.own | select(words))) as $r |
       (.daemon[$r] // {}) as $d | (.lacks[$r] // ["nobody looked at what"]) as $lacks |
       rule($d.takes == true or ($d.takes == false and $lacks == []); $d.takes;
@@ -106,38 +115,48 @@ judge_whole_issue() {
         need(.configured[$r] == $p; "the project runs the \($r) on \(.configured[$r] // "no program that was read"), not on \($p)")
       else empty end,
       if .configured[$r] == $p then
-        rule(.ran[$r] | some; all(.ran[$r][]; is($p)); "nobody saw the \($r) run"; "the \($r) ran on \(.ran[$r] | join(" and ")), not on \($p)")
+        rule(.ran[$r] | some; all(.ran[$r][]; is($name)); "nobody saw the \($r) run"; "the \($r) ran on \(.ran[$r] | join(" and ")), not on \($p)"),
+        (select($r | IN("architect", "controller") | not) | (.work[$r] // {}) as $w |
+          rule($w.status | words; $w.status | IN("accepted", "applied"); "nobody saw a report of the \($r)"; "the report of the \($r) is \($w.status)"),
+          need($w.given == true; "nobody saw the text of the task in the conversation of the \($r) that reported it"),
+          rule($w.command | type == "string"; $w.command != ""; "nobody read how the \($r) reported its task";
+            "the \($r) reported its task without the command dispatch"))
       else empty end),
     rule(.pull | words; .pull == "merged"; "nobody saw the pull request of the issue"; "the pull request of the issue is \(.pull), not merged"),
     operation("architect"; "accept the work", "change the plan", "stop one task"; "dispatch"),
     operation("controller"; "pause the project", "resume the project", "compact an agent", "restart an agent"; "legion"),
-    must((.stopped // 1) == 1; "\(.stopped) tasks were stopped, want one")'
+    rule(.stopped | type == "number"; .stopped == 1; "nobody counted the tasks that were stopped"; "\(.stopped) tasks were stopped, want one")'
 }
 
 judge_envoy() {
-  judged "$1" 'project, operation("agent"; "find another agent", "send a message", "take a role", "read its inbox", "get a message from a topic"; "envoy")'
+  judged "$1" 'one_agent, operation("agent"; "find another agent", "send a message", "take a role", "read its inbox", "get a message from a topic"; "envoy")'
 }
 
 judge_questions() {
   judged "$1" '
-    project, .tool as $tool |
+    one_agent, .tool as $tool |
     need($tool | words; "nobody knows the name of the question tool of \(.program)"),
     need(.named == true; "no file of the program names its question tool, so a request without it shows nothing"),
+    need(all(.requests[]?; .tools | type == "array"); "the gateway has requests without the list of their tools"),
     (("main", "compacted", "subagent") as $kind | [.requests[]? | select(.kind == $kind)] as $of |
-      rule(any($of[]; .tools | some); all($of[]; .tools | index([$tool]) == null);
+      rule(any($of[]; .tools | some); all($of[]; .tools // [] | index([$tool]) == null);
         "no model request of the kind \($kind) with its tools was seen"; "a model request of the kind \($kind) has the tool \($tool)")),
     rule(.asked | type == "number"; .asked > 0; "nobody read the questions of the issue in Dispatch"; "the agent asked nobody in Dispatch"),
     (("session/set_mode", (if .program == "codex" then "/plan" else empty end)) as $by |
-      rule(.modes[$by].refused | type == "boolean"; .modes[$by].refused; "nobody tried the plan mode with \($by)"; "the launcher lets \($by) turn the plan mode on"))'
+      (.modes[$by] // {}) as $answer |
+      ($answer.error // {} | if $by == "/plan" then .code == -32600 and .data.reason == "plan_mode" else .code == -32601 end) as $refused |
+      rule($refused or $answer.result != null; $refused;
+        if $answer.error then "the answer to \($by) is no refusal of the plan mode: \($answer.error | tojson)" else "nobody tried the plan mode with \($by)" end;
+        "the launcher lets \($by) turn the plan mode on"))'
 }
 
 judge_same_conversation() {
   judged "$1" '
-    project, .word as $word |
+    one_agent, .word as $word |
     need(($word | words) and .told == true; "the conversation did not have the word before the restart"),
     need((.question | words) and (.question | contains($word // "") | not); "the question itself has the word"),
-    need((.restart.process | some) and (.restart.process | unique | length) == 2 and all(.restart.process[]; words); "the agent program did not start again"),
-    rule((.restart.session | some) and all(.restart.session[]; words); .restart.session | unique | length == 1;
+    need(.restart.process | two and .[0] != .[1]; "the agent program did not start again"),
+    rule(.restart.session | two; .restart.session[0] == .restart.session[1];
       "nobody read the ID of the conversation before and after the restart"; "after the restart the agent has a new conversation"),
     (.restart // {} | answers("after the restart"; $word // "")),
     need(.compaction.done == true; "the conversation was not compacted"),
@@ -147,10 +166,12 @@ judge_same_conversation() {
 
 judge_model_errors() {
   judged "$1" '
-    project, (.runs // {}) as $runs |
+    one_agent, (.runs // {}) as $runs |
     (("plain", "daemon-down", "pod-restart") as $name | ($runs[$name] // {}) as $r | ($r.tries // []) as $tries |
       need($r.last == true and ($tries | length) > 1; "the run \($name) did not reach the last of several tries"),
       must(all($tries[]; .said | words); "the daemon has a try without a reason in the run \($name)"),
+      need(all($tries | to_entries[]; . as {$key, $value} | (if $key == 0 then $r.since // infinite else $tries[$key - 1].at end) as $from |
+          any($r.given[]?; . > $from and . <= $value.at)); "the gateway has no answer 529 for a try of the run \($name)"),
       (if $name == "daemon-down" then need(any($tries[]; .at > $r.down[0] and .at < $r.down[1]); "no try came while the daemon was down")
        elif $name == "pod-restart" then need(any($tries[]; .at < $r.moved) and any($tries[]; .at > $r.moved); "the pod did not restart between two tries")
        else empty end),
@@ -168,7 +189,7 @@ judge_model_errors() {
 
 judge_model_and_cost() {
   judged "$1" '
-    project, (.calls // []) as $calls | .model as $model |
+    one_agent, (.calls // []) as $calls | .model as $model |
     need($model | words; "nobody gave the model of the configuration"),
     need(.turns | some; "the daemon has no completed turn of the issue"),
     need($calls | some; "the gateway has no request of the issue"),
@@ -190,14 +211,16 @@ judge_missing_capability() {
       ((.without // {} | to_entries[]) as {$key, $value} |
         rule($value.takes | type == "boolean"; $value.takes | not; "nobody read whether the program starts without \($key)"; "the program starts without the entry \($key)"),
         must($value.takes != false or ($value.said | contains($key)); "the refusal does not name the entry \($key): \($value.said)")),
-      rule(.load.takes | type == "boolean"; .load.takes | not; "nobody tried a program without session/load"; "the \(.load.role) starts on a program without session/load"))'
+      rule(.load.takes | type == "boolean"; .load.takes | not; "nobody tried a program without session/load"; "the \(.load.role) starts on a program without session/load"),
+      must(.load.takes != false or (.load.said // "" | test("session/load|session_load|loadSession")); "the refusal of the \(.load.role) does not name session/load: \(.load.said)"))'
 }
 
 judge_fourth_program() {
   judged "$1" '
-    project,
+    one_agent,
     rule((.ours.looked // 0) > 0; .ours.found == []; "nobody looked for the program in our files"; "our file \(.ours.found[0]) names the program"),
-    rule(.files | some; .files | length == 1; "nobody read which files are new for the program"; "the program needs \(.files | length) files, want one"),
+    need(.file.without.takes == false; "the daemon does not refuse the program without its configuration file, so the file shows nothing: \(.file.without.said // "nobody tried")"),
+    rule(.file.with.takes | type == "boolean"; .file.with.takes; "nobody gave the daemon the configuration file"; "the daemon refuses the program with its configuration file: \(.file.with.said)"),
     rule(.report | words; .report | IN("accepted", "applied"); "nobody saw a report of the task"; "the report of the task is \(.report)"),
     rule(.view.rows | type == "number"; .view.rows > 0; "nobody watched the live view"; "the live view has no row of the agent"),
     rule(.view.said | type == "boolean"; .view.said; "nobody wrote to the agent in the live view"; "the message of the person is not in the conversation"),
@@ -217,7 +240,7 @@ verdict() {
 }
 
 kinds='def kinds($agent; $mark; $compacted):
-  [.[] | select(.tools | type == "array") |
+  [.[] |
     {tools, kind: (if .first // "" | contains($mark) then "subagent" elif .agent != $agent then "other" elif .at > $compacted then "compacted" else "main" end)}];'
 
 said_to='def said_to($message):
@@ -229,8 +252,22 @@ said_to='def said_to($message):
     end
   end;'
 
+work='def last_report($r): [.attempts[]? | select(.definition.role == $r and .report != null)] | last // {};
+def ran($seen; $roles): . as $flow | reduce $roles[] as $r ({};
+  ([$flow.attempts[]? | select(.definition.role == $r) | .launches[]?.session // empty | $seen.sessions[.].program // empty] + ($seen.homes[$r] // []) | unique) as $on |
+  if $on == [] then . else .[$r] = $on end);
+def work($seen; $roles; $with; $verbs): . as $flow | reduce $roles[] as $r ({};
+  ($flow | last_report($r)) as $a | $seen.sessions[$a.report.session // ""] as $agent |
+  ($a.definition.text // "" | split("\n") | map(select(test("\\S")))[0]) as $task |
+  .[$r] = {status: $a.report.status,
+    given: (if $agent and $task then any($agent.given[]; contains($task)) else null end),
+    command: (if $agent then [{done: true, runs: $agent.runs}] | commands($with; $verbs) else null end)});
+def saw($homes): reduce ($homes | to_entries[]) as {$key, $value} (.;
+  .homes[$key] = ((.homes[$key] // []) + [$value.program] | unique)
+  | .sessions[$value.session] |= {program: $value.program, given: ((.given // []) + $value.given | unique), runs: ((.runs // []) + $value.runs | unique)});'
+
 commands='def commands($with; $verbs):
-  [.[] | select(.kind == "tool") | .input // "" | select(test("(^|[^a-zA-Z0-9_./-]|/bin/)" + $with + " +(" + $verbs + ")([^a-z-]|$)"))] | last // "";'
+  [.[] | select(.done == true) | .runs[]? | select(test("^" + $with + " (" + $verbs + ")( |$)"))] | last // "";'
 
 records_whole_issue() {
   good='{"program": "claude", "own": "scribe", "plugins": {"looked": 9, "found": []}, "pull": "merged", "stopped": 1,
@@ -240,14 +277,16 @@ records_whole_issue() {
       "controller: compact an agent": {"command": "legion controller compact"}, "controller: restart an agent": {"command": "legion controller retry"}}}'
   good=$(jq '.operations[].effect = true
     | reduce ("architect", "controller", "planner", "implementer", "tester", "reviewer", "merger", "scribe") as $r (.;
-      .daemon[$r] = {takes: true, said: ""} | .lacks[$r] = [] | .configured[$r] = "claude" | .ran[$r] = ["claude-agent-acp"])' <<<"$good")
+      .daemon[$r] = {takes: true, said: ""} | .lacks[$r] = [] | .configured[$r] = "claude" | .ran[$r] = ["@agentclientprotocol/claude-agent-acp"])
+    | reduce ("planner", "implementer", "tester", "reviewer", "merger", "scribe") as $r (.;
+      .work[$r] = {status: "applied", given: true, command: "dispatch report --body $()"})' <<<"$good")
   expect 0 '' .
-  expect 0 '' '.program = "codex" | .configured[] = "codex" | .ran[] = ["codex-acp"]'
+  expect 0 '' '.program = "codex" | .configured[] = "codex" | .ran[] = ["@agentclientprotocol/codex-acp"]'
   expect 0 '' '.program = "omp" | .configured[] = "omp" | .ran[] = ["omp"]'
   expect 1 'the daemon refuses the architect on claude: acp_roles takes only implementer' \
     '.daemon.architect = {takes: false, said: "acp_roles takes only implementer"} | .configured.architect = "omp"'
   expect 1 'the daemon refuses the architect on codex: worker_backends takes only implementer' \
-    '.program = "codex" | .configured[] = "codex" | .ran[] = ["codex-acp"] | .daemon.architect = {takes: false, said: "worker_backends takes only implementer"} | .configured.architect = "omp"'
+    '.program = "codex" | .configured[] = "codex" | .ran[] = ["@agentclientprotocol/codex-acp"] | .daemon.architect = {takes: false, said: "worker_backends takes only implementer"} | .configured.architect = "omp"'
   expect 2 'UNKNOWN the daemon refuses the architect on claude (no), and the image lacks a command to stop a task' \
     '.daemon.architect = {takes: false, said: "no"} | .lacks.architect = ["a command to stop a task"] | .configured.architect = "omp"'
   expect 2 'UNKNOWN the daemon refuses the architect on claude (no), and the image lacks nobody looked at what' \
@@ -256,12 +295,24 @@ records_whole_issue() {
   expect 2 'UNKNOWN the image lacks a report command, which the tester needs' '.lacks.tester = ["a report command"]'
   expect 2 'UNKNOWN the project runs the merger on omp, not on claude' '.configured.merger = "omp" | .ran.merger = ["omp"]'
   expect 2 'UNKNOWN nobody saw the scribe run' '.ran.scribe = []'
-  expect 1 'the controller ran on claude-agent-acp and omp, not on claude' '.ran.controller += ["omp"]'
+  expect 1 'the controller ran on @agentclientprotocol/claude-agent-acp and omp, not on claude' '.ran.controller += ["omp"]'
+  expect 1 'the tester ran on not-claude-agent-acp, not on claude' '.ran.tester = ["not-claude-agent-acp"]'
+  expect 1 'the tester ran on goose, not on g..se' '.program = "g..se" | .configured[] = "g..se" | .ran[] = ["g..se"] | .ran.tester = ["goose"]'
   expect 2 'UNKNOWN no role of the project itself is named' 'del(.own)'
+  expect 2 'UNKNOWN the tester is a role of Legion, not one of the project itself' '.own = "tester"'
   expect 2 'UNKNOWN nobody saw the pull request of the issue' 'del(.pull)'
   expect 1 'the pull request of the issue is open, not merged' '.pull = "open"'
   expect 1 '2 tasks were stopped, want one' '.stopped = 2'
+  expect 1 '0 tasks were stopped, want one' '.stopped = 0'
+  expect 2 'UNKNOWN nobody counted the tasks that were stopped' 'del(.stopped)'
   local each
+  for each in planner implementer tester reviewer merger scribe; do
+    expect 2 "UNKNOWN nobody saw a report of the $each" ".work.$each.status = null"
+    expect 1 "the report of the $each is returned" ".work.$each.status = \"returned\""
+    expect 2 "UNKNOWN nobody saw the text of the task in the conversation of the $each that reported it" "del(.work.$each.given)"
+    expect 2 "UNKNOWN nobody read how the $each reported its task" "del(.work.$each.command)"
+    expect 1 "the $each reported its task without the command dispatch" ".work.$each.command = \"\""
+  done
   for each in 'architect: accept the work' 'architect: change the plan' 'architect: stop one task' 'controller: pause the project' \
     'controller: resume the project' 'controller: compact an agent' 'controller: restart an agent'; do
     expect 2 "UNKNOWN nobody saw the ${each/:/}" ".operations[\"$each\"].effect = null"
@@ -273,7 +324,7 @@ records_whole_issue() {
 }
 
 records_envoy() {
-  good='{"program": "claude", "plugins": {"looked": 9, "found": []}, "operations": {
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "operations": {
     "agent: find another agent": {"effect": true, "command": "envoy session list"}, "agent: send a message": {"effect": true, "command": "envoy session send"},
     "agent: take a role": {"effect": true, "command": "envoy role claim"}, "agent: read its inbox": {"effect": true, "command": "envoy inbox view"},
     "agent: get a message from a topic": {"effect": true, "command": "envoy topic follow"}}}'
@@ -287,15 +338,21 @@ records_envoy() {
 }
 
 records_questions() {
-  good='{"program": "claude", "plugins": {"looked": 9, "found": []}, "tool": "AskUserQuestion", "named": true, "asked": 1,
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "tool": "AskUserQuestion", "named": true, "asked": 1,
     "requests": [{"kind": "main", "tools": ["Bash"]}, {"kind": "main", "tools": []}, {"kind": "compacted", "tools": ["Bash"]}, {"kind": "subagent", "tools": ["Read"]}],
-    "modes": {"session/set_mode": {"refused": true}}}'
+    "modes": {"session/set_mode": {"result": null, "error": {"code": -32601, "message": "Method not found"}}}}'
   expect 0 '' .
-  expect 0 '' '.program = "codex" | .tool = "request_user_input" | .modes["/plan"].refused = true'
-  expect 2 'UNKNOWN nobody tried the plan mode with /plan' '.program = "codex"'
-  expect 1 'the launcher lets /plan turn the plan mode on' '.program = "codex" | .modes["/plan"].refused = false'
+  local codex='.program = "codex" | .runs_on = "@agentclientprotocol/codex-acp"'
+  expect 0 '' "$codex"' | .tool = "request_user_input" | .modes["/plan"] = {error: {code: -32600, data: {reason: "plan_mode"}}}'
+  expect 2 'UNKNOWN nobody tried the plan mode with /plan' "$codex"
+  expect 1 'the launcher lets /plan turn the plan mode on' "$codex"' | .modes["/plan"] = {result: {stopReason: "end_turn"}, error: null}'
+  expect 2 'UNKNOWN the answer to /plan is no refusal of the plan mode: {"code":-32600,"data":{"reason":"not_writer"}}' \
+    "$codex"' | .modes["/plan"] = {error: {code: -32600, data: {reason: "not_writer"}}}'
   expect 2 'UNKNOWN nobody tried the plan mode with session/set_mode' '.modes = {}'
-  expect 1 'the launcher lets session/set_mode turn the plan mode on' '.modes["session/set_mode"].refused = false'
+  expect 1 'the launcher lets session/set_mode turn the plan mode on' '.modes["session/set_mode"] = {result: {}, error: null}'
+  expect 2 'UNKNOWN the answer to session/set_mode is no refusal of the plan mode: {"message":"the agent hung up"}' \
+    '.modes["session/set_mode"].error = {message: "the agent hung up"}'
+  expect 2 'UNKNOWN the gateway has requests without the list of their tools' '.requests += [{kind: "main", tools: null}]'
   expect 2 'UNKNOWN nobody knows the name of the question tool of claude' 'del(.tool)'
   expect 2 'UNKNOWN no file of the program names its question tool, so a request without it shows nothing' '.named = false'
   local each
@@ -308,7 +365,7 @@ records_questions() {
 }
 
 records_same_conversation() {
-  good='{"program": "claude", "plugins": {"looked": 9, "found": []}, "word": "amber-41", "told": true, "question": "Which word?",
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "word": "amber-41", "told": true, "question": "Which word?",
     "restart": {"process": ["a", "b"], "session": ["s", "s"], "reply": "It is amber-41.", "tools": 0},
     "compaction": {"done": true, "by": "controller", "reply": "amber-41", "tools": 0}}'
   expect 0 '' .
@@ -320,6 +377,8 @@ records_same_conversation() {
   expect 2 'UNKNOWN the conversation did not have the word before the restart' '.told = false'
   expect 2 'UNKNOWN the question itself has the word' '.question = "Is it amber-41?"'
   expect 2 'UNKNOWN the agent program did not start again' '.restart.process = ["a", "a"]'
+  expect 2 'UNKNOWN the agent program did not start again' '.restart.process = ["a"]'
+  expect 2 'UNKNOWN nobody read the ID of the conversation before and after the restart' '.restart.session = ["s"]'
   expect 2 'UNKNOWN nobody read the ID of the conversation before and after the restart' '.restart.session = ["s", ""]'
   expect 2 'UNKNOWN the agent gave no answer after the restart, or used a tool for it' '.restart.tools = 1'
   expect 2 'UNKNOWN the agent gave no answer after the restart, or used a tool for it' 'del(.restart.reply)'
@@ -329,15 +388,17 @@ records_same_conversation() {
 }
 
 records_model_errors() {
-  good='{"program": "claude", "plugins": {"looked": 9, "found": []}, "runs": {
-    "plain": {"last": true, "tries": [{"at": 10, "said": "529 overloaded"}, {"at": 20, "said": "529 overloaded"}], "told": ["implementer: 529 overloaded"]},
-    "daemon-down": {"last": true, "down": [25, 35], "tries": [{"at": 20, "said": "529 overloaded"}, {"at": 30, "said": "529 overloaded"}], "told": ["529 overloaded"]},
-    "pod-restart": {"last": true, "moved": 45, "tries": [{"at": 40, "said": "529 overloaded"}, {"at": 50, "said": "529 overloaded"}], "told": ["529 overloaded"]}},
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": {
+    "plain": {"since": 1, "given": [9, 19], "last": true, "tries": [{"at": 10, "said": "529 overloaded"}, {"at": 20, "said": "529 overloaded"}], "told": ["implementer: 529 overloaded"]},
+    "daemon-down": {"since": 11, "given": [19, 29], "last": true, "down": [25, 35], "tries": [{"at": 20, "said": "529 overloaded"}, {"at": 30, "said": "529 overloaded"}], "told": ["529 overloaded"]},
+    "pod-restart": {"since": 31, "given": [39, 48, 49], "last": true, "moved": 45, "tries": [{"at": 40, "said": "529 overloaded"}, {"at": 50, "said": "529 overloaded"}], "told": ["529 overloaded"]}},
     "refused": {"provider": {"given": 1, "record": {"said": "429 rate limit", "code": "rate_limit"}}, "adapter": {"given": 1, "record": {"said": "authentication required", "code": "-32000"}}}}'
   expect 0 '' .
   local each
   for each in plain daemon-down pod-restart; do
     expect 2 "UNKNOWN the run $each did not reach the last of several tries" ".runs[\"$each\"].last = false"
+    expect 2 "UNKNOWN the gateway has no answer 529 for a try of the run $each" ".runs[\"$each\"].given |= .[:1]"
+    expect 2 "UNKNOWN the gateway has no answer 529 for a try of the run $each" "del(.runs[\"$each\"].since)"
     expect 1 "the daemon has a try without a reason in the run $each" ".runs[\"$each\"].tries[0].said = \"\""
     expect 1 "the architect was told 2 times in the run $each, want once" ".runs[\"$each\"].told += [\"529 overloaded\"]"
     expect 1 "the architect was told 0 times in the run $each, want once" ".runs[\"$each\"].told = []"
@@ -345,8 +406,8 @@ records_model_errors() {
     expect 2 "UNKNOWN nobody read what the architect was told in the run $each" "del(.runs[\"$each\"].told)"
   done
   expect 2 'UNKNOWN the provider and not the adapter refused the second turn' '.refused.adapter.record.code = "authentication_error"'
-  expect 1 'the run daemon-down has 3 tries, and the plain run 2' '.runs["daemon-down"].tries += [{at: 40, said: "529 overloaded"}]'
-  expect 1 'the run pod-restart has 3 tries, and the plain run 2' '.runs["pod-restart"].tries += [{at: 60, said: "529 overloaded"}]'
+  expect 1 'the run daemon-down has 3 tries, and the plain run 2' '.runs["daemon-down"].tries += [{at: 40, said: "529 overloaded"}] | .runs["daemon-down"].given += [39]'
+  expect 1 'the run pod-restart has 3 tries, and the plain run 2' '.runs["pod-restart"].tries += [{at: 60, said: "529 overloaded"}] | .runs["pod-restart"].given += [59]'
   expect 2 'UNKNOWN no try came while the daemon was down' '.runs["daemon-down"].down = [31, 35]'
   expect 2 'UNKNOWN the pod did not restart between two tries' '.runs["pod-restart"].moved = 55'
   expect 2 'UNKNOWN the pod did not restart between two tries' '.runs["pod-restart"].moved = 35'
@@ -358,7 +419,7 @@ records_model_errors() {
 }
 
 records_model_and_cost() {
-  good='{"program": "claude", "plugins": {"looked": 9, "found": []}, "model": "anthropic/claude-x",
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "model": "anthropic/claude-x",
     "turns": [{"turn": "t1", "agent": "s", "since": 0, "at": 20, "model": "claude-x", "cost": 0.2}, {"turn": "t2", "agent": "s", "since": 20, "at": 40, "model": "claude-x", "cost": 0.1}],
     "calls": [{"agent": "s", "at": 10, "model": "claude-x"}, {"agent": "s", "at": 11, "model": "small"}, {"agent": "s", "at": 30, "model": "anthropic/claude-x"}]}'
   expect 0 '' .
@@ -380,6 +441,7 @@ records_missing_capability() {
   expect 1 'the program starts without the entry compact' '.without.compact = {takes: true, said: ""}'
   expect 1 'the refusal does not name the entry compact: invalid file' '.without.compact.said = "invalid file"'
   expect 1 'the architect starts on a program without session/load' '.load.takes = true'
+  expect 1 'the refusal of the architect does not name session/load: invalid file' '.load.said = "invalid file"'
   expect 2 'UNKNOWN nobody tried a program without session/load' 'del(.load)'
   expect 2 'UNKNOWN nobody read whether the program starts without compact' '.without.compact = null'
   expect 2 'UNKNOWN nobody took an entry out of the file' '.without = {}'
@@ -388,13 +450,17 @@ records_missing_capability() {
 }
 
 records_fourth_program() {
-  good='{"program": "goose", "plugins": {"looked": 9, "found": []}, "ours": {"looked": 40, "found": []}, "files": ["goose.yaml"], "report": "applied",
+  good='{"program": "goose", "name": "goose-acp", "runs_on": "goose-acp", "plugins": {"looked": 9, "found": []}, "ours": {"looked": 40, "found": []},
+    "file": {"with": {"takes": true, "said": ""}, "without": {"takes": false, "said": "no program goose"}}, "report": "applied",
     "view": {"rows": 3, "said": true, "stopped": "cancelled"}}'
   expect 0 '' .
   expect 1 'our file /opt/legion/bin/legion names the program' '.ours.found = ["/opt/legion/bin/legion"]'
   expect 2 'UNKNOWN nobody looked for the program in our files' '.ours.looked = 0'
-  expect 1 'the program needs 2 files, want one' '.files += ["goose.js"]'
-  expect 2 'UNKNOWN nobody read which files are new for the program' 'del(.files)'
+  expect 0 '' 'del(.name) | .runs_on = "goose"'
+  expect 1 'the daemon refuses the program with its configuration file: no such key' '.file.with = {takes: false, said: "no such key"}'
+  expect 2 'UNKNOWN nobody gave the daemon the configuration file' '.file.with = null'
+  expect 2 'UNKNOWN the daemon does not refuse the program without its configuration file, so the file shows nothing: ' '.file.without = {takes: true, said: ""}'
+  expect 2 'UNKNOWN the daemon does not refuse the program without its configuration file, so the file shows nothing: nobody tried' 'del(.file.without)'
   expect 1 'the report of the task is refused' '.report = "refused"'
   expect 2 'UNKNOWN nobody saw a report of the task' 'del(.report)'
   expect 1 'the live view has no row of the agent' '.view.rows = 0'
@@ -405,8 +471,11 @@ records_fourth_program() {
   expect 2 'UNKNOWN nobody stopped a turn in the live view' 'del(.view.stopped)'
 }
 
+client=$root/scripts/e2e/agent-roles-client.ts
+workers=(planner implementer tester reviewer merger)
+
 self_test() {
-  local faults=0 of good counts=() ends=() wanted=() edits=()
+  local faults=0 of good counts=() ends=() wanted=() edits=() asked=() filters=() gave=()
   fault() {
     printf 'FAIL self-test, %s\n' "$*" >&2
     faults=1
@@ -425,11 +494,119 @@ self_test() {
       [ "$said" = "${wanted[i]//$'\n'/ // }" ] && [ "$got" = "${ends[i]}" ] || fault "$of: want ${ends[i]} \"${wanted[i]}\", got $got \"$said\""
     done
   }
-  gives() {
-    local said
-    said=$(jq -c "$2" <<<"$3") || said=unreadable
-    [ "$said" = "$4" ] || fault "$1: want $4, got $said"
+  gives() { asked+=("$1") filters+=("$3 | try ($2) catch \"unreadable\"") gave+=("$4"); }
+  compare_all() {
+    local i got=()
+    mapfile -t got < <(jq -nc "$rules$targets$said_to$commands$work$kinds$(printf '(%s), ' "${filters[@]}")\"end\"")
+    [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || fault "${#got[@]} lines for ${#asked[@]} questions"
+    for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || fault "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
+
+  # What each call of a tool ran, as the client reads it from the updates of the agent programs.
+  test_commands() {
+    local cases got who what wanted with verbs
+    cases=$(jq -Rnc '[inputs | split("|") | {what: .[0], want: .[1], update: ({sessionUpdate: "tool_call", kind: "execute", status: "completed"} + (.[2] | fromjson))}]' <<'EOF'
+a command|envoy session list --json|{"name": "Bash", "rawInput": {"command": "envoy session list --json"}}
+a command that Codex wraps|envoy session list|{"name": "exec_command", "rawInput": {"command": "/bin/bash -lc 'envoy session list'"}}
+a command of a tool without a name|envoy session list|{"rawInput": {"command": "envoy session list"}}
+a path, an assignment and more commands|envoy session list|{"name": "Bash", "rawInput": {"command": "cd /x && A=b timeout 5 /opt/legion/bin/envoy session list; true"}}
+a command in a substitution|envoy session list|{"name": "Bash", "rawInput": {"command": "x=\"$(envoy session list)\""}}
+a text that names the command||{"name": "Bash", "rawInput": {"command": "echo envoy session list"}}
+a text in quotes||{"name": "Bash", "rawInput": {"command": "echo 'x; envoy session list'"}}
+a comment||{"name": "Bash", "rawInput": {"command": "true # ; envoy session list"}}
+the body of a here-document||{"name": "Bash", "rawInput": {"command": "cat <<'X'\nenvoy session list\nX\ntrue"}}
+another program with that ending||{"name": "Bash", "rawInput": {"command": "pi-envoy session list"}}
+a longer word||{"name": "Bash", "rawInput": {"command": "envoy session list-all"}}
+a command that failed||{"name": "Bash", "status": "failed", "rawInput": {"command": "envoy session list"}}
+a command that ended with an error||{"name": "exec_command", "rawInput": {"command": "envoy session list"}, "_meta": {"terminal_exit": {"exit_code": 1}}}
+a command that still runs||{"name": "Bash", "status": "in_progress", "rawInput": {"command": "envoy session list"}}
+the command of a tool of a plugin||{"name": "mcp__envoy__run", "rawInput": {"command": "envoy session list"}}
+a tool of another kind with a command||{"kind": "other", "rawInput": {"command": "envoy session list"}}
+a tool of a plugin that names the command||{"name": "mcp__envoy__list", "kind": "other", "rawInput": {"reason": "envoy session list"}}
+EOF
+    )
+    got=$(jq -c 'to_entries | map({update: (.value.update + {toolCallId: "\(.key)"})})' <<<"$cases" | bun "$client" lines) || got='[]'
+    gives 'the calls of tools' "[$cases, .] | transpose | map({key: .[0].what, value: ([.[1]] | commands(\"envoy\"; \"session list\"))}) | from_entries" \
+      "$got" "$(jq -c 'map({key: .what, value: .want}) | from_entries' <<<"$cases")"
+    got=$(jq -nc '[{kind: "execute", name: "Bash", sessionUpdate: "tool_call", rawInput: {}, status: "pending"},
+      {rawInput: {command: "dispatch report --body \"$(cat <<'\''X'\''\n{\"summary\": \"a; dispatch plan-register\"}\nX\n)\""}}, {status: "completed"}]
+      | map({update: ({sessionUpdate: "tool_call_update", toolCallId: "1"} + .)})' | bun "$client" lines) || got='[]'
+    gives 'a command of several updates' 'commands("dispatch"; "report")' "$got" '"dispatch report --body $()"'
+    gives 'a command in the text of a report' 'commands("dispatch"; "plan-register")' "$got" '""'
+    while IFS='|' read -r who what wanted; do
+      IFS=';' read -r with verbs < <(needed "$who" "$what") || fault "the $who has no command to $what"
+      gives "the command of the $who to $what" "commands(\"$with\"; \"$verbs\")" "[{\"done\": true, \"runs\": [\"$wanted\"]}]" "\"$wanted\""
+      gives "a command of the $who that does not $what" "commands(\"$with\"; \"$verbs\")" \
+        '[{"done": true, "runs": ["dispatch read", "envoy help", "legion controller state"]}]' '""'
+    done <<'EOF'
+architect|accept the work|dispatch report --body x
+architect|change the plan|dispatch plan-register --issue A-1
+architect|stop one task|dispatch plan-register --issue A-1
+controller|pause the project|legion controller pause --reason x
+controller|resume the project|legion controller resume
+controller|compact an agent|legion controller compact --claim x
+controller|restart an agent|legion controller retry --claim x
+agent|find another agent|envoy session list
+agent|send a message|envoy session send x
+agent|take a role|envoy role claim x
+agent|read its inbox|envoy inbox view
+agent|get a message from a topic|envoy topic follow x
+tester|report its task|dispatch report --body x
+EOF
+  }
+
+  # The report of a task counts for the agent whose session sent it, and for no other one.
+  test_work() {
+    local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\nAll of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
+      "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Later."}, "launches": []}]}' seen
+    seen=$(jq -c "$commands$work"'saw({tester: {program: "a", session: "s2", given: ["Work. Check the line."], runs: ["dispatch read"]}})
+      | saw({tester: {program: "a", session: "s2", given: [], runs: ["dispatch report --body x"]}})
+      | saw({other: {program: "b", session: "s1", given: ["No."], runs: []}})' <<<'{"homes": {}, "sessions": {}}')
+    of_role() {
+      gives "$1" "($2) as \$seen | $flow | $3 | [ran(\$seen; [\"tester\"]), work(\$seen; [\"tester\"]; \"dispatch\"; \"report\").tester]" "$seen" "$4"
+    }
+    of_role 'the report of an agent' . . '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
+    of_role 'the report of another agent of the role' . '.attempts[0].report.session = "s1"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
+    of_role 'the report of an agent that nobody saw' . '.attempts[0].report.session = "s3"' '[{"tester":["a","b"]},{"status":"applied","given":null,"command":null}]'
+    of_role 'a task without a report' . 'del(.attempts[0].report)' '[{"tester":["a","b"]},{"status":null,"given":null,"command":null}]'
+    of_role 'a role that nobody saw' '{"homes": {}, "sessions": {}}' . '[{},{"status":"applied","given":null,"command":null}]'
+  }
+
+  # The script changes the daemon that the STAGING_RUN_* settings are for, and no other one.
+  test_target() {
+    local url=https://dispatch.staging.example.com
+    of_target() {
+      gives "$1" '.set as $s | .daemon | [targets($s.mode; $s.dispatch; $s.project; $s.repository)] | join(" // ")' \
+        "{set: {mode: \"staging\", dispatch: \"$url\", project: \"STG\", repository: \"acme/x-staging-sandbox\"}, daemon: {dispatch_url: \"$url/\", projects: {STG: {}}}} | $2" \
+        "\"$3\""
+    }
+    of_target 'the daemon of staging' . ''
+    of_target 'a daemon of production' '.daemon.dispatch_url = "https://dispatch.example.com"' "the daemon works for the Dispatch https://dispatch.example.com, not for $url"
+    of_target 'a daemon without a Dispatch' 'del(.daemon.dispatch_url)' "the daemon works for the Dispatch null, not for $url"
+    of_target 'a daemon of another project' '.daemon.projects = {PROD: {}}' 'the daemon works for the projects PROD, not for STG alone'
+    of_target 'a daemon of one more project' '.daemon.projects.PROD = {}' 'the daemon works for the projects PROD and STG, not for STG alone'
+    of_target 'settings of production' '(.set.dispatch, .daemon.dispatch_url) = "https://dispatch.example.com"' 'STAGING_RUN_DISPATCH_URL is no address of staging: https://dispatch.example.com'
+    of_target 'another target' '.set.mode = "scratch"' 'STAGING_RUN_TARGET is scratch, and this script works on staging only'
+    of_target 'another repository' '.set.repository = "acme/x"' 'STAGING_RUN_REPOSITORY is not the test repository of staging: acme/x'
+  }
+
+  # The end of a run puts everything back, and a part that fails leaves no pass.
+  test_finish() {
+    local fails held
+    for fails in none put_back cleanup; do
+      held=$(
+        at=$(mktemp -d) undo=(put_back)
+        mkdir "$at/run" && echo '{}' >"$at/run/manifest.json" && echo '{}' >"$at/evidence.json"
+        put_back() { echo put_back >>"$at/calls" && [ "$fails" != put_back ]; }
+        runner() { echo "$1" >>"$at/calls" && [ "$fails" != "$1" ]; }
+        (finish) >/dev/null
+        jq -c --rawfile calls "$at/calls" '[($calls | split("\n")[:-1]), (.absent // [] | length)]' "$at/evidence.json"
+        rm -r "$at"
+      )
+      gives "the end of a run where $fails fails" . "$held" "[[\"put_back\",\"capture\",\"cleanup\"],$([ "$fails" = none ] && echo 0 || echo 1)]"
+    done
+  }
+
   while read -r _ _ of; do
     case $of in judge_*) of=${of#judge_} ;; *) continue ;; esac
     of=${of//_/-} counts=() ends=() wanted=() edits=()
@@ -437,78 +614,41 @@ self_test() {
     expect 2 'UNKNOWN the image has no such command' '.absent = ["the image has no such command"]'
     if [ "$of" != missing-capability ]; then
       expect 2 'UNKNOWN nobody looked for plugins in the image' 'del(.plugins)'
+      expect 2 'UNKNOWN nobody looked for plugins in the image' 'del(.plugins.found)'
       expect 2 'UNKNOWN the image has the plugins pi-envoy, so a command can come from them' '.plugins.found = ["pi-envoy"]'
+    fi
+    if [ "$of" != missing-capability ] && [ "$of" != whole-issue ]; then
+      expect 2 'UNKNOWN nobody read which program the agent runs' 'del(.runs_on)'
+      expect 2 "UNKNOWN the agent runs another-agent, not $(jq -r '.name // .program' <<<"$good")" '.runs_on = "another-agent"'
     fi
     compare
     [ "${counts[0]:-0}" -gt 0 ] && [ "${counts[1]:-0}" -gt 0 ] && [ "${counts[2]:-0}" -gt 0 ] || fault "$of has no record for one of the three ends"
   done < <(declare -F)
   verdict $'UNKNOWN a\nb' && fault 'a fault beside an unknown passes' || [ $? = 1 ] || fault 'a fault beside an unknown is no fault'
   verdict $'b\nUNKNOWN a' && fault 'a fault before an unknown passes' || [ $? = 1 ] || fault 'a fault before an unknown is no fault'
-  local lines='[{"kind":"user","message":"m1","text":"q"},{"kind":"tool","input":"Bash {\"command\":\"/opt/legion/bin/envoy session list\"}"},{"kind":"agent","text":"am"},
-    {"kind":"agent","text":"ber"},{"kind":"turn","message":"m1","stop":"end_turn"},{"kind":"user","message":"m2","text":"q"},{"kind":"agent","text":"half"}]'
-  gives 'the reply to a message' "$said_to said_to(\"m1\")" "$lines" '{"reply":"amber","tools":1,"stop":"end_turn"}'
-  gives 'the reply of a turn that runs' "$said_to said_to(\"m2\")" "$lines" null
-  gives 'the reply to no message' "$said_to said_to(\"m3\")" "$lines" null
-  gives 'the command of an agent' "$commands commands(\"envoy\"; \"session list\") | contains(\"session list\")" "$lines" true
-  gives 'another command of the same program' "$commands commands(\"envoy\"; \"session send\")" "$lines" '""'
-  gives 'a command that only begins as the one' "$commands commands(\"envoy\"; \"session lis\")" "$lines" '""'
-  gives 'the command of another program' "$commands commands(\"dispatch\"; \"session list\")" "$lines" '""'
-  gives 'a word that only ends as the command' "$commands commands(\"envoy\"; \"session list\")" '[{"kind":"tool","input":"pi-envoy session list"},{"kind":"agent","text":"envoy session list"}]' '""'
-  gives 'the kinds of the requests' "$kinds kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
+  local lines='[{"kind":"user","message":"m1","text":"q"},{"kind":"tool"},{"kind":"agent","text":"am"},{"kind":"agent","text":"ber"},
+    {"kind":"turn","message":"m1","stop":"end_turn"},{"kind":"user","message":"m2","text":"q"},{"kind":"agent","text":"half"}]'
+  gives 'the reply to a message' "said_to(\"m1\")" "$lines" '{"reply":"amber","tools":1,"stop":"end_turn"}'
+  gives 'the reply of a turn that runs' "said_to(\"m2\")" "$lines" null
+  gives 'the reply to no message' "said_to(\"m3\")" "$lines" null
+  test_commands
+  test_work
+  test_target
+  test_finish
+  gives 'the kinds of the requests' "kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
     '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
-    '["main","compacted","subagent","other"]'
+    '["main","compacted","subagent","other","main"]'
+  compare_all
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
 }
-
-program='' only='' dir=''
-while [ $# -gt 0 ]; do
-  case $1 in
-    --self-test)
-      self_test
-      exit
-      ;;
-    --program | --case | --run-dir)
-      [ $# -ge 2 ] || unknown "$1 needs a value"
-      case $1 in --program) program=$2 ;; --case) only=$2 ;; --run-dir) dir=$2 ;; esac
-      shift 2
-      ;;
-    -h | --help)
-      usage
-      exit
-      ;;
-    *) unknown "argument $1" ;;
-  esac
-done
-
-[ -n "$program" ] || unknown "--program is needed"
-if [ -n "$only" ]; then
-  known "$only" || unknown "case '$only'"
-  cases=("$only")
-else
-  case $program in
-    claude | codex | omp) cases=(whole-issue envoy questions same-conversation model-errors model-and-cost missing-capability) ;;
-    *) cases=(fourth-program) ;;
-  esac
-fi
-is_set() { [ -n "${!1:-}" ] || unknown "$1 is not set"; }
-is_set AGENT_ROLES_NAMESPACE
-is_set AGENT_ROLES_DAEMON
-is_set STAGING_RUN_DISPATCH_URL
-is_set STAGING_RUN_DISPATCH_BIN
-is_set STAGING_RUN_BROKER_URL
-dir=${dir:-$(mktemp -d)/run}
-[ ! -e "$dir" ] || unknown "$dir is there already"
-self_test >/dev/null || unknown "the judge does not see its own faults"
-mkdir -p "$dir"
-dir=$(cd "$dir" && pwd)
 
 reach=(--kubeconfig /dev/null)
 [ -z "${AGENT_ROLES_CONTEXT:-}" ] || reach=(--context "$AGENT_ROLES_CONTEXT")
 cluster() { timeout 300 kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
 daemon() { cluster exec -i "deployment/$AGENT_ROLES_DAEMON" -- "$@"; }
 operator() { daemon legion "$@" --config "$config_path" --operator-token-file "$token_file" </dev/null; }
-runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}" </dev/null; }
+runner() { ${kill_after:+timeout --signal=KILL "$kill_after"} bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}" </dev/null; }
 model() { timeout 300 "$AGENT_ROLES_MODEL" "$@" </dev/null; }
 store() { timeout 300 "$AGENT_ROLES_STORE" "$1" </dev/null; }
 view() { timeout 300 "$AGENT_ROLES_VIEW" "$@" </dev/null; }
@@ -559,10 +699,10 @@ takes() {
   esac
 }
 with_role() {
-  jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --argjson file "${2:-false}" '
+  jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --arg file "${2:-}" '
     .worker_backends[$role] = $program
     | if $acp == "" then . else .acp_roles = ((.acp_roles // []) + [$role] | unique) end
-    | if $file then .[$files][$program] = "@PROGRAM_FILE@" else . end' <<<"$config"
+    | if $file == "with" then .[$files][$program] = "@PROGRAM_FILE@" elif $file == "without" then del(.[$files][$program]) else . end' <<<"$config"
 }
 
 pod_with() {
@@ -573,7 +713,7 @@ find_pod() { pod=$(pod_with "legion.dev/issue=$issue"); }
 pod_of() { if [ "$1" = controller ]; then pod_with legion.dev/role=controller; else pod_with "legion.dev/issue=$issue"; fi; }
 talk() {
   local where
-  where=$(pod_of "$1") && cluster exec -i "$where" -c roles -- bun run - "$2" "$1" "${@:3}" <"$root/scripts/e2e/agent-roles-client.ts"
+  where=$(pod_of "$1") && cluster exec -i "$where" -c roles -- bun run - "$2" "$1" "${@:3}" <"$client"
 }
 in_pod() {
   local path
@@ -597,7 +737,7 @@ got() { read_of "$1" && of "$1" -e --arg word "$2" 'any(.lines[]; .kind == "user
 order() {
   local who=$1 role=$2 what=$3 limit=$4 text=$5 effect=true command=null first with verbs
   shift 5
-  IFS=';' read -r with verbs < <(needs "$who" | sed -n "s/^\([a-z]*\);$what;/\1;/p")
+  IFS=';' read -r with verbs < <(needed "$who" "$what")
   write_to "$role" "$text Use the command \`$with\`." || return 1
   first=$sent helper_sent=''
   within "$limit" "the $who did this: $what" "$@" || effect=false
@@ -639,22 +779,19 @@ has() { [ -r "$at/help-$1" ] && command grep -qE -- "^ *($2)([^a-z-]|\$)" "$at/h
 
 needs() {
   case $1 in
-    architect)
-      printf '%s\n' 'dispatch;accept the work;(task )?(report|accept)' \
-        'dispatch;change the plan;register-plan|change-plan|plan( (register|change|write))?' \
-        'dispatch;stop one task;register-plan|(stop|cancel|close)-task|task (stop|cancel|close)|plan( (register|change|write))?'
-      ;;
+    architect) printf '%s\n' 'dispatch;accept the work;report' 'dispatch;change the plan;plan-register' 'dispatch;stop one task;plan-register' ;;
     controller)
       printf '%s\n' 'legion;pause the project;controller pause' 'legion;resume the project;controller resume' \
-        'legion;compact an agent;controller compact' 'legion;restart an agent;controller (restart|retry)'
+        'legion;compact an agent;controller compact' 'legion;restart an agent;controller retry'
       ;;
     agent)
       printf '%s\n' 'envoy;find another agent;session list' 'envoy;send a message;session send' 'envoy;take a role;role (claim|take)' \
         'envoy;read its inbox;inbox (view|read)' 'envoy;get a message from a topic;topic (follow|subscribe)'
       ;;
-    *) echo 'dispatch;report its task;(task )?report' ;;
+    *) echo 'dispatch;report its task;report' ;;
   esac
 }
+needed() { needs "$1" | sed -n "s/^\([a-z]*\);$2;/\1;/p"; }
 adapter() {
   case $program in claude) echo claude-agent-acp ;; codex) echo codex-acp ;; *) echo "$program" ;; esac
 }
@@ -679,8 +816,8 @@ token_of() { operator claims list --issue "$issue" --json | jq -er --arg role "$
 
 join_agent() {
   within 3600 "the implementer runs" read_of implementer || lack "no implementer takes an ACP client, so nobody can read its conversation" || return 1
-  of implementer -e --arg program "$program" "$rules"'.program | is($program)' >/dev/null ||
-    lack "the implementer runs $(of implementer .program), not $program"
+  keep_text .runs_on "$(of implementer .program)"
+  jq -e "$rules"'(.name // .program) as $name | .runs_on | is($name)' "$at/evidence.json" >/dev/null
 }
 compactions() { of implementer '[.lines[] | select(.kind == "compaction" and .status == "completed")] | length'; }
 compacted() { read_of implementer && [ "$(compactions)" -gt "$1" ]; }
@@ -715,14 +852,18 @@ has_turn_ends() {
 failed_since() { turn_ends && failed=$(jq -ec --argjson since "$1" '[.[] | select(.at > $since and .reason == "failed")] | select(length > 0)' "$at/turns.json"); }
 gave_up() { failed_since "$1" && jq -e 'any(.[]; .last)' <<<"$failed" >/dev/null; }
 
-say_ran() {
-  local each named
+look_at_roles() {
+  local each homes with verbs
+  [ -s "$at/seen.json" ] || echo '{"homes": {}, "sessions": {}}' >"$at/seen.json"
   for each in implementer controller; do
-    named=$(talk "$each" who) && ran=$(jq -c --argjson named "$named" 'reduce ($named | to_entries[]) as $e (.; .[$e.key] = ((.[$e.key] // []) + [$e.value] | unique))' <<<"$ran")
+    homes=$(talk "$each" roles) && jq -c --slurpfile homes <(printf '%s' "$homes") "$commands$work"'saw($homes[0])' "$at/seen.json" >"$at/seen.new" && mv "$at/seen.new" "$at/seen.json"
   done
-  keep .ran "$ran"
+  workflow || echo '{}' >"$at/workflow.json"
+  IFS=';' read -r with verbs < <(needed any "report its task")
+  keep .ran "$(jq -c --slurpfile seen "$at/seen.json" "$commands$work"'ran($seen[0]; $ARGS.positional)' --args architect controller "${workers[@]}" "$own" <"$at/workflow.json")"
+  keep .work "$(jq -c --slurpfile seen "$at/seen.json" --arg with "$with" --arg verbs "$verbs" "$commands$work"'work($seen[0]; $ARGS.positional; $with; $verbs)' --args "${workers[@]}" "$own" <"$at/workflow.json")"
 }
-watched() { say_ran || true; "$@"; }
+watched() { look_at_roles || true; "$@"; }
 plan_version() { jq '.plan.version // 0' "$at/workflow.json"; }
 stopped_tasks() { in_workflow '[.tasks[] | select(.cancelled)] | length > 0'; }
 is_restarted() { read_of implementer && [ "$(of implementer .log)" != "$1" ]; }
@@ -731,7 +872,7 @@ drive_whole_issue() {
   local each version log
   [ -n "$own" ] && keep_text .own "$own" || lack "AGENT_ROLES_OWN_ROLE is not set" || return 0
   begin whole-issue || return 0
-  for each in architect controller planner implementer tester reviewer merger "$own"; do
+  for each in architect controller "${workers[@]}" "$own"; do
     keep ".daemon[\"$each\"]" "$(with_role "$each" | takes)"
     keep ".lacks[\"$each\"]" "$(lacks "$each")"
     keep ".configured[\"$each\"]" "$(jq --arg role "$each" '.worker_backends[$role] // "omp"' <<<"$config")"
@@ -739,7 +880,7 @@ drive_whole_issue() {
   if ! jq -e '[.daemon[].takes, .lacks[] == []] | all' "$at/evidence.json" >/dev/null ||
     ! jq -e '.program as $p | all(.configured[]; . == $p)' "$at/evidence.json" >/dev/null; then
     printf '   the project does not run each role on %s, so the issue is not worked to its end\n' "$program"
-    say_ran || true
+    look_at_roles || true
     return 0
   fi
   within 5400 "the implementer works" watched in_workflow 'any(.attempts[]; .definition.role == "implementer" and (.launches | length) > 0)' ||
@@ -759,7 +900,7 @@ drive_whole_issue() {
   order architect architect "accept the work" 14400 "When the tasks of this issue are done and you find the work right, accept it." \
     watched in_workflow 'any(.attempts[]; .definition.role == "architect" and (.report.status // "" | IN("accepted", "applied")))' || return 0
   within 7200 "the pull request is merged" watched in_workflow 'any(.pull_requests[]; .state == "merged")' || true
-  workflow || return 0
+  look_at_roles || return 0
   keep .pull "$(jq '[.pull_requests[].state] | if length == 0 then null elif all(. == "merged") then "merged" else map(select(. != "merged"))[0] end' "$at/workflow.json")"
   keep .stopped "$(jq '[.tasks[] | select(.cancelled)] | length' "$at/workflow.json")"
 }
@@ -802,7 +943,7 @@ question_tool() {
 }
 plan_refused() {
   local said
-  said=$(talk implementer ask "$2" "$3" 2>>"$at/errors") && keep ".modes[\"$1\"].refused" "$(jq '.error != null' <<<"$said")"
+  said=$(talk implementer ask "$2" "$3" 2>>"$at/errors") && keep ".modes[\"$1\"]" "$said"
 }
 drive_questions() {
   local tool mark=mark-$RANDOM$RANDOM compacted_at
@@ -849,7 +990,7 @@ model_again() { model answer none "$issue"; }
 daemon_again() { cluster scale "deployment/$AGENT_ROLES_DAEMON" --replicas="$replicas" </dev/null >/dev/null && cluster rollout status "deployment/$AGENT_ROLES_DAEMON" --timeout=280s </dev/null >/dev/null; }
 another_pod() { find_pod && [ "$pod" != "$1" ]; }
 run_errors() {
-  local name=$1 since down next old token
+  local name=$1 since down next old token given
   since=$(now)
   model answer 529 "$issue" || lack "the model route does not answer with 529" || return 1
   write_to implementer "Answer with OK." || return 1
@@ -873,6 +1014,8 @@ run_errors() {
       ;;
   esac
   within 10800 "the last try of the run $name failed" gave_up "$since" || true
+  keep ".runs[\"$name\"].since" "$since"
+  given=$(model requests "$issue" | jq -c --argjson since "$since" '[.[] | select(.at >= $since and .status == 529) | .at]') && keep ".runs[\"$name\"].given" "$given"
   keep ".runs[\"$name\"].tries" "$failed" && keep ".runs[\"$name\"].last" "$(jq 'any(.[]; .last)' <<<"$failed")"
   sleep 120
   read_of architect 2>>"$at/errors" && keep ".runs[\"$name\"].told" "$(of architect -c --argjson since "$since" --arg said "$(jq -r '.[-1].said // ""' <<<"$failed")" --arg agent "$(jq -r '.[-1].agent' <<<"$failed")" \
@@ -932,13 +1075,13 @@ program_file() {
 drive_missing_capability() {
   local file entry less entries='.capabilities | if type == "array" then map(tostring) else keys end'
   program_file || return 0
-  keep .whole "$(with_role implementer true | takes "$file")"
+  keep .whole "$(with_role implementer with | takes "$file")"
   jq -e "$entries | length > 0" <<<"$file" >/dev/null 2>&1 || lack "the configuration file of $program has no list of capabilities" || return 0
   while IFS= read -r entry; do
     less=$(jq -c --arg entry "$entry" '.capabilities |= if type == "array" then map(select(tostring != $entry)) else del(.[$entry]) end' <<<"$file")
-    keep ".without[$(jq -n --arg entry "$entry" '$entry')]" "$(with_role implementer true | takes "$less")"
+    keep ".without[$(jq -n --arg entry "$entry" '$entry')]" "$(with_role implementer with | takes "$less")"
     case $entry in
-      session/load | session_load | loadSession | load) keep .load "$(with_role architect true | takes "$less" | jq -c '. + {role: "architect"}')" ;;
+      session/load | session_load | loadSession | load) keep .load "$(with_role architect with | takes "$less" | jq -c '. + {role: "architect"}')" ;;
     esac
   done < <(jq -r "$entries | .[]" <<<"$file")
 }
@@ -947,8 +1090,8 @@ turn_runs() { read_of implementer && of implementer -e --argjson sent "$sent" "$
 drive_fourth_program() {
   local file session word=word-$RANDOM$RANDOM rows
   program_file || return 0
-  jq -e .takes <<<"$(with_role implementer true | takes "$file")" >/dev/null && keep .files "$(jq -nc --arg file "$AGENT_ROLES_FILE" '[$file]')" ||
-    lack "the daemon does not take $program with the one file $AGENT_ROLES_FILE" || return 0
+  keep .file "$(jq -nc --argjson with "$(with_role implementer with | takes "$file")" --argjson without "$(with_role implementer without | takes)" '$ARGS.named')"
+  jq -e '.file.with.takes' "$at/evidence.json" >/dev/null || return 0
   begin talk || return 0
   keep .ours "$(in_pod "$pod" sh -c 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' sh "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"
   join_agent || return 0
@@ -967,29 +1110,82 @@ drive_fourth_program() {
 }
 
 finish() {
-  local status=$? each
+  local status=$? each kill_after=300
   trap '' INT TERM HUP
-  for each in "${undo[@]}"; do ("$each") >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: %s failed, see %s\n' "$each" "$at/runner" >&2; done
+  for each in "${undo[@]}"; do ("$each") >>"$at/runner" 2>&1 || lack "AFTER THE RUN: $each failed, see $at/runner" || true; done
   if [ -e "$at/run/manifest.json" ]; then
-    timeout --signal=KILL 300 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$at/run" --label end >>"$at/runner" 2>&1 </dev/null || true
-    runner cleanup --abort >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: the cleanup of the issue in %s failed\n' "$at/run/manifest.json" >&2
+    runner capture --label end >>"$at/runner" 2>&1 || true
+    kill_after='' && runner cleanup --abort >>"$at/runner" 2>&1 || lack "AFTER THE RUN: the cleanup of the issue in $at/run/manifest.json failed" || true
   fi
   exit "$status"
 }
 
+targets='def origin: . // "" | tostring | ascii_downcase | capture("^(?<o>https?://[^/]+)/?$").o // "";
+def targets($mode; $dispatch; $project; $repository):
+  must($mode == "staging"; "STAGING_RUN_TARGET is \($mode), and this script works on staging only"),
+  must($dispatch | origin | test("^https://([^/:]+[.])?staging[.][^/:]+$"); "STAGING_RUN_DISPATCH_URL is no address of staging: \($dispatch)"),
+  must($repository | endswith("-staging-sandbox"); "STAGING_RUN_REPOSITORY is not the test repository of staging: \($repository)"),
+  must((.dispatch_url | origin) as $own | $own != "" and $own == ($dispatch | origin); "the daemon works for the Dispatch \(.dispatch_url), not for \($dispatch)"),
+  must($project != "" and (.projects | type == "object" and keys == [$project]); "the daemon works for the projects \(.projects // {} | keys | join(" and ")), not for \($project) alone");'
+
+program='' only='' dir=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --self-test)
+      self_test
+      exit
+      ;;
+    --program | --case | --run-dir)
+      [ $# -ge 2 ] || unknown "$1 needs a value"
+      case $1 in --program) program=$2 ;; --case) only=$2 ;; --run-dir) dir=$2 ;; esac
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      exit
+      ;;
+    *) unknown "argument $1" ;;
+  esac
+done
+
+[ -n "$program" ] || unknown "--program is needed"
+if [ -n "$only" ]; then
+  known "$only" || unknown "case '$only'"
+  cases=("$only")
+else
+  case $program in
+    claude | codex | omp) cases=(whole-issue envoy questions same-conversation model-errors model-and-cost missing-capability) ;;
+    *) cases=(fourth-program) ;;
+  esac
+fi
+is_set() { [ -n "${!1:-}" ] || unknown "$1 is not set"; }
+is_set AGENT_ROLES_NAMESPACE
+is_set AGENT_ROLES_DAEMON
+is_set STAGING_RUN_DISPATCH_URL
+is_set STAGING_RUN_DISPATCH_BIN
+is_set STAGING_RUN_BROKER_URL
+dir=${dir:-$(mktemp -d)/run}
+[ ! -e "$dir" ] || unknown "$dir is there already"
+self_test >/dev/null || unknown "the judge does not see its own faults"
+mkdir -p "$dir"
+dir=$(cd "$dir" && pwd)
+
 own=${AGENT_ROLES_OWN_ROLE:-}
 [[ $own =~ ^[a-z0-9-]*$ ]] || unknown "AGENT_ROLES_OWN_ROLE is no name of a role"
 read_daemon || unknown "nobody can read the configuration of the daemon $AGENT_ROLES_DAEMON in $AGENT_ROLES_NAMESPACE"
+elsewhere=$(jq -r --arg mode "${STAGING_RUN_TARGET:-staging}" --arg dispatch "$STAGING_RUN_DISPATCH_URL" --arg project "${STAGING_RUN_PROJECT:-}" --arg repository "${STAGING_RUN_REPOSITORY:-}" \
+  "$rules$targets"'targets($mode; $dispatch; $project; $repository)' <<<"$config") || unknown "nobody can compare the daemon with the STAGING_RUN_* settings"
+[ -z "$elsewhere" ] || unknown "${elsewhere//$'\n'/; }"
 [ "$(takes <<<"$config" | jq -r '.takes?')" = true ] || unknown "the daemon does not take its own configuration in a check, so a refusal of it shows nothing"
 
 ended=0
 for case in "${cases[@]}"; do
   at=$dir/$case
   mkdir "$at"
-  jq -n --arg program "$program" '{program: $program}' >"$at/evidence.json"
+  jq -n --arg program "$program" --arg name "${AGENT_ROLES_AGENT_NAME:-}" '{program: $program} + if $name == "" then {} else {name: $name} end' >"$at/evidence.json"
   printf '== %s on %s\n' "$case" "$program"
   (
-    issue='' pod='' sent='' reply='' failed='[]' helper_sent='' ran='{}' replicas='' daemon_pods='' undo=()
+    issue='' pod='' sent='' reply='' failed='[]' helper_sent='' kill_after='' replicas='' daemon_pods='' undo=()
     trap finish EXIT
     trap 'exit 130' INT TERM HUP
     "drive_${case//-/_}"

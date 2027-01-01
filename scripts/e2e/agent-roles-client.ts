@@ -4,17 +4,21 @@ import { connect, type Socket } from "node:net";
 
 const usage = `agent-roles-client.ts: one call to the agents of the pod that it runs in, for agent-roles.sh
 
-  bun run - who <agent-roles-client.ts
-      {ROLE: NAME}: the name that the program of each role gives itself
+  bun run - roles <agent-roles-client.ts
+      {ROLE: {"program", "session", "given", "runs"}}: of each role, the name that its program gives
+      itself, the session, the messages that it got, and the commands that its shell ran to their end
   bun run - read ROLE <agent-roles-client.ts
       {"program", "session", "log", "lines": [...]}: the conversation of the role. Each line has n, its
       number in the log, at, Unix milliseconds or null for a line from before this start, kind and text.
-      The kinds are user, agent, tool, compaction, turn and other
+      The kinds are user, agent, tool, compaction, turn and other. A line of a shell call has runs, the
+      commands in it, and done, which is true when the call ended without an error
   bun run - say ROLE TEXT <agent-roles-client.ts
       {"message", "log", "from"}: writes TEXT as a person, and ends when the conversation has the message.
       from is the last line before it
   bun run - ask ROLE METHOD PARAMS <agent-roles-client.ts
       {"result", "error"}: one request of a person, with the ID of the session added to PARAMS
+  bun agent-roles-client.ts lines <NOTICES
+      the lines that read makes of these notices. It joins no agent
 
 It joins the agent on the socket that Legion's launcher opens for more ACP clients.`;
 
@@ -119,6 +123,152 @@ const textOf = (content: unknown): string => {
 const metaOf = (notice: Notice, key: string): unknown =>
   notice._meta?.[`${space}/${key}`] ?? notice.update?._meta?.[`${space}/${key}`] ?? null;
 
+const reserved = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"]);
+const carriers = new Set(["env", "exec", "command", "nohup", "timeout"]);
+const assigns = /^[A-Za-z_]\w*\+?=/;
+
+// The commands that a shell runs for a script, each as its words with one space between them. A text
+// in quotes, a comment and the body of a here-document are no commands.
+function commandsIn(script: string): string[] {
+  const found: string[] = [];
+  let at = 0;
+
+  const add = (words: string[]) => {
+    let rest = words;
+    for (;;) {
+      while (rest.length > 0 && (reserved.has(rest[0]) || assigns.test(rest[0])))
+        rest = rest.slice(1);
+      const name = (rest[0] ?? "").replace(/^.*\//, "");
+      if (!carriers.has(name)) {
+        const flag = rest.findIndex((word, i) => i > 0 && /^-[a-z]*c$/.test(word));
+        if (/^(ba|da|z)?sh$/.test(name) && flag > 0)
+          found.push(...commandsIn(rest[flag + 1] ?? ""));
+        else if (name) found.push([name, ...rest.slice(1)].join(" "));
+        return;
+      }
+      rest = rest.slice(1);
+      while (/^(-|\d+(\.\d+)?[smhd]?$)/.test(rest[0] ?? "")) rest = rest.slice(1);
+    }
+  };
+
+  const quoted = (): string => {
+    let text = "";
+    for (at++; at < script.length && script[at] !== '"'; ) {
+      if (script[at] === "\\") {
+        text += script[at + 1] ?? "";
+        at += 2;
+      } else text += inner() ?? script[at++];
+    }
+    at++;
+    return text;
+  };
+
+  const inner = (): string | undefined => {
+    if (script.startsWith("$(", at)) {
+      at += 2;
+      block(")");
+      return "$()";
+    }
+    if (script[at] !== "`") return undefined;
+    at++;
+    block("`");
+    return "$()";
+  };
+
+  const word = (end: string): string => {
+    let text = "";
+    while (at < script.length && !/[\s;&|()<>]/.test(script[at]) && script[at] !== end) {
+      const c = script[at];
+      if (c === "'") {
+        const close = script.indexOf("'", at + 1);
+        text += script.slice(at + 1, close < 0 ? undefined : close);
+        at = close < 0 ? script.length : close + 1;
+      } else if (c === '"') text += quoted();
+      else if (c === "\\") {
+        text += script[at + 1] === "\n" ? "" : (script[at + 1] ?? "");
+        at += 2;
+      } else text += inner() ?? script[at++];
+    }
+    return text;
+  };
+
+  const block = (end: string) => {
+    let words: string[] = [];
+    let ends: string[] = [];
+    const finish = () => {
+      add(words);
+      words = [];
+    };
+    while (at < script.length) {
+      const c = script[at];
+      if (c === end) {
+        at++;
+        break;
+      }
+      if (c === "\n") {
+        at++;
+        finish();
+        for (const last of ends) {
+          for (let line = ""; at < script.length && line !== last; ) {
+            const stop = script.indexOf("\n", at);
+            line = script.slice(at, stop < 0 ? undefined : stop).trim();
+            at = stop < 0 ? script.length : stop + 1;
+          }
+        }
+        ends = [];
+      } else if (/\s/.test(c)) at++;
+      else if (c === "#") while (at < script.length && script[at] !== "\n") at++;
+      else if (c === "<" || c === ">") {
+        const sign = /^(<<<|<<-?|[<>]\(|[<>]+[&|]?)/.exec(script.slice(at))?.[0] ?? c;
+        at += sign.length;
+        if (sign.endsWith("(")) {
+          block(")");
+          continue;
+        }
+        if (/^\d+$/.test(words.at(-1) ?? "") && /\d/.test(script[at - sign.length - 1]))
+          words.pop();
+        while (script[at] === " ") at++;
+        const target = word(end);
+        if (sign === "<<" || sign === "<<-") ends.push(target);
+      } else if (c === "(") {
+        at++;
+        finish();
+        block(")");
+      } else if (/[;&|)]/.test(c)) {
+        at++;
+        finish();
+      } else words.push(word(end));
+    }
+    finish();
+  };
+
+  block("");
+  return found;
+}
+
+const shells = new Set(["Bash", "bash", "shell", "exec_command"]);
+
+// One call is several updates: the first names the tool, and a later one has its end.
+function linesOf(notices: Notice[]): Json[] {
+  const calls = new Map<unknown, Update>();
+  for (const { update = {} } of notices) {
+    if (!/^tool_call/.test(update.sessionUpdate ?? "")) continue;
+    const known = calls.get(update.toolCallId) ?? {};
+    const input = { ...(known.rawInput as Json), ...(update.rawInput as Json) };
+    const meta = { ...known._meta, ...update._meta };
+    calls.set(update.toolCallId, { ...known, ...update, rawInput: input, _meta: meta });
+  }
+  return notices.map((notice) => {
+    const line = lineOf(notice);
+    const call = line.kind === "tool" ? calls.get(line.call) : undefined;
+    const script = (call?.rawInput as Json | undefined)?.command;
+    if (call?.kind !== "execute" || typeof script !== "string") return line;
+    if (call.name !== undefined && !shells.has(String(call.name))) return line;
+    const code = (call._meta?.terminal_exit as Json | undefined)?.exit_code ?? 0;
+    return { ...line, runs: commandsIn(script), done: call.status === "completed" && code === 0 };
+  });
+}
+
 function lineOf(notice: Notice): Json {
   const update = notice.update ?? {};
   const line: Json = {
@@ -160,22 +310,28 @@ function lineOf(notice: Notice): Json {
 }
 
 async function call(verb: string, role: string, rest: string[]): Promise<unknown> {
-  if (verb === "who") {
-    const named: Json = {};
+  if (verb === "lines") return linesOf((await Bun.stdin.json()) as Notice[]);
+  if (verb === "roles") {
+    const roles: Json = {};
     for (const each of readdirSync(homes)) {
       const agent = await Agent.join(each).catch(() => undefined);
       if (!agent) continue;
-      named[each] = await agent.program();
+      const program = await agent.program();
+      const { first, last } = await agent.attach(false);
+      const lines = linesOf(await agent.history(first, last));
+      const given = lines.filter((line) => line.kind === "user").map((line) => line.text);
+      const runs = lines.flatMap((line) => (line.done ? (line.runs as string[]) : []));
+      roles[each] = { program, session: agent.session, given, runs: [...new Set(runs)] };
       agent.end();
     }
-    return named;
+    return roles;
   }
   const agent = await Agent.join(role);
   switch (verb) {
     case "read": {
       const program = await agent.program();
       const { log, first, last } = await agent.attach(false);
-      const lines = (await agent.history(first, last)).map(lineOf);
+      const lines = linesOf(await agent.history(first, last));
       return { program, session: agent.session, log, lines };
     }
     case "say": {
