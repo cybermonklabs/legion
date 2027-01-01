@@ -102,6 +102,7 @@ A command that parses or writes documents must install the store's block schema,
 
 Triggers of the delivery tables log each change in `delivery_changes`, and those of `issue_facts` and `issue_filings` log theirs in `delivery_changes_pending`.
 This server reads neither table, moves no row from one to the other and deletes no row of them.
+It still builds the index `delivery_changes_ref` of `delivery_changes` in the background where that index is missing, and where the table is missing too, each process logs that failed build once, with SQLSTATE 42P01.
 This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.
 A process of an earlier release can still write them during a roll.
 While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log can stand above the ids that the new log gives out, and that process would then pass over those events.
