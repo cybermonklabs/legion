@@ -89,6 +89,7 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from "../../api/client";
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   artifactRowQuery,
@@ -115,7 +116,6 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
-import { credentialPendingQuery } from "../credentials/pending";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
