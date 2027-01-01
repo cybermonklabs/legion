@@ -1604,13 +1604,9 @@ Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that t
 The key of a comment's window is made from `comment/` and the comment's id, while `owner_id` holds the id alone, so a key made from `owner_id` locks nothing that a writer holds.
 Migrations `20261223070000` and `20270101053000` rewrite the table under ACCESS EXCLUSIVE, which every vector write waits for.
 So where the fill has never run they empty the table first, and the fill then writes every vector; where the fill has begun, they keep every row and rewrite it.
-A rewrite also builds each graph of the table again under that lock, so drop large graphs first, as below.
-
-Where `DISPATCH_MEANING_VECTOR_ARMS` is on, turn it off in a deployment of its own before the one that carries such a migration, because the servers of the release before still answer searches while the migration runs.
-Turn it on again once the worker has built every graph again and `graphs_left` is 0 in its log line `dispatch: meaning vector prewarm session read`, which says that each graph is recorded warm.
-With the arms on, a search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
+A rewrite also builds each graph of the table again under that lock, and searches and writes wait for it, so drop large graphs first, by the steps in [The graphs](#the-graphs).
+With `DISPATCH_MEANING_VECTOR_ARMS` on and the fill done, a search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
 So a search that waits for the migration can lose its results by meaning, and its answer does not say so.
-The new graphs are cold too, and until they are warm a search leaves large slices of documents and comments out and marks its answer `meaning_partial`.
 With the arms off, a search reads the table only where its request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
 Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
@@ -1719,7 +1715,7 @@ To run the first fill:
 5. The fill takes the kinds in the order of `meaning_vectors_fill_order()`: the parts of asks, the issues and the messages first.
    Before the kind that `pause_before` names, which the migration set to `comment_block`, it pauses itself once and empties that column.
    From there the fill has passed every vector of the three kinds (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-   A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` takes the vector of a text without a copy from `embeddings`.
+   A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
    To copy the comments and the documents, and then to build the graphs, run `update meaning_vectors_fill set paused = false;`.
 
 Once a partition's graphs exist, a vector copied by a write of its source also inserts into its kind's graph inside that statement, holding the source row's locks until commit.
@@ -1785,6 +1781,24 @@ To drop a graph, for instance to free its disk or to have it built again:
    `select indexrelid::regclass from pg_index where indrelid = 'public.<partition>'::regclass;` names the graphs of a partition.
 
 4. Run `update meaning_vectors_fill set paused = false;` to have the graph built again.
+
+To deploy a migration that rewrites the table, such as `20270101053000`, where the fill is done:
+
+1. Where `DISPATCH_MEANING_VECTOR_ARMS` is on, turn it off in a deployment of its own and let that finish, because the servers of the release before still answer searches while the migration runs.
+   Until step 6, a search does not find a comment or a document that shares no word with it, and its answer does not say so.
+
+2. Do steps 1 to 3 of dropping a graph, above, for the large graphs.
+   Leave the fill paused, because the worker would build them again before the migration.
+
+3. Deploy the release that carries the migration.
+
+4. Run `update meaning_vectors_fill set paused = false;`, because no migration lifts the pause of step 2.
+
+5. Wait until the query in step 3 of dropping a graph names every graph of each partition again.
+   Then wait until a later log line `dispatch: meaning vector prewarm session read` says `graphs_left` 0: that number counts the graphs that are built and not yet warm, and leaves a missing graph out.
+
+6. Turn the arms on again, where step 1 turned them off.
+   With the arms on before the graphs are warm, a search leaves large slices of documents and comments out and marks its answer `meaning_partial`.
 
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
