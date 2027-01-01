@@ -4419,6 +4419,109 @@ describe("the subscribes and unsubscribes of one session", () => {
     for (const call of silent) expect(await call).toBeInstanceOf(EnvoyUnansweredError);
   });
 
+  test("unsubscribes that stand side by side go out together, and a subscribe behind them once the last one is answered", async () => {
+    const listener = heldListener([TOPIC, OTHER_TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const removals = [TOPIC, OTHER_TOPIC].map((topic) =>
+      client.unsubscribe({ sessionID: SESSION, topics: [topic] })
+    );
+    const follow = client.subscribe(registration([TOPIC]));
+    await turn();
+    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+
+    listener.arrivals[1]?.answer();
+    await removals[1];
+    await turn();
+    expect(listener.arrivals).toHaveLength(2);
+    listener.arrivals[0]?.answer();
+    await removals[0];
+    await turn();
+    expect(listener.calls().slice(2)).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[2]?.answer();
+
+    await follow;
+    expect([...listener.row]).toEqual([TOPIC]);
+  });
+
+  test("an unsubscribe asked for while a subscribe waits goes out after it, though only an unsubscribe is on the wire", async () => {
+    const listener = heldListener([TOPIC, OTHER_TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const calls = Promise.all([
+      client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }),
+      client.subscribe(registration([TOPIC])),
+      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+    ]);
+    for (const sent of [1, 2, 3]) {
+      await turn();
+      expect(listener.arrivals).toHaveLength(sent);
+      listener.arrivals[sent - 1]?.answer();
+    }
+    await calls;
+
+    expect(listener.calls()).toEqual([
+      `unsubscribe ${SESSION}`,
+      `subscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+    ]);
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("a subscribe behind several calls has one bound for its whole wait, and once it gives up the unsubscribe behind it goes out beside the open one", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+    const remove = (topic: string) => client.unsubscribe({ sessionID: SESSION, topics: [topic] });
+    let failure: unknown;
+
+    void failureOf(client.subscribe(registration([])));
+    const answered = remove(TOPIC);
+    void failureOf(remove(TOPIC));
+    void client.subscribe(registration([TOPIC])).catch((error: unknown) => {
+      failure = error;
+    });
+    await passSilentCall();
+    expect(listener.calls().slice(2)).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+    listener.arrivals[2]?.answer();
+    await answered;
+
+    const last = remove(OTHER_TOPIC);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect({ failure, sent: listener.arrivals.length }).toEqual({ failure: undefined, sent: 4 });
+    await pass(1);
+    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+    expect(listener.arrivals[4]?.topics).toEqual([OTHER_TOPIC]);
+    listener.arrivals[4]?.answer();
+
+    await last;
+    expect(listener.calls().slice(2)).toEqual(
+      Array.from({ length: 3 }, () => `unsubscribe ${SESSION}`)
+    );
+  });
+
+  test("an unsubscribe whose wait ends leaves the one behind it waiting for the subscribe on the wire", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    const remove = () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+
+    void failureOf(client.subscribe(registration([TOPIC])));
+    void failureOf(client.subscribe(registration([TOPIC])));
+    const first = failureOf(remove());
+    await passSilentCall();
+    const second = remove();
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    expect(await first).toBeInstanceOf(EnvoyUnreachedError);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    expect(listener.calls()).toEqual(Array.from({ length: 4 }, () => `subscribe ${SESSION}`));
+
+    listener.arrivals[3]?.answer();
+    await turn();
+    expect(listener.calls().slice(4)).toEqual([`unsubscribe ${SESSION}`]);
+    listener.arrivals[4]?.answer();
+    await second;
+    expect([...listener.row]).toEqual([]);
+  });
+
   test("the call behind a refused one goes out at once", async () => {
     const listener = heldListener([TOPIC]);
     const client = clientOn(listener.fetch);

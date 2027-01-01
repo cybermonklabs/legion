@@ -1100,6 +1100,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     if (config.stopping?.() === true) return send();
     return inInterestTurn(
       {
+        call,
         fetch: config.fetch,
         sessionID,
         waitMs: interestWaitMs,

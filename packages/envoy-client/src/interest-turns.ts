@@ -1,25 +1,19 @@
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { EnvoyFetch } from "./transport";
 
-type Waiting = (() => void)[];
+type InterestCall = "subscribe" | "unsubscribe";
 
-const turns = new WeakMap<EnvoyFetch, Map<string, Waiting>>();
+type Turn = { readonly call: InterestCall; readonly begin: () => void };
 
-async function turnIn(waiting: Waiting, waitMs: number, waitedOut: () => Error): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    waiting.splice(waiting.indexOf(resolve), 1);
-    reject(waitedOut());
-  }, waitMs);
-  waiting.push(resolve);
-  try {
-    await promise;
-  } finally {
-    clearTimeout(timer);
-  }
+const turns = new WeakMap<EnvoyFetch, Map<string, Turn[]>>();
+
+function begun(asked: readonly Turn[]): readonly Turn[] {
+  const subscribe = asked.findIndex(({ call }) => call === "subscribe");
+  return subscribe === -1 ? asked : asked.slice(0, Math.max(subscribe, 1));
 }
 
 export type InterestTurn = {
+  readonly call: InterestCall;
   readonly fetch: EnvoyFetch;
   readonly sessionID: string;
   readonly waitMs: number;
@@ -27,21 +21,26 @@ export type InterestTurn = {
 };
 
 export async function inInterestTurn<Result>(
-  { fetch, sessionID, waitMs, waitedOut }: InterestTurn,
+  { call, fetch, sessionID, waitMs, waitedOut }: InterestTurn,
   send: () => Promise<Result>
 ): Promise<Result> {
   const session = taskSubagentOwner(sessionID) ?? sessionID;
-  const sessions = turns.get(fetch) ?? new Map<string, Waiting>();
+  const sessions = turns.get(fetch) ?? new Map<string, Turn[]>();
   turns.set(fetch, sessions);
-  const ahead = sessions.get(session);
-  const waiting = ahead ?? [];
-  if (ahead === undefined) sessions.set(session, waiting);
-  else await turnIn(waiting, waitMs, waitedOut);
+  const asked = sessions.get(session) ?? [];
+  sessions.set(session, asked);
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const own: Turn = { call, begin: resolve };
+  asked.push(own);
   try {
+    if (!begun(asked).includes(own)) {
+      const timer = setTimeout(() => reject(waitedOut()), waitMs);
+      await promise.finally(() => clearTimeout(timer));
+    }
     return await send();
   } finally {
-    const next = waiting.shift();
-    if (next === undefined) sessions.delete(session);
-    else next();
+    asked.splice(asked.indexOf(own), 1);
+    if (asked.length === 0) sessions.delete(session);
+    for (const turn of begun(asked)) turn.begin();
   }
 }

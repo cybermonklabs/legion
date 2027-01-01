@@ -552,6 +552,44 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([]);
   });
 
+  test.each(
+    [
+      ["p2:unfollow:team:hold", "p2:dispatch-removal"],
+      ["p2:unfollow:team:lost", "p2:dispatch-removal"],
+      ["p2:unfollow:team:hold", "p2:unfollow:issue"],
+    ].flatMap(([open = "", removal = ""]) => [
+      { open, removal, end: [] },
+      { open, removal, end: ["kill:p1"] },
+    ])
+  )(
+    "a topic that one process leaves while its unsubscribe of another topic is open stays on the row once a second process follows it again: $open $removal $end",
+    async ({ open, removal, end }) => {
+      const run = await opening(1);
+      try {
+        for (const step of ["start", open, removal]) await run.play(step);
+        const before = (await run.observe(false)).log.length;
+        for (const step of ["p1:follow:issue", ...end]) await run.play(step);
+        await run.drain();
+        const seen = await run.observe(true);
+        const ofTopic = seen.log.filter(({ topics }) => names(topics, [ISSUE]));
+        const again = seen.log
+          .slice(before)
+          .find(({ process, op }) => process === "p1" && op === "subscribe")?.appliedAt;
+        const takenOff = ofTopic.filter(
+          ({ op, appliedAt = 0 }) => op === "unsubscribe" && appliedAt > (again ?? 0)
+        );
+        expect({
+          isFollowedAgain: again !== undefined,
+          takenOff,
+          stays: names(seen.row?.topics, [ISSUE]),
+          found: judge(seen),
+        }).toEqual({ isFollowedAgain: true, takenOff: [], stays: true, found: [] });
+      } finally {
+        await run.close();
+      }
+    }
+  );
+
   test("both heartbeats of a process reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1);
     try {

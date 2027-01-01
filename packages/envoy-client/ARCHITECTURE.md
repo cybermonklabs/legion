@@ -451,12 +451,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
 
-- A session's subscribes and unsubscribes go to the listener one after another, in the order in which the host asked for them (`src/interest-turns.ts`).
-  A call leaves once the one before it is answered, refused or given up, its second try included, so a slow subscribe cannot reach the listener after a newer unsubscribe of its topic.
+- A session's subscribe goes to the listener after each subscribe and unsubscribe that the host asked for before it, and an unsubscribe after each subscribe asked for before it (`src/interest-turns.ts`).
+  A call that waits leaves once each of those is answered, refused or given up, its second try included, so a slow subscribe cannot reach the listener after a newer unsubscribe of its topic.
+  Unsubscribes with no subscribe between them go out together, so a slow one holds no other back while another process of the session follows the other's topic again.
+  They leave the same row in either order, since the listener writes a row only over the revision that it read, and reads the row again where another write came first.
   A task subagent's calls stand in its parent session's order.
   Clients that send through one `fetch` function share a session's order, and a client with a `fetch` of its own keeps its own.
-  The wait and the call have separate bounds: a call waits for at most one whole call and one more try, 15.25 s by default, and has both of its own tries after that.
-  A call whose wait ends first is not sent and fails with `EnvoyUnreachedError`, so the host still owes it.
+  The wait and the call have separate bounds: a call waits for at most one whole call and one more try, 15.25 s by default, for all the calls before it together, and has both of its own tries after that.
+  A call whose wait ends first is not sent and fails with `EnvoyUnreachedError`, so the host still owes it, and the calls behind it no longer wait for it.
   The stop gate and `fenced` are read when a call leaves, and its body is fixed when the host asks for it.
   The stop's hand-back, the session's DELETE and a role claim do not wait.
 
