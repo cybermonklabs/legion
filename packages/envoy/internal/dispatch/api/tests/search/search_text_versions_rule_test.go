@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -665,26 +666,26 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	ctx := t.Context()
 	var queries []r3Query
 	for _, text := range r3Queries() {
-		reading := core.ReadSearchQueryForTest(text)
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
-		keys, err := core.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, core.SearchParametersNumberScopeForTest(parameters), (*core.SearchParametersViewerForTest(&parameters)))
+		reading := searchkit.ReadSearchQueryForTest(text)
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
+		keys, err := searchkit.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, searchkit.SearchParametersNumberScopeForTest(parameters), (*searchkit.SearchParametersViewerForTest(&parameters)))
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
-		(*core.SearchParametersOwnKeysForTest(&parameters)) = keys
+		(*searchkit.SearchParametersOwnKeysForTest(&parameters)) = keys
 		query := r3Query{text: text, sent: true}
 		if len(keys) == 0 {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', "+core.SearchWebsearchTextForTest+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
-				text, core.SearchReadingWordsOfForTest(core.SearchParametersQueryReadingForTest(parameters))).Scan(&nodes, &lexemes); err != nil {
+				"select numnode(websearch_to_tsquery('english', "+searchkit.SearchWebsearchTextForTest+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				text, searchkit.SearchReadingWordsOfForTest(searchkit.SearchParametersQueryReadingForTest(parameters))).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}
-			(*core.SearchParametersStopWordsOnlyForTest(&parameters)) = !lexemes
+			(*searchkit.SearchParametersStopWordsOnlyForTest(&parameters)) = !lexemes
 			query.sent = nodes > 0
 		}
-		query.ranksFirst, query.arguments = core.SearchParametersRanksFirstAtACutForTest(parameters), core.SearchQueryArgumentsForTest(t.Context(), parameters)
+		query.ranksFirst, query.arguments = searchkit.SearchParametersRanksFirstAtACutForTest(parameters), searchkit.SearchQueryArgumentsForTest(t.Context(), parameters)
 		queries = append(queries, query)
 	}
 	return queries
@@ -700,7 +701,7 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 		}
 		bound := map[bool]string{}
 		for _, ranksFirst := range []bool{true, false} {
-			statement := core.SearchAsOfQueryForTest(versions, ranksFirst, 0)
+			statement := searchkit.SearchAsOfQueryForTest(versions, ranksFirst, 0)
 			if storedRank {
 				if statement, err = r3RankOnStored(statement); err != nil {
 					return nil, err
@@ -727,7 +728,7 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), core.SearchStatementBoundForTest), searchGenericPlanSetting) {
+	for _, setting := range append(searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForTest), searchGenericPlanSetting) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
@@ -776,12 +777,12 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
 	const fromVersions = " as r\n    from (select "
-	ranked := core.SearchKeywordRankForTest("v.search") + fromVersions
+	ranked := searchkit.SearchKeywordRankForTest("v.search") + fromVersions
 	if strings.Count(statement, carried) != 2 || strings.Count(statement, ranked) != 2 {
 		return "", fmt.Errorf("the keyword statement does not hold %q twice and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
 	statement = strings.ReplaceAll(statement, carried, "v.search, v.match_search from text_versions v")
-	return strings.ReplaceAll(statement, ranked, core.SearchKeywordRankForTest("v.match_search")+fromVersions), nil
+	return strings.ReplaceAll(statement, ranked, searchkit.SearchKeywordRankForTest("v.match_search")+fromVersions), nil
 }
 
 func r3IssueVersionsNotIn(t *testing.T, database *store.Store, returned map[string]bool) []string {
