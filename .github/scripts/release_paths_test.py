@@ -6,6 +6,7 @@ asks go for its paths.
 
 import ast
 import fnmatch
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -60,6 +61,11 @@ def go_sources(family):
 
 def missed_by_git(files, paths):
     """The files that `git log -- <paths>` would not see, asked of git over a scratch index that holds them."""
+    return missed_by_git_each(files, [paths])[0]
+
+
+def missed_by_git_each(files, lists):
+    """missed_by_git for each of several lists of paths, over one scratch index."""
     with tempfile.TemporaryDirectory() as scratch:
         for path in files:
             (Path(scratch) / path).parent.mkdir(parents=True, exist_ok=True)
@@ -67,9 +73,31 @@ def missed_by_git(files, paths):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         subprocess.run(["git", "init", "-q"], cwd=scratch, env=env, check=True)
         subprocess.run(["git", "add", "-A"], cwd=scratch, env=env, check=True)
-        listed = subprocess.run(["git", "ls-files", "-z", "--", *paths], cwd=scratch, env=env, check=True,
-                                stdout=subprocess.PIPE, text=True).stdout.split("\0")
-    return sorted(set(files) - set(listed))
+        listed = [subprocess.run(["git", "ls-files", "-z", "--", *paths], cwd=scratch, env=env, check=True,
+                                 stdout=subprocess.PIPE, text=True).stdout.split("\0") for paths in lists]
+    return [sorted(set(files) - set(seen)) for seen in listed]
+
+
+@lru_cache(maxsize=None)
+def tracked_paths():
+    """The checkout's files: `git ls-files` in a checkout. Under Bazel, where the test runs in a copy of its
+    runfiles and no git repository, the paths of the //:tree_paths listing that LEGION_TREE_PATHS names: the
+    path of each source file of the //:tree aggregate, the files alone and none of their contents."""
+    listing = runfile("LEGION_TREE_PATHS", None)
+    if listing:
+        paths = Path(listing).read_text().split("\n")
+    else:
+        paths = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.split("\0")
+    paths = frozenset(path for path in paths if path)
+    if not paths:
+        raise AssertionError(f"no file listed in {listing or 'git ls-files'}: the test would read an empty checkout")
+    return paths
+
+
+@lru_cache(maxsize=None)
+def tracked_directories():
+    """Each directory that holds a tracked file, at any depth, as a path from the repository's root."""
+    return frozenset(path.rsplit("/", i)[0] for path in tracked_paths() for i in range(1, path.count("/") + 1))
 
 
 def plugin_packages(family):
@@ -217,15 +245,25 @@ class ReleasePathsTest(unittest.TestCase):
             self.assertEqual(uncovered, [])
 
     def test_no_exclude_cancels_a_path_its_list_names(self):
-        for family, entry in FAMILIES.items():
-            if not isinstance(entry, dict):
-                continue
-            for key in ("paths", "patch_paths"):
-                entries = entry.get(key, [])
-                named = {path.rstrip("/") for path in entries if not path.startswith(":(exclude)")}
-                with self.subTest(family=family, key=key):
-                    self.assertEqual([path for path in entries if path.startswith(":(exclude)")
-                                      and path.removeprefix(":(exclude)").rstrip("/") in named], [])
+        # release-bump.sh hands each list to `git log --`, so git answers, over a scratch index, whether a
+        # file that each named entry stands for survives the whole list, the exclusions included, in every
+        # spelling git reads (exact, a wildcard, a parent directory, :! and :^, magic words): the named file
+        # itself, or a file directly in a named directory (a tracked directory, or an entry ending in /).
+        directories = tracked_directories()
+        lists = {(family, key): entry.get(key, []) for family, entry in FAMILIES.items() if isinstance(entry, dict)
+                 for key in ("paths", "patch_paths")}
+        probes = {}
+        for where, entries in lists.items():
+            for path in entries:
+                if not path.startswith(":"):
+                    named = path.rstrip("/")
+                    probe = f"{named}/release-paths-probe" if path.endswith("/") or named in directories else named
+                    probes.setdefault(where, {})[probe] = path
+        every = {probe for own in probes.values() for probe in own}
+        for (where, entries), missed in zip(lists.items(), missed_by_git_each(every, list(lists.values()))):
+            with self.subTest(family=where[0], key=where[1]):
+                self.assertGreater(len(probes.get(where, {})), 0)
+                self.assertEqual([probes[where][probe] for probe in missed if probe in probes[where]], [])
 
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (

@@ -1,5 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
+load("//bazel:tree_paths.bzl", "tree_paths")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -726,6 +727,8 @@ harness_test(
         "release_paths_test",
     ],
     data = [
+        ".github/actions/legion-cli-release/action.yml",
+        ".github/actions/setup-bun/action.yml",
         ".github/legion-cli.json",
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
@@ -744,6 +747,7 @@ harness_test(
         ":legion_envoy_release_sources",
         ":legion_release_packages",
         ":legion_release_sources",
+        ":tree_paths",
         "//packages/cipher-client:package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
@@ -757,6 +761,7 @@ harness_test(
     env = {
         "LEGION_CLI_GO_TEST_BINARY": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture:go)",
         "LEGION_CLI_RELEASE_TEST_BINARY": "$(rlocationpath %s)" % _LEGION_CLI_RELEASE_TOOL,
+        "LEGION_TREE_PATHS": "$(rlocationpath :tree_paths)",
     },
 )
 
@@ -1041,6 +1046,12 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+# The checkout's file listing for a test that runs without git: release_paths_test.
+tree_paths(
+    name = "tree_paths",
+    srcs = [":tree"],
+)
 
 workspace_sources(
     name = "architecture_tree",
