@@ -112,6 +112,38 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	}
 }
 
+func TestAnIssueWriteFindsTheOrderOfAProjectThatItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newRankRig(t)
+	blocker := rig.Issue(t, apitest.BrokerTestProject, "Blocks an issue of the private project", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Waits for the blocker", map[string]any{"blocked_by": []string{blocker}})
+	apitest.SeedExec(t, rig.Database, "two issues to do", `update issues set status = 'todo' where key = any($1)`, []string{blocker, hidden})
+	rig.MakePrivate(t)
+	requests, outsider := rankOutsiderOn(t, rig)
+	ctx := store.WithViewer(t.Context(), outsider)
+	if err := pgx.BeginFunc(ctx, requests, func(tx pgx.Tx) error {
+		found, err := api.ServerLockRankOrdersForTest(rig.Served, ctx, tx, []string{blocker}, model.Actor{Kind: "user", ID: rankOutsider})
+		if err != nil {
+			return err
+		}
+		want := []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
+		slices.Sort(want)
+		if !slices.Equal(found, want) {
+			t.Errorf("a write of %s finds the orders of %v, want those of %v, since %s waits for it", blocker, found, want, hidden)
+		}
+		var seen int
+		if err := tx.QueryRow(ctx, `select count(*) from issues where key = $1`, hidden).Scan(&seen); err != nil {
+			return err
+		}
+		if seen != 0 {
+			t.Errorf("the writer sees %s, so this test cannot tell whose rights found its project", hidden)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("lock the orders that a write of %s moves: %v", blocker, err)
+	}
+}
+
 func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/projects/" + apitest.PrivateTestProject + "/rank-order"

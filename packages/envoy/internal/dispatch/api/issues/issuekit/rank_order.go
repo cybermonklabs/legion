@@ -37,7 +37,8 @@ func rankProjectsOf(ctx context.Context, q core.Queryer, write RankWrite) (rankP
 		return rankProjects{}, nil
 	}
 	var projects rankProjects
-	if err := q.QueryRow(ctx, `
+	err := store.AsOwnerIn(ctx, q, store.OwnerFindsMovedRankOrders, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with recursive reached(key) as (
 			select unnest($1::text[])
 			union
@@ -51,7 +52,9 @@ func rankProjectsOf(ctx context.Context, q core.Queryer, write RankWrite) (rankP
 			from affected a cross join lateral (select project_key, key, status from issues where key = a.key offset 0) i group by i.project_key
 		)
 		select coalesce(array_agg(key order by key), '{}'), coalesce(array_agg(key order by key) filter (where moved), '{}') from projects
-	`, write.Seeds, write.Enters, deliveryrank.UnorderedStatuses).Scan(&projects.all, &projects.moved); err != nil {
+	`, write.Seeds, write.Enters, deliveryrank.UnorderedStatuses).Scan(&projects.all, &projects.moved)
+	})
+	if err != nil {
 		return rankProjects{}, fmt.Errorf("read the projects whose delivery-rank order %v can move: %w", write.Seeds, err)
 	}
 	return projects, nil
@@ -72,7 +75,8 @@ func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 // revision of it would tell its readers that an issue hidden from them changed. A link that commits
 // while it waits can add a project, so it reads the set again under the locks and tries once more.
 //
-// It reads issues and links that the caller may not see, so it needs the rights of the tables' owner.
+// It reads issues and links that the caller may not see, so each route that reaches it declares
+// store.OwnerFindsMovedRankOrders.
 func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, actor model.Actor, also ...string) ([]string, error) {
 	projects, err := rankProjectsOf(ctx, tx, write)
 	if err != nil {

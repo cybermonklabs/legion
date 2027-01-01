@@ -2369,6 +2369,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A close, or any other write of an issue, therefore reads no order, and its time does not grow with the project.
   A write that changes an input of the order stages a row for each project whose order it can move, in `delivery_rank_order_wakes`, and its commit raises those projects' revisions, so two different orders never share a revision.
   It stages no project whose order holds none of the issues that it affects, because a new revision there would tell the project's readers that an issue hidden from them changed.
+  It finds these projects with the rights of the tables' owner (`store.OwnerFindsMovedRankOrders`): with the writer's own rights it would pass over a project that the writer cannot see, and that project's order would stay old without an error.
   Of an issue's status the order sees only four groups, so a step within one group stages nothing (`deliveryrank.StatusMoves`): a change of what `rankInputs` reads is a change of that function and of the writes that stage.
   The publisher reads the order in a snapshot without the project's lock, so no write waits for it, and then deletes only the rows that the snapshot held.
   It stores an order only above the revision of the last published one, and it never compares the keys: an order can go away and come back, and a daemon that read it in between needs the event.
