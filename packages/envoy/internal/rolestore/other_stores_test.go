@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,6 +36,78 @@ func TestALookAtAHubWithoutARoleServiceWritesNoErrorLine(t *testing.T) {
 	if got := lines.APIErrors(t); len(got) != 0 {
 		t.Errorf("one look wrote %d error lines: %v", len(got), got)
 	}
+}
+
+func TestEachLookAtAMissingStoreAsksForItOnce(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleGroupsBucket)
+	conn := testnats.Connect(t, infos.URL())
+	reader := rolestore.NewGroupReader(func() *nats.Conn { return conn })
+	for look := 1; look <= 5; look++ {
+		if read, err := reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); !errors.Is(err, rolestore.ErrNoRoleService) {
+			t.Fatalf("UNKNOWN: look %d finds %+v, %v, want a hub without a role service", look, read, err)
+		}
+		if asked := infos.Sent(); asked != look {
+			t.Errorf("after %d looks the store was asked for %d times", look, asked)
+		}
+	}
+}
+
+func TestAStoreThatCameAndWentIsAskedForAnew(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	admin, cluster := testnats.Connect(t, url), &testnats.Cluster{Servers: []*testnats.Server{server}}
+	stores := []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
+	var relays []*testnats.UnansweredRelay
+	for _, store := range stores {
+		for _, call := range []string{"INFO.", "MSG.GET."} {
+			relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM."+call+store)
+			relays, url = append(relays, relay), relay.URL()
+		}
+	}
+	conn := testnats.Connect(t, url)
+	reader := rolestore.NewGroupReader(func() *nats.Conn { return conn })
+	reads := func(when string, holds func(rolestore.GroupRead, error) bool) {
+		t.Helper()
+		var both sync.WaitGroup
+		for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+			both.Go(func() {
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+				defer cancel()
+				if read, err := reader.ReadGroup(ctx, key); !holds(read, err) {
+					t.Errorf("%s the read of %s gives %+v, %v", when, key, read, err)
+				}
+			})
+		}
+		both.Wait()
+	}
+	made := func() {
+		t.Helper()
+		for _, store := range stores {
+			rolestoretest.Make(t, cluster, admin, rolestoretest.Configs()[store])
+		}
+	}
+	made()
+	reads("while both stores stand empty", func(read rolestore.GroupRead, err error) bool {
+		return err == nil && read.Stores[0].Said == roles.GroupAbsent && read.Stores[1].Said == roles.GroupAbsent
+	})
+	for _, store := range stores {
+		rolestoretest.Delete(t, admin, store)
+	}
+	reads("once both stores are gone", func(_ rolestore.GroupRead, err error) bool { return errors.Is(err, rolestore.ErrNoRoleService) })
+	for _, relay := range relays {
+		relay.Arm(1 << 30)
+	}
+	reads("in the silence after that", func(read rolestore.GroupRead, _ error) bool {
+		return rolestore.Silent(read.Stores[0].Why) && rolestore.Silent(read.Stores[1].Why)
+	})
+	for _, relay := range relays {
+		relay.Arm(0)
+	}
+	made()
+	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupService})
+	reads("once both stores are back with their records", func(read rolestore.GroupRead, err error) bool { return err == nil && read.Stop == "" && read.Whole })
 }
 
 func unanswered(cause error) error { return fmt.Errorf("%w: %w", bus.ErrUnanswered, cause) }

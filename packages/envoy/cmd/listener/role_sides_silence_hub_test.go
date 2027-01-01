@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -273,6 +274,58 @@ func (h *heardKinds) asks(ctx context.Context, part string, ask func() []error) 
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.ends[part]++
+	}
+}
+
+func TestStoresThatCameAndWentStopNoRoleWithoutAMetaLeader(t *testing.T) {
+	t.Parallel()
+	hub, logs, clk := startLeaderlessHub(t), &logtest.Buffer{}, clocktest.New(time.Now())
+	sides := hub.listener(t, hub.connect(t), logs)
+	sides.clk = clk
+	admin := testnats.Connect(t, hub.Servers[hub.follower].URL())
+	sees := func(what string, holds func(small roleKey) bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (string, bool) {
+			err := sides.lookAtAll(testwait.Context(t))
+			now := sides.now()
+			return fmt.Sprintf("%v, %+v, %+v", err, now.small, now.rest), holds(now.small) && holds(now.rest)
+		})
+	}
+	standsEmpty := func(key roleKey) bool {
+		return key.stores[0].Said == roles.GroupAbsent && key.stores[1].Said == roles.GroupAbsent
+	}
+	made := func() {
+		t.Helper()
+		for _, bucket := range groupStores {
+			rolestoretest.Make(t, hub.Cluster, admin, rolestoretest.Configs()["KV_"+bucket])
+		}
+	}
+	made()
+	sees("the listener to see two stores without a record", standsEmpty)
+	for _, bucket := range groupStores {
+		rolestoretest.Delete(t, admin, "KV_"+bucket)
+	}
+	sees("the listener to hear that there are no such stores", func(key roleKey) bool { return key.none })
+	hub.loseTheMetaLeader(t)
+	for since := roleKeyServes - time.Second; since < 3*roleKeyServes && !t.Failed(); since += roleKeyServes - time.Second {
+		clk.Advance(roleKeyServes - time.Second)
+		if err := sides.lookAtAll(testwait.Context(t)); err == nil {
+			t.Errorf("UNKNOWN: a hub without a meta leader answered a look:\n%s", logs)
+		}
+		for _, role := range []string{sidesRole, sidesSmall} {
+			if err := sides.serves(role); err != nil {
+				t.Errorf("%s after the last answer: %v\n%s", since, err, logs)
+			}
+		}
+	}
+	for _, member := range hub.others {
+		hub.Servers[member].Start(t)
+	}
+	hub.AwaitReady(t)
+	made()
+	sees("the listener to see the two stores that are made again", standsEmpty)
+	if sides.now().goesOn() {
+		t.Error("the listener goes on as without a role service, and the two stores are there again")
 	}
 }
 

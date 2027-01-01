@@ -204,7 +204,11 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	if err == nil {
 		read.at, err = s.clock(ctx, bucket)
 	}
-	if err != nil && bucket != nil && !bus.BucketMissing(err) {
+	switch {
+	case err == nil || bucket == nil:
+	case bus.BucketMissing(err):
+		s.bucket.CompareAndSwap(bucket, nil)
+	default:
 		err = afterAnAnswer(err)
 	}
 	if errors.Is(err, ErrGroupsUnwritten) {
