@@ -54,7 +54,7 @@ func (state *startupState) startDelivery() {
 			state.exitBoot()
 		}
 		if repair != nil {
-			reconcile.WithCIRepair(repair)
+			reconcile.WithCIRepair(repair, boot.CIRepairPassLimit)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() {

@@ -15,6 +15,8 @@
 //   - A claim names one earlier conversation, whose messages then go to the session that named it, also when that
 //     conversation has no role and no registration any more. While the holder of the role counts as alive, only a
 //     claim that names the holder gets the role.
+//   - When a registration has ended, another session that asks for the role gets it, and a message to the session
+//     or to the role wakes the agent.
 package beside
 
 import (
