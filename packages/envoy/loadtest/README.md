@@ -278,7 +278,7 @@ A block asks questions of one Dispatch at a steady rate: at the head it first tr
 It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
 The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`, and the server's own work in a try is the line's time less its `embed_ms`, `search_ms` and `model_ms`.
 A try that Dispatch does not answer within those 15.5 seconds counts as a comparison not made, with the time of its line, whose status is 499.
-A try that never began its search has no `search_ms` in its line: the times of the search leave it out, and the report says how many such tries there were.
+The report gives the embedder, the search and the model each the times of the tries that began that step, and says how many did; a try's wait for its turn to search counts as its search, also where no turn came.
 `report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
 With `-margin` it decides nothing, and exits 5, where the head lies within that many ms of that bound: more blocks must then decide.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.

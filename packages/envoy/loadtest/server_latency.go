@@ -43,10 +43,9 @@ type requestLine struct {
 	agent     string
 	path      string
 	dryRun    bool
-	embedMs   int64
-	searched  bool
-	searchMs  int64
-	modelMs   int64
+	embedMs   *int64
+	searchMs  *int64
+	modelMs   *int64
 }
 
 func isRequestLine(line string) bool {
@@ -83,6 +82,11 @@ func damagedLineTime(line string) time.Time {
 	value, _ := dispatchlog.RawField(line, "time")
 	at, _ := time.Parse(time.RFC3339Nano, value)
 	return at
+}
+
+func stepMs(value string) (*int64, error) {
+	ms, err := strconv.ParseInt(value, 10, 64)
+	return &ms, err
 }
 
 func parseRequestLine(line string) (requestLine, error) {
@@ -127,12 +131,11 @@ func parseRequestLine(line string) (requestLine, error) {
 		case "dry_run":
 			r.dryRun, err = strconv.ParseBool(value)
 		case "embed_ms":
-			r.embedMs, err = strconv.ParseInt(value, 10, 64)
+			r.embedMs, err = stepMs(value)
 		case "search_ms":
-			r.searched = true
-			r.searchMs, err = strconv.ParseInt(value, 10, 64)
+			r.searchMs, err = stepMs(value)
 		case "model_ms":
-			r.modelMs, err = strconv.ParseInt(value, 10, 64)
+			r.modelMs, err = stepMs(value)
 		}
 		if err != nil {
 			return r, fmt.Errorf("%s=%q does not parse", field.key, clipField(value))

@@ -64,7 +64,6 @@ func sideOfAskComparison(blocks []askComparisonBlock) askComparisonSide {
 		side.TryModelMs = append(side.TryModelMs, block.TryModelMs...)
 		side.TryOwnMs = append(side.TryOwnMs, block.TryOwnMs...)
 		side.Unanswered += block.Unanswered
-		side.Unsearched += block.Unsearched
 		side.CreateMs = append(side.CreateMs, block.CreateMs...)
 		side.CreateAloneMs = append(side.CreateAloneMs, block.CreateAloneMs...)
 		if len(block.CreateAloneMs) > 0 {
@@ -129,19 +128,18 @@ func printAskComparisonSides(out io.Writer, sides []askComparisonSide) {
 		if s.Side != askComparisonHead {
 			continue
 		}
-		b.WriteString("\n| A try | p50 | p95 | p99 | Longest |\n| --- | --- | --- | --- | --- |\n")
+		b.WriteString("\n| A try | Tries that began it | p50 | p95 | p99 | Longest |\n| --- | --- | --- | --- | --- | --- |\n")
 		for _, part := range []struct {
 			name  string
 			times []int64
-		}{{"whole", s.TryMs}, {"the embedder", s.TryEmbedMs}, {"the search", s.TrySearchMs}, {"the model", s.TryModelMs}, {"its own work", s.TryOwnMs}} {
-			_, _ = fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", part.name, percentileCell(part.times, 50), percentileCell(part.times, 95), percentileCell(part.times, 99), percentileCell(part.times, 100))
+		}{{"whole", s.TryMs}, {"the embedder", s.TryEmbedMs}, {"the search and its wait for a turn", s.TrySearchMs}, {"the model", s.TryModelMs}, {"its own work", s.TryOwnMs}} {
+			_, _ = fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s |\n", part.name, len(part.times), percentileCell(part.times, 50), percentileCell(part.times, 95), percentileCell(part.times, 99), percentileCell(part.times, 100))
 		}
 		_, _ = fmt.Fprintf(&b, "\n%s: comparisons not made: %s", s.Side, shareOf(s.notMade(), s.Compared))
 		for _, reason := range slices.Sorted(maps.Keys(s.NotMade)) {
 			_, _ = fmt.Fprintf(&b, "; %s: %d", reason, s.NotMade[reason])
 		}
 		_, _ = fmt.Fprintf(&b, ".\n%s: tries that Dispatch did not answer within %s: %d", s.Side, askComparisonLimit, s.Unanswered)
-		_, _ = fmt.Fprintf(&b, ".\n%s: tries that began no search, which the times of the search leave out: %d", s.Side, s.Unsearched)
 		_, _ = fmt.Fprintf(&b, ".\n%s: refusals that came in time, of the verdicts that named a question: %s.\n", s.Side, shareOf(s.Refusals, s.Named))
 	}
 	_, _ = io.WriteString(out, b.String())

@@ -244,7 +244,6 @@ type askComparisonCosts struct {
 	TryModelMs     []int64        `json:"try_model_ms,omitempty"`
 	TryOwnMs       []int64        `json:"try_own_ms,omitempty"`
 	Unanswered     int            `json:"tries_without_an_answer,omitempty"`
-	Unsearched     int            `json:"tries_without_a_search,omitempty"`
 	CreateMs       []int64        `json:"create_ms"`
 	CreateAloneMs  []int64        `json:"create_without_search_ms"`
 	PoolWaits      int            `json:"creates_that_waited_for_a_connection"`
@@ -568,15 +567,18 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 		}
 	}
 	for _, line := range lines.tries {
-		costs.TryMs = append(costs.TryMs, line.elapsedMs)
-		costs.TryEmbedMs = append(costs.TryEmbedMs, line.embedMs)
-		if line.searched {
-			costs.TrySearchMs = append(costs.TrySearchMs, line.searchMs)
-		} else {
-			costs.Unsearched++
+		own := line.elapsedMs
+		for _, step := range []struct {
+			took  *int64
+			times *[]int64
+		}{{line.embedMs, &costs.TryEmbedMs}, {line.searchMs, &costs.TrySearchMs}, {line.modelMs, &costs.TryModelMs}} {
+			if step.took != nil {
+				*step.times = append(*step.times, *step.took)
+				own -= *step.took
+			}
 		}
-		costs.TryModelMs = append(costs.TryModelMs, line.modelMs)
-		costs.TryOwnMs = append(costs.TryOwnMs, max(line.elapsedMs-line.embedMs-line.searchMs-line.modelMs, 0))
+		costs.TryMs = append(costs.TryMs, line.elapsedMs)
+		costs.TryOwnMs = append(costs.TryOwnMs, max(own, 0))
 	}
 	for _, sent := range []struct {
 		what         string
