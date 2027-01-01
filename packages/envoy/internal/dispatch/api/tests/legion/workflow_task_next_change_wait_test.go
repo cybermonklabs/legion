@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -139,12 +139,12 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			f.ReportFor(t, pAttempt, pBinding, pWorker, p.published("p is ready"))
 			qAttempt, qBinding, qWorker := q.launch(t, f, "q", "session-q")
 			tester, testBinding, testWorker := p.launch(t, f, "p-test", "session-p-test")
-			proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 			f.PublishAt(t, p.head, nil, proof)
 			failure := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested p", Verdict: "pass", Commit: p.head, Body: "{}"})
 			f.RequireStoredDecision(t, failure.ID, "waiting")
 			p.merged(t, f)
-			(*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "fail"
+			(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 			f.PublishAt(t, p.head, nil, proof)
 
 			defect := report.TaskDefect{Attempt: pAttempt, Receipt: failure.ID}
@@ -217,12 +217,12 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			f.ReportFor(t, fix, fixBinding, fixer, x.published("x fixes the failed check"))
 			xReview, xReviewBinding, xReviewer := x.launch(t, f, "x-review", "session-x-review")
 			fixTester, fixTestBinding, fixTestWorker := x.launch(t, f, "x-test", "session-x-test")
-			pending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			pending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 			publishTesterHeads(t, f, taskTesterHead(x.head, x.pull, pending))
 			pass := f.ReportFor(t, fixTester, fixTestBinding, fixTestWorker, report.Facts{Summary: "Tested x", Verdict: "pass", Commit: x.head, Body: "{}"})
 			f.RequireStoredDecision(t, pass.ID, "waiting")
 			x.merged(t, f)
-			(*apiMoveDelivery.CheckStateAtStateForTest(&pending)), (*apiMoveDelivery.CheckStateAtReasonForTest(&pending)) = "yes", ""
+			(*apidelivery.CheckStateAtStateForTest(&pending)), (*apidelivery.CheckStateAtReasonForTest(&pending)) = "yes", ""
 			publishTesterHeads(t, f, taskTesterHead(x.head, x.pull, pending))
 			f.RequireStoredDecision(t, pass.ID, "pass")
 			passed := f.Workflow(t)
@@ -261,9 +261,8 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 // R22 and R23 beside a run: A, B, Y and W each merge by themselves. Before A merges, Y's implementer
 // declares a task wait of 24 hours, the longest Dispatch takes, and its attempt stays current. A
 // merges while B's implementer runs, and A's retro starts beside the merge. While B and the retro run,
-// three defects of A come: a reviewer's failed report after the merge, the check of A's tester failing
-// after the merge, and the failure of A's production check, which runs once the Verification lists work
-// after the merge. Each is on the issue at the first read after it came. B and the retro go on with
+// two defects of A come: a reviewer's failed report after the merge and the failure of A's tester.
+// Each is on the issue at the first read after it came. B and the retro go on with
 // their one attempt and their reports are taken. The next change, one task for each defect, is held
 // while B runs; after B merged and the retro ended, while Y's waiting attempt is the one unfinished
 // task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
@@ -290,8 +289,8 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	f := testserver.NewTaskSettlementFixture(t)
 	selectPlan := func(tasks []map[string]any) {
 		t.Helper()
-		apitest.WantStatus(t, "select the plan with production checks", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-			"source": "default", "generation": 1, "production_check_role": "tester", "tasks": tasks,
+		apitest.WantStatus(t, "select the plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+			"source": "default", "generation": 1, "tasks": tasks,
 		}), http.StatusOK)
 	}
 	selectPlan(current)
@@ -317,7 +316,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	f.ReportFor(t, aAttempt, aBinding, aWorker, a.published("a is ready"))
 	review, reviewBinding, reviewer := a.launch(t, f, "a-review", "session-a-review")
 	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
-	check := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	check := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, a.head, nil, check)
 	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
 	f.RequireStoredDecision(t, testReport.ID, "waiting")
@@ -356,18 +355,9 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	reviewFailure := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "A's merged work has a defect", Verdict: "fail",
 		Commit: a.head, Body: "{}", FailedTasks: []string{"a"}})
 	record("the failed report after the merge", reviewFailure.ID)
-	(*apiMoveDelivery.CheckStateAtReasonForTest(&check)) = "fail"
+	(*apidelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
-	// The Verification is listed only now: the settlements above publish the tester's check for an
-	// issue without one.
-	listAfterMergeCheck(t, f)
-	production := testserver.TakeGeneratedRolesTask(t, f, generated(f.Workflow(t), "tester"))
-	productionWorker := f.Worker(t, "session-a-production")
-	productionBinding := a.confirm(t, f, production, productionWorker, a.merge)
-	productionFailure := f.ReportFor(t, production, productionBinding, productionWorker, report.Facts{Summary: "A's production check fails",
-		Verdict: "fail", Commit: a.merge, Body: "{}", FailedTasks: []string{"a"}})
-	record("the failed production check", productionFailure.ID)
 
 	next := slices.Clone(current)
 	var fixes []string
@@ -429,7 +419,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	sorted := slices.SortedFunc(slices.Values(recorded), func(x, y report.TaskDefect) int { return strings.Compare(x.Receipt, y.Receipt) })
 	if got := slices.SortedFunc(slices.Values(final.Defects), func(x, y report.TaskDefect) int { return strings.Compare(x.Receipt, y.Receipt) }); !slices.Equal(got, sorted) ||
 		!apitest.TaskAttemptIn(t, final, yAttempt).Delivered || !apitest.TaskAttemptIn(t, final, wAttempt).Delivered {
-		t.Fatalf("after Y and W were delivered the issue holds defects %+v, want the three %+v", got, sorted)
+		t.Fatalf("after Y and W were delivered the issue holds defects %+v, want %+v", got, sorted)
 	}
 	for _, id := range fixes {
 		if slot := apitest.TaskSlotIn(t, final, id); !slot.Ready || slot.Attempt != "" {

@@ -103,6 +103,7 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-disclosure: var(--color-disclosure);
   --app-warning-line: var(--color-warning-line);
   --app-attention-text: var(--color-attention-text);
   --app-attention-tint: var(--color-attention-tint);
@@ -130,6 +131,7 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-disclosure: var(--color-page-quiet);
   --color-warning-line: var(--color-page-waiting);
   --color-attention-text: var(--color-page-waiting-text);
   --color-attention-tint: var(--color-page-waiting-tint);
@@ -157,6 +159,7 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-disclosure: var(--app-disclosure);
   --color-warning-line: var(--app-warning-line);
   --color-attention-text: var(--app-attention-text);
   --color-attention-tint: var(--app-attention-tint);
@@ -184,6 +187,7 @@ a {
   --color-text-disabled: var(--color-rail-ink-muted);
   --color-accent: var(--color-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-rail-ink-secondary);
   --color-empty-state: var(--color-rail-ink-muted);
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
@@ -203,6 +207,7 @@ a {
   --color-text-disabled: var(--color-icon-rail-text);
   --color-accent: var(--color-icon-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-icon-rail-text);
   --color-empty-state: var(--color-icon-rail-text);
   --color-primary: var(--color-icon-rail-accent);
   --color-on-primary: var(--color-icon-rail);
