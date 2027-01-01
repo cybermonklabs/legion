@@ -30,6 +30,7 @@ export function SubscribersList({
 }): ReactNode {
   const refused = subscribers.unsubscribe.variables;
   const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const retryUnsubscribe = subscribers.unsubscribe.retry;
   const box = useRef<HTMLDivElement>(null);
   const pages = useListPages();
   const drawnUnsubscribes = (): readonly DrawnUnsubscribe[] =>
@@ -118,9 +119,12 @@ export function SubscribersList({
         <DetailsErrorLine
           failure={unsubscribeRefusal.count}
           message={unsubscribeFailure(unsubscribeRefusal.error)}
-          onRetry={() => {
-            if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
-          }}
+          onRetry={
+            retryUnsubscribe &&
+            (() => {
+              if (!subscribers.unsubscribe.isPending) retryUnsubscribe();
+            })
+          }
           refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
           {...writeRetry}
         />

@@ -16,8 +16,7 @@ import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -128,6 +127,12 @@ export function IssueHeader({
     updateIssue.isError &&
     !statusPickOnly(updateIssue.variables?.input) &&
     !writes.parentSaveFailed;
+  const pinFailure = writeFailure(
+    writes.pin,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
 
   const stateLine = (part: "all" | "pull" | "state") => (
     <HeaderStateLine
@@ -258,10 +263,8 @@ export function IssueHeader({
         ) : null}
         <RefusalLine
           failed={writes.pin.isError}
-          message={
-            stoppedNote(writes.pin, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => writes.pinGuard.retryLast(writes.pin)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => writes.pinGuard.retryLast(writes.pin) : undefined}
           pending={writes.pin.isPending}
         />
         {writes.titleRefusal !== null ? (
@@ -299,7 +302,7 @@ function RefusalLine({
 }: {
   failed: boolean;
   message: string;
-  onRetry: () => void;
+  onRetry: (() => void) | undefined;
   pending: boolean;
 }): ReactNode {
   const [drawn, setDrawn] = useState(failed);

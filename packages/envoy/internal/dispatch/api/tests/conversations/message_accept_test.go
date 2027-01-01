@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -165,7 +166,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		t.Logf("the %s accept %s", apiVersion, row.name)
 		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
 			"message_id="+root.ID, "envoy_stored_at="+wantStoredAt, "plugin_receipt_to_accept_ms="+wantElapsed)
-		delivery := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accepted)
+		delivery := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, accepted)
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
@@ -177,7 +178,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if repeat.Code != repeatStatus {
 			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
 		} else if apiVersion == "v2" {
-			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
+			replayed := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
 				replayed.MessageID != root.ID || replayed.Body != body ||
 				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {

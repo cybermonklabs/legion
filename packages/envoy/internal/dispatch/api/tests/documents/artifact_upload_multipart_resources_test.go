@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
@@ -44,12 +45,12 @@ func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
 		return r, file
 	}
 	warm, _ := request(4096)
-	if _, err := documents.RepeatedUploadActorForTest(warm, core.ArtifactUploadMediaTypeForTest(warm)); err != nil {
+	if _, err := documents.RepeatedUploadActorForTest(warm, documentkit.ArtifactUploadMediaTypeForTest(warm)); err != nil {
 		t.Fatalf("warm upload inspection: %v", err)
 	}
 	for _, size := range []int64{256 << 10, 20 << 20} {
 		r, file := request(size)
-		media := core.ArtifactUploadMediaTypeForTest(r)
+		media := documentkit.ArtifactUploadMediaTypeForTest(r)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		actor, err := documents.RepeatedUploadActorForTest(r, media)
@@ -87,7 +88,7 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	body := &apitest.CountingBody{Reader: io.MultiReader(readers...)}
 	r := httptest.NewRequest(http.MethodPost, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	_, err := documents.RepeatedUploadActorForTest(r, core.ArtifactUploadMediaTypeForTest(r))
+	_, err := documents.RepeatedUploadActorForTest(r, documentkit.ArtifactUploadMediaTypeForTest(r))
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
