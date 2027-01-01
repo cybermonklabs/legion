@@ -231,6 +231,19 @@ C files of one line and six headers each, compiled by `gcc -O1 -c` as units of o
 
 Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
 
+Each directory on the way to a file is looked at when a unit first comes there and once more when the unit ends, since only its two
+times say that a stranger moved it away and back. Without that a wrong result could be kept, so its price is accepted. A Lean project
+of 21,811 modules, built twice with the engine of before that look and twice with the one of 1 January 2027, by turns on one machine:
+
+| Build | Before | With it | The engine's own CPU |
+| --- | --- | --- | --- |
+| from nothing | 860 and 867 s | 862 and 864 s | 235 s before, 254 s with it |
+| after an edit, 9 modules | 6.06 and 6.06 s | 6.43 and 6.41 s | 4.8 s before, 5.2 s with it |
+| nothing changed | 2.72 and 2.66 s | 2.78 and 2.83 s | 3.1 s before, 3.2 s with it |
+
+The two engines differ in other things too, and how much of the 0.35 s after the edit is that look was not measured. All files that they
+made are the same.
+
 Of a stopped call the recorder sees what it asks for, and not what it gets. In two cases it counts what the kernel gave: where
 the work asks for an address (`bind`, `listen`), and where it takes away or moves what the unit did not make (`unlink`, `rmdir`,
 `rename`). Then the thread is traced until the call has ended, also under notification. Where the work itself traces the thread, or
