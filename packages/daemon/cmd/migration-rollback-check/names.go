@@ -154,14 +154,15 @@ func createdRelations(node *pgquery.Node, temporary map[string]nameKind) []creat
 	}
 	// owned adds what constraint creates with table, in its schema: the index of a PRIMARY KEY, UNIQUE
 	// or EXCLUDE constraint, and the sequence of an identity constraint on the column colname. unnamed
-	// says to add one whose name PostgreSQL chooses too.
+	// says to add one whose name PostgreSQL chooses too. A constraint USING INDEX creates no index: it
+	// takes an index that exists, and gives it the constraint's name where it has one.
 	owned := func(table createdRelation, constraint *pgquery.Constraint, colname string, unnamed bool) {
 		switch constraint.GetContype() {
 		case pgquery.ConstrType_CONSTR_PRIMARY, pgquery.ConstrType_CONSTR_UNIQUE, pgquery.ConstrType_CONSTR_EXCLUSION:
 			switch name := constraint.GetConname(); {
 			case name != "":
 				created = append(created, createdRelation{table.schema, name, fmt.Sprintf("index %s on %s", name, table.object), plainRelation, table.temporary})
-			case unnamed:
+			case unnamed && constraint.GetIndexname() == "":
 				created = append(created, createdRelation{table.schema, "", "an index on " + table.object, plainRelation, table.temporary})
 			}
 		case pgquery.ConstrType_CONSTR_IDENTITY:

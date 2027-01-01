@@ -232,7 +232,9 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 // before public makes each query of claims with no schema fail. So each such statement refuses with
 // its finding, which a record can accept after an audit, and keeps its other refusals. So does an
 // ALTER TABLE of a table there that adds a PRIMARY KEY or UNIQUE constraint, whose index PostgreSQL
-// puts there too, and a table of public whose identity column names its sequence in another schema.
+// puts there too, also one USING INDEX that names the constraint, which renames the index, and a table
+// of public whose identity column names its sequence in another schema. A constraint USING INDEX with
+// no name creates no index, and refuses there only as a constraint.
 // The same statements on a table of public, on a table named with no schema, or on a temporary table
 // pass, as do a column that has no sequence and a sequence that SEQUENCE NAME puts in public; an added
 // PRIMARY KEY or UNIQUE constraint there refuses only as a constraint that can reject an earlier write,
@@ -250,6 +252,7 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 	const namedSequence = "create table public.probe (id bigint generated always as identity (sequence name legion.probe_ids));"
 	const addUnique = "alter table legion.probe add constraint probe_token unique (token);"
 	const primary = "alter table legion.probe add primary key (token);"
+	const namedUsingIndex = "alter table legion.probe add constraint probe_key primary key using index probe_token_idx;"
 	for _, tc := range []struct {
 		name, sql string
 		refused   []refusal
@@ -274,6 +277,8 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			[]refusal{{"CREATE", namedSequence, shadows("sequence legion.probe_ids")}}, ""},
 		{"a UNIQUE constraint added to a table of a role schema", addUnique, []refusal{{"ALTER TABLE", addUnique, shadows("index probe_token on legion.probe")}}, ""},
 		{"a PRIMARY KEY with no name added to a table of a role schema", primary, []refusal{{"ALTER TABLE", primary, shadows("an index on legion.probe")}}, ""},
+		{"a PRIMARY KEY added with a name USING INDEX to a table of a role schema", namedUsingIndex,
+			[]refusal{{"ALTER TABLE", namedUsingIndex, shadows("index probe_key on legion.probe")}}, ""},
 		{"control: a hash index on a table that names public", "create index claims_hash on public.probe using hash (token);", nil, ""},
 		{"control: a hash index on a table named with no schema", "create index probe_hash on probe using hash (token);", nil, ""},
 		{"control: a hash index on a temporary table", "create temp table probe_rows (token text);\ncreate index probe_rows_hash on pg_temp.probe_rows using hash (token);", nil, ""},
@@ -288,6 +293,10 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			"alter table probe add constraint probe_token unique (token);", nil, "adds a UNIQUE constraint to public.probe"},
 		{"control: a PRIMARY KEY added to a table of pg_temp_3 refuses only as a constraint",
 			"alter table pg_temp_3.probe add primary key (token);", nil, "adds a PRIMARY KEY constraint to pg_temp_3.probe"},
+		{"control: a PRIMARY KEY with no name added USING INDEX to a table of a role schema refuses only as a constraint",
+			"alter table legion.probe add primary key using index probe_token_idx;", nil, "adds a PRIMARY KEY constraint to legion.probe"},
+		{"control: a UNIQUE constraint with no name added USING INDEX to a table of a role schema refuses only as a constraint",
+			"alter table legion.probe add unique using index probe_token_idx;", nil, "adds a UNIQUE constraint to legion.probe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
