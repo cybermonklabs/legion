@@ -107,6 +107,8 @@ export interface ConsumerDeliveryHost {
   isForSubagent?(mail: StoredMail): boolean;
   /** A frame that is not a copy of one already taken arrived while the delivery holds (`hold`). */
   withheld?(): void;
+  /** Whether the listener's list, which was not read yet, may name this topic without a follow. */
+  mayBeListed?(mail: StoredMail): boolean;
   log(message: string, error?: unknown): void;
 }
 
@@ -672,6 +674,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? undefined
         : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
     const unfollowed = mail === undefined || !isFollowed(mail);
+    const isOfFollowedTopic = mail !== undefined && isFollowed({ ...mail, storedAtMs: undefined });
+    if (mail !== undefined && !isOfFollowedTopic && host.mayBeListed?.(mail) === true) {
+      send(frame.reply, "nak");
+      return;
+    }
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");

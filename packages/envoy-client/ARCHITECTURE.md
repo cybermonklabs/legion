@@ -276,6 +276,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
+  Until the listener has answered that read, its list may name the topic of a message that the session does not follow, so the host can have such a message go back instead of confirming it (`mayBeListed` in `src/consumer-delivery.ts`).
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
   For the same reason an unsubscribe from `X.>` in one of its processes also ends an `X` that only another one asked for by name.

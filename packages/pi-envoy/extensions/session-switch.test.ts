@@ -1,0 +1,350 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  mockScheduledFileSystem,
+  mockScheduledTimers,
+} from "@legion/envoy-client/test/harness-scheduler";
+import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { EnvoyModule } from "../test/envoy-module";
+import { useExtensionHarness } from "../test/extension-harness";
+import { dispatchRemoval, savedIn, takeEveryFrame } from "../test/process-scope";
+import { recordEntry } from "../test/stored-records";
+import { names, switchWorld } from "../test/switch-world";
+
+mockScheduledFileSystem();
+mockScheduledTimers();
+const entry: EnvoyModule = await import("./envoy.ts?session-switch");
+
+useExtensionHarness();
+
+const TOLD = "Envoy inbound unavailable";
+const RESTORED = "Envoy inbound restored";
+
+test.each([
+  ["new", "refused", [TOLD], [TOLD, RESTORED]],
+  ["new", "accepted", [], []],
+  ["fork", "refused", [TOLD], [TOLD, RESTORED]],
+  ["fork", "accepted", [TOLD, RESTORED], [TOLD, RESTORED]],
+] as const)(
+  "after a %s in an outage, the conversation hears of the outage it is in, and of the end of one it heard of: %s",
+  async (how, answer, during, after) => {
+    const first = await switchWorld(entry, `ses_outage_${how}_${answer}`);
+    let isOut = true;
+    first.listener.holdEvery(
+      ({ op }) => op === "subscribe",
+      "before-apply",
+      (hold) => (isOut ? hold.fail(403) : hold.release())
+    );
+    const notices = () =>
+      JSON.stringify(first.host.context.sessionManager.getBranch?.()).match(/Envoy inbound \w+/g) ??
+      [];
+    await first.beat();
+    const before = notices();
+    isOut = answer === "refused";
+    await first.move(`${first.A}_x`, how);
+    await first.beat();
+    const inOutage = notices();
+    isOut = false;
+    await first.beat();
+    expect({ before, during: inOutage, after: notices() }).toEqual({
+      before: [TOLD],
+      during: [...during],
+      after: [...after],
+    });
+    await first.stop();
+  }
+);
+
+test("each session registers its own topics alone, at its start and at each return to it", async () => {
+  const T = "notifications.team.switch-first";
+  const U = "notifications.team.switch-second";
+  const w = await switchWorld(entry, "ses_own_topics");
+  const B = `${w.A}_x`;
+  const follow = (topic: string) =>
+    w.does(w.host, "follow", () => w.host.tool("envoy_subscribe", { topics: [topic] }));
+  const registered = async (session: string, how: "new" | "resume") => {
+    const since = w.mark();
+    await w.move(session, how);
+    await w.beat();
+    return [T, U].map((topic) => w.asked("subscribe", topic, session, since));
+  };
+  await follow(T);
+  const first = await registered(B, "new");
+  await follow(U);
+  expect([first, await registered(w.A, "resume"), await registered(B, "resume")]).toEqual([
+    [false, false],
+    [true, false],
+    [false, true],
+  ]);
+  await w.stop();
+});
+
+const scratch = temporaryDirectories("session-switch");
+
+describe("the topics of a running subagent", () => {
+  const C = "notifications.team.switch-child";
+  const U = "notifications.team.switch-own";
+
+  const withSubagent = async (A: string, topic = C) => {
+    const sessionFile = join(scratch(), `2026-09-23T00-00-00-000Z_${A}.jsonl`);
+    const childFile = join(sessionFile.slice(0, -".jsonl".length), "Scout.jsonl");
+    mkdirSync(join(childFile, ".."));
+    for (const file of [sessionFile, childFile]) writeFileSync(file, "");
+    const w = await switchWorld(entry, A, { sessionFile });
+    const child = await w.processes.boot(w.host.process, {
+      sessionID: `${A}_child`,
+      sessionFile: childFile,
+      entries: [],
+    });
+    await w.does(child, "child-start", () => child.handle("session_start"));
+    await w.does(w.host, "own", () => w.host.tool("envoy_subscribe", { topics: [U] }));
+    await w.does(child, "follow", () => child.tool("envoy_subscribe", { topics: [topic] }));
+    return { w, child };
+  };
+
+  test.each(["new", "fork"] as const)(
+    "go along into a fork alone, and after the return from a %s it is shown each post from the time away, once",
+    async (how) => {
+      const { w, child } = await withSubagent(`ses_child_${how}`);
+      const B = `${w.A}_x`;
+      const left = w.mark();
+      await w.move(B, how);
+      await w.beat();
+      const isThere = w.asked("subscribe", C, B, left);
+      const saved = savedIn(w.host.context.sessionManager.getEntries()).state;
+      const away = w.now();
+      if (isThere) await w.post("child-away", 7, C, away);
+      const during = w.shown("child-away", child);
+      await w.lapse(10 * 60_000);
+      await w.move(w.A, "resume");
+      await w.post("child-away", 7, C, away);
+      await w.post("own-away", 8, U, away);
+      await w.post("child-later", 9, C, w.now());
+      expect({
+        isThere,
+        isSavedThere: saved?.unfollowed?.includes(C) ?? false,
+        during,
+        child: ["child-away", "child-later"].map((label) => w.shown(label, child)),
+        parent: ["child-away", "child-later", "own-away"].map((label) => w.shown(label)),
+        isOwn: await w.follows(C),
+      }).toEqual({
+        isThere: how === "fork",
+        isSavedThere: how === "fork",
+        during: how === "fork" ? 1 : 0,
+        child: [1, 1],
+        parent: [0, 0, 1],
+        isOwn: false,
+      });
+      await w.stop(child);
+      await w.stop();
+    }
+  );
+
+  test.each(["ends", "unsubscribes"] as const)(
+    "come off its parent's list at the return where the subagent %s in the time away",
+    async (how) => {
+      const { w, child } = await withSubagent(`ses_child_${how}`);
+      const isListed = () => w.listener.row(w.A)?.topics.includes(C);
+      const B = `${w.A}_x`;
+      await w.move(B, "new");
+      if (how === "ends") await w.stop(child);
+      else await w.does(child, "leave", () => child.tool("envoy_unsubscribe", { topics: [C] }));
+      const during = [isListed(), w.asked("unsubscribe", C, B, 0)];
+      const back = w.mark();
+      await w.move(w.A, "resume");
+      await w.beat();
+      expect({
+        during,
+        isRegistered: w.asked("subscribe", C, w.A, back),
+        after: isListed(),
+      }).toEqual({ during: [true, false], isRegistered: false, after: false });
+      if (how !== "ends") await w.stop(child);
+      await w.stop();
+    }
+  );
+
+  test.each(["unsubscribed there", "taken off there by a person", "refused there"] as const)(
+    "stay its own where another session follows one of them that is %s",
+    async (how) => {
+      const topic = "notifications.dispatch.issue.INFRA-93";
+      const { w, child } = await withSubagent(`ses_child_same_${how.length}`, topic);
+      const B = `${w.A}_x`;
+      const inB = (tool: string) =>
+        w.does(w.host, tool, () => w.host.tool(tool, { topics: [topic] }));
+      await w.move(B, "new");
+      if (how === "refused there") {
+        w.listener.holdEvery(names("subscribe", topic, B), "before-apply", ({ fail }) =>
+          fail(403, projectRefusal([topic], "topic_not_in_project"))
+        );
+      }
+      await inB("envoy_subscribe");
+      if (how === "unsubscribed there") await inB("envoy_unsubscribe");
+      if (how === "taken off there by a person") {
+        await w.lapse(60_000);
+        dispatchRemoval(w.host, "taken-off", 8, w.now(), [topic]);
+        await takeEveryFrame(w.scheduler, w.host);
+        await w.beat();
+      }
+      const there = [await w.follows(topic), w.listener.row(B)?.topics.includes(topic)];
+      await w.move(w.A, "resume");
+      await w.post("child-later", 9, topic, w.now());
+      expect({ there, later: w.shown("child-later", child) }).toEqual({
+        there: [false, false],
+        later: 1,
+      });
+      await w.stop(child);
+      await w.stop();
+    }
+  );
+
+  test("grow by one that it follows in a fork, not in a new session, and keep it after the return", async () => {
+    const N = "notifications.team.switch-found";
+    const { w, child } = await withSubagent("ses_child_found");
+    const F = `${w.A}_f`;
+    const isFollowed = async () => {
+      const follow = () => child.tool("envoy_subscribe", { topics: [N] });
+      return (await w.does(child, "follow", follow)).isError !== true;
+    };
+    await w.move(`${w.A}_x`, "new");
+    const isInNew = await isFollowed();
+    await w.move(w.A, "resume");
+    await w.move(F, "fork");
+    const isInFork = await isFollowed();
+    await w.post("found-in-fork", 7, N, w.now());
+    const lists = () => [F, w.A].map((id) => w.listener.row(id)?.topics.includes(N));
+    const during = lists();
+    await w.lapse(60_000);
+    await w.move(w.A, "resume");
+    await w.post("found-later", 8, N, w.now());
+    const back = lists();
+    const isOwn = await w.follows(N);
+    await w.stop(child);
+    const ended = lists();
+    await w.move(F, "resume");
+    await w.beat();
+    expect({
+      isInNew,
+      isInFork,
+      lists: [during, back, ended, lists()],
+      child: ["found-in-fork", "found-later"].map((label) => w.shown(label, child)),
+      parent: ["found-in-fork", "found-later"].map((label) => w.shown(label)),
+      isOwn: [isOwn, await w.follows(N)],
+    }).toEqual({
+      isInNew: false,
+      isInFork: true,
+      lists: [
+        [true, false],
+        [true, true],
+        [true, false],
+        [false, false],
+      ],
+      child: [1, 1],
+      parent: [0, 0],
+      isOwn: [false, false],
+    });
+    await w.stop();
+  });
+});
+
+describe("topics that only the listener's list names", () => {
+  const LISTED = "notifications.team.switch-listed";
+  const U = "notifications.team.switch-own";
+  const V = "notifications.team.switch-left";
+  const reads = ({ op }: { readonly op: string }): boolean => op === "read";
+
+  /** A session whose saved list an older plugin wrote, or one with the mark, at a listener that answers each read of its list with `status` first. */
+  const unreadWorld = async (A: string, status: 404 | 500, isMarked = false) => {
+    const failing = { on: true };
+    const w = await switchWorld(entry, A, {
+      entries: [
+        recordEntry(A, "follow-change", {
+          operation: "replace",
+          topics: [U, V],
+          ...(isMarked ? { rowTaken: true } : {}),
+        }),
+      ],
+      before(listener) {
+        listener.seedRow(A, [U, V, LISTED]);
+        listener.holdEvery(
+          (arrival) => failing.on && reads(arrival),
+          "before-apply",
+          ({ fail }) => fail(status)
+        );
+      },
+    });
+    return { w, failing };
+  };
+
+  test("are followed once the list answers, where its first read failed, and a message from before is shown once", async () => {
+    const { w, failing } = await unreadWorld("ses_list_unread", 500);
+    const at = w.now();
+    await w.post("early", 1, LISTED, at);
+    await w.beat();
+    const before = [w.replies("early").at(-1), await w.follows(LISTED)];
+    failing.on = false;
+    await w.beat();
+    for (const _ of ["again", "and again"]) await w.post("early", 1, LISTED, at);
+    expect({
+      before,
+      follows: [await w.follows(U), await w.follows(LISTED)],
+      shown: w.shown("early"),
+    }).toEqual({ before: ["nak", false], follows: [true, true], shown: 1 });
+    await w.stop();
+  });
+
+  test.each([
+    ["the session's saved list has the mark", 500, true, LISTED],
+    ["the session has left the topic, and the listener did not take it off yet", 500, false, V],
+    ["the listener has no list for the session", 404, false, LISTED],
+  ] as const)("make no message go back where %s", async (_why, status, isMarked, topic) => {
+    const { w } = await unreadWorld(`ses_list_owed_${status}_${topic === V}`, status, isMarked);
+    if (topic === V) {
+      w.listener.holdEvery(names("unsubscribe", V), "before-apply", ({ fail }) => fail(503));
+      await w.does(w.host, "leave", () => w.host.tool("envoy_unsubscribe", { topics: [V] }));
+      await w.beat();
+    }
+    const isFollowed = await w.follows(topic);
+    await w.post("unfollowed", 1, topic, w.now());
+    expect([isFollowed, w.replies("unfollowed").at(-1), w.shown("unfollowed")]).toEqual([
+      false,
+      "done",
+      0,
+    ]);
+    await w.stop();
+  });
+
+  test("are followed at the return to a session with an empty file, whose first start asks for no list", async () => {
+    const w = await switchWorld(entry, "ses_list_empty");
+    const readsAtStart = w.listener.log().filter(reads).length;
+    await w.move(`${w.A}_x`, "new");
+    w.listener.seedRow(w.A, [`notifications.agent.${w.A}`, LISTED]);
+    await w.move(w.A, "resume");
+    expect([readsAtStart, await w.follows(LISTED)]).toEqual([0, true]);
+    await w.stop();
+  });
+
+  test.each(["new", "fork"] as const)(
+    "are in no answer of envoy_list whose read a move by %s overtakes",
+    async (how) => {
+      const w = await switchWorld(entry, `ses_list_moved_${how}`);
+      await w.does(w.host, "follow", () => w.host.tool("envoy_subscribe", { topics: [U] }));
+      const held = w.listener.holdNext(reads, "before-apply");
+      const { pending: listing } = await w.opens("list", "envoy_list", {});
+      const answered = Promise.allSettled([listing]);
+      await held.reached;
+      const { pending: leaving } = await w.leave(`${w.A}_x`, how);
+      await w.scheduler.settle();
+      held.release();
+      const [answer] = await w.clocked("the list", answered);
+      await w.clocked("the move", leaving);
+      const isList = answer?.status === "fulfilled" && answer.value.isError !== true;
+      expect({ isList, text: JSON.stringify(answer) }).toEqual({
+        isList: false,
+        text: expect.stringContaining("the session changed while its topics were read"),
+      });
+      await w.stop();
+    }
+  );
+});

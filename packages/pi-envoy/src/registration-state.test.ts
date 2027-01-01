@@ -1639,6 +1639,47 @@ describe("claimRole", () => {
     );
   });
 
+  test.each([
+    { named: "at the time 0", last_seen: 0, isOurs: true, isWaiting: true },
+    { named: "at a later time and without a process", last_seen: 9, isWaiting: true },
+    { named: "in a new process", last_seen: 5, isOurs: false, isWaiting: false },
+  ])(
+    "a role that a left session still holds after a failed hand-back is claimed again until another process has it: $named",
+    async ({ last_seen, isOurs, isWaiting }) => {
+      const { state, control } = createHarness();
+      control.open = "ses_a";
+      control.unsubscribe = async () => {
+        throw new Error("the listener refused the hand-back");
+      };
+      state.recordClaimAfterDeadline(ALPHA, "ses_old");
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(undefined);
+      });
+      control.setRole = async () => ({ claimed: false, holder: "ses_old" });
+      const refusalWhere = async (seen: number, holding: string | undefined) => {
+        control.getRole = async (role) => ({
+          role,
+          holder: "ses_old",
+          last_seen: seen,
+          state: "live",
+          ...(holding === undefined ? {} : { client_instance_id: holding }),
+        });
+        await state.roleMoves.run(async (handle) => {
+          handle.actFor("ses_a");
+          return handle.claimRole("alpha", { soft: true });
+        });
+        return state.refusalFor("ses_a");
+      };
+      const own = state.clientInstanceID;
+      const then = isOurs === undefined ? undefined : isOurs ? own : "another-process";
+      expect([await refusalWhere(5, own), await refusalWhere(last_seen, then)]).toEqual([
+        undefined,
+        isWaiting ? undefined : "alpha",
+      ]);
+    }
+  );
+
   test("a claim that landed clears the refusal and the holds of that role", async () => {
     const { state, control, handBacks } = createHarness();
     control.open = "ses_a";
@@ -2422,7 +2463,11 @@ describe("the claim that a hand-back names", () => {
     expect(f.listener.granted.has("alpha")).toBe(false);
   });
 
-  const landsUnanswered = async (f: Numbered, claim: (handle: TaskHandle) => Promise<unknown>) => {
+  const landsUnanswered = async (
+    f: Numbered,
+    claim: (handle: TaskHandle) => Promise<unknown>,
+    sessionID = "ses_a"
+  ) => {
     const { control } = f;
     const grant = control.setRole;
     f.listener.granted.clear();
@@ -2430,9 +2475,9 @@ describe("the claim that a hand-back names", () => {
       await grant(input);
       throw new EnvoyUnansweredError("POST /v1/roles/set timed out");
     };
-    expect(await failureOf(f.as("ses_a", claim))).toBeInstanceOf(EnvoyUnansweredError);
+    expect(await failureOf(f.as(sessionID, claim))).toBeInstanceOf(EnvoyUnansweredError);
     control.setRole = grant;
-    expect(f.listener.granted.get("alpha")).toEqual({ sessionID: "ses_a", epoch: 2 });
+    expect(f.listener.granted.get("alpha")).toEqual({ sessionID, epoch: 2 });
   };
   const UNNUMBERED = { sessionID: "ses_a", holderEpochs: undefined };
 
@@ -2449,6 +2494,15 @@ describe("the claim that a hand-back names", () => {
       expect(f.listener.granted.has("alpha")).toBe(false);
     }
   );
+
+  test("is left out once, where the session moves to another role after a new claim without an answer", async () => {
+    const f = numberedListener();
+    await f.as("ses_a", (handle) => handle.claimRole("alpha"));
+    await landsUnanswered(f, (handle) => handle.reassertRole("alpha", false));
+    await f.as("ses_a", (handle) => handle.claimRole("beta"));
+    await f.as("ses_a", (handle) => handle.settleEndedHolds("beta"));
+    expect(f.named()).toEqual([UNNUMBERED]);
+  });
 
   test("is left out of a hand-back that failed before a new claim landed without an answer", async () => {
     const f = numberedListener();
@@ -2492,6 +2546,18 @@ describe("the claim that a hand-back names", () => {
     expect(f.listener.granted.get("alpha")).toEqual({ sessionID: "ses_b", epoch: 2 });
     await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
     expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: { alpha: 2 } }]);
+    expect(f.listener.granted.has("alpha")).toBe(false);
+  });
+
+  test("is not that of an earlier session of the lineage, where the claim for this one landed without an answer", async () => {
+    const f = numberedListener();
+    await f.as("ses_a", (handle) => handle.claimRole("alpha"));
+    f.state.endUnwantedRole("ses_b", undefined, ["ses_b", "ses_a"]);
+    await landsUnanswered(f, (handle) => handle.reassertRole("alpha", false), "ses_b");
+    const next = await f.as("ses_b", (handle) => handle.reassertRole("alpha", false));
+    expect(next).toEqual({ decided: true });
+    await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
+    expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: undefined }]);
     expect(f.listener.granted.has("alpha")).toBe(false);
   });
 
@@ -2553,6 +2619,37 @@ describe("the claim that a hand-back names", () => {
     expect(f.named()).toEqual([NAMED, NAMED, NAMED]);
     expect(f.claims).toHaveLength(2);
     expect(f.state.heldRole()).toBe("alpha");
+  });
+
+  test.each([
+    ["was refused", async (): Promise<SetRoleResult> => ({ claimed: false, holder: "ses_z" })],
+    [
+      "never reached the listener",
+      async (): Promise<SetRoleResult> => {
+        throw new EnvoyUnreachedError("POST /v1/roles/set got no answer: ECONNREFUSED");
+      },
+    ],
+  ])("is none at a stop after a claim that %s", async (_, answer) => {
+    const f = numberedListener();
+    f.control.setRole = answer;
+    expect(await failureOf(f.as("ses_a", (handle) => handle.claimRole("alpha")))).toBeDefined();
+    await f.state.handBackAllHolds(noLog);
+    expect(f.named()).toEqual([]);
+  });
+
+  test("is the one of the session that holds the role, where the claim of an earlier one got no answer", async () => {
+    const f = numberedListener();
+    const { control } = f;
+    const grant = control.setRole;
+    control.setRole = async (input) => {
+      await grant(input);
+      throw new EnvoyUnansweredError("POST /v1/roles/set timed out");
+    };
+    expect(await failureOf(f.as("ses_a", (handle) => handle.claimRole("alpha")))).toBeDefined();
+    control.setRole = grant;
+    await f.as("ses_b", (handle) => handle.claimRole("alpha"));
+    await f.state.handBackAllHolds(noLog);
+    expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: { alpha: 2 } }]);
   });
 
   test("is not taken back without a call after its hand-back got no answer", async () => {
