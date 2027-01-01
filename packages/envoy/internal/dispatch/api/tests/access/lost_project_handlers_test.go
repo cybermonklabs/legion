@@ -69,7 +69,14 @@ func newLossTour(t *testing.T) *lossTour {
 			}
 			var err error
 			lossTourFixtureDigest, err = gateFixtureDigest(ctx, database)
-			return err
+			if err != nil {
+				return err
+			}
+			changed, err := database.Pool.Exec(ctx, `update projects set name = name || ' changed' where key = $1`, veiledProject)
+			if err != nil || changed.RowsAffected() != 1 {
+				return fmt.Errorf("fixture control changed %d rows: %v", changed.RowsAffected(), err)
+			}
+			return nil
 		},
 	})
 	tour := testserver.NewRouteTourOnFixture(t, database, func(serving *store.Store) {
