@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -18,10 +18,6 @@ function fixture(name: string, directory = HELD): SourceFile {
   };
 }
 
-function check(...files: SourceFile[]) {
-  return designViolations(files, theme, STYLESHEET);
-}
-
 function finding(file: string, line: number, text: string): DesignViolation {
   return {
     file,
@@ -32,41 +28,66 @@ function finding(file: string, line: number, text: string): DesignViolation {
   };
 }
 
-test("finds both a separate card row and an inline React node", async () => {
-  const file = fixture("CardAndInline.tsx");
-  expect(await check(file)).toEqual([
-    finding(file.path, 4, "extraRow"),
-    finding(file.path, 17, "badge"),
-  ]);
-});
-
-test("resolves React props through imported aliases, inheritance, callbacks and unions", async () => {
-  const file = fixture("TypedProps.tsx");
-  expect(await check(file, fixture("prop-types.ts"))).toEqual([
-    finding(file.path, 8, "detail"),
-    finding(file.path, 12, "heading"),
-    finding(file.path, 13, "decoration"),
-    finding(file.path, 14, "disclosure"),
-    finding(file.path, 15, "renderLabel"),
-    finding(file.path, 16, "renderHint"),
-    finding(file.path, 41, "emphasis"),
-  ]);
-});
-
-test("reports imported element props on the held component, not the pending type", async () => {
-  const pending = "packages/dispatch/web/src/features/inbox";
-  const props = fixture("ImportedProps.ts", pending);
-  const held = {
-    path: `${HELD}/Held.tsx`,
-    text: `import type { GoodProps, NodeProps } from "../inbox/ImportedProps";
+const heldImports = {
+  path: `${HELD}/Held.tsx`,
+  text: `import type { GoodProps, NodeProps } from "../inbox/ImportedProps";
 export const First = (_: NodeProps) => <div />;
 export const Second = (_: NodeProps) => <div />;
 export const Valid = (_: GoodProps) => <div />;
 `,
-  };
-  expect(await check(held, props)).toEqual([
-    finding(held.path, 2, "badge"),
-    finding(held.path, 3, "badge"),
+};
+
+const cardAndInline = fixture("CardAndInline.tsx");
+const typedProps = fixture("TypedProps.tsx");
+const unchangedHeader = fixture("UnchangedHeader.tsx");
+
+// The files of each row below. Every fixture is a module, so one scan of all of them reads each
+// file as a scan of that row's files alone would, and each row reads the findings of its files.
+const ROWS = {
+  cardAndInline: [cardAndInline],
+  typedProps: [typedProps, fixture("prop-types.ts")],
+  importedProps: [
+    heldImports,
+    fixture("ImportedProps.ts", "packages/dispatch/web/src/features/inbox"),
+  ],
+  permitted: [fixture("Permitted.tsx")],
+  designSource: [fixture("CardAndInline.tsx", "packages/design/src")],
+  unchangedHeader: [unchangedHeader],
+} satisfies Record<string, SourceFile[]>;
+
+let found: DesignViolation[] = [];
+beforeAll(async () => {
+  found = await designViolations(Object.values(ROWS).flat(), theme, STYLESHEET);
+});
+
+function findingsOf(files: readonly SourceFile[]): DesignViolation[] {
+  const paths = new Set(files.map(({ path }) => path));
+  return found.filter(({ file }) => paths.has(file));
+}
+
+test("finds both a separate card row and an inline React node", () => {
+  expect(findingsOf(ROWS.cardAndInline)).toEqual([
+    finding(cardAndInline.path, 4, "extraRow"),
+    finding(cardAndInline.path, 17, "badge"),
+  ]);
+});
+
+test("resolves React props through imported aliases, inheritance, callbacks and unions", () => {
+  expect(findingsOf(ROWS.typedProps)).toEqual([
+    finding(typedProps.path, 8, "detail"),
+    finding(typedProps.path, 12, "heading"),
+    finding(typedProps.path, 13, "decoration"),
+    finding(typedProps.path, 14, "disclosure"),
+    finding(typedProps.path, 15, "renderLabel"),
+    finding(typedProps.path, 16, "renderHint"),
+    finding(typedProps.path, 41, "emphasis"),
+  ]);
+});
+
+test("reports imported element props on the held component, not the pending type", () => {
+  expect(findingsOf(ROWS.importedProps)).toEqual([
+    finding(heldImports.path, 2, "badge"),
+    finding(heldImports.path, 3, "badge"),
   ]);
 });
 
@@ -77,15 +98,16 @@ test("reads an imported declaration in a scoped scan without reporting that file
   expect(result).toEqual([finding(held.path, 3, "badge")]);
 });
 
-test("allows children, data props, normal callbacks, and node types outside component props", async () => {
-  expect(await check(fixture("Permitted.tsx"))).toEqual([]);
+test("allows children, data props, normal callbacks, and node types outside component props", () => {
+  expect(findingsOf(ROWS.permitted)).toEqual([]);
 });
 
-test("allows the same element props in the design package source", async () => {
-  expect(await check(fixture("CardAndInline.tsx", "packages/design/src"))).toEqual([]);
+test("allows the same element props in the design package source", () => {
+  expect(findingsOf(ROWS.designSource)).toEqual([]);
 });
 
-test("a mark for an unchanged header does not allow its free element prop", async () => {
-  const file = fixture("UnchangedHeader.tsx");
-  expect(await check(file)).toEqual([finding(file.path, 4, "attribution")]);
+test("a mark for an unchanged header does not allow its free element prop", () => {
+  expect(findingsOf(ROWS.unchangedHeader)).toEqual([
+    finding(unchangedHeader.path, 4, "attribution"),
+  ]);
 });

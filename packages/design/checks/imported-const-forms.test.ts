@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { designViolations, themeTokens } from "./index";
+import { type DesignViolation, designViolations, themeTokens } from "./index";
 
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
@@ -31,18 +31,24 @@ const CASES: [string, Record<string, string>, string[]][] = [
   ],
 ];
 
-test.each(CASES)(
-  "%s of a const design value is a finding",
-  async (_name, files, rules) => {
-    const found = await designViolations(
-      Object.entries(files).map(([path, text]) => ({ path, text })),
-      theme,
-      STYLESHEET,
-      []
-    );
-    expect(
-      found.filter((violation) => violation.file === "use.tsx").map((violation) => violation.rule)
-    ).toEqual(rules);
-  },
-  60_000
-);
+// Each case's files go in a directory of their own, and one scan reads every case.
+const directory = (name: string) => name.replaceAll(" ", "-");
+let found: DesignViolation[] = [];
+beforeAll(async () => {
+  found = await designViolations(
+    CASES.flatMap(([name, files]) =>
+      Object.entries(files).map(([path, text]) => ({ path: `${directory(name)}/${path}`, text }))
+    ),
+    theme,
+    STYLESHEET,
+    []
+  );
+});
+
+test.each(CASES)("%s of a const design value is a finding", (name, _files, rules) => {
+  expect(
+    found
+      .filter((violation) => violation.file === `${directory(name)}/use.tsx`)
+      .map((violation) => violation.rule)
+  ).toEqual(rules);
+});
