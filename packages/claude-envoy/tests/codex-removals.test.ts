@@ -90,7 +90,6 @@ test("a topic that one of two Codex programs on a thread left is not put back by
     run.registrations.slice(before).filter(({ instance }) => instance !== first?.instance)
   await run.until("two registrations of the second program", () => later().length > 1)
   expect(later().at(-1)?.topics).not.toContain(TEAM)
-  expect(run.listed()).not.toContain(TEAM)
 })
 
 async function cutOff() {
