@@ -511,9 +511,12 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 func LaunchFailure(err error) error {
 	var trouble *TransientError
 	var failed *commandFailed
+	var parked *ParkedRead
 	switch {
 	case err == nil, errors.As(err, new(*runtime.CredentialRefused)), errors.As(err, new(*runtime.CredentialWaits)):
 		return err
+	case errors.As(err, &parked):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: parked.RetryAfter}
 	case errors.As(err, &trouble):
 		return &runtime.CredentialWaits{Err: err, RetryAfter: rateLimitWait(err)}
 	case errors.Is(err, runtime.ErrNoGitHubOwner) || leaveOutReason(err) != "" || errors.As(err, new(*brokerRefused)):

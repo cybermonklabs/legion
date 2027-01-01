@@ -2162,7 +2162,7 @@ function drawThreads(client: QueryClient, search = "") {
 }
 
 function shownJump(): HTMLElement | null {
-  const jump = document.querySelector<HTMLElement>("button[data-issue-threads-jump]");
+  const jump = document.querySelector<HTMLElement>('[data-testid="jump-to-latest"]');
   for (let at: HTMLElement | null = jump; at !== null; at = at.parentElement) {
     if (at.style.visibility === "hidden") return null;
   }
