@@ -72,7 +72,14 @@ func startAuthService(t *testing.T, url string, keys testnats.CalloutKeys, servi
 	a := &authService{admitted: map[string]int{}}
 	conn, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 	require.NoError(t, err)
-	t.Cleanup(conn.Close)
+	t.Cleanup(func() {
+		ended := make(chan struct{})
+		conn.SetClosedHandler(func(*natsgo.Conn) { close(ended) })
+		if err := conn.Drain(); err == nil {
+			testwait.Receive(t, "the login service to give its last answers", ended)
+		}
+		conn.Close()
+	})
 	admit := func(m *natsgo.Msg) error {
 		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
 		if err != nil {

@@ -83,7 +83,36 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A webhook can make the record again later, and the new record then holds only the runs written since.
   The pass cannot tell such a record from one kept alive by writes that Dispatch's watch of the records missed, so a record in the bucket does not spare a head whose deadline has passed the whole read.
   Where the check of such a head cannot read the bucket, the pass moves that deadline one interval on, and a later writer can then extend it without that read.
+  A head that waits for its expiry read (below) is not checked again, so the pass does not move its deadline.
   Where the pass leaves a head whose record is gone unstamped, it does not clear the passed deadline until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
+
+- The pass reads the expired heads of one installation with at most 1,000 GitHub calls in any 60 minutes, pages and `304` answers included, the oldest deadline first (`expiryRead` in `pass.go`).
+  Without that cap, the heads that one burst of reads stamped come due again together a week later: on 31 Dec 2026 the passes read 805 heads again between 09:16 and 10:36 UTC.
+  Each pass spends at most 76 calls of each installation on them, and only where fewer than 13 other passes ended in the last hour or are still running (`ci_reconcile_passes`), so a restart or an extra pass in one period adds no share.
+  A pass starts a head's read only where 8 of its calls remain, so a head whose read takes more than 8 calls can take the pass past its share by at most its calls beyond 8.
+  In any 60 minutes the reads of one installation can therefore pass 1,000 calls by at most 13 times the calls of its largest head read beyond 8; the passes keep no count of calls between them.
+  A head whose read fails before the pass counts any call of it, as where GitHub fails the token mint, takes 4 calls of the share, so failed mints do not take up every expired head in one pass.
+
+- A head that a pass does not reach waits with its deadline kept, whether its record is gone or still in the bucket, and the pass marks the issues that hold its pull request where its record is gone.
+  The pass leaves such a head with `ci_read_version` 0 beside `ci_read_sha` at its head (`ciReadLeftForLater`), a state that no other write makes, so later passes neither check its record again nor mark its issues again while it waits.
+  Any read of the head ends the wait, one that stamps it and one that leaves it unread alike, as do a push and a reopen, which clear the stamp.
+  A head whose pull request closes while it waits stays in the line and is read once in its turn, so its record holds what a read at the deadline, before the close, would have written; its read stamps it, or ends its wait where no webhook has marked the record it wrote.
+  A read of such a closed head that fails, meets a rate limit or is cut short by the pass's bound ends its wait too, since no pass reads a closed pull request's head again.
+  So does a close while GitHub answers the read of a waiting head: the pass writes nothing of that read, and no later pass reads the head.
+  A webhook that makes its record again does not end the wait.
+  A head whose deadline passed in any other state, such as an unstamped head whose deadline the check states settler set, or a head stamped with no deadline, is checked and marked as before.
+  The pass reads each expired head within 4 hours of its deadline: where the passes left would not reach a head in time at 76 calls a pass, the pass raises that installation's share for this pass to what does at 4 calls a head, and it reads a head less than two pass intervals from its 4 hours whatever the share, within the pass's own request pace (`RequestPace`).
+  Where a rate limit or the pass's bound ends passes early, the last reads come later than 4 hours.
+  More than about 860 expired heads of one installation (about 3,400 calls at 4 calls a head) that come due together therefore exceed the cap.
+  A pass takes up no more heads than `UnreadPerPass` (500), the unread and the expired heads together, so more than about 500 heads that come due near the bound at once are read over more passes, later than 4 hours.
+  A whole read that `ci_read_whole_sha` asks for, as the check states settler and the results routes ask for a head whose record lacks runs, is not capped, and it takes the place of the head's expiry read.
+  Each read gives its head the expiry of the record that it writes as its deadline, so the next week's deadlines come at the pace of the reads.
+  A push to another commit clears the deadline (`pull_request_heads_ci_record_expiry`), so a head pushed after its deadline passed is read as any new head is, without the cap.
+  A push event that names the same commit clears the stamp and keeps a passed deadline, so that head waits behind the cap again.
+  A pass under a rate limit on the App leaves a head whose record it finds gone to the reads of a head left unread, which the cap does not count.
+  So does a read of a capped head whose record is gone that fails or meets a rate limit: the pass marks the head and leaves it to those reads, as it leaves such a head on any read that fails.
+  A head read again after the pass's wait because no webhook has marked the record its read wrote is not an expiry read, and the cap does not count that read.
+  Each pass logs `ci reconcile took up expired heads under the hourly cap` for each installation with expired heads due, with `heads_due`, `heads_read`, `heads_left`, `requests`, `share` and `raised`.
 
 - A whole read that `pull_request_heads.ci_read_whole_sha` asked for must not leave out its mark because its writes change nothing: an earlier pass can have written the record and stopped before its mark.
   Where GitHub refused the list of workflow runs, the pass keeps the request.
