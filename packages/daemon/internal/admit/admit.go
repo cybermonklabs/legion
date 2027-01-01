@@ -1653,7 +1653,6 @@ func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, 
 	}
 	if rootReopened && root.Readmittable() {
 		a.logOnCommit(ctx, reopenedRootChildLine, "issue", stored.Key, "root", root.Key)
-		a.engine.RereadOnCommit(ctx, root.Key)
 		a.engine.RereadOnCommit(ctx, stored.Key)
 		return awaitsReopenedRoot, nil
 	}
