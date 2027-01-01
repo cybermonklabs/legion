@@ -452,8 +452,12 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	if err != nil {
 		return nil, err
 	}
+	return decided(p.ctx, p.source, raw, questions)
+}
+
+func decided(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question) (answers, error) {
 	for try := 1; ; try++ {
-		found, err := p.source.Decide(p.ctx, raw, questions)
+		found, err := source.Decide(ctx, state, questions)
 		if err != nil {
 			return nil, err
 		}

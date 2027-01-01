@@ -188,9 +188,7 @@ function ConversationList(): ReactNode {
       ) : read.isError && read.data === undefined ? (
         <QueryError
           message={HISTORY_NOT_LOADED}
-          onRetry={() => {
-            void read.refetch();
-          }}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       ) : items.length === 0 ? (
@@ -300,9 +298,7 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
       ) : read.isError && conversation === undefined ? (
         <QueryError
           message={CONVERSATION_NOT_LOADED}
-          onRetry={() => {
-            void read.refetch();
-          }}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       ) : (
