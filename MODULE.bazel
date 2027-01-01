@@ -391,6 +391,8 @@ include("//bazel:archives.MODULE.bazel")
 
 include("//bazel/moto:moto.MODULE.bazel")
 
+include("//bazel/rust:rust.MODULE.bazel")
+
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
 wget_deb(

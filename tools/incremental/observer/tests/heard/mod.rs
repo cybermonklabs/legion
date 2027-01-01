@@ -1,6 +1,6 @@
 //! What a program says under the recorder and without it, where signals come to it.
 
-use crate::common;
+use super::common;
 use observer::{Settings, Way};
 use std::ffi::OsString;
 use std::io::Read;

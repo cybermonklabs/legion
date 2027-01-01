@@ -1,0 +1,199 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/rust:defs.bzl", "program_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The package's filegroups, which //:gazelle_test and //:tree read for every package.
+all_files()
+
+CRATES = [
+    "@rust_crates//:libc",
+    "@rust_crates//:serde",
+    "@rust_crates//:serde_json",
+    "@rust_crates//:sha2",
+]
+
+# build.rs: whether a file here can change and keep its stamp, for a cfg that some unit tests read.
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    edition = "2024",
+    # It asks the kernel and the file system on which the tests run, so its answer may not come from another machine.
+    tags = [
+        "no-cache",
+        "no-remote",
+    ],
+)
+
+LIBRARY = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/main.rs"],
+)
+
+rust_library(
+    name = "observer",
+    srcs = LIBRARY,
+    crate_name = "observer",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = CRATES + [":build_script"],
+)
+
+rust_binary(
+    name = "incremental-observe",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    deps = CRATES + [":observer"],
+)
+
+# The helper programs of the tests.
+[
+    rust_binary(
+        name = name,
+        srcs = [src],
+        edition = "2024",
+        deps = CRATES + [":observer"],
+    )
+    for name, src in [
+        ("toy-worker", "tests/programs/worker.rs"),
+        ("pair", "tests/programs/pair.rs"),
+        ("odd", "tests/programs/odd.rs"),
+    ]
+]
+
+# Cargo gives a test CARGO_BIN_EXE_<name>, the path of each program of its package; here it is the path below the
+# runfiles, and tests/common makes it the program's own file.
+PROGRAMS = {
+    "incremental-observe": ":incremental-observe",
+    "odd": ":odd",
+    "pair": ":pair",
+    "toy-worker": ":toy-worker",
+}
+
+# The tests. Each test program is a rust_binary that rustc builds with --test, as rust_test does, and a program_test runs
+# it (bazel/rust/defs.bzl). A program's compile has no tag of the tests, so it may run on the executors. Only the tests
+# run on the runner (no-remote): the recorder needs seccomp() and ptrace, which the executors' action sandbox refuses, as
+# for //tools/testservices/sandboxcanary (bazel/remote/README.md, "Bazel runs a test tagged ... no-remote"). Each link
+# builds Zig's parts of the C library anew in a sandbox of its own, about a minute on CI's runner, so files share programs
+# where they can.
+
+# The library's unit tests.
+rust_binary(
+    name = "unit_tests",
+    testonly = True,
+    srcs = LIBRARY,
+    compile_data = ["src/at_path.txt"],
+    crate_name = "observer",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["--test"],
+    deps = CRATES + [":build_script"],
+)
+
+# Apart from the others, since together they come too near to the 60 s: src/at_path.rs, which goes through each call at each tree of files.
+program_test(
+    name = "at_path_test",
+    size = "small",
+    args = ["at_path::"],
+    program = ":unit_tests",
+    tags = ["no-remote"],
+)
+
+program_test(
+    name = "observer_test",
+    size = "small",
+    args = ["--skip=at_path::"],
+    program = ":unit_tests",
+    tags = ["no-remote"],
+)
+
+# The modules that the files tests/*.rs share.
+TEST_MODULES = glob(["tests/%s/**/*.rs" % shared for shared in ("common", "forms", "heard", "outside", "small")])
+
+BIN_EXE = {"CARGO_BIN_EXE_" + program: "$(rootpath %s)" % label for program, label in PROGRAMS.items()}
+
+# Files that stay programs of their own: gives_back has its own allocator, at_once and no_thread their own
+# pthread_create, and lost, marks, places and sockets start their program again with --exact and a test's name, which in
+# a shared program has the file's module before it.
+ALONE = [
+    "at_once",
+    "gives_back",
+    "lost",
+    "marks",
+    "no_thread",
+    "places",
+    "sockets",
+]
+
+# The other files are modules of one program, and the target of each runs it with the module as its filter: no test of
+# another file comes into its process.
+SHARED = [
+    "beside",
+    "cases",
+    "held",
+    "meets",
+    "orphans",
+    "pairs",
+    "place",
+    "refused",
+    "signals",
+    "signals_traced",
+    "starved",
+    "terminal",
+    "together",
+    "watch",
+    "ways",
+]
+
+[
+    rust_binary(
+        name = name + "_tests",
+        testonly = True,
+        srcs = ["tests/%s.rs" % name] + TEST_MODULES,
+        crate_root = "tests/%s.rs" % name,
+        data = PROGRAMS.values(),
+        edition = "2024",
+        rustc_env = BIN_EXE,
+        rustc_flags = ["--test"],
+        deps = CRATES + [":observer"],
+    )
+    for name in ALONE
+]
+
+write_file(
+    name = "shared_tests_rs",
+    out = "shared_tests.rs",
+    content = ["//! The files of tests/ that share one test program, each as a module (BUILD.bazel)."] + [
+        "#[path = \"tests/%s.rs\"]\nmod %s;" % (name, name)
+        for name in SHARED
+    ],
+)
+
+rust_binary(
+    name = "shared_tests",
+    testonly = True,
+    srcs = [":shared_tests_rs"] + ["tests/%s.rs" % name for name in SHARED] + TEST_MODULES,
+    compile_data = ["src/world.rs"],
+    crate_root = ":shared_tests_rs",
+    data = PROGRAMS.values(),
+    edition = "2024",
+    rustc_env = BIN_EXE,
+    rustc_flags = ["--test"],
+    deps = CRATES + [":observer"],
+)
+
+# One target for each file tests/*.rs. cases, signals and signals_traced fill 4 CPUs alone. together runs 1500 works one
+# after another, and fits in its 60 s only with no other test beside it.
+[
+    program_test(
+        name = name + "_test",
+        size = "small",
+        args = [] if name in ALONE else [name + "::"],
+        program = ":%s_tests" % name if name in ALONE else ":shared_tests",
+        tags = ["no-remote"] + (["cpu:4"] if name in ("cases", "signals", "signals_traced", "together") else []),
+    )
+    for name in ALONE + SHARED
+]

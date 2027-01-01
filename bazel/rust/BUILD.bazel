@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+exports_files(
+    ["rust.MODULE.bazel"],
+    visibility = ["//:__pkg__"],
+)
+
+all_files()

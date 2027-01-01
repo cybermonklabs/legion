@@ -2,9 +2,9 @@
 //! it, what its first line or its header names, or its format. Where `PATH` leads on to another place, only the refused start
 //! says that the first one counts.
 
+use super::super::common::copy_program;
 use super::rights::{RUN, fresh};
 use super::{Form, Must, mode, odd, program, sh};
-use crate::common::copy_program;
 use std::fs;
 use std::path::Path;
 

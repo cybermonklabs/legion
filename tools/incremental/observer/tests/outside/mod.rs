@@ -1,7 +1,6 @@
 //! What a program learns from other processes and from the machine, by calls that look as if they brought nothing in.
 
-use super::{Case, both, case, changed, file, gap, has, hold, link, odd, remove, serve, sh};
-use crate::Want;
+use super::{Case, Want, both, case, changed, file, gap, has, hold, link, odd, remove, serve, sh};
 use std::fs;
 use std::os::unix::net::UnixListener;
 

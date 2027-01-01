@@ -1,7 +1,6 @@
 //! The work does something small to a path, or tries to and is refused. That makes nothing else about the path its own.
 
-use super::{Case, both, changed, file, gap, link, odd, once_ready, remove, sh};
-use crate::Want;
+use super::{Case, Want, both, changed, file, gap, link, odd, once_ready, remove, sh};
 use std::fs;
 use std::os::unix::fs::symlink;
 

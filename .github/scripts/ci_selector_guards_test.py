@@ -400,6 +400,20 @@ class RequiredTest(RequiredFixture):
                     self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
                     base = head
 
+    def test_a_change_of_the_rust_rules_selects_the_recorders_package(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        (self.root / 'bazel').unlink()  # the fixture's stand-in for Bazel, which this selection does not run
+        for path in ('bazel/rust/BUILD.bazel', 'tools/incremental/observer/BUILD.bazel'):
+            self.write(path)
+        for path in ('bazel/rust/rust.MODULE.bazel', 'bazel/rust/defs.bzl'):
+            with self.subTest(path=path):
+                self.write(path, 'one\n')
+                base = self.commit()
+                self.write(path, 'two\n')
+                head = self.commit()
+                with contextlib.chdir(self.root):
+                    self.assertEqual({'bazel/rust', 'tools/incremental/observer'}, inputs(base, head)[1])
+
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
         broker = '//scripts:dispatch_broker_role_test'
         proof = '//scripts:proof_selection_test'

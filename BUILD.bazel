@@ -634,6 +634,7 @@ tool_harness_test(
         "//bazel:archives.MODULE.bazel",
         "//bazel/images:images.MODULE.bazel",
         "//bazel/moto:moto.MODULE.bazel",
+        "//bazel/rust:rust.MODULE.bazel",
         "//bazel/tools:pins.yaml",
         "//bazel/tools:tools.MODULE.bazel",
     ],
