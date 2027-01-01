@@ -1,13 +1,14 @@
-# nats-loss-late-yes-rolls-its-delete-back: ErrMoved is answered inside the transaction, so the end of the answer that there is no such project is rolled back.
+# nats-loss-late-yes-rolls-its-row-back: ErrMoved is answered inside the transaction, so the row that says that the project exists is rolled back.
 # package: ./internal/cipher/projectaccess/
 # must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_after_there_was_no_such_project
 # must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
+# must fail: TestALateYesKeepsOnlyThatTheProjectExists/stored_before_the_older_no_such_project
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -74,7 +74,7 @@
+@@ -96,7 +96,7 @@
  		}
- 		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }); moved {
- 			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
+ 		if moved {
+ 			_, err := tx.Exec(ctx, keepThatItExistsSQL, project, standing.Visibility, standing.AskedAt)
 -			return err
 +			return errors.Join(err, accesscount.ErrMoved)
  		}
