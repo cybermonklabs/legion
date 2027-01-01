@@ -33,8 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -70,7 +70,7 @@ type ExchangeConfig struct {
 	// Member tells for the word member of a token's rights whether its person is a full or a limited member
 	// (projectaccess.Members). It is nil on a broker that has neither Dispatch to ask nor a Workspace domain,
 	// whose tokens of a person have no word.
-	Member sessionpath.MemberOf
+	Member func(context.Context, string) (rights.Member, error)
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so

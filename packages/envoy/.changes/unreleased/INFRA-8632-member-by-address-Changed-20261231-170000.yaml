@@ -6,9 +6,10 @@ body: |-
   domain gives no word, as before. With `BROKER_PROJECT_ACCESS_URL` set, Dispatch's answer decides alone, as
   before, and a request that it does not answer is refused `temporarily_unavailable`.
 
-  Each copy of the broker that gives out tokens needs the same `BROKER_PROJECT_ACCESS_URL` and the same
-  domains. An auth service of an earlier release without `BROKER_PROJECT_ACCESS_URL` refuses a session
-  whose token says `full`, so upgrade the auth service before the broker that writes the word.
+  The auth service compares the word of a token that names a person in the same way, at each sign-in at
+  the hub. So `cipherd` and `envoy-broker` need the same `BROKER_PROJECT_ACCESS_URL` and the same domains.
+  An auth service of an earlier release without `BROKER_PROJECT_ACCESS_URL` refuses a session whose token
+  says `full`, so upgrade the auth service before the broker that writes the word.
 time: 2026-12-31T17:00:00Z
 custom:
   Issue: INFRA-8632

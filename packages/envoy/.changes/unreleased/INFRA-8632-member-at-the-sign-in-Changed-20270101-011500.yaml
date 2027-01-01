@@ -7,8 +7,9 @@ body: |-
   Dispatch tells the broker, and that ends their tokens and, where `BROKER_NATS_SERVER_NAMES` is set,
   their connections within ten seconds.
 
-  On each stack, Dispatch runs a release with #18540 and has `DISPATCH_AGENT_SECRETS_URL` set before the
-  auth service runs this one. Without that setting Dispatch tells the broker nothing.
+  On each stack, the auth service goes last. Before it runs this release, Dispatch and each copy of the
+  broker that gives out tokens run one with #18540, and none of them goes back below it afterwards.
+  Dispatch also has `DISPATCH_AGENT_SECRETS_URL` set: without it, Dispatch tells the broker nothing.
 time: 2027-01-01T01:15:00Z
 custom:
   Issue: INFRA-8632
