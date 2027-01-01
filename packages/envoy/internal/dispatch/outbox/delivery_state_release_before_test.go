@@ -133,7 +133,7 @@ func TestDeliveryStateSendsWhatTheReleaseBeforeAppended(t *testing.T) {
 	before := [2][3]string{committedEvent(t, database, ids[0]), committedEvent(t, database, ids[1])}
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: database, Publisher: publisher}).scan(t.Context(), unfenced{})
-	want := []string{"notifications.dispatch.issue.T-1.issue.updated", "notifications.dispatch.issue.TT.T-1.issue.updated"}
+	want := []string{"notifications.dispatch.issue.TT.T-1.issue.updated"}
 	if got := topicsOf(publisher.all()); !slices.Equal(got, want) {
 		t.Errorf("sent %v, want the second event alone, on %v", got, want)
 	}

@@ -74,7 +74,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 }
 
 func (f *roleForward) storedByRoleService() bool {
-	if f.service == nil {
+	if f == nil || f.service == nil {
 		return false
 	}
 	answered := f.service.answered.Load()
