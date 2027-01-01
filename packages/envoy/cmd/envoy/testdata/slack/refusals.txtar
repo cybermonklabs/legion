@@ -8,15 +8,6 @@ exits 1 $CLI_BINARY slack message send --channel D0123ABCD --message hello
 ! stdout .
 stderr '^NOT_A_CHANNEL: "D0123ABCD" is a direct message conversation: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted$'
 stderr '^Applied: no$'
-exits 1 $CLI_BINARY slack message send --channel U0123ABCD --message hello --json
-! stdout .
-stderr '"code":"NOT_A_CHANNEL"'
-stderr '"applied":"no"'
-stderr 'is a person, and Slack delivers a post to a person as a direct message'
-exits 1 $CLI_BINARY slack message send --channel G0123ABCD --message hello
-stderr 'starts with G, which Slack gives a group direct message'
-exits 1 $CLI_BINARY slack message send --channel '#general' --message hello
-stderr '"#general" is not a Slack channel id'
 exits 1 $CLI_BINARY slack message send --channel U0CAPTURE1 --message-file body.txt
 ! stdout .
 stderr '\ANOT_A_CHANNEL: "U0CAPTURE1" is a person, and Slack delivers a post to a person as a direct message: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted\nApplied: no\n\z'
@@ -29,6 +20,15 @@ stderr '\ANOT_A_CHANNEL: "G0CAPTURE1" starts with G, which Slack gives a group d
 exits 1 $CLI_BINARY slack message send --channel general --message-file body.txt
 ! stdout .
 stderr '\ANOT_A_CHANNEL: "general" is not a Slack channel id: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted\nApplied: no\n\z'
+exits 1 $CLI_BINARY slack message send --channel U0123ABCD --message hello --json
+! stdout .
+stderr '"code":"NOT_A_CHANNEL"'
+stderr '"applied":"no"'
+stderr 'is a person, and Slack delivers a post to a person as a direct message'
+exits 1 $CLI_BINARY slack message send --channel G0123ABCD --message hello
+stderr 'starts with G, which Slack gives a group direct message'
+exits 1 $CLI_BINARY slack message send --channel '#general' --message hello
+stderr '"#general" is not a Slack channel id'
 
 # Usage errors exit 2 before anything else. A missing --channel is cobra's required-flag error.
 exits 2 $CLI_BINARY slack message send --message-file body.txt
