@@ -86,7 +86,7 @@ async function startAgent(label: string, manager: Partial<SessionContext["sessio
     ui: { ...base.ui, notify: (message: string) => told.push(message) },
   };
   await fixture.handlers.get("session_start")?.({}, context);
-  told.length = 0;
+  const toldAtStart = told.splice(0);
   const run = async (name: string, parameters: Record<string, unknown> = {}) => {
     const tool = fixture.tools.find((each) => each.name === name);
     if (tool === undefined) throw new Error(`${name} was not registered`);
@@ -102,6 +102,7 @@ async function startAgent(label: string, manager: Partial<SessionContext["sessio
     run,
     tick,
     told,
+    toldAtStart,
     stop: rowSessionShutdown(fixture, context),
   };
 }
@@ -115,6 +116,12 @@ describe("beside Envoy's own program", () => {
       process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [ROLE]: ["notifications.team.infra.all"] });
       const requests = listenerOfProgram();
       const agent = await startAgent("claim");
+      // A second line would say that the session is not registered, which is the program's to do.
+      expect(agent.toldAtStart).toEqual([
+        expect.stringContaining(
+          "ENVOY_INBOUND is off: Envoy's program beside the agent receives them"
+        ),
+      ]);
 
       await claimEnvoyRole(SESSION, ROLE, agent.context);
       agent.tick();
