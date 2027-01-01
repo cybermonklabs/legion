@@ -129,8 +129,8 @@ func (p sightPlanter) reply(id string) {
 		"GET /api/v1/messages/{id}":             "/api/v1/messages/" + id,
 		"GET /api/v1/messages/{id}/blocks":      "/api/v1/messages/" + id + "/blocks",
 		"GET /api/v1/messages/{id}/history":     "/api/v1/messages/" + id + "/history",
-		"GET /api/v2/messages/{id}":             "/api/v2/messages/" + id + "?include=blocks",
-		"GET /api/v2/messages/{id}/corrections": "/api/v2/messages/" + id + "/corrections",
+		"GET /api/v2/comments/{id}":             "/api/v2/comments/" + id + "?include=blocks",
+		"GET /api/v2/comments/{id}/corrections": "/api/v2/comments/" + id + "/corrections",
 	} {
 		p.f.WalkCalls[route] = append(p.f.WalkCalls[route], apitest.SightCall{Target: target, Sent: []string{id}})
 	}

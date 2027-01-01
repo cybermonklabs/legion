@@ -275,15 +275,12 @@ test("an address quoted on the line of /btw is no recipient, and the comment ask
     const unaddressed = `${quote}Any objection?`;
     const addressed = `${quote}[@Planner](dispatch://agent/planner-session) any objection?`;
     for (const body of [unaddressed, addressed]) {
-      await sendAttempt(
-        {
-          ...refused,
-          draft: { body: `/btw ${body}`, replacement: "" },
-          owner: { issueKey: "CORE-1", kind: "issue" },
-          pickedDelivery: undefined,
-        },
-        null
-      )({ key: "send-1" });
+      await sendAttempt({
+        ...refused,
+        draft: { body: `/btw ${body}`, replacement: "" },
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: undefined,
+      })({ key: "send-1" });
     }
     expect(createComment.mock.calls.map(([, input]) => input)).toStrictEqual([
       { anchor: undefined, body: unaddressed },

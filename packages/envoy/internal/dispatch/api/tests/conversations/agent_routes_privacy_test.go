@@ -609,7 +609,7 @@ func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T)
 			}
 			for _, path := range []string{
 				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,
-				"/api/v1" + on + "/messages", "/api/v2" + on + "/message-threads", "/api/v1/messages/" + message, "/api/v2/messages/" + message,
+				"/api/v1" + on + "/messages", "/api/v2" + on + "/comment-threads", "/api/v1/messages/" + message, "/api/v2/comments/" + message,
 			} {
 				for login, shown := range map[string]string{apitest.SightOutsider: contracts.HiddenDeliveryCause, apitest.SightControl: reason.shown} {
 					answer := apitest.WantStatus(t, login+"'s read of "+path, f.get(t, path, login), http.StatusOK).Body.String()

@@ -103,9 +103,9 @@ describe.skipIf(!stackEnabled)("release 1 and the older plugins on a local stack
       const mark = recordedSince(0).length;
       const post = randomUUID();
       const manifest = path.join(
-        running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+        running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
         running(
-          process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_MESSAGE_COMMANDS_MANIFEST,
+          process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_MESSAGE_COMMANDS_MANIFEST"],
           "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_MESSAGE_COMMANDS_MANIFEST"
         )
       );

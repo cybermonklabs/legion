@@ -581,7 +581,7 @@ function commentThread(item: unknown): Json {
   const post = isJson(item) ? item.comment : undefined;
   if (!isJson(item) || !isJson(post)) throw new Ended(undefined);
   const thread = { ...without(post, ["write_recipients"]), replies: item.replies };
-  return member === "comment" ? commentV2(repliesV2(thread)) : thread;
+  return commentV2(repliesV2(thread));
 }
 
 function commentRead(read: Read): Json {

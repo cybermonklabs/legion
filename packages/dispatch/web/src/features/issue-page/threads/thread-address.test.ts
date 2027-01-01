@@ -54,8 +54,8 @@ describe("the choice a record opens under", () => {
   });
 
   test("an agent's note opens under All, and its comment to nobody under Agents", () => {
-    const note = movedMessage(NOTE.message);
-    const choiceOf = (comment: CommentWithTrees) =>
+    const note = NOTE.comment;
+    const choiceOf = (comment: CommentThreadRow["comment"]) =>
       threadRecords({ comment, replies: [] }).map((record) => recordChoice(record, PROJECT));
     expect(choiceOf(note)).toEqual(["all"]);
     expect(

@@ -519,7 +519,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 			return asking(http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself})
 		},
 		"the state of": func(attempt int) *httptest.ResponseRecorder {
-			return asking(http.MethodPut, fmt.Sprintf("/api/v2/messages/%s/deliveries/%d/state", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself, "state": "accepted"})
+			return asking(http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself, "state": "accepted"})
 		},
 		"the answer to": func(attempt int) *httptest.ResponseRecorder {
 			return asking(http.MethodPost, "/api/v1/messages/"+toHidden.id+"/reply", uuid.NewString(), map[string]any{"actor": itself, "attempt": attempt, "body": "Mine."})

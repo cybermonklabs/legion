@@ -35,7 +35,7 @@ var callerKindMounts = map[string]string{
 	"callerAdmin":                   "GET /api/v2/members",
 	"callerAdminApprove":            "PUT /api/v2/members/{email}",
 	"callerAuthor":                  "POST /api/v2/going-requests",
-	"callerBearer":                  "PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
+	"callerBearer":                  "PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"callerBoxSession":              "POST /api/v2/session-moves",
 	"callerBrowser":                 "DELETE /api/v2/me/github-account",
 	"callerBrowserSignIn":           "POST /api/v2/me/push-subscriptions",
@@ -115,8 +115,6 @@ var callerWholeMounts = []string{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
-	"POST /api/v2/messages/{id}/replies",
 	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"POST /api/v2/comments/{id}/direct-replies",
 	// A person who is no administrator approves.

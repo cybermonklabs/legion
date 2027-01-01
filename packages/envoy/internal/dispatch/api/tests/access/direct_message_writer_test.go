@@ -478,7 +478,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, item, events string
 		t.Helper()
 		for _, reader := range []messageCaller{member, outsider} {
 			reads := everybody || reader.who == member.who
-			response := serve(reader.request(t, http.MethodGet, "/api/"+version+"/messages/"+asked, nil))
+			response := serve(reader.request(t, http.MethodGet, item+asked, nil))
 			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"reply_id":"`+joined+`"`) != reads {
 				t.Errorf("%s, %s reads the question that the hidden agent answered by %s: %d %s, want the answer's id: %t", when, reader.who, version, response.Code, response.Body.String(), reads)
 			}
@@ -629,8 +629,8 @@ func TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt(t *testing.T) {
 		since := fmt.Sprintf("?after=%d&limit=200", beforeFailing)
 		for _, reader := range []messageCaller{member, visible, outsider} {
 			for _, path := range []string{
-				"/api/v1/messages/" + failing, "/api/v2/messages/" + failing,
-				"/api/v1/agents/" + visibleAgent + "/messages", "/api/v2/agents/" + visibleAgent + "/messages",
+				"/api/v1/messages/" + failing, "/api/v2/comments/" + failing,
+				"/api/v1/agents/" + visibleAgent + "/messages", "/api/v2/agents/" + visibleAgent + "/comments",
 				"/api/v1/events/log" + since, "/api/v2/events" + since,
 			} {
 				holds(reader.who+" reads "+path, serve(reader.request(t, http.MethodGet, path, nil)), everybody || reader.who == member.who)
