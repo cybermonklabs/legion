@@ -361,7 +361,7 @@ func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{
 		"block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
-		"issues_search_items_queue", "messages_search_items_queue", "document_search_items_queue",
+		"issues_search_items_queue", "document_search_items_queue",
 		"meaning_vectors_owner_changed", "search_coverage_count_embeddings", "search_coverage_count_rows",
 		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",
 		"search_coverage_issues_refresh", "comments_watermark", "comment_side_table_watermark",
@@ -802,7 +802,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	}
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
-		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
+		"comment_block_refs": "relationships", "workflow_run_reports": "relationships",
 		"request_invocation_steps": "ids alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}

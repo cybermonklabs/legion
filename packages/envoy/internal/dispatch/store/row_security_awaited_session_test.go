@@ -107,8 +107,6 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"going_request_sources_row_security_stamp": "the source of an agent without a row waits, as TestARowWithoutItsSourceIsNotFinished shows",
 	"going_requests_row_security_stamp":        "a person writes it",
 	"going_runs_row_security_stamp":            "a person writes it",
-	"message_deliveries_row_security_stamp":    "nothing writes an attempt of a message",
-	"messages_row_security_stamp":              "nothing writes a message",
 	"user_document_reads_row_security_stamp":   "a person writes it",
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
 	"dispatch_search_items_statement":          "it answers what a reader sees and stores nothing",
