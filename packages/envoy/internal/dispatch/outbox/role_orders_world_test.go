@@ -111,7 +111,7 @@ type orderWorld struct {
 	refused []string
 }
 
-func newOrderWorld(t *testing.T) *orderWorld {
+func newOrderWorld(t *testing.T, recipientsByLookup bool) *orderWorld {
 	t.Helper()
 	w := &orderWorld{
 		clock: &orderClock{Clock: clock.Real()}, atWay: map[bool]Deps{},
@@ -120,6 +120,9 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	listener := newStandInListener(t, map[string]string{}, map[string]string{})
 	listener.took, listener.faultOf, listener.lacksMode = w.listenerTook, w.faultOf, w.lacksMode
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
+	if recipientsByLookup {
+		w.broker.LeaveRecipients()
+	}
 	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
 	deps := w.deps(t)
 	deps.Publisher = orderStream{w.published, w}

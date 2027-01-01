@@ -15,13 +15,15 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release, which holds the room bus bridge, to every serving Dispatch process.
+Before deploying this version, deploy `legion-envoy-v81.0.0` or a later release, which holds the room bus bridge and knows the recipients that a write records, to every serving Dispatch process.
 The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
-Check each process's commit through `/healthz` to confirm that every process runs the bridge.
+Check each process's commit through `/healthz` to confirm that every process runs such a release.
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
 An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v81.0.0` (`9ecc572bde92`), the deployment's rollback floor; fix forward instead.
+Nothing in a running server enforces this floor: a process of an earlier build can start and serve beside this one, so keep each one off the database yourself.
+A build without cybermonklabs/legion#11527 does not know the recipients that a write records, and sends each event to those its own lookups name ([An event's static recipients](#two-builds-at-once)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
@@ -449,9 +451,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
 
 - **An event's static recipients.**
-  This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
-  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
-  Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
+  A write records who its event reaches and marks the event, and the outbox sends a marked event to the recipients recorded for it; it chooses those of an event with no mark by its lookups as it publishes.
+  A build without cybermonklabs/legion#11527 ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups, so a session that lost its claim or its route since the write misses the copy, and another can get it.
+  Set `DISPATCH_RECIPIENTS_AT_COMMIT` to `off` and wait until the outbox has published every marked event before such a build serves: no running server refuses it.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
   A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
