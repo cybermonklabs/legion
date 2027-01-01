@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func clusterWriter(t testing.TB) (jetstream.JetStream, nats.JetStreamContext) {
+func clusterWriter(t testing.TB, edits ...func(*jetstream.StreamConfig)) (jetstream.JetStream, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
@@ -29,8 +29,11 @@ func clusterWriter(t testing.TB) (jetstream.JetStream, nats.JetStreamContext) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.CreateStream(context.Background(), jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, Replicas: 3, AllowDirect: true})
-	if err != nil {
+	cfg := jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, Replicas: 3, AllowDirect: true}
+	for _, edit := range edits {
+		edit(&cfg)
+	}
+	if _, err = js.CreateStream(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := conn.JetStream(nats.MaxWait(3 * time.Second))
@@ -118,10 +121,13 @@ func TestConditionalCopyAcrossContexts(t *testing.T) {
 		t.Fatalf("condition subject: %v", stored.Header)
 	}
 	c.Context = strings.Repeat("b", 64)
-	c.MessageID, m.Seq = fmt.Sprintf("%064x", 2), 2
+	c.MessageID, m.Seq, c.FirstSubject = fmt.Sprintf("%064x", 2), 2, "notifications.agent.first"
 	second := send(t, w, c, m)
 	if second.Answer.Outcome != Stored || second.Before != 1 || second.Answer.Seq != 2 {
 		t.Fatalf("second context copy: %+v", second)
+	}
+	if headers := held(t, reads, c.Session); len(headers) != 2 || headers[0].FirstSubject != "" || headers[1].FirstSubject != c.FirstSubject {
+		t.Fatalf("the copies' first names: %+v, want none and %s", headers, c.FirstSubject)
 	}
 	stale := &nats.Msg{Subject: native.SessionMailboxPrefix + "session." + strings.Repeat("a", 64), Header: nats.Header{jetstream.ExpectedLastSubjSeqHeader: {"1"}, jetstream.ExpectedLastSubjSeqSubjHeader: {native.SessionMailboxPrefix + "session.*"}}, Data: []byte("stale")}
 	_, err = js.PublishMsg(context.Background(), stale, jetstream.WithRetryAttempts(0))
@@ -339,7 +345,7 @@ func TestInvalidSubjectDoesNotPublish(t *testing.T) {
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
 	c, m := copyFor("bad.session", strings.Repeat("a", 64), 1)
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 		t.Fatalf("invalid subject accepted: %+v", got)
 	}
 	info, err := reads.StreamInfo("ENVOY_MAILBOXES")
