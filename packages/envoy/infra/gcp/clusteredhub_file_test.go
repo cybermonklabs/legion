@@ -39,7 +39,9 @@ func hubWithAccounts() *gcp.ClusteredNatsHubArgs {
 
 func onGkeCluster(args *gcp.ClusteredNatsHubArgs, endpoint, ca string) *gcp.ClusteredNatsHubArgs {
 	args.Kubeconfig = nil
-	args.GkeCluster = clusteredGkeArgs(pulumi.String(endpoint), pulumi.ToSecret(pulumi.String(ca)).(pulumi.StringOutput), pulumi.String(exampleGkeName)).GkeCluster
+	args.GkeCluster = &gcp.ClusteredHubGkeClusterArgs{
+		Endpoint: pulumi.String(endpoint), ClusterCaCertificate: pulumi.ToSecret(pulumi.String(ca)).(pulumi.StringOutput), Name: pulumi.String(exampleGkeName),
+	}
 	return args
 }
 

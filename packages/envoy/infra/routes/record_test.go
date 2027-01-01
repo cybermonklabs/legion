@@ -56,7 +56,7 @@ func TestRoutesRefusesAHubThatEachStageRestarts(t *testing.T) {
 	run := func(t *testing.T, args []string, volume string) (code int, stdout, stderr, calls string) {
 		t.Helper()
 		h := cleanHub()
-		h.volumes = []map[string]any{{"name": "pid", "emptyDir": map[string]any{}}, {"name": volume}}
+		h.volumes = []string{"pid", volume}
 		if args[0] == "check" {
 			for i := range h.pods {
 				h.pods[i].UID = podUID(10 + i)

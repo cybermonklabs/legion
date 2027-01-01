@@ -1,6 +1,7 @@
 package barrierread
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func censusLog(t *testing.T, reading census.Reading) string {
@@ -57,6 +59,23 @@ func startCensus(t *testing.T, reading census.Reading) census.Result {
 }
 
 func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
+	judged := func(t *testing.T, connection census.Connection, refused bool, needed int) []OldClient {
+		t.Helper()
+		reading := levelReading()
+		reading.Servers = reading.Servers[:1]
+		server := &reading.Servers[0]
+		server.Name = "hub-2"
+		server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
+		connection.CID, connection.Start = "1", "2026-12-23T10:10:00Z"
+		if connection.Class == "" {
+			connection.Class = census.ClassAuthService
+			connection.Kind = strings.Split(connection.AuthorizedUser, "/")[0]
+		}
+		connection.Named = !refused
+		server.Connections = []census.Connection{connection}
+		server.Login = nil
+		return OldClients(*startCensus(t, reading).Reading, needed)
+	}
 	for _, row := range []struct {
 		name       string
 		connection census.Connection
@@ -80,27 +99,13 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 		{"an open catchup-store client", census.Connection{State: "open", AuthorizedUser: "catchup-store/example"}, true, false},
 		{"an open ClickHouse reader", census.Connection{State: "open", AuthorizedUser: "clickhouse/example"}, false, false},
 		{"an ended catchup-store client", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "catchup-store/example"}, true, false},
+		{"an open catchup-store client tagged at the level", census.Connection{State: "open", LoginLevel: new(2), AuthorizedUser: "catchup-store/example"}, false, false},
+		{"an ended catchup-store client tagged at the level", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", LoginLevel: new(2), AuthorizedUser: "catchup-store/example"}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			reading := levelReading()
-			reading.Servers = reading.Servers[:1]
-			server := &reading.Servers[0]
-			server.Name = "hub-2"
-			server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
 			connection := row.connection
-			connection.CID, connection.Start = "1", "2026-12-23T10:10:00Z"
-			if connection.AuthorizedUser == "" {
-				connection.AuthorizedUser = "session/example"
-			}
-			if connection.Class == "" {
-				connection.Class = census.ClassAuthService
-				connection.Kind = strings.Split(connection.AuthorizedUser, "/")[0]
-			}
-			connection.Named = !row.refused
-			server.Connections = []census.Connection{connection}
-			server.Login = nil
-			result := startCensus(t, reading)
-			old := OldClients(*result.Reading, 2)
+			connection.AuthorizedUser = cmp.Or(connection.AuthorizedUser, "session/example")
+			old := judged(t, connection, row.refused, 2)
 			require.Equal(t, row.old, len(old) > 0)
 			if row.old {
 				require.Equal(t, "hub-2", old[0].Server)
@@ -109,6 +114,11 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an-end-at-the-newest-level-of-this-build", func(t *testing.T) {
+		ended := "2026-12-23T11:55:00Z"
+		old := judged(t, census.Connection{State: "closed", Stop: ended, LoginLevel: new(natslevel.Newest()), AuthorizedUser: "session/example"}, false, natslevel.Newest()+1)
+		require.Equal(t, []OldClient{{Server: "hub-2", Kind: "session", Level: new(natslevel.Newest()), EndedAt: ended}}, old)
+	})
 	t.Run("a-refused-client-that-tries-again-all-the-time", func(t *testing.T) {
 		reading := levelReading()
 		reading.Servers = reading.Servers[:1]

@@ -122,9 +122,8 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const (
-		lane       = "notifications.envoy."
-		cannot     = "cannot publish to "
-		directSend = "envoy.private.direct_send."
+		lane   = "notifications.envoy."
+		cannot = "cannot publish to "
 	)
 	refusals := map[string]string{
 		lane + "example.new": cannot + lane,
@@ -132,9 +131,12 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 		contracts.GithubRateTopicPrefix + "example":                              cannot + lane,
 	}
 	for _, own := range bus.ListenerOwnLanes() {
-		refusals[own+"example.more"] = cannot + lane
+		refusal := cannot + lane
+		if own == bus.DirectSendReceiptPrefix {
+			refusal = "topic must begin with notifications."
+		}
+		refusals[own+"example.more"] = refusal
 	}
-	refusals[directSend+"example.more"] = "topic must begin with notifications."
 	sample := strings.NewReplacer("*", "example", ">", "example.more")
 	for _, family := range natsgrant.ProtectedFamilies() {
 		if !strings.HasPrefix(family.Capture, bus.NotificationTopicPrefix) {
@@ -147,7 +149,7 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 		}
 	}
 	heard := make(chan *natsgo.Msg, 16)
-	for _, subject := range []string{bus.NotificationTopicPrefix + ">", directSend + ">"} {
+	for _, subject := range []string{bus.NotificationTopicPrefix + ">", bus.DirectSendReceiptPrefix + ">"} {
 		subscription, err := client.Conn.ChanSubscribe(subject, heard)
 		if err != nil {
 			t.Fatal(err)

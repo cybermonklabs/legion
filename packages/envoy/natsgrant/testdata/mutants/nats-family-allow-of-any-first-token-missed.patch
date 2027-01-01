@@ -1,4 +1,4 @@
-# nats-family-allow-of-any-first-token-missed: an allow whose first token is a wildcard gets no deny of a family.
+# nats-family-allow-of-any-first-token-missed: an allow that begins with *. gets no deny of a family.
 # package: ./natsgrant/
 # must fail: TestAnAllowOfAnyFirstTokenIsDeniedEachFamily
 --- a/packages/envoy/natsgrant/families.go

@@ -1,4 +1,4 @@
-# nats-login-size-kind-left-out-in-one-state: with the streams made by the operator, the size guard leaves out the clients of each service account.
+# nats-login-size-kind-left-out-in-one-state: with the streams made by the operator, the size guard leaves out the clients of each service account but the operator's.
 # package: ./internal/cipher/natscallout/
 # must fail: TestLoginSizeOfEachAnswerIsWhatTheServiceSends
 --- a/packages/envoy/internal/cipher/natscallout/size.go
