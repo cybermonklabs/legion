@@ -187,6 +187,12 @@ func taskWaitNotCurrent(snapshot dispatch.WorkflowSnapshot, taskWait report.Task
 		len(attempt.Launches) == 0 {
 		return nil
 	}
+	// A fold revokes the attempt for good, and Dispatch then asks for the release of the attempt's slot.
+	if slices.ContainsFunc(taskSlots(snapshot), func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Attempt == taskWait.Attempt && slot.ReleaseRequired
+	}) {
+		return nil
+	}
 	launch := attempt.Launches[len(attempt.Launches)-1]
 	if launch.Retired || launch.Number != taskWait.Launch || launch.Session != taskWait.Session {
 		return nil
@@ -202,6 +208,10 @@ func taskWaitScopeEnded(snapshot dispatch.WorkflowSnapshot, taskWait report.Task
 	})
 }
 
+// refusedTaskWait reads the wait again after Dispatch refused its launch. A close between the row's read and its launch
+// check makes the wait not current. A wait that is current again runs again: a reopen after that close, or a refusal that
+// passes, such as a team whose architect is away for a moment, lets Dispatch take the launch again. A stop of the issue ends
+// the launch's process, and the row then ends the wait as the wait of an ended process.
 func (r *outbox) refusedTaskWait(ctx context.Context, issue, id string, client dispatch.TaskWaitClient) error {
 	snapshot, err := client.WorkflowSnapshot(ctx, issue)
 	if dispatch.Missing(err) {

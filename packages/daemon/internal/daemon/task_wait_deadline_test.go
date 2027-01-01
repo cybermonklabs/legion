@@ -149,6 +149,9 @@ func TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes(t *testing.T) {
 		{"its slot cancelled, so its attempt is not current", func(s *dispatch.WorkflowSnapshot) {
 			s.Tasks[0].Cancelled, s.Attempts[0].Current = true, false
 		}},
+		{"a fold revoked its attempt, so Dispatch asks for the release of its slot", func(s *dispatch.WorkflowSnapshot) {
+			s.Tasks[0].ReleaseRequired = true
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -201,6 +204,40 @@ func TestADeadlineEndsACurrentWaitWhoseLaunchDispatchRecordsAsEndedWithoutAMessa
 	}
 	if err := g.runner.run(ctx, row); err != nil || len(g.client.endedProofs()) != 1 || len(g.sent) != 0 {
 		t.Fatalf("replaying the deadline returned %v, ended %+v and sent %+v; want nothing more", err, g.client.endedProofs(), g.sent)
+	}
+}
+
+func TestADeadlineWhoseLaunchDispatchRefusesWhileItsWaitStaysCurrentRunsAgainUntilDispatchTakesIt(t *testing.T) {
+	t.Parallel()
+	g := newTaskWaitDeadlineRig(t)
+	ctx := t.Context()
+
+	row := g.deadlineRow()
+	g.client.edit(func(*dispatch.WorkflowSnapshot) { g.client.fenced = true })
+	g.client.refusal = &dispatch.Error{Status: http.StatusConflict, Message: "the team has no architect that holds its plan"}
+	if standing := g.taskWait(); !standing.Current {
+		t.Fatalf("the premise does not stand: wait %s is %+v, want it current while Dispatch refuses its launch", taskWaitDeadlineID, standing)
+	}
+	g.now = g.deadline
+	for range 2 {
+		if err := g.runner.run(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the deadline of wait %s, whose launch Dispatch refuses while the wait stays current, returned %v, want a wait: "+
+				"the refusal can pass, and a deadline that finishes or ends the wait here loses the worker's message", taskWaitDeadlineID, err)
+		}
+	}
+	if scheduled, _ := g.deadlineRows(); scheduled != 1 || len(g.sent) != 0 || len(g.client.endedProofs()) != 0 || !g.marked() {
+		t.Fatalf("after two refusals of its launch, wait %s has %d deadline rows, sent %+v, ended %+v and its mark stands = %t; "+
+			"want its one row, nothing sent, nothing ended and the mark kept", taskWaitDeadlineID, scheduled, g.sent, g.client.endedProofs(), g.marked())
+	}
+
+	g.client.edit(func(*dispatch.WorkflowSnapshot) { g.client.fenced = false })
+	g.now = g.deadline.Add(time.Minute)
+	if err := g.runner.run(ctx, row); err != nil {
+		t.Fatalf("run the deadline of wait %s again once Dispatch takes its launch: %v", taskWaitDeadlineID, err)
+	}
+	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 1 || g.sent[0].Target != g.session {
+		t.Fatalf("once Dispatch takes the launch of wait %s again, its deadline ended %+v and sent %+v, want the wait ended once with "+
+			"the launch's proof %+v and one message to session %s", taskWaitDeadlineID, ended, g.sent, g.proof(), g.session)
 	}
 }
 
@@ -425,6 +462,7 @@ type taskWaitDeadlineDispatch struct {
 	afterRead    func()
 	refusal      error
 	afterRefusal func()
+	fenced       bool
 }
 
 func (d *taskWaitDeadlineDispatch) edit(change func(*dispatch.WorkflowSnapshot)) {
@@ -504,7 +542,7 @@ func (d *taskWaitDeadlineDispatch) eligible(launch claim.TaskLaunch, session str
 		return false
 	}
 	latest := attempt.Launches[len(attempt.Launches)-1]
-	return latest.Number == launch.Launch && !latest.Retired && latest.ScopeEndedAt == nil && latest.Session == session &&
+	return !d.fenced && latest.Number == launch.Launch && !latest.Retired && latest.ScopeEndedAt == nil && latest.Session == session &&
 		proof.TeamRun == d.team && proof.BindingID == d.confirmed[launch.Launch].BindingID
 }
 
