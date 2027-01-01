@@ -359,6 +359,53 @@ fn a_run_ends_in_which_somebody_withdraws_what_a_unit_makes() {
     }
 }
 
+/// The plug-in says of `reads`, which ran, that somebody wrote into what it read. Its result is not used: it starts again in that
+/// run. Where that one was disturbed too, the run ends with an error that names it, and the next run starts it. What it needs, and
+/// what needs it and gets the same of it again, stays as it is. The store has no record of a unit before the plug-in was asked
+/// about that run: so none is there where the run is killed before, and none that another run at the same store can take.
+#[test]
+fn a_unit_that_was_disturbed_starts_again() {
+    for disturbs in [0_usize, 1, 2] {
+        let scratch = Scratch::new();
+        let (starts, left, asked_of) = (Starts::default(), Cell::new(disturbs), Starts::default());
+        let run = |name: &str| {
+            count(&starts, name);
+            let to = format!("out/{name}");
+            scratch.write(&to, "1");
+            with_path(done(name, Vec::new()), "text", &to)
+        };
+        let units = vec![unit("below"), needs("reads", &["below"]), needs("over", &["reads"])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+        plugin.disturbed = Some(Box::new(|unit: &str| {
+            count(&asked_of, unit);
+            let has = scratch.store().records(unit).len();
+            assert!(
+                has < asked_of.borrow()[unit],
+                "{unit} has {has} records before the plug-in was asked about the last"
+            );
+            let is_one = unit == "reads" && left.get() > 0;
+            left.set(left.get() - usize::from(is_one));
+            is_one
+        }));
+        let ends = drive(&mut scratch.engine(&mut plugin), &[], 4);
+        let what = format!("disturbed {disturbs} times: {ends:?}");
+        match &ends {
+            Ok(ends) => assert!(disturbs < 2 && ends.values().all(End::is_good), "{what}"),
+            Err(error) => {
+                let says = "reads: somebody wrote into what it read, for the second time in this run";
+                assert!(disturbs == 2 && error.to_string().contains(says), "{what}");
+            }
+        }
+        are(&starts, [("below", 1), ("over", 1), ("reads", 1 + disturbs.min(1))], &what);
+        let ends = scratch.drive(&mut plugin);
+        assert!(ends.values().all(End::is_good), "{what}, then {ends:?}");
+        if disturbs == 2 {
+            are(&starts, [("reads", 1)], &what);
+        }
+        runs_nothing(&scratch, &mut plugin);
+    }
+}
+
 /// No result may be used, and each pass of the run brings another one, so in the end no unit of it comes to rest. Of none of them
 /// anything is kept, also once results may be used again: the next run starts each once.
 #[test]

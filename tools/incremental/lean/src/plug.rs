@@ -1008,6 +1008,17 @@ impl Plugin for Lake {
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
+    fn disturbed(&mut self, ended: &[&str]) -> Vec<(String, String)> {
+        let nodes: Vec<usize> = ended.iter().filter_map(|unit| self.shared.node(unit)).collect();
+        let entries = crate::compile::Entries::of(&self.shared.graph);
+        let found = entries.disturbed(&nodes).into_iter().map(|(node, file)| {
+            let file = self.shared.project.name(std::path::Path::new(&file)).display().to_string();
+            let why = format!("somebody wrote into {file} after its compile was handed it");
+            (self.shared.graph.nodes[node].name.clone(), why)
+        });
+        found.collect()
+    }
+
     fn outputs_come_back(&mut self, coming: &[Coming<'_>]) -> Result<()> {
         {
             let mut heads = locked(&self.shared.heads);

@@ -290,7 +290,8 @@ impl<'a> Ready<'a> {
     /// Why a failure of `lean` may be none of this module: a file that it was handed (`given`, the stamps that `lean` got) is not
     /// there now, or not as it was, as another build wrote there while `lean` ran, or an `.olean` was not there when it began.
     /// That takes a look at each file of each module below this one, so a compile that ended well is held against what `lean`
-    /// says of them ([`other_than_handed`]).
+    /// says of them ([`other_than_handed`]), and looked at with others later ([`Entries::disturbed`]). One of a module that
+    /// somebody disturbed in this build already looks here.
     fn moved(&self, given: &str) -> Option<String> {
         let stamps: HashMap<&str, &str> =
             given.lines().filter_map(|line| line.strip_prefix("lib\t").unwrap_or(line).split_once('\t')).collect();
@@ -501,6 +502,8 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
         return Ok(ready.again(ready.with_lock(why, path)));
     }
     *ready.foreign.lock().unwrap_or_else(PoisonError::into_inner) = accepted;
+    // From here on a write into one of the files that it is handed is found by a later look ([`Entries::disturbed`]).
+    let handed_at = ready.setup.shared.step();
     std::fs::write(&stamps, &given).map_err(|error| on(&stamps, error))?;
     let file = |part: &str| ready.staged(part).display().to_string();
     // The flags of `Lake.Module.buildLean` and `compileLeanModule`, in their order.
@@ -545,7 +548,22 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
         }
         Err(why) => Reads::unknown(why),
     };
-    ready.take(&ran, used, is_full)
+    let (node, shared) = (ready.node, ready.setup.shared.clone());
+    // Somebody disturbed it in this build already, so it looks itself, before anything that imports it starts.
+    let is_watched = shared.watched.lock().unwrap_or_else(PoisonError::into_inner).contains(&node);
+    if let Some(why) = is_watched.then(|| ready.moved(&given)).flatten() {
+        return Ok(ready.again(why));
+    }
+    let to = HandedTo {
+        at: handed_at,
+        entries: ready.setup.entries.clone(),
+        libs: ready.setup.libs.iter().map(|load| load.file.display().to_string()).collect(),
+    };
+    let compiled = ready.take(&ran, used, is_full)?;
+    if compiled.failed.is_none() && !is_watched {
+        shared.ran.lock().unwrap_or_else(PoisonError::into_inner).insert(node, to);
+    }
+    Ok(compiled)
 }
 
 /// The output of a module or a native step that says which of its files stayed on the build service that made them: a line for
@@ -1223,6 +1241,7 @@ impl Setup {
             let path = file.display().to_string();
             let is_real = file.canonicalize().is_ok_and(|real| real == *file);
             if let (true, false, Ok(meta)) = (is_real, path.contains(['\t', '\n']), std::fs::metadata(file)) {
+                self.shared.saw(&path, &meta);
                 let _ = writeln!(text, "lib\t{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
             }
         }
@@ -1361,6 +1380,8 @@ struct Entry {
     stamps: Mutex<Option<Arc<Stamped>>>,
     /// Whether another build wrote one of its files in this run, or took it away ([`Ready::reading`]).
     is_shared: AtomicBool,
+    /// The step of the last look at its files for compiles that ended ([`Entries::disturbed`]).
+    looked_at: AtomicU64,
     there: There,
 }
 
@@ -1403,6 +1424,33 @@ pub(crate) struct Entries {
     /// The files that somebody else wrote that each such module accepts at its next try, each as a look found it
     /// ([`Entries::accept`]).
     accepted: Mutex<HashMap<usize, Vec<(String, Look)>>>,
+    /// Each file that a compile here was handed in this run, by its path, as the last look found it.
+    handed: Mutex<HashMap<String, Saw>>,
+    /// The last step: compiles that were handed their files, looks for compiles that ended, and writes that a look found have
+    /// numbers in one order.
+    steps: AtomicU64,
+    /// The step of the last write that a look found.
+    last_written: AtomicU64,
+    /// Each module that `lean` compiled here, until its record is written ([`Entries::disturbed`]).
+    ran: Mutex<HashMap<usize, HandedTo>>,
+    /// The modules that somebody disturbed in this run. They start again, and then look themselves ([`Ready::moved`]).
+    watched: Mutex<HashSet<usize>>,
+}
+
+/// A file that a compile was handed, as the last look found it, with how many names it had then.
+struct Saw {
+    look: Look,
+    names: u64,
+    /// The step at which a look found that somebody wrote into it, or 0.
+    written: u64,
+}
+
+/// What a compile was handed.
+struct HandedTo {
+    /// The step at which that was.
+    at: u64,
+    entries: Vec<Arc<Entry>>,
+    libs: Vec<String>,
 }
 
 /// A file that this run made: what a look at it found, and how many names it had then, where that is known.
@@ -1431,7 +1479,85 @@ impl Entries {
             ours: Mutex::default(),
             tries: Mutex::default(),
             accepted: Mutex::default(),
+            handed: Mutex::default(),
+            steps: AtomicU64::new(0),
+            last_written: AtomicU64::new(0),
+            ran: Mutex::default(),
+            watched: Mutex::default(),
         }
+    }
+
+    /// The next step.
+    fn step(&self) -> u64 {
+        self.steps.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Takes what a look found at `path`, holds it against the last one, and says whether somebody wrote into the file since.
+    /// Another file in its place is no write into the one that a compile has mapped. A new name of the file, or one less, changes
+    /// the time of a change too, as another build does that puts the file in its place from the same store.
+    fn saw(&self, path: &str, meta: &std::fs::Metadata) -> bool {
+        let (look, names) = (look_of(meta), meta.nlink());
+        let mut handed = self.handed.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(saw) = handed.get_mut(path) else {
+            handed.insert(path.to_owned(), Saw { look, names, written: 0 });
+            return false;
+        };
+        let (((dev, ino, size), [modified, modified_ns, ..]), names_then) = (look, saw.names);
+        let ((dev_then, ino_then, size_then), [modified_then, modified_ns_then, ..]) = saw.look;
+        let is_named =
+            (size, modified, modified_ns) == (size_then, modified_then, modified_ns_then) && names != names_then;
+        let is_written =
+            (dev, ino) == (dev_then, ino_then) && look != saw.look && !is_named && self.is_foreign(&look, names);
+        (saw.look, saw.names) = (look, names);
+        if is_written {
+            saw.written = self.step();
+            self.last_written.store(saw.written, Ordering::SeqCst);
+        }
+        is_written
+    }
+
+    /// Of these modules, whose records are written next, those that `lean` compiled here and that were handed a file which
+    /// somebody wrote into after that, each with that file. A `lean` has each file mapped while it runs, so what is written into
+    /// it then can reach the compile, and nothing that the compile says shows it ([`other_than_handed`]). The look comes after
+    /// the end of each of these compiles, so it finds each such write, and can find one that came after that end too.
+    ///
+    /// It is one look at each file for all of these compiles together. They share most of their files, and a look for each
+    /// compile by itself takes as long as all else that the plug-in does.
+    pub(crate) fn disturbed(&self, ended: &[usize]) -> Vec<(usize, String)> {
+        let ran: Vec<(usize, HandedTo)> = {
+            let mut ran = self.ran.lock().unwrap_or_else(PoisonError::into_inner);
+            ended.iter().filter_map(|node| Some((*node, ran.remove(node)?))).collect()
+        };
+        if ran.is_empty() {
+            return Vec::new();
+        }
+        crate::hold::at("compiles are looked at");
+        let now = self.step();
+        let look = |path: &String| std::fs::metadata(path).is_ok_and(|meta| self.saw(path, &meta));
+        for entry in ran.iter().flat_map(|(_, to)| &to.entries) {
+            if entry.looked_at.swap(now, Ordering::Relaxed) == now {
+                continue;
+            }
+            let written: Vec<&String> = entry.paths().filter(|path| look(path)).collect();
+            if !written.is_empty() {
+                // The next compile is handed it as it is now.
+                entry.forget();
+            }
+        }
+        for path in ran.iter().flat_map(|(_, to)| &to.libs).collect::<HashSet<_>>() {
+            look(path);
+        }
+        let last = self.last_written.load(Ordering::SeqCst);
+        let handed = self.handed.lock().unwrap_or_else(PoisonError::into_inner);
+        let disturbed = ran.iter().filter(|(_, to)| to.at < last).filter_map(|(node, to)| {
+            let mut paths = to.entries.iter().flat_map(|entry| entry.paths()).chain(&to.libs);
+            let path = paths.find(|path| handed.get(*path).is_some_and(|saw| saw.written > to.at))?;
+            Some((*node, path.clone()))
+        });
+        let disturbed: Vec<(usize, String)> = disturbed.collect();
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        watched.extend(disturbed.iter().map(|(node, _)| *node));
+        disturbed
     }
 
     /// How many times the module at `node` was decided once more since it last ended.
@@ -1590,6 +1716,7 @@ impl Entry {
             json,
             stamps: Mutex::default(),
             is_shared: AtomicBool::new(false),
+            looked_at: AtomicU64::new(0),
             there,
         }
     }
@@ -1617,6 +1744,7 @@ impl Entry {
         for path in self.paths().filter(|path| !path.contains(['\t', '\n'])) {
             match std::fs::metadata(path) {
                 Ok(meta) => {
+                    shared.saw(path, &meta);
                     let _ = writeln!(text, "{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
                     if shared.is_foreign(&look_of(&meta), meta.nlink()) {
                         foreign.push(path.clone());
@@ -2049,8 +2177,9 @@ impl Reads {
 
 /// The first file that the compile was handed and found as another one than in `given`, the stamps that it was handed
 /// ([`Setup::stamps`]). The plug-in looks at the files before `lean` starts, and `lean` writes down the state in which it loaded
-/// each: where somebody wrote one in between, the compile read other bytes than those of the module that the engine knows. One that
-/// is written later did not reach the compile as another file, and the engine's last look at what the run settled finds it.
+/// each: where somebody wrote one in between, the compile read other bytes than those of the module that the engine knows. A file
+/// that takes its place later does not reach the compile, which has the first one mapped. A write into the one that it has mapped
+/// does, and the plug-in finds that before the engine writes the record ([`Entries::disturbed`]).
 fn other_than_handed<'r>(record: &'r Record, given: &str) -> Option<&'r str> {
     let given: HashMap<&str, [&str; 3]> = given
         .lines()
@@ -2419,6 +2548,8 @@ mod tests {
                     last: pretty_in(&doc, 2, "},"),
                     json,
                     stamps: Mutex::default(),
+                    is_shared: AtomicBool::new(false),
+                    looked_at: AtomicU64::new(0),
                     there: There::default(),
                 })
             })
@@ -2557,6 +2688,38 @@ mod tests {
         assert!(!linked);
         assert_eq!(named, [false, false]);
         assert!(written);
+    }
+
+    /// A write into a file that a compile was handed is found by the next look, also where the file has its old bytes and its old
+    /// time again by then. Another file in its place is none, nor is a new name of it, and each write is found once.
+    #[test]
+    fn a_write_into_a_handed_file_is_found_later() {
+        let dir = std::env::temp_dir().join(format!("leanplug-written-into-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shared = Entries::new(&[]);
+        shared.begin_in(&dir);
+        let files = ["into", "and-back", "replaced", "named", "left"].map(|name| dir.join(name));
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let write = |file: &Path, bytes: &str| {
+            std::fs::write(file, bytes).unwrap();
+            std::fs::File::options().append(true).open(file).unwrap().set_modified(old).unwrap();
+        };
+        let written =
+            || files.each_ref().map(|file| shared.saw(file.to_str().unwrap(), &std::fs::metadata(file).unwrap()));
+        files.iter().for_each(|file| write(file, "one"));
+        assert_eq!(written(), [false; 5]);
+        assert_eq!(written(), [false; 5]);
+        // The time of a change moves with the kernel's clock, which can stand for some milliseconds.
+        std::thread::sleep(Duration::from_millis(50));
+        write(&files[0], "two");
+        write(&files[1], "two");
+        write(&files[1], "one");
+        write(&dir.join("new"), "two");
+        std::fs::rename(dir.join("new"), &files[2]).unwrap();
+        std::fs::hard_link(&files[3], dir.join("name")).unwrap();
+        assert_eq!(written(), [true, true, false, false, false]);
+        assert_eq!(written(), [false; 5], "each is found once");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A file that somebody else wrote is accepted by the module that accepted it alone, and only while it is as the look

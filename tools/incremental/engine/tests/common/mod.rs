@@ -176,6 +176,7 @@ type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
+pub type DisturbedWith<'a> = Box<dyn FnMut(&str) -> bool + 'a>;
 
 /// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
 /// came before.
@@ -239,6 +240,8 @@ pub struct Closures<'a> {
     pub hears_later: Option<HearsLater<'a>>,
     /// Which units it says are gone, where it says that ([`Plugin::gone`]).
     pub gone: Option<GoneWith<'a>>,
+    /// Whether it says that this unit, which ran, was disturbed ([`Plugin::disturbed`]).
+    pub disturbed: Option<DisturbedWith<'a>>,
     /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
     pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
     /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
@@ -334,6 +337,7 @@ impl<'a> Closures<'a> {
             looks: Vec::new(),
             begin: None,
             refuses: None,
+            disturbed: None,
             replaces_unread: false,
             gives_what_was_left: false,
             leaves: Vec::new(),
@@ -476,6 +480,12 @@ impl Plugin for Closures<'_> {
             begin();
         }
         Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
+    }
+
+    fn disturbed(&mut self, ended: &[&str]) -> Vec<(String, String)> {
+        let Some(disturbed) = &mut self.disturbed else { return Vec::new() };
+        let units = ended.iter().filter(|unit| disturbed(unit));
+        units.map(|unit| ((*unit).to_owned(), "somebody wrote into what it read".to_owned())).collect()
     }
 
     fn vouch(&mut self, _: &[&str]) -> Option<String> {

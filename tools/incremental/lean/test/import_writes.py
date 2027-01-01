@@ -19,7 +19,8 @@ A case is `[dep-|semantic-]TIME-HOW`:
                           starts (a stop); on the build service, once it took the digests of what it gives, before it asks
                           the service (a stop)
           open            once the `lean` of T.C has the file mapped, before it reads the value of `b`
-          bounce          the same, and once it read that value, the bytes and the time of change of before are put back
+          bounce          the same, and once it read that value, the bytes of before are put back, with the time of change of
+                          before where HOW puts the time back, and else with a new one
           publish-before  T.B says `a + 4` now and compiles in the build: its new `.olean`, in its directory, before it goes
                           to its place (a stop)
           publish-after   the same, once it is in its place and before the other files of T.B are (a stop)
@@ -34,6 +35,7 @@ A case is `[dep-|semantic-]TIME-HOW`:
           chmod           its rights are set to what they are
           churn           a second name is made for it and removed again
           swap            in place, the `.olean` of another `b := a + N` with as many bytes, and the time of change put back
+          swap-new-time   the same, and the file keeps the new time of change
     The bytes are those of the file with one byte that Lean does not read (39, after the version) as 1. `semantic-` writes
     the `.olean` of `b := 70` in place instead. `dep-` puts T.A and T.B into the package `dep` in the project's directory.
 
@@ -124,8 +126,8 @@ CASES = (
     [f"idle-{how}" for how in IN_PLACE + ("rename", "hardlink") + SAME + ("swap",)]
     + [f"queued-{how}" for how in ("cp", "rename", "swap")]
     + [f"before-{how}" for how in IN_PLACE + ("rename", "hardlink") + SAME + ("swap",)]
-    + [f"open-{how}" for how in IN_PLACE + SAME + ("swap",)]
-    + ["bounce-putback", "bounce-swap"]
+    + [f"open-{how}" for how in IN_PLACE + SAME + ("swap", "swap-new-time")]
+    + ["bounce-putback", "bounce-swap", "bounce-swap-new-time"]
     + ["publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
     + [f"semantic-{time}" for time in ("idle", "queued", "before", "open", "publish-before", "publish-after", "renamed")]
     + [f"dep-{time}-{how}" for time in ("idle", "before") for how in ("putback", "rename", "size", "churn")]
@@ -283,8 +285,8 @@ def parse(name):
     how = rest[len(time_) + 1 :] or "putback"
     if semantic:
         how = "cp"
-    what = "semantic" if semantic else "swap" if how == "swap" else "byte"
-    return dep, time_, "cp-p" if how == "swap" else how, what
+    what = "semantic" if semantic else "swap" if how in ("swap", "swap-new-time") else "byte"
+    return dep, time_, {"swap": "cp-p", "swap-new-time": "cp"}.get(how, how), what
 
 
 def write_in_place(path, content, keep_time):
@@ -428,7 +430,8 @@ def one_case(case, name):
                 time.sleep(max(0, mapped_at + (BEFORE + AFTER / 2) / 1000 - time.monotonic()))
                 case.known("the `lean` of T.C still runs when the bytes are put back", mapping(process, victim) is not None or process.poll() is None)
                 write_in_place(path, original, False)
-                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                if how != "cp":
+                    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         if stop:
             one.let_go(stop)
         done = one.ended(process)
