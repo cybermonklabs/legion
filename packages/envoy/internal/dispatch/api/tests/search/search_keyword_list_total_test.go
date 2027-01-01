@@ -240,6 +240,8 @@ func unheldTextWorld(t *testing.T) (*testserver.PrivateProjectRig, model.Viewer)
 	}
 	apitest.SeedExec(t, rig.Database, "comments with keys, numbers, hyphens and slashes", `insert into comments (issue_key, author, body, created_at)
 		select $1, '{"kind":"user","id":"alice"}', t, now() from unnest($2::text[]) t`, parent, keywordTexts(comments))
+	apitest.SeedExec(t, rig.Database, "an ask", `insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which cart carries the gneiss?')`, parent)
+	apitest.SeedExec(t, rig.Database, "a message", `insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The gneiss waits at the gate')`, parent)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	apitest.ProcessAllPending(t, rig.Database, &nearEmbedder{})
 	apitest.SeedExec(t, rig.Database, "a text too long for its search column", `with made as (
@@ -265,7 +267,9 @@ func keywordTexts(rows []keywordRow) []string {
 // column differ: a document that holds the word in its name alone, beside more of them than a title
 // list takes, whose hundred count and no more; a text whose word lies behind the cut of the column; a title that holds the word inside
 // a file name; a status comment, which a reader finds by the text that they may see; and the
-// spellings that the parser splits. Rows that the search by meaning alone finds count as before.
+// spellings that the parser splits. A comment, an ask and a message count by their text in the index alone,
+// so an ask whose text held a word that its search column lacks would count for it. Rows that the search by
+// meaning alone finds count as before.
 func TestTheScanCountsTheRowsThatTheSearchTextHolds(t *testing.T) {
 	t.Parallel()
 	rig, viewer := unheldTextWorld(t)
@@ -278,15 +282,15 @@ func TestTheScanCountsTheRowsThatTheSearchTextHolds(t *testing.T) {
 	narrow := wide
 	narrow.WideRows = 0
 	totals := map[string]int{
-		"basalt": contracts.SearchKindDepth + namedAndHeld, "basalt ledger": namedAlone + namedAndHeld, "ledger": namedAlone, "obsidian": 0, "tourmaline": 0, "jasper": 2, "quartz": 1, "vein": 1, "flint": 1, "moved": 6,
+		"basalt": contracts.SearchKindDepth + namedAndHeld, "basalt ledger": namedAlone + namedAndHeld, "ledger": namedAlone, "obsidian": 0, "tourmaline": 0, "jasper": 2, "quartz": 1, "vein": 1, "flint": 1, "moved": 6, "gneiss": 2, "schist": 0,
 	}
 	for at, text := range []string{
-		"basalt", "basalt ledger", `"basalt" ledger`, "obsidian", "tourmaline", "jasper obsidian", "vein", "flint", "flint repair", "moved",
+		"basalt", "basalt ledger", `"basalt" ledger`, "obsidian", "tourmaline", "jasper obsidian", "vein", "flint", "flint repair", "moved", "gneiss", "schist",
 		"ledger -basalt", "ledger", "quartz", "quartz_vein", "api_flint.go", `"moved"`, "include_children", "BRK-1", "1.5.20", "front-end", "docs/site/path.md", "path.md",
 		"5432", "3.14", "snake_case_name", "someone@example.com", "https://example.com/docs/page?x=1",
 	} {
 		forms := []totalSearch{{name: text + ", wide", fields: wide}}
-		if at < 10 {
+		if at < 12 {
 			forms = append(forms, totalSearch{name: text + ", narrow", fields: narrow},
 				totalSearch{name: text + ", documents and issues", fields: wide, kinds: []string{"document", "issue"}},
 				totalSearch{name: text + ", wide, by meaning too", fields: wide, meaning: true})

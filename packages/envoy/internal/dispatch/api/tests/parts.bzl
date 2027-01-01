@@ -335,57 +335,110 @@ _PARTS = {
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    # Each takes a whole CI machine of 4 processors: side by side there, they reach that deadline.
     "one_list_depth_test": _part(
         ["one_list_depth"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_indexes_test": _part(
         ["one_list_indexes"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_kind_scans_test": _part(
         ["one_list_kind_scans"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_order_test": _part(
         ["one_list_order"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_private_full_test": _part(
         ["one_list_private_full"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_private_keywords_test": _part(
         ["one_list_private_keywords"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_scores_test": _part(
         ["one_list_scores"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_settings_test": _part(
         ["one_list_settings"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_ties_test": _part(
         ["one_list_ties"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_totals_test": _part(
         ["one_list_totals"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_twins_test": _part(
         ["one_list_twins"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_upkeep_test": _part(
         ["one_list_upkeep"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     "one_list_ways_test": _part(
         ["one_list_ways"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
