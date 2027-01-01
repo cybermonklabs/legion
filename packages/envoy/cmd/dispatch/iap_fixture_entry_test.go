@@ -25,9 +25,10 @@ func serveIAPFixture() {
 		fmt.Fprintf(os.Stderr, "dispatch IAP fixture: %v\n", err)
 		os.Exit(2)
 	}
+	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()
 	if len(os.Args) > 1 {
-		os.Exit(subcommandMain(os.Args[1:], build.marks))
+		os.Exit(subcommandMain(os.Args[1:], build.holds.eventMarks()))
 	} else {
 		startup := prepareStartup(build)
 		if startup.boot.IAPAudience == "" {

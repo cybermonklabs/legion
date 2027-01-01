@@ -297,3 +297,31 @@ func TestAnAdoptionLostWithItsConnectionRefusesNothingItsRequestStated(t *testin
 		})
 	}
 }
+
+func TestAStatementJudgedByALaterRenewalKeepsAnEarlierRenewalsWriteAndItsRolesOnRecord(t *testing.T) {
+	t.Parallel()
+	const role, other = "judged-twice", "judged-once"
+	claimOf := func(epoch uint64, grant string) RoleClaim {
+		return RoleClaim{HolderSessionID: "ses_judged_twice", ClientInstanceID: roleClaimInstance, ClaimedAt: 1, GrantID: formatEpochGrantID(epoch, grant)}
+	}
+	adopted, otherAdopted := claimOf(8, "0123456789abcdef0123456789abcdef"), claimOf(8, "fedcba9876543210fedcba9876543210")
+	regranted := claimOf(9, "00112233445566778899aabbccddeeff")
+	stated := NewHolderStatement(HolderEpochs{role: 7, other: 7}, nil).OnRecord([]string{role})
+	first := stated.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: adopted, other: otherAdopted}})
+
+	judged := first.JudgedBy(RoleRenewal{})
+	if of := judged.of(role); !of.sent(adopted) || of.supersededBy(context.Background(), adopted) {
+		t.Errorf("after a later renewal that wrote nothing of %s, the statement refuses the earlier renewal's adoption %+v as superseded", role, adopted)
+	}
+	if !judged.of(role).onRecord {
+		t.Errorf("after two renewals the statement no longer keeps %s on record", role)
+	}
+
+	rewritten := first.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: regranted}})
+	if of := rewritten.of(role); !of.sent(regranted) || of.sent(adopted) {
+		t.Errorf("after a later renewal wrote %+v for %s, the statement takes %+v as the request's own write, want the later write alone", regranted, role, of.own)
+	}
+	if !rewritten.of(other).sent(otherAdopted) {
+		t.Errorf("after a later renewal wrote only %s, the statement lost the earlier renewal's write %+v of %s", role, otherAdopted, other)
+	}
+}

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A list or a save of a project's spec sources, on `/api/v1` and `/api/v2`, no longer names an agent of a private project to a caller who does not see that project.
+  Dispatch shows itself as the writer instead, as it does for architecture sources. The event of a save keeps the real writer.
+time: 2026-12-31T08:58:00Z
+custom:
+  Issue: INFRA-10470

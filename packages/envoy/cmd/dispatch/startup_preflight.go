@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,24 +12,28 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"golang.org/x/sys/unix"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processor"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+func setDefaultLogger(w io.Writer) {
+	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+}
+
 func prepareStartup(build buildOptions) *startupState {
-	log := &switchedLines{direct: os.Stderr}
-	if build.holdLines {
-		log.direct = os.Stdout
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	log := &switchedLines{direct: build.holds.diagnostics(os.Stderr)}
+	setDefaultLogger(log)
 	env := processSettings()
+	slog.Info("dispatch: starting", "processor", processor.Name())
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -43,10 +48,8 @@ func prepareStartup(build buildOptions) *startupState {
 			os.Exit(1)
 		}
 	}
-	if boot.ProcessHeartbeat > 0 {
-		processes.HeartbeatInterval = boot.ProcessHeartbeat
-		processes.LiveWindow = 3 * boot.ProcessHeartbeat
-	}
+	processes.HeartbeatInterval = cmp.Or(boot.ProcessHeartbeat, processes.HeartbeatInterval)
+	processes.LiveWindow = cmp.Or(3*boot.ProcessHeartbeat, processes.LiveWindow)
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
@@ -71,7 +74,7 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: load app credentials", "error", err)
 		os.Exit(1)
 	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource); err != nil {
+	if err := github.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}
@@ -95,81 +98,35 @@ func prepareStartup(build buildOptions) *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancelWork := context.WithCancelCause(context.Background())
 	state := &startupState{
-		env:             env,
-		boot:            boot,
-		envoyConfig:     envoyConfig,
-		serverURL:       serverURL,
-		dataDir:         dataDir,
-		appCfg:          appCfg,
-		signals:         signals,
-		stopSignals:     stopSignals,
-		grace:           build.grace,
-		marks:           build.marks,
-		holdLines:       build.holdLines,
-		serveFailure:    build.serveFailure,
-		holdStop:        build.holdStop,
-		ctx:             ctx,
-		cancelWork:      cancelWork,
-		runner:          runner,
-		leaseCallers:    leaseCallers,
-		leases:          leases,
-		declaredCallers: declaredCallers,
-		met:             metrics.New(),
-		log:             log,
+		env:                  env,
+		boot:                 boot,
+		envoyConfig:          envoyConfig,
+		serverURL:            serverURL,
+		dataDir:              dataDir,
+		appCfg:               appCfg,
+		signals:              signals,
+		stopSignals:          stopSignals,
+		grace:                build.grace,
+		holds:                build.holds,
+		ctx:                  ctx,
+		cancelWork:           cancelWork,
+		runner:               runner,
+		leaseCallers:         leaseCallers,
+		leases:               leases,
+		declaredCallers:      declaredCallers,
+		intakeLimits:         build.limits,
+		githubRateFirstAfter: build.githubRateFirstAfter,
+		met:                  metrics.New(),
+		log:                  log,
+		stopping:             stopProgress{clock: clock.Real()},
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {
 		state.lines.Begin()
-		state.holdStopForSignal()
+		state.holds.holdForSignal(signals)
 		state.stopWork()
 	}
 	return state
-}
-
-const stopHeldLine = "dispatch: the stop holds its start for a signal"
-
-func (state *startupState) holdStopForSignal() {
-	if state.holdStop {
-		slog.Info(stopHeldLine)
-		<-state.signals.Done()
-	}
-}
-
-const heldStandardErrorFD = 3
-
-const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
-
-func (state *startupState) reportStopEnded() {
-	if state.holdLines {
-		slog.Info(stopEndedLine)
-	}
-}
-
-func (state *startupState) startEventLines() {
-	if state.holdLines {
-		holdStandardError()
-	}
-	startLines(state.marks)
-	if state.holdLines {
-		os.Stderr = os.Stdout
-	}
-}
-
-func holdStandardError() {
-	var stat unix.Stat_t
-	if err := unix.Fstat(heldStandardErrorFD, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
-		slog.Error("dispatch: the held-lines build needs its full standard-error pipe", "fd", heldStandardErrorFD, "error", err)
-		os.Exit(2)
-	}
-	if err := unix.Dup2(heldStandardErrorFD, syscall.Stderr); err != nil {
-		slog.Error("dispatch: install the held standard-error pipe", "error", err)
-		os.Exit(2)
-	}
-	if err := unix.SetNonblock(syscall.Stderr, false); err != nil {
-		slog.Error("dispatch: make the held standard-error pipe blocking", "error", err)
-		os.Exit(2)
-	}
-	_ = unix.Close(heldStandardErrorFD)
 }
 
 func defaultDataDir() (string, error) {
@@ -215,20 +172,16 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 }
 
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
-	return loadEnvoyConfigLogged(env.lookup, options, slog.Default(), os.Stderr)
+	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
 }
 
-func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger, stderr io.Writer) (*config.EnvoyConfig, error) {
+func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger) (*config.EnvoyConfig, error) {
 	cfg, err := config.Load(lookup, options)
 	if err != nil {
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		if warning.Command == "" {
-			logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
-		} else {
-			logThenCommand(logger, stderr, slog.LevelWarn, warning.Command, warning.Message, "path", warning.Path)
-		}
+		logger.Warn(warning.Message, "path", warning.Path, "fix", cmp.Or(warning.Command, warning.Fix))
 	}
 	return cfg, nil
 }
@@ -236,13 +189,8 @@ func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.Lo
 func logEnvoyConfigRefusal(err error) {
 	var unread *config.UnreadFileError
 	if errors.As(err, &unread) && unread.Command != "" {
-		logThenCommand(slog.Default(), os.Stderr, slog.LevelError, unread.Command, "dispatch: load envoy config", "error", unread.Notice)
+		slog.Error("dispatch: load envoy config", "error", unread.Notice, "fix", unread.Command)
 		return
 	}
 	slog.Error("dispatch: load envoy config", "error", err)
-}
-
-func logThenCommand(logger *slog.Logger, stderr io.Writer, level slog.Level, command, msg string, args ...any) {
-	logger.Log(context.Background(), level, msg, append(args, "fix", "run the command on the next line")...)
-	fmt.Fprintln(stderr, command)
 }

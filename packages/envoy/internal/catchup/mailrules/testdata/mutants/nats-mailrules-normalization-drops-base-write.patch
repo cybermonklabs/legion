@@ -1,0 +1,11 @@
+# nats-mailrules-normalization-drops-base-write: normalization preserves a number but loses the writing that gives it meaning.
+# package: ./internal/catchup/mailrules/
+# must fail: TestBaseNormalizationKeepsTheWritingAlongsideItsNumber/equal
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -72,4 +72,4 @@
+ 	f.Base = base
+-	out := ListBaseDecision{Base: base, BaseWrite: f.BaseWrite, NumberTooHigh: tooHigh, BaseLost: lost}
++	out := ListBaseDecision{Base: base, NumberTooHigh: tooHigh, BaseLost: lost}
+ 	var gap owedListGap
+ 	if lost {

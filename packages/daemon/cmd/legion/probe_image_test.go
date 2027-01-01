@@ -66,7 +66,7 @@ case "$*" in
     case "$overlay" in
     *malformed*)
       printf '%s\n          ^\nerror: Failed to parse config overlay %s: SyntaxError: YAML Parse error\n' "` + strings.Repeat("x", 400) + `" "$overlay" >&2; exit 1 ;;
-    *refuses-late*) trap 'echo "malformed overlay" >&2; exit 1' TERM; waiting "config get $overlay"; sleep 30 & wait ;;
+    *refuses-late*) trap 'echo "malformed overlay" >&2; kill -KILL "$!" 2>/dev/null; exit 1' TERM; waiting "config get $overlay"; sleep 30 & wait ;;
     *slow*) waiting "config get $overlay"; exec sleep 30 ;;
     esac
   done
@@ -179,6 +179,20 @@ func probeImage(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), append([]string{"legion", "probe-image"}, args...), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
+}
+
+func TestProbeImageEscapesTheExecutablePathInItsResult(t *testing.T) {
+	dir := t.TempDir()
+	omp := filepath.Join(dir, "omp (wrapper)\r\nmore")
+	if err := os.Rename(imageOmp(t), omp); err != nil {
+		t.Fatal(err)
+	}
+	img := inImage(t, thisBinarysContract, omp)
+	code, stdout, stderr := probeImage(img.flags()...)
+	want := "\nprobe-image: OK (\"" + dir + `/omp (wrapper)\r\nmore") session-storage=probed extensions=discovered agent-models=resolved` + capabilityMarks + thisBinarysContract + "\n"
+	if code != 0 || !strings.HasSuffix(stdout, want) {
+		t.Fatalf("probe-image exit %d, stdout %q, stderr %q, want one record ending in %q", code, stdout, stderr, want)
+	}
 }
 
 func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
@@ -364,8 +378,9 @@ func TestProbeImageWithSkipBrowserPassesAnImageWithNoBrowser(t *testing.T) {
 	if row := "probe-image: capability browser: " + capabilities.StatusUnchecked + " (not checked (--skip-browser): "; !strings.Contains(stdout, row) {
 		t.Errorf("stdout = %q, want the browser row %q…", stdout, row)
 	}
-	if got := bootprobe.Capabilities(stdout); got != bootprobe.CapabilitiesBrowserSkipped {
-		t.Errorf("Capabilities(%q) = %q, want %q, which the daemon's probe refuses", stdout, got, bootprobe.CapabilitiesBrowserSkipped)
+	result, err := bootprobe.ParseResult(stdout)
+	if err != nil || result.Capabilities != bootprobe.CapabilitiesBrowserSkipped {
+		t.Errorf("ParseResult(%q) = %+v, %v, want capabilities %q, which the daemon's probe refuses", stdout, result, err, bootprobe.CapabilitiesBrowserSkipped)
 	}
 }
 

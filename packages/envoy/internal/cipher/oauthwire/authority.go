@@ -15,8 +15,8 @@ const personPodOwner = "theorem-session"
 // one text of native.EncodeTokenAnswer. The answer of the token's trade and its introspection both
 // carry it, so that the session and the NATS auth service compute one context id from it for as long
 // as the token lives, whatever the broker's settings and rows say later. It fails for a login's own
-// token, which no exchange decided, and for an owner or an OnBehalfOf outside the form, whose text
-// the error does not hold.
+// token, which no exchange decided, and for an owner, an OnBehalfOf or a Member outside the form, whose
+// text the error does not hold.
 //
 // The owner is LegionOwner for a session whose name a Legion daemon holds, theorem-session for a
 // person's pod, the binding's for an actor, and absent for every other token.
@@ -36,5 +36,6 @@ func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 		Owner:             owner,
 		BindingGeneration: uint64(claims.BindingGeneration),
 		OnBehalfOf:        OnBehalfOf(claims.Person, claims.Service, claims.ProjectScope == ProjectScopeConsented, claims.CredentialID),
+		Member:            claims.Member,
 	})
 }

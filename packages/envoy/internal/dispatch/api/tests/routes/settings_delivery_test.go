@@ -19,7 +19,7 @@ import (
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -31,7 +31,7 @@ func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
 func TestPutDeliverySettingsRejectsIncompleteInput(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo": "acme/widgets",
 	}, "alice")
 	if response.Code != http.StatusBadRequest {
@@ -43,7 +43,7 @@ func TestPutDeliverySettingsStoresGitHubWorkflowPaths(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.DeliverySettingsGitHub())
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
 		"deploy_workflow_path":    "deploy.yml",
 		"production_job_names":    []string{"widgets-release / widgets-release"},
@@ -125,7 +125,7 @@ func TestPutDeliverySettingsRefusesMissingWorkflowWithoutChangingSettings(t *tes
 func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewArchitectureSourceServer(t, apitest.DeliverySettingsGitHub())
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo":                "acme/widgets",
 		"deploy_workflow_path":       ".github/workflows/deploy.yml",
 		"production_job_names":       []string{" release / release ", "widgets-release / widgets-release"},
@@ -136,7 +136,7 @@ func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	var got delivery.DeliverySettings
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET: %v (%s)", err, read.Body.String())
@@ -174,7 +174,7 @@ func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
 			if tc.names != nil {
 				body["production_job_names"] = tc.names
 			}
-			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", body, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", body, "alice")
 			var refusal struct {
 				Code  string `json:"code"`
 				Error string `json:"error"`
@@ -213,7 +213,7 @@ func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			handler, _ := testserver.NewArchitectureSourceServer(t, tc.fake)
-			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 				"deploy_repo":             "acme/widgets",
 				"deploy_workflow_path":    ".github/workflows/deploy.yml",
 				"production_job_names":    []string{"widgets-release / widgets-release"},
@@ -233,7 +233,7 @@ func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewArchitectureSourceServer(t, apitest.DeliverySettingsGitHub())
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo":               "acme/widgets",
 		"deploy_workflow_path":      ".github/workflows/deploy.yml",
 		"production_job_names":      []string{"widgets-release / widgets-release"},
@@ -247,7 +247,7 @@ func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	var got map[string]any
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET: %v (%s)", err, read.Body.String())
@@ -270,7 +270,7 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.DeliverySettingsGitHub())
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
 		"deploy_workflow_path":    ".github/workflows/deploy.yml",
 		"production_job_names":    []string{"widgets-release / widgets-release"},
@@ -282,7 +282,7 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	var got map[string]any
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET: %v (%s)", err, read.Body.String())
@@ -311,7 +311,7 @@ func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.DeliverySettingsGitHub())
 	writer := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
 
-	response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
 		"deploy_workflow_path":    ".github/workflows/deploy.yml",
 		"production_job_names":    []string{"widgets-release / widgets-release"},

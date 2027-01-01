@@ -1,0 +1,18 @@
+# nats-visible-quote-shown-unjudged: a session gets a quote where nobody can tell yet whether it may see it.
+# package: ./internal/visible/
+# must fail: TestJudge/quote-of-an-unnamed-project-list-unread
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/quote-of-an-unnamed-project-rights-unread
+# must fail: TestRecordedAsksOfAnEvent/quote-rights-unread
+# package: ./cmd/listener/
+# must fail: TestThePrivateFrameVerdict
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -420,7 +420,7 @@
+ 		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
+ 		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
+ 		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
+-		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
++		SeesUnknownQuote:  func() bool { return reader.seesEvery(private) != hidden },
+ 		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
+ 		KeepsUnsourced:    reader.daemon,
+ 	})

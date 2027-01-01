@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -19,7 +21,7 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 	const heading, paragraph = "A project document", "Its first paragraph."
 	const seed = "# " + heading + "\n\n" + paragraph + "\n"
 	var artifact model.Artifact
-	var written WrittenText
+	var written CreatedText
 	var eventID int64
 	if err := joinedWrite(f.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)

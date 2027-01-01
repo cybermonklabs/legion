@@ -168,7 +168,7 @@ func (f *fragmentRewrite) ownerOf(expr ast.Expr) *decl {
 }
 
 func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
-	if !f.movingServer() {
+	if !f.serverMethods() || f.p.home() == "core" {
 		return
 	}
 	callee := f.ownerOf(call.Fun)
@@ -188,13 +188,54 @@ func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
 			continue
 		}
 		if f.hasWrapper(arg, f.pkg) && dest != "api" {
-			f.edit(arg.End(), arg.End(), ".Server")
+			f.unwrapServer(arg)
 		} else if f.pkg == "api" && dest == "api" && !f.hasWrapper(arg, "api") {
 			if f.refuseUpperStateAdapter(callee) {
 				return
 			}
 			f.edit(arg.Pos(), arg.Pos(), "(&server{Server: ")
 			f.edit(arg.End(), arg.End(), "})")
+		}
+	}
+}
+
+// unwrapServer appends .Server to a wrapper value, with the parentheses that an address or an
+// indirection needs.
+func (f *fragmentRewrite) unwrapServer(expr ast.Expr) {
+	switch expr.(type) {
+	case *ast.UnaryExpr, *ast.StarExpr:
+		f.insertLiteralText(expr.Pos(), "(", true)
+		f.insertLiteralText(expr.End(), ").Server", false)
+	default:
+		f.insertLiteralText(expr.End(), ".Server", false)
+	}
+}
+
+// readWrapperReturns records the signature that each return statement of a moved declaration
+// answers to, so that a return of the destination's Server where the api server was returned gives
+// its core.Server.
+func (f *fragmentRewrite) readWrapperReturns() {
+	if !f.wrapper || f.pkg == "api" {
+		return
+	}
+	ast.PreorderStack(f.d.node, nil, func(node ast.Node, parents []ast.Node) bool {
+		if ret, ok := node.(*ast.ReturnStmt); ok {
+			if sig := f.enclosingSignature(parents); sig != nil {
+				f.wrapperReturns[ret] = sig
+			}
+		}
+		return true
+	})
+}
+
+func (f *fragmentRewrite) unwrapReturnedServer(ret *ast.ReturnStmt) {
+	sig := f.wrapperReturns[ret]
+	if sig == nil || len(ret.Results) != sig.Results().Len() {
+		return
+	}
+	for i, result := range ret.Results {
+		if f.serverPointer(types.Unalias(sig.Results().At(i).Type())) && f.hasWrapper(result, f.pkg) {
+			f.unwrapServer(result)
 		}
 	}
 }
@@ -211,8 +252,18 @@ func (f *fragmentRewrite) forwardCoreCallback(id *ast.Ident, obj *types.Func) {
 }
 
 func (f *fragmentRewrite) forwardingClosure(sig *types.Signature, skip int, receiverType string, body func(string, []string) string) string {
-	recv := "apiMoveServer"
-	params := []string{recv + " *" + receiverType}
+	return forwardingClosure(sig, skip, "*"+receiverType, f.typeName, body)
+}
+
+// forwardingClosure writes a function with the parameters of sig from skip on, after a server of
+// receiverType. The parameters keep the names of sig, where the body can use them.
+func forwardingClosure(sig *types.Signature, skip int, receiverType string, typeName func(types.Type) string, body func(string, []string) string) string {
+	const recv = "s"
+	taken := map[string]bool{"": true, "_": true, recv: true}
+	// The body starts with the package of the server that it makes: a parameter of that name hides it.
+	pkg, _, _ := strings.Cut(body(recv, nil), ".")
+	taken[pkg] = true
+	params := []string{recv + " " + receiverType}
 	var args, results []string
 	for i := skip; i < sig.Params().Len(); i++ {
 		t := sig.Params().At(i).Type()
@@ -221,12 +272,16 @@ func (f *fragmentRewrite) forwardingClosure(sig *types.Signature, skip int, rece
 			t = t.(*types.Slice).Elem()
 			prefix, suffix = "...", "..."
 		}
-		arg := "arg" + strconv.Itoa(i-skip)
-		params = append(params, arg+" "+prefix+f.typeName(t))
+		arg := sig.Params().At(i).Name()
+		if taken[arg] {
+			arg = "arg" + strconv.Itoa(i-skip)
+		}
+		taken[arg] = true
+		params = append(params, arg+" "+prefix+typeName(t))
 		args = append(args, arg+suffix)
 	}
 	for i := range sig.Results().Len() {
-		results = append(results, f.typeName(sig.Results().At(i).Type()))
+		results = append(results, typeName(sig.Results().At(i).Type()))
 	}
 	result, ret := "", ""
 	if len(results) > 0 {
@@ -234,10 +289,6 @@ func (f *fragmentRewrite) forwardingClosure(sig *types.Signature, skip int, rece
 		ret = "return "
 	}
 	return "func(" + strings.Join(params, ", ") + ")" + result + " { " + ret + body(recv, args) + " }"
-}
-
-func (f *fragmentRewrite) retainingMethodIdentity() bool {
-	return f.d.file.name == "handler_errors.go" && f.d.name() == "init"
 }
 
 func (f *fragmentRewrite) routeFile() bool {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -189,12 +190,12 @@ func (r *outbox) giveUpReason(row record.OutboxRow, err error, what string) (rea
 	return reason, true
 }
 
-func changesFromDispatch(pair record.VersionPair, answer dispatch.ArtifactChanges, at time.Time) record.DesignChanges {
+func changesFromDispatch(pair record.VersionPair, answer documents.ArtifactChanges, at time.Time) record.DesignChanges {
 	changes := record.DesignChanges{VersionPair: pair, State: record.DesignChangesRead, DecisionOnly: answer.DecisionOnly,
 		Unchanged: answer.Unchanged, ReadAt: at}
 	for _, section := range answer.Sections {
 		changes.Sections = append(changes.Sections, record.SectionChange{Heading: section.Heading, Occurrence: section.Occurrence,
-			Change: section.Change, Place: section.Place, AfterHeading: section.AfterHeading, AfterOccurrence: section.AfterOccurrence})
+			Change: section.Change, Place: section.Place, AfterHeading: orZero(section.AfterHeading), AfterOccurrence: orZero(section.AfterOccurrence)})
 	}
 	for _, block := range answer.Blocks {
 		changes.Blocks = append(changes.Blocks, record.BlockChange{ID: block.ID, Type: block.Type, Change: block.Change})
@@ -315,7 +316,7 @@ func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, e
 
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
-	if err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var queued []record.OwedHolder
 		raised := 0
 		root, err := r.records.Issue(ctx, tx, tree)
