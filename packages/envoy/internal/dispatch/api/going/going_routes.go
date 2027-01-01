@@ -105,7 +105,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	if project != "" {
 		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
 		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
-		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
+		// its reader sees that project, which a private project's own daemon always does.
 		viewer, err := s.ViewerAt(r.Context(), caller)
 		unseen := viewer.AnyPrivate && !viewer.Reads(project)
 		if err == nil && covers.Tied() {
