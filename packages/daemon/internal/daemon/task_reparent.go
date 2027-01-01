@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,6 +29,11 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 		shown, err = w.issueAfterEvent(ctx, snapshot, hint, readEvent)
 	} else {
 		edited, unread := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, max(hint.Revision, recorded.LastDispatchSeq), snapshot.Revision)
+		if errors.Is(unread, intake.ErrTaskLogUnusable) {
+			w.log.Warn("workflow: the event log of a root cannot be used; the next listing takes an edit of its parent link",
+				"issue", hint.Issue, "revision", hint.Revision, "error", unread)
+			return nil
+		}
 		if unread != nil || !edited {
 			return unread
 		}

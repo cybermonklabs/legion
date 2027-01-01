@@ -33,7 +33,7 @@ func snapshotRecoversTaskLifecycle(snapshot dispatch.WorkflowSnapshot, local rec
 		return false
 	}
 	if claim.IsTreeRoot(local.Key, local.Tree) {
-		return snapshot.Parent == nil && local.Parent == nil
+		return snapshot.Parent == nil && local.Parent == nil && snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq
 	}
 	return snapshot.Parent == nil || snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq
 }
