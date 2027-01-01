@@ -662,6 +662,22 @@ goes to the message route, which refuses a deleted message, or one of another is
 words. Against a Dispatch server older than `under`, the command reports that the item was written
 at the top of the issue instead.
 
+## Live issue lists in documents
+
+Put a query URL in a paragraph of its own to show a live issue table in a document.
+
+```text
+dispatch://issues?project=CORE&project=OTHER&status=todo&status=in_progress&label=verified&priority=P2
+```
+
+Repeat `project`, `status`, or `priority` to match any of those values in that field.
+Repeat `label` to require every listed label. Priority takes `P0`, `P1`, `P2`, `P3`, or `none`.
+Percent-encode spaces and other reserved characters in values. A query with no status
+shows matches across all statuses.
+
+Each reader sees only the issues they can access. The query line remains in the Markdown,
+and it creates no reference graph edges.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)
