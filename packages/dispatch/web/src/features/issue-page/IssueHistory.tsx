@@ -277,7 +277,15 @@ export function IssueHistory({
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
-  const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
+  const [pagesBefore, setPagesBefore] = useState(0);
+  const refilling =
+    pagesBefore > pagesHeld &&
+    log.isFetched &&
+    (log.data === undefined || (log.hasNextPage && !readFailed));
+  if (log.data !== undefined && !refilling && pagesHeld !== pagesBefore) {
+    setPagesBefore(pagesHeld);
+  }
+  const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -308,7 +316,10 @@ export function IssueHistory({
       setOlderReadsEnded((ended) => ended + 1);
     });
   };
-  const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
+  const readsOn =
+    seeksThread ||
+    (short && settled && !log.isFetching && !readFailed) ||
+    (refilling && log.data !== undefined && !log.isFetching);
   useEffect(() => {
     if (readsOn) readOlderPage();
   });
@@ -414,6 +425,29 @@ export function IssueHistory({
       );
     }
   };
+  const listFocus = useRef<ListFocus | undefined>(undefined);
+  const focusBack = useRef<ListFocus | undefined>(undefined);
+  const drewList = useRef(listDrawn);
+  useLayoutEffect(() => {
+    if (drewList.current === listDrawn) return;
+    drewList.current = listDrawn;
+    if (!listDrawn) {
+      if (listFocus.current !== undefined && focusOnDocument()) {
+        focusBack.current = listFocus.current;
+        heading.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const back = focusBack.current;
+    focusBack.current = undefined;
+    if (back === undefined || document.activeElement !== heading.current) return;
+    const entry = anchorRoot.current?.querySelector<HTMLElement>(
+      `[${HISTORY_ENTRY_ATTRIBUTE}="${CSS.escape(back.entry)}"]`
+    );
+    if (entry == null) return;
+    const controls = entry.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
+    handTo(controls.item(back.control) ?? controls.item(0) ?? entry);
+  });
   useLayoutEffect(() => {
     const press = pressed.held();
     const reads = press?.kind === "retry" || press?.reads === true;
@@ -573,6 +607,22 @@ export function IssueHistory({
           <ol
             aria-label={CONTROL_LABELS.history_list}
             className="flex min-w-0 flex-col gap-1"
+            onBlur={({ currentTarget, relatedTarget }) => {
+              if (relatedTarget !== null && !currentTarget.contains(relatedTarget)) {
+                listFocus.current = undefined;
+              }
+            }}
+            onFocus={({ target }) => {
+              const entry = target.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`);
+              const id = entry?.getAttribute(HISTORY_ENTRY_ATTRIBUTE);
+              listFocus.current =
+                entry == null || id == null
+                  ? undefined
+                  : {
+                      control: [...entry.querySelectorAll(ENTRY_CONTROLS)].indexOf(target),
+                      entry: id,
+                    };
+            }}
             {...authorText}
           >
             {drawn.days.map((day) => (
@@ -653,6 +703,11 @@ function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement 
       return found;
     },
   };
+}
+
+interface ListFocus {
+  readonly control: number;
+  readonly entry: string;
 }
 
 interface HeldParts {

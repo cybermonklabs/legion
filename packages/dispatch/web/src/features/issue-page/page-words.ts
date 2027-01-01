@@ -361,6 +361,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   handoff_missing: "No such handoff exists.",
   handoffs_unreadable: "Could not load the handoffs.",
   legion_unreadable: "Could not load the Legion status.",
+  steps_loading: "Loading Legion's runs…",
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
