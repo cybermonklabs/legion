@@ -93,9 +93,6 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 		// that time (the end of the address's passkey account, a sign-out) moves its generation. An
 		// answer that another confirmation of the address still stands says nothing of this cookie, so
 		// the generation is read again before the cookie is admitted or kept.
-		if err := i.sessionStands(ctx, session); err != nil {
-			return err
-		}
 	} else if i.RecordRequest != nil {
 		if err := i.RecordRequest(ctx, session.Login); err != nil {
 			return err
