@@ -1,9 +1,8 @@
+import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
 import { createPortal } from "react-dom";
-
-import type { IssuePriority } from "../../api/types";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
