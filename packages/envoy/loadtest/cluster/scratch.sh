@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -737,6 +737,18 @@ cmd_prepare() {
   PREPARE_GRAPH_BUILD_TIMEOUT=${OPT[graph-build-timeout]:-$PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT}
   valid duration "$PREPARE_GRAPH_BUILD_TIMEOUT" ||
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
+  if [ -n "${OPT[multiply-end-by]+given}" ]; then
+    [[ ${OPT[multiply-end-by]} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && date -u -d "${OPT[multiply-end-by]}" >/dev/null 2>&1 ||
+      die "prepare: --multiply-end-by '${OPT[multiply-end-by]}' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
+    [[ ${OPT[multiply-end-by]} < $delete_after ]] ||
+      die "prepare: --multiply-end-by ${OPT[multiply-end-by]} is not before --delete-after $delete_after"
+    COPY_MULTIPLY_FLAGS=" -end-by ${OPT[multiply-end-by]}"
+  fi
+  if [ -n "${OPT[index-allowance]+given}" ]; then
+    valid duration "${OPT[index-allowance]}" ||
+      die "prepare: --index-allowance '${OPT[index-allowance]}' is not a whole number of s, m or h: what the multiply's steps after its last replica may take"
+    COPY_MULTIPLY_FLAGS+=" -index-allowance ${OPT[index-allowance]}"
+  fi
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
   DUMP_CLAIM="" SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" SEED_PREPARED=false SEED_CREATOR_SQL="" PREPARE_SEED_FIXTURE=null

@@ -307,6 +307,9 @@ Preparation gives its clone at multiple 1 a separate life with `-m1-life`, passe
 It defaults to 12h, accepts whole minutes or hours from 30m, and never ends after the prepared copy's `--delete-after`.
 Preparation prints that clone's delete time and records it as `m1_delete_after` in `prepare.json`.
 If its meaning-graph build reaches five minutes before that time, preparation stops and names `--m1-life`, the time and the unfinished build.
+After each replica of the copy's own multiply, `loadgen copy` posts the time at which the multiply will end.
+It stops there where that time leaves less than `-after-multiply` (10 hours, for prepare's later steps) and the hours that the copy's runs take before its delete time.
+`-index-allowance` (15 hours) is what that forecast adds for the multiply's own steps after the last replica.
 The campaign refuses a `-run-life` that ends before a shape's planned steps do.
 For a run that `run-job` starts by hand, start its `end-run` Job with it.
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.

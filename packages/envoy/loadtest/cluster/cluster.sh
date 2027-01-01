@@ -1013,6 +1013,7 @@
 #                  --title-check-accept]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
+#                  [--multiply-end-by TIME] [--index-allowance D]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
@@ -1174,6 +1175,8 @@
 #       either side stops prepare and deletes the clone.
 #       While the instance multiplies, and with --scrub-first the clone too, its deadlock_timeout is 10 s;
 #       it is read back at 1 s before anything else runs there.
+#       --multiply-end-by and --index-allowance are the instance's multiply's -end-by and -index-allowance:
+#       after each replica it posts when it will end, and stops where that is later. Without them it only posts.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
 #       the counts nor the scrub run, both second runs take the copy id that the database holds, and
 #       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied
@@ -5583,6 +5586,7 @@ COPY_DEFER_READY=""
 COPY_ID="" COPY_SOURCE_RANKING=""
 # COPY_DEADLOCK_INSTANCE is the scratch instance whose deadlock_timeout copy_run raises while it multiplies.
 COPY_DEADLOCK_INSTANCE=""
+COPY_MULTIPLY_FLAGS=""
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
@@ -5889,8 +5893,8 @@ copy_run() {
     COPY_SETS_BEGAN=$(state .restore.build_started_at)
     COPY_SETS_DUE=$(($(date -u -d "$COPY_SETS_BEGAN" +%s) + COPY_SETS_LATE_HOURS * 3600))
   fi
-  RUNNER_POLL=copy_sets_say copy_detached copy-multiply "$bound" "the multiply (loadgen copy)" \
-    "$(copy_multiply_script copy-multiply "$(copy_multiple_flags)" "$private" "$COPY_DIR" "$source_flags$write_targets")" "$delete_words"
+  RUNNER_POLL=copy_sets_say copy_detached copy-multiply "$bound" "the multiply (loadgen copy$COPY_MULTIPLY_FLAGS)" \
+    "$(copy_multiply_script copy-multiply "$(copy_multiple_flags)" "$private" "$COPY_DIR" "$source_flags$write_targets$COPY_MULTIPLY_FLAGS")" "$delete_words"
   sets=$(sed -n "$COPY_SETS_SED" "$RUN_DIR/logs/copy-multiply.log" | awk '
     /^step / { print $(NF - 1) "\t" $0 >"/dev/stderr"; next }
     { sub(/;.*/, ""); printf "%s%s", sep, $0; sep = "; " }' 2>"$RUN_DIR/logs/copy-steps.tsv") || sets=""
