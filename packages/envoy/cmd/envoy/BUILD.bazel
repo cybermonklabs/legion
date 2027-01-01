@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags envoyrefgen
 # gazelle:build_tags testhooks
@@ -290,6 +289,12 @@ _STRACE = [
     "TestContractReadsHelpRights",
 ]
 
+# keep
+_LINT = [
+    "TestContractReadsForbidigo",
+    "TestTestFilesOfTheLinkedPackagesStayShort",
+]
+
 go_test(
     name = "envoy_test",
     size = "small",  # keep
@@ -311,6 +316,7 @@ go_test(
         "helpreads_test.go",
         "helprights_linux_test.go",
         "helprights_test.go",
+        "lint_test.go",
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
@@ -331,7 +337,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_STRACE),
+        anchored(_STRACE + _LINT),
     ],  # keep
     data = _ENVOY_TEST_DATA,  # keep
     embed = [":envoy_lib"],
@@ -384,27 +390,23 @@ go_test_part(
     tags = [
         "x86_64",
     ],
-    tools = ["envoy_strace"],
+    tools = ["strace"],
 )
 
 # keep
-with_tools_test(
+go_test_part(
     name = "envoy_forbidigo_test",
     size = "small",
+    of = "envoy_test",
     args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "bash",
-        "cmd/envoy/testdata/lint/forbidigo.sh",
+        "-test.run",
+        anchored(["TestContractReadsForbidigo"]),
     ],
-    data = [
-        "testdata/lint/forbidigo.sh",
+    data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
         "//:go_work",
         "//packages/envoy:go_tree",
     ],
-    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "golangci_lint",
@@ -413,23 +415,19 @@ with_tools_test(
 )
 
 # keep
-with_tools_test(
+go_test_part(
     name = "envoy_testlines_test",
     size = "small",
+    of = "envoy_test",
     args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "bash",
-        "cmd/envoy/testdata/lint/testlines.sh",
+        "-test.run",
+        anchored(["TestTestFilesOfTheLinkedPackagesStayShort"]),
     ],
-    data = [
-        "testdata/lint/testlines.sh",
+    data = _ENVOY_TEST_DATA + [
         "//:go_work",
         "//packages/envoy:go_import_tree",
         "//packages/envoy:go_tree",
     ],
-    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "source_tree",
