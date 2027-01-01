@@ -130,18 +130,22 @@ func TestAStatusChangeFollowsAnIssueThatMovesAtEachWait(t *testing.T) {
 	moveUnder(parents[0])
 	release := process.holdOwner(t, store.IssueOwner(child))
 	change := process.send(t, turnStatusChange(child, "the status change", map[string]any{"status": "in_progress"}))
-	for _, parent := range parents[1:] {
-		if place := process.awaitPlaces(t, "the status change to answer or to wait", change); place.InMemory != 1 {
-			t.Fatalf("the status change is not in memory before the child's move under %s: %s", parent, place)
+	awaitWaitFor := func(issue string) {
+		waiting := testwait.Until(t, "the status change to wait for "+issue+", or to answer", func() (int, bool) {
+			waiting := process.store.Pool.WritersWaitingForOwnerForTest(store.IssueOwner(issue))
+			return waiting, waiting == 1 || change.answered()
+		})
+		if waiting != 1 {
+			t.Fatalf("the status change does not wait for %s: %s", issue, change.answer())
 		}
-		moveUnder(parent)
+	}
+	awaitWaitFor(child)
+	for _, parent := range parents[1:] {
 		next := process.holdOwner(t, store.IssueOwner(parent))
-		process.observer.forgetWait(change)
+		moveUnder(parent)
 		release()
 		release = next
-	}
-	if place := process.awaitPlaces(t, "the status change to wait for the last parent", change); place.InMemory != 1 {
-		t.Errorf("the status change does not wait for %s, under which the child is now: %s", parents[3], place)
+		awaitWaitFor(parent)
 	}
 	release()
 	requireTurnsSucceed(t, change)
