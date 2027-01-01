@@ -145,6 +145,8 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		{json.RawMessage(`{"model":"opus","model":null}`), "new value of model is empty"},
 		{map[string]any{"effort": "high"}, `names "effort"`},
 		{map[string]any{"model": "opus", "stop_turn": true}, `names "stop_turn"`},
+		{map[string]any{"stop_turn": "turn-1"}, `names "stop_turn"`},
+		{map[string]any{"take_back_turn": "turn-1"}, `names "take_back_turn"`},
 		{map[string]any{"setting": "model", "value": "opus"}, `names "setting"`},
 	} {
 		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, "SETTING_INPUT", row.words)
@@ -179,5 +181,23 @@ func TestTheLogOfAChangeLeavesOutTheValue(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "a-value") || strings.Contains(logs.String(), "words-of-the-agent") {
 		t.Errorf("the log has the value or the agent's words: %s", logs.String())
+	}
+}
+
+// The change of an agent has the sight of the stop of its turn, whatever member a later release adds to it.
+func TestTheChangeOfAnAgentHasTheSightOfItsStop(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	sights := map[string]core.SightClassForTest{}
+	for _, route := range api.ServerRoutesForTest(served) {
+		sights[route.Method+" "+route.Pattern] = route.Sight
+	}
+	stop, stopMounted := sights["POST /api/v2/agents/{session_id}/interrupts"]
+	change, changeMounted := sights["PATCH /api/v2/agents/{session_id}"]
+	if !stopMounted || !changeMounted {
+		t.Fatalf("the server mounts the stop: %t, the change: %t; want both", stopMounted, changeMounted)
+	}
+	if stop != core.SightOpenOnlyForTest || change != stop {
+		t.Errorf("the change of an agent is classed %v and the stop %v, want both %v", change, stop, core.SightOpenOnlyForTest)
 	}
 }
