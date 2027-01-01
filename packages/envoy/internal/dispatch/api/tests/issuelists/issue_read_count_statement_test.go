@@ -721,13 +721,15 @@ func TestIssueReadKeepsPresentPlansAfterDistinctLiteralCuts(t *testing.T) {
 		}
 		pid, warm := prepared()
 		present := make(map[string]bool)
+		seenIssueRow := false
 		for name, sql := range warm {
-			if len(captured.Matching(sql)) > 0 {
+			if slices.ContainsFunc(captured.Matching(sql), func(call storetest.RecordedStatement) bool { return call.SQL == sql }) {
 				present[name] = true
+				seenIssueRow = seenIssueRow || strings.Contains(sql, "left join projects repo_default")
 			}
 		}
-		if len(present) < 5 {
-			t.Fatalf("only %d prepared names were observed in the present request", len(present))
+		if len(present) < 5 || !seenIssueRow {
+			t.Fatalf("observed %d exact present preparations, issue row=%t", len(present), seenIssueRow)
 		}
 		const distinct = 80
 		cuts := make(map[string]bool)
@@ -801,4 +803,11 @@ func issueProbeExplainTiming(t *testing.T, explained []byte) issueProbePlanTimin
 		t.Fatalf("EXPLAIN produced no measured execution: %s", explained)
 	}
 	return result
+}
+
+func (t probeArgsTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if ctx.Value(apitest.RequestTraceKey{}) != nil {
+		t.args.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	}
+	t.RequestTracer.TraceBatchQuery(ctx, conn, data)
 }
