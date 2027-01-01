@@ -19,6 +19,7 @@ The reference graph combines present projections with tuple history, so it canno
 Imports replace the component rows, so those rows cannot supply a past component model.
 Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
 `pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
+`issue_role_session_holders` keeps only the present sessions, so it cannot supply the holders of an issue's roles at a cut.
 A result's `not_counted` can depend on the live deploy, or on the issue's present workflow steps, selected plan or role holders, so a read at a cut leaves it out there.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
@@ -88,6 +89,9 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 - `document_block_texts`: the newest text of each block at or before the document's version at the cut, where `document_indexed_versions` holds that version.
 
 - `embeddings`: the windows of items that did not change after the cut, embedded at or before the cut.
+
+- `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
+  No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
 
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).

@@ -19,9 +19,9 @@ Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release 
 An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v79.0.0` (`8651a9fd6b8b`), the deployment's rollback floor; fix forward instead.
-An earlier build uses tables that this version drops.
-On this schema, a build without cybermonklabs/legion#17591 fails each document edit that has a `precondition`, and a build without cybermonklabs/legion#19099 fails each search for lost CI events.
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
+An earlier build also uses other tables that this version drops.
 For the same reason, deploy the floor or a later release to every serving Dispatch process before you deploy this version.
 A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
