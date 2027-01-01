@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A task whose plan asks for a pod of its own is now refused on a runtime that cannot give it one, and
+  its architect gets the reason. Before, on Kubernetes the task started in the issue's pod, in the
+  shared working copy, while its launch was recorded as placed in a pod of its own. The failed
+  launch now reads `task workspace pod is unavailable: this runtime gives no task of <issue> a pod of
+  its own, so the task would share the issue's working copy`.
+time: 2026-12-31T06:31:58Z
+custom:
+  Issue: INFRA-3570

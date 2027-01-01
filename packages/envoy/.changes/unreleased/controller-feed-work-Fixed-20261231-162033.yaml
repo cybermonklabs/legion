@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch skips controller feed work when no published controller can receive the event. Issue creates and closes without priority changes use the issue's project directly.
+time: 2026-12-31T16:20:33Z
+custom:
+  Issue: controller-feed-work

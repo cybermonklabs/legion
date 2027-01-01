@@ -3,6 +3,7 @@ import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
+  answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
@@ -12,6 +13,7 @@ export const TREE_WORDS = {
   empty: "No questions or posts yet.",
   emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
+  refreshFailed: "Couldn't refresh the tree.",
   fields: { by: "By", failsWhen: "Fails when", status: "Status" },
   kinds: {
     answer: "answer",
@@ -27,6 +29,8 @@ export const TREE_WORDS = {
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     replyStays: "A reply stays with what it answers.",
+    savedElsewhere:
+      "Your first words are saved as another row; what stands here and under it is not.",
     textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
     undoChanged: "Changed since; not undone.",
     textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,
@@ -87,7 +91,6 @@ export const TREE_WORDS = {
     move: "Move the row",
     reject: "Reject the proposal",
     reopen: "Reopen the proposal",
-    text: "Save the words",
     undo: "Undo",
   },
 } as const;

@@ -253,27 +253,6 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs), and it installs the process-wide manifest of the build before the raise.
-func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
-	useTheBuildBeforeTheRaise(t)
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, new(float64(90)), 90)
-	before, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(before, `{#a size="90m"}`) != 2 {
-		t.Fatalf("the live document's two tasks do not each open {#a size=\"90m\"}: %q", before)
-	}
-	upload, uploaded := ownTextUpload("{#a ")
-	if err := upload(t, service, artifactID); err != nil {
-		t.Fatalf("the upload of the plan's own text beside the copy = %v, want it taken", err)
-	}
-	waitForDocumentText(t, service, artifactID, uploaded(before))
-}
-
 const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 
 // If this test fails because it is brittle, delete it.

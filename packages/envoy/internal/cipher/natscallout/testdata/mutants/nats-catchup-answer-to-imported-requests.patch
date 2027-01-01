@@ -7,12 +7,12 @@
 # must fail: TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -47,7 +47,7 @@
- // run it. The login makes no request, so it has no inbox.
- func CatchupAnswer() Permissions {
+@@ -53,7 +53,7 @@
+ 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
+ 	}
  	return built(Permissions{
--		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
-+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", "_R_.>"},
- 		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue},
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject, "_R_.>"},
+ 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
  	})
  }

@@ -145,7 +145,7 @@
         "application/json"
       ],
       "Link": [
-        "</api/v2>; rel=\"successor-version\""
+        "</api/v2/artifacts/<id 1>/spec-form>; rel=\"successor-version\""
       ],
       "Vary": [
         "Accept-Encoding",
@@ -187,7 +187,7 @@
         "application/json"
       ],
       "Link": [
-        "</api/v2>; rel=\"successor-version\""
+        "</api/v2/artifacts/<id 1>/spec-form>; rel=\"successor-version\""
       ],
       "Vary": [
         "Accept-Encoding",
@@ -229,7 +229,7 @@
         "application/json"
       ],
       "Link": [
-        "</api/v2>; rel=\"successor-version\""
+        "</api/v2/artifacts/<id 1>/spec-form>; rel=\"successor-version\""
       ],
       "Vary": [
         "Accept-Encoding",

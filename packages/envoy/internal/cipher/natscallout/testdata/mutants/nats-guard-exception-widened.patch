@@ -13,6 +13,6 @@
 +		return named && !slices.Contains(natsgrant.HoldCensus().Publish, entry)
 +	})
 +	system := account == natslayout.SystemAccount
- 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
- 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	if system && natsgrant.IsConnectionCut(d.Grant) {
+ 		return nil
  	}

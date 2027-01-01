@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -677,6 +678,139 @@ func TestAReleaseSparesALaterTake(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAProcessTakesAgainOnlyADocumentThatNobodyTookSince(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, rooms := testwait.Context(t), createDocuments(t, database, 2)
+	free, passedOn := rooms[0], rooms[1]
+	owners, next := roomowner.New(self, answering(nil)), roomowner.New(other, answering(nil))
+	claims := make(map[string]roomowner.Claim, len(rooms))
+	for _, room := range rooms {
+		take(t, owners, database, room)
+		claims[room] = judge(t, owners, database, room)
+		if err := owners.Release(ctx, database.Pool, room); err != nil {
+			t.Fatalf("give up document %s: %v", room, err)
+		}
+		if _, err := owners.Take(ctx, database.Pool, claims[room]); !errors.Is(err, roomowner.ErrFenced) {
+			t.Fatalf("Take of a document given up since answered %v, want %v", err, roomowner.ErrFenced)
+		}
+	}
+	take(t, next, database, passedOn)
+	if err := next.Release(ctx, database.Pool, passedOn); err != nil {
+		t.Fatalf("the next owner gives the document up: %v", err)
+	}
+
+	held, err := owners.TakeAgain(ctx, database.Pool, claims[free])
+	if err != nil {
+		t.Fatalf("take again a document that nobody took since: %v", err)
+	}
+	requireRow(t, database, free, row{self, 2, 0, 0}, "the process took its document again")
+	if err := check(t, owners, database, held); err != nil {
+		t.Fatalf("Check of the document taken again: %v", err)
+	}
+	if _, err := owners.TakeAgain(ctx, database.Pool, claims[passedOn]); !errors.Is(err, roomowner.ErrFenced) {
+		t.Fatalf("TakeAgain of a document that another process owned since answered %v, want %v", err, roomowner.ErrFenced)
+	}
+	requireRow(t, database, passedOn, row{"", 2, 0, 0}, "the refused take")
+	if !owners.Owns(free) || owners.Owns(passedOn) {
+		t.Fatalf("Owns answered %t for the document taken again and %t for the refused one, want true and false", owners.Owns(free), owners.Owns(passedOn))
+	}
+}
+
+type doneAsked struct {
+	context.Context
+	asked func()
+}
+
+func (c doneAsked) Done() <-chan struct{} {
+	c.asked()
+	return c.Context.Done()
+}
+
+func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name      string
+		cancelled bool
+		released  error
+		want      row
+	}{
+		{"the give-up lands", false, nil, row{self, 2, 0, 0}},
+		{"the give-up fails before it reaches the row", true, context.Canceled, row{self, 1, 0, 0}},
+	}
+	rooms := createDocuments(t, database, len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, room := testwait.Context(t), rooms[i]
+			owners := roomowner.New(self, answering(nil))
+			take(t, owners, database, room)
+			claim := judge(t, owners, database, room)
+			waits, reads, again := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			waiting, reading := sync.OnceFunc(func() { close(waits) }), sync.OnceFunc(func() { close(reads) })
+			releaseCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if c.cancelled {
+				cancel()
+			}
+			releasing := interrupted{database.Pool, func() {
+				go func() {
+					_, err := owners.TakeAgain(doneAsked{ctx, waiting}, interrupted{database.Pool, reading}, claim)
+					again <- err
+				}()
+				select {
+				case <-waits:
+				case <-reads:
+				case err := <-again:
+					t.Errorf("TakeAgain answered %v while its process gave the document up", err)
+					again <- err
+				case <-ctx.Done():
+					t.Error("TakeAgain neither waited for the give-up nor read the row")
+				}
+				select {
+				case <-reads:
+					t.Error("TakeAgain read the row while its process gave the document up")
+				default:
+				}
+			}}
+			if err := owners.Release(releaseCtx, releasing, room); !errors.Is(err, c.released) {
+				t.Fatalf("Release answered %v, want %v", err, c.released)
+			}
+			if err := testwait.Receive(t, "TakeAgain to answer once the give-up ended", again); err != nil {
+				t.Fatalf("TakeAgain after the give-up answered %v, want the document", err)
+			}
+			requireRow(t, database, room, c.want, "the process took its document again")
+			if !owners.Owns(room) {
+				t.Fatal("the process does not know that it owns the document it took again")
+			}
+		})
+	}
+}
+
+func TestAProcessTakesNoDocumentAgainWhoseGiveUpHangs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, room := testwait.Context(t), createDocuments(t, database, 1)[0]
+	owners := roomowner.New(self, answering(nil))
+	take(t, owners, database, room)
+	claim := judge(t, owners, database, room)
+	hangs := interrupted{database.Pool, func() {
+		waiting, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := owners.TakeAgain(waiting, database.Pool, claim); !errors.Is(err, roomowner.ErrFenced) {
+			t.Errorf("TakeAgain during a give-up that hangs answered %v, want %v", err, roomowner.ErrFenced)
+		}
+		cancel()
+		if _, err := owners.TakeAgain(waiting, database.Pool, claim); !errors.Is(err, context.Canceled) {
+			t.Errorf("TakeAgain of an ended request during that give-up answered %v, want %v", err, context.Canceled)
+		}
+	}}
+	if err := owners.Release(ctx, hangs, room); err != nil {
+		t.Fatalf("the give-up, once its statement returned: %v", err)
+	}
+	requireRow(t, database, room, row{"", 1, 0, 0}, "the give-up")
 }
 
 func TestReleaseGivesUpOneDocument(t *testing.T) {

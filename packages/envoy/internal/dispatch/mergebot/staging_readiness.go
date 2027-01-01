@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	_, ready, judged, _ = b.notReadyAtConclusion(ctx, s, 0)
-	return ready, judged
-}
-
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
@@ -215,6 +210,13 @@ func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number in
 	}
 	if !legion {
 		return true, nil
+	}
+	taskForm, ready, err := b.Stagings.TaskDesignReady(ctx, issue)
+	if err != nil {
+		return false, fmt.Errorf("read the design readiness of %s: %w", issue, err)
+	}
+	if taskForm {
+		return ready, nil
 	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
 	if err != nil {

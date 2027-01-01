@@ -448,9 +448,9 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
 				clock:               fake,
 			}
-			stream, read := reaper.streamState(testwait.Context(t))
-			if !read || stream.LastSeq != 2 {
-				t.Fatalf("stream state = %+v, %t; want LastSeq 2", stream, read)
+			stream, err := reaper.streamState(testwait.Context(t))
+			if err != nil || stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, %v, want LastSeq 2", stream, err)
 			}
 			deadline := start.Add(wantStoredReadBudget)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -532,13 +532,62 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			requireNoReaperWarning(t, &logs, reaperAgeWarning)
 			if tc.fromDeadline > 0 {
 				relay.Arm(0)
-				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, deadline)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, *stream, deadline)
 				if count != 0 || !bounded {
 					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
 				}
 				if sent := relay.Sent(); sent != 0 {
 					t.Fatalf("stored reads sent after the budget expired = %d, want 0", sent)
 				}
+			}
+		})
+	}
+}
+
+// A pass that cannot read the stream's state knows nothing of the session's messages, so it logs why
+// and its line on the session must not call the count of 0 a full one. Over a stream that holds no
+// message it is.
+func TestAReaperPassSaysWhetherItReadTheStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unread      bool
+		wantBounded bool
+	}{
+		{name: "empty stream"},
+		{name: "unread stream", unread: true, wantBounded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(time.Now())
+			var logs logtest.Buffer
+			r := reapingRegistry(t, setupNATS(t), clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+				t.Fatalf("register ses_gone: %v", err)
+			}
+			clock.Advance(3 * time.Minute)
+
+			reader := setupNATS(t)
+			if tc.unread {
+				reader.Close()
+			}
+			met := metrics.New()
+			reaper := SessionReaper{
+				Client:              reader,
+				Reaped:              met.NewCounter("reaped", "test"),
+				StoredAfterLastSeen: met.NewCounter("stored", "test"),
+			}
+			if got := r.ReapSessions(testwait.Context(t), reaper); got != 1 {
+				t.Fatalf("reaped = %d, want 1", got)
+			}
+			line := logs.Lines(reaperDeletedWarning)
+			want := fmt.Sprintf("messages_stored_after_last_seen=0 messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
+			if !strings.Contains(line, want) {
+				t.Fatalf("the pass logged %q, want %q", line, want)
+			}
+			why, wantWhy := logs.Lines(reaperStreamWarning), fmt.Sprintf("error=%q", natsgo.ErrConnectionClosed.Error())
+			if tc.unread && !strings.Contains(why, wantWhy) || !tc.unread && why != "" {
+				t.Fatalf("the pass logged %q of its read of the stream, want %q only when it could not read it", why, wantWhy)
 			}
 		})
 	}
@@ -649,4 +698,40 @@ func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
 	if info.Config.MaxAge != 90*time.Minute {
 		t.Fatalf("the bucket's maximum age = %s, want the 90m written on it", info.Config.MaxAge)
 	}
+}
+
+func TestARecordWhoseLookupFailedCostsAReaperPassOnlyThatRecordAndTheNextPassDeletesIt(t *testing.T) {
+	t.Parallel()
+	const failed, other = "ses_lookup_failed", "ses_lookup_answered"
+	lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+failed)
+	client := setupSessionBus(t, lookups.URL())
+	clock := clocktest.New(time.Now())
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	for _, id := range []string{failed, other} {
+		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+			t.Fatalf("register %s: %v", id, err)
+		}
+	}
+	clock.Advance(3 * time.Minute)
+
+	lookups.Fail()
+	reaped := reapPass(t, r, SessionReaper{})
+	lookups.Mend(t)
+
+	if reaped != 1 {
+		t.Fatalf("the pass reaped %d records, want %s alone:\n%s", reaped, other, logs.String())
+	}
+	requireDeleted(t, r, other)
+	if warned := logs.Lines(reaperDeleteWarning); !strings.Contains(warned, "level=WARN") || !strings.Contains(warned, failed) || !strings.Contains(warned, testnats.LookupFailed) {
+		t.Fatalf("the pass whose delete of %s the store failed logged %q, want a WARN naming the session and %q:\n%s", failed, warned, testnats.LookupFailed, logs.String())
+	}
+	if _, err := r.Refresh(testwait.Context(t), failed); err != nil {
+		t.Fatalf("the bucket's record of %s after the pass: %v, want it kept", failed, err)
+	}
+
+	if reaped := reapPass(t, r, SessionReaper{}); reaped != 1 {
+		t.Fatalf("the next pass reaped %d records, want %s:\n%s", reaped, failed, logs.String())
+	}
+	requireDeleted(t, r, failed)
 }

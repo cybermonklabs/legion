@@ -172,7 +172,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("fired %d replacement deadlines, want one", n)
 	}
 	c, found, err = st.ReadClaim(ctx, replacement.Claim)
-	if err != nil || !found || c.State != supervise.StateFailed || c.ProcessEndedAt().IsZero() ||
+	if err != nil || !found || c.State != supervise.StateExhausted || c.ProcessEndedAt().IsZero() ||
 		c.ProcessEnded.Generation != replacement.ProcessGeneration || c.FailureCause != supervise.CauseNeverRegistered ||
 		c.Budgets.LaunchFailures != r.sup.deps.Limits.LaunchFailures || len(r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the exhausted claim has no durable matching terminal proof: %+v, found %t, %v", c, found, err)
@@ -224,15 +224,18 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 		t.Fatalf("fired %d registration deadlines, want one", n)
 	}
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseNeverRegistered ||
 		failed.ProcessEndedAt().IsZero() || failed.ProcessEnded.Generation != launch.ProcessGeneration ||
 		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
-		t.Fatalf("the unregistered task did not durably fail at its deadline: %+v, found %t, %v", failed, found, err)
+		t.Fatalf("the unregistered task is not durably exhausted at its deadline: %+v, found %t, %v", failed, found, err)
 	}
 	for range 2 {
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("observe the failed task launch: %v", err)
 		}
+	}
+	if spawned := launchRig.rt.CallsOf("Spawn"); len(spawned) != 1 {
+		t.Fatalf("replaying the failed attempt started %d processes, want only the first", len(spawned))
 	}
 	var id int64
 	var createdAt time.Time
@@ -336,9 +339,9 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || failed.State != supervise.StateFailed || !strings.Contains(failed.LastStartFailure, tc.reason) ||
+			if err != nil || !found || failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) ||
 				len(rig.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it failed before any process with %q",
+				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it exhausted before any process with %q",
 					tc.role, failed, len(rig.rt.CallsOf("Spawn")), launched, found, err, tc.reason)
 			}
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {

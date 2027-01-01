@@ -110,9 +110,18 @@ It ends each user of the role service and of the read service at most 600 second
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 A service login draws its length anew, evenly between 70 and 100 percent of the smaller of its maximum and the rest of its token, so copies that sign in together need not end together.
 With less than two minutes left it gets all that is left, without a draw, and the auth service logs a warning that the token needs renewal.
+A request in which the hub names no time keeps a reserve of two minutes, so a token with no more than that left is refused there.
 `operator` and `topology`, sessions and ClickHouse get no draw.
 Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+
+The OAuth provider defaults to the library's wall-time access-token lifecycle.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
+The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
+It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
+Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
+A fixture that also controls a listener's lifecycle time advances only after its signed calls and socket checks have completed; a timed-out or abandoned check ends further advancement.
+No broker deployment setting selects this clock.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
@@ -720,8 +729,8 @@ Dispatch answers and what remains is cluster access (delete the service's pods, 
 account from `BROKER_SERVICE_LOGINS` and redeploy the broker), such a dismissal or deny is refused
 `503 MEMBER_KIND_UNCHECKABLE`, and the approval page shows no request (`503`). While Dispatch does
 not answer at all (a timeout, a failed connection, a `408` or a `429` whatever its body names, a
-gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE` or `OIDC_ISSUER_UNAVAILABLE`,
-or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
+gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE`, `DATABASE_BUSY` or
+`OIDC_ISSUER_UNAVAILABLE`, or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
 failed), only the person a grant names as its approver ends it through the broker as an approver,
 since a revoke only takes access away. Every revoke through a group or as anyone is then refused
 `503 MEMBER_KIND_UNCHECKABLE`, whatever session holds the grant. A grant on a person's session can
@@ -808,6 +817,8 @@ marked with tags or annotations:
   last three, the account is the one the deployment binds the secret to
   (`BROKER_SERVICE_ACCOUNT_SECRETS`).
   A `slack-login` secret mints a Slack access token from a rotating Slack login.
+  A `google-session` secret mints a signed assertion that names the session, for Google Workload
+  Identity Federation ([Requests and grants](#requests-and-grants)).
   A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
@@ -832,12 +843,15 @@ marked with tags or annotations:
   group's lowercase email, whose members' sessions it admits, and services by the name the
   deployment registers them under, separated by spaces
   (`ada@example.com group:approvers@example.com legion-daemon`). A session whose person the list
-  does not name, and a pod whose service it does not name, is denied `requester-not-listed`. A
+  does not name, and a pod whose service it does not name, is denied `requester-not-listed`. On a
+  `google-session` secret, a service entry is matched against the service that the session's VM or pod
+  proves for a Google session ([Google session grants](#google-session-grants)), so it admits the
+  people signed in on that service's VMs, and no session that proves none. A
   comma, a list that names nobody, an email with a capital letter, a `group:` entry whose rest is
   no lowercase email, or a service the deployment does not register is refused
   `requesters-malformed`. The list narrows who may ask and bounds no grant by itself: a secret
-  that is neither `admin`, `google-service-account` nor `anthropic-federation` keeps whatever
-  `max-grant` it has, or none, so a person's own mail and Drive logins stay at their tier and are
+  that is neither `admin`, `google-service-account`, `google-session` nor `anthropic-federation` keeps
+  whatever `max-grant` it has, or none, so a person's own mail and Drive logins stay at their tier and are
   capped by nothing. A `google-service-account` or `anthropic-federation` secret's list names its
   owner once, as the owner tag writes it, and no other person or group, and the secret is refused
   `requesters-not-owner` otherwise, so a secret owned by `shared` or by a service carries neither
@@ -892,8 +906,8 @@ marked with tags or annotations:
   tag on that secret cannot undo the `admin` tag
   ([The model judge](#the-model-judge)). Set it with
   `agent-secrets secret create|retag --admin true`.
-- **`max-grant`** is optional, except on an `admin` secret and on a `google-service-account` or
-  `anthropic-federation` one: each of those needs it, of an hour or less, and is refused
+- **`max-grant`** is optional, except on an `admin` secret and on a `google-service-account`,
+  `google-session` or `anthropic-federation` one: each of those needs it, of an hour or less, and is refused
   `max-grant-required` without it. It
   is a Go duration of at least one second. A request for that secret must ask for a lifetime no
   longer than the tag; a request with no `--ttl` asks for the default, 15 minutes when any
@@ -977,9 +991,11 @@ is a group, and admits a session whose person the group lists, as the broker las
 ([A group's secret](#a-groups-secret)). Of the rest, an entry holding an `@` is a
 person and is matched against the session's person alone; one holding none is a service and is
 matched against the service the broker verified alone. A pod acts for no person unless it is
-[a person's pod](#a-persons-pod), and then it has no service. A session has no service. So each is
-matched only by an entry of its own sort, and a person whose login reads like a service name
-matches no service entry. A secret with no list is every session's to ask for.
+[a person's pod](#a-persons-pod), and then it has no service. A person's session has no service,
+except for a `google-session` secret: there, a session on a VM has the service that
+`BROKER_VM_SERVICES` gives the VM's account, so a service entry admits everyone signed in on a VM of
+that service. Each is matched only by an entry of its own sort, and a person whose login reads like
+a service name matches no service entry. A secret with no list is every session's to ask for.
 
 A `dispatch-project` tag is read next, still before owner and tier. Where the tag names a private
 project, a session or pod whose credential does not name that project is denied
@@ -1119,7 +1135,8 @@ secret whose `github-owners` names no account or holds a comma, a `requesters` l
 cannot read (`requesters-malformed`), an `admin` tag set to anything but `true`
 (`admin-malformed`), an `admin` secret that is not human tier (`admin-tier`) or that names no
 `requesters` (`admin-requesters`), an `anthropic-federation` secret that is not human tier
-(`type-human-tier`), an `admin`, `google-service-account` or `anthropic-federation` secret with no
+(`type-human-tier`), a `google-session` secret that is not agent tier (`type-agent-tier`), an
+`admin`, `google-service-account`, `google-session` or `anthropic-federation` secret with no
 `max-grant` or one longer than an hour (`max-grant-required`), a `google-service-account` or
 `anthropic-federation` secret whose `requesters` do not name its owner once, person or group, or
 that lists a service where it may not, or a `userdata` secret that names no `requesters` or names a
@@ -1309,7 +1326,7 @@ their own and have the broker sign as the App for it.
 
 The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over the SHA-256 digest of the token's signing input, with the key version the value names.
 Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
-The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
+The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below).
 A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
 A call through the airlock's proxy that needs that signature is answered `503 GRANT_UNREADABLE`, which does not name Cloud KMS: the broker's log does.
 A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
@@ -1776,7 +1793,7 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
-  `type=google-login`, `type=azure-login`, `type=google-service-account`,
+  `type=google-login`, `type=azure-login`, `type=google-service-account`, `type=google-session`,
   `type=anthropic-federation`, `type=tailscale-federation`, `type=slack-login` or `type=userdata`,
   and a current stored value.
   For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
@@ -1999,7 +2016,15 @@ The broker evaluates every name
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
   expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
-  it, as it does for every minted value; the release's `expires_at` is the grant's end. A Tailscale
+  it, as it does for every minted value; the release's `expires_at` is the grant's end. A Google
+  session value names the Cloud KMS key version that signs, what Google's provider expects
+  (`issuer`, `audience` and `kid`), and the accounts each registered service may assert,
+  `{"kms_key_version": "projects/…", "issuer": "https://…", "audience": "https://iam.googleapis.com/…", "kid": "…", "accounts": {"<service>": ["dev-box-<project>", "legion-<project>-worker"]}}`,
+  and its release returns one signed JSON Web Token, which names the session and the account its
+  verified VM or pod proved, and ends with the grant. The session trades it at Google itself.
+  `BROKER_GOOGLE_SESSION_SECRETS` binds the secret to its key version. For one it does not bind, a
+  request that would make a new grant is refused `MINT_FAILED`, and so is every release of a grant
+  made before. A Tailscale
   federation value names the client id of one
   [Tailscale federated identity](https://tailscale.com/docs/features/workload-identity-federation),
   `{"client_id": "<client id>"}`, and holds nothing else: a value with another field, and a client
@@ -2321,6 +2346,15 @@ held name, whether or not Dispatch can be asked); every token the rule minted un
 name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
 they refuse the person's own tokens; and the enrollment's own session routes refuse the held
 person.
+Where a machine holds the name, the trade and those tokens are held to the Dispatch hold of the
+person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
+trade, the person of the pane's registration, whatever becomes of the entry.
+Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
+The person whose hold counts is also the one whose member kind the word `member` in the rights of
+such a token states, where the trade asks for that word.
+All this keeps the name only for as long as its binding stands, which is until 90 days after the last
+token minted under the name has expired; then the next claim takes the name, also while the person is
+held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
 Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
@@ -2329,9 +2363,10 @@ alike, so a hold that ends finds the box still enrolled; what the key admits is 
 instead, and each use refuses a held person, and one the hold cannot decide.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
-A name whose holder's hold has run out while that holder's enrollment of it is still live is
-renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
-lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+A name whose binding has run out while its holder's enrollment of it is still live is renewed for the
+holder by such a trade, not taken by the trader, unless Dispatch holds the person, until the sweep
+deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
+takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
 lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
@@ -2501,6 +2536,62 @@ ended); a session revoking its own grant, and anyone but the operator revoking o
 nothing. To end every session's automatic access to a secret, change its tags
 ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/#end-every-sessions-access-to-a-secret)).
 
+### Google session grants
+
+A `google-session` secret releases a JSON Web Token (JWT) for Google Workload Identity Federation.
+It uses agent tier and requires a `max-grant` of one hour or less.
+For a shared session secret, set `owner` to `shared` and list the registered VM and pod services in `requesters`.
+A VM service in that list admits every person signed in on that service's VMs.
+The `request.created` audit row and its grant-log line name that service as `google_session_service`, beside the person.
+A secret that a service owns is granted to that service alone, never to a person on its VM.
+The deployment enables signing for a stored secret with `BROKER_GOOGLE_SESSION_SECRETS`, a whitespace-separated list of `<SECRET>=<key version>` entries.
+The stored `kms_key_version` must match that binding exactly.
+Give the broker `roles/cloudkms.signer` on that version's key, and dedicate the key to the `issuer` that the stored value names.
+A missing or mismatched binding is refused as `class=binding` before a signature.
+The grant creation check validates the value and binding without signing.
+
+The value has this form.
+
+```json
+{
+  "kms_key_version": "projects/example/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1",
+  "issuer": "https://broker.example.com",
+  "audience": "https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker",
+  "kid": "sessions-1",
+  "accounts": {
+    "example-fleet": ["dev-box-example-dev", "dev-box-example-research"],
+    "example-worker": ["legion-example-worker"]
+  }
+}
+```
+
+The broker signs with Cloud Key Management Service using `RS256` and the configured `kid`.
+The JWT has claims `iss`, `aud`, `sub`, `iat`, `exp` and `account`.
+Set `issuer`, `audience` and `kid` to the values the Google provider expects.
+Each `accounts` entry lists the account slugs allowed for one verified service.
+The broker selects a single `account` from the verified runtime and checks that the service allows it.
+A VM can assert `dev-box-<project>` for the project in its verified Compute Engine identity.
+A Legion pod can assert the `legion-<project>-worker` name of its verified Kubernetes service account.
+A pod whose service account is named like a VM's account, `dev-box-…`, can assert nothing.
+An unlisted service or a different runtime's account is refused.
+
+The subject is `<owner>:<session>`.
+The owner is the lowercase local part of the enrolled person's canonical sign-in email within `BROKER_SIGNIN_DOMAIN`, or the verified service name for a session that acts for no person.
+Do not register a service under a person's local part: both would then be the same owner in a subject.
+The owner uses `[a-z0-9._-]`, the enrolled session name uses `[A-Za-z0-9-]`, and the whole subject is at most 127 bytes.
+An enrollment without a session name is refused.
+Attribution is to the enrolled session name.
+A holder of a launcher credential for the same person or Google account can enroll under that session name.
+For a service's pod, the broker verifies the pod's unique identifier and uses the session name its launcher supplied.
+A person's pod proves no service, so the broker signs nothing for it, even on a grant that its session got on a VM.
+If the secret's `requesters` lists only services, the pod's first use of that grant ends it.
+
+The assertion expires at the earlier of the grant's end and one hour after issuance.
+Google Security Token Service sets the federated token's expiry to the assertion's expiry.
+For service account impersonation, set `service_account_impersonation.token_lifetime_seconds` to `900` in the external account file so that client requests 15-minute access tokens.
+The broker cannot enforce the lifetime of an access token that another client requests from Google IAM Credentials with the federated token.
+A failed mint ends the call without a credential.
+
 ## The airlock
 
 A deployment can keep a secret's value from its sessions altogether. The broker reads a profiles
@@ -2556,8 +2647,8 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
-`github-installations`, `google-login`, `google-service-account`, `anthropic-federation`,
-`slack-login` and `userdata` take `mint`; `azure-login`
+`github-installations`, `google-login`, `google-service-account`, `google-session`,
+`anthropic-federation`, `slack-login` and `userdata` take `mint`; `azure-login`
 takes `exchange`. `tailscale-federation` takes none, so no kind holds it. A profile is behind its
 source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
@@ -2790,7 +2881,7 @@ Dispatch admits that token on the approve routes in both API versions and on cal
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
-/api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
+/api/v2/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
 and Dispatch refuses it; a request under no prefix, an issue's comment or any `GET`, is refused at
 the proxy before any token is minted for it.
@@ -2826,7 +2917,23 @@ URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`,
 entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
 `http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
-(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
+(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them.
+Before it writes git's pairs, the run asks git, in the environment and directory the command
+inherits, without anything the run adds, where `https://github.com/a` goes
+(`git ls-remote --get-url`, held to 10 seconds). Where the answer is an `https` URL on a host
+other than `github.com`, such as the catch-all of a pod's git cache, and the run binds
+`github.com` or writes the trust bundle below,
+it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit
+`C`, the characters a GitHub owner's name can start with. git rewrites a URL by the longest
+`insteadOf` that is a prefix of it, so these keep a `https://github.com/OWNER/` URL on GitHub
+over that route. Without them, git under the run would go to the cache, which is outside the
+run's proxy, so nothing puts the value in place of a placeholder git sends there; and
+`GIT_SSL_CAINFO`, which names the run's trust bundle, takes the place of the CA file the cache's
+configuration names. The run appends none where git keeps the URL on `github.com`, rewrites it
+to ssh or to a URL that carries a token on `github.com`, is missing, or fails to answer; it then
+goes on as before. A rewrite of a longer prefix, such as `https://github.com/OWNER/`, still wins
+over the appended ones, and they do not cover a URL whose path starts with another character,
+such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
@@ -3673,7 +3780,8 @@ A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not
 reach it, and the route changes nothing). It answers every `audit` row of a closed period, in the
 order the rows were written, each event naming the session that asked, the person behind it, the
-service the broker verified for that session and the one its credential claimed, the secrets and
+service the broker verified for that session and the one its credential claimed, for a request that
+names a `google-session` secret the service its runtime proved (`google_session_service`), the secrets and
 how each was decided, the approver, who decided, the lifetime, the reason the session signed, and
 the detail of a refusal. A period's end must be at least an hour ago, so that every row of it has
 committed before the review reads it. Each decision and each grant end is also one INFO line in

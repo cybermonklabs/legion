@@ -54,17 +54,17 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	return count
 }
 
-func (c *elementCount) spend(weight, reserved int) bool {
+func (c *elementCount) spend(weight int) bool {
 	if c.limit == 0 {
 		return true
 	}
 	c.made += weight
-	return c.made+reserved <= c.limit
+	return c.made <= c.limit
 }
 
-func (c *elementCount) tooMany(what, passing string, line int, advice string) error {
-	return fmt.Errorf("%w: this write's %s makes more than %d elements, %s %d; %s. Shorten the change, or split the document%s",
-		ErrTooManyElements, what, c.limit, passing, line, weights, advice)
+func (c *elementCount) tooMany(passing string, line int) error {
+	return fmt.Errorf("%w: this write's markdown makes more than %d elements, %s %d; %s. Shorten the change, or split the document; an upload of data rather than prose can go up as a file of another content type",
+		ErrTooManyElements, c.limit, passing, line, weights)
 }
 
 func (p *parseCount) charge(n, offset int) bool {
@@ -207,11 +207,10 @@ type DocumentSize struct {
 	Counted  bool
 }
 
-func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
-
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
+	countReadBack(len(markdown))
 	size := DocumentSize{Bytes: len(markdown)}
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)
@@ -238,7 +237,7 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		if p.server > 0 && nodeOffset(node) < p.server {
 			continue
 		}
-		if !p.write.spend(nodeWeight(node, source), 0) {
+		if !p.write.spend(nodeWeight(node, source)) {
 			p.at = nodeOffset(node)
 			return
 		}
@@ -254,7 +253,7 @@ func (p *parseCount) refusal(source []byte, firstLine int) error {
 		passing = "too many to read past line"
 	}
 	line := firstLine + bytes.Count(source[:min(p.at, len(source))], []byte("\n"))
-	return p.write.tooMany("markdown", passing, line, "; an upload of data rather than prose can go up as a file of another content type")
+	return p.write.tooMany(passing, line)
 }
 
 const plainTextSyntax = "\\*_~`[]<"

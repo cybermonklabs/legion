@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -194,7 +195,7 @@ func requireBaseLog(
 		{AttributeState, row.State, states},
 		{AttributeVisibility, row.Visibility, visibilities},
 	} {
-		current, held, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute.name)
+		current, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute.name)
 		if err != nil || !held || current != attribute.row {
 			t.Errorf("node %s/%s's row reads %s %q and the log's newest is %q (held %t, %v): the row is not the projection of its tuples",
 				node.Kind, node.ID, attribute.name, attribute.row, current, held, err)

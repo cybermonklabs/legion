@@ -18,6 +18,8 @@ const PRESENCE_COLOR_TOKENS = [
   "--color-presence-6",
 ] as const;
 
+export const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
+
 export type ConnectionState = ConnectionStatus | "failed";
 function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;

@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
@@ -6,12 +6,13 @@ import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
+import { PageButton } from "../issue-page/PageButton";
+import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
@@ -132,13 +133,28 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
   );
 }
 
-function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
+function TileList({
+  id,
+  name,
+  tile,
+  toggle,
+}: {
+  id: string;
+  name: string;
+  tile: TileView;
+  toggle: RefObject<HTMLButtonElement | null>;
+}): ReactNode {
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
+  const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(
+    shown.map((entry) => entry.ref),
+    controlOrRow,
+    () => toggle.current
+  );
   return (
     <div className="mt-2 space-y-2">
-      <ul aria-label={name} className="space-y-1 text-sm" id={id}>
+      <ul aria-label={name} className="space-y-1 text-sm" id={id} ref={list}>
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
@@ -164,16 +180,16 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
         })}
       </ul>
       {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-xs font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={() => setPages((count) => count + 1)}
-          type="button"
-          {...pageChrome}
-        >
-          {`${DASHBOARD_WORDS.next_twenty} · `}
-          <span {...authorText}>{left}</span>
-          {` ${DASHBOARD_WORDS.left}`}
-        </button>
+        <div className={`flex ${pressLine}`}>
+          <PageButton
+            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
+            onClick={() => setPages((count) => count + 1)}
+            ref={moreLeft}
+            wrap
+          >
+            {DASHBOARD_WORDS.next_twenty}
+          </PageButton>
+        </div>
       ) : null}
     </div>
   );
@@ -182,6 +198,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
 function Tile({ tile }: { tile: TileView }): ReactNode {
   const [open, setOpen] = useState(false);
   const listId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
     <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
@@ -190,6 +207,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         aria-expanded={open}
         className="flex w-full flex-col items-start gap-2 text-left"
         onClick={() => setOpen((shown) => !shown)}
+        ref={toggle}
         type="button"
       >
         <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
@@ -209,7 +227,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         </span>
         <Bar name={name} tile={tile} />
       </button>
-      {open ? <TileList id={listId} name={name} tile={tile} /> : null}
+      {open ? <TileList id={listId} name={name} tile={tile} toggle={toggle} /> : null}
     </div>
   );
 }
@@ -221,14 +239,14 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
     [asks, coverage, issue, results, viewer]
   );
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
+    <section aria-label={DASHBOARD_WORDS.parts.progress} className="@container/tiles space-y-2">
       <h2
         className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.progress}
       </h2>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 @max-[13rem]/tiles:grid-cols-1 lg:grid-cols-4">
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />
         ))}

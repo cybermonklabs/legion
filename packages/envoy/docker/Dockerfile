@@ -53,7 +53,7 @@ WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 WORKDIR /src
 
@@ -127,7 +127,7 @@ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e790
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 LABEL org.cybermonklabs.envoy.role-rules=0
-LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}}]}'
+LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}}]}'
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \

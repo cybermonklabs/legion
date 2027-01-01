@@ -179,7 +179,7 @@ func TestALargeSettleLetsOtherEventsPassBetweenItsParts(t *testing.T) {
 	const heads, checks = 25, 20
 	rig := newManyHeadsRig(t, heads, checks)
 	hold := newHoldOnce(t)
-	(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = hold.hook
+	(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = hold.Hook
 	after := apitest.LastEventID(t, rig.Database)
 	settled := make(chan [3]bool, 1)
 	go func() {
@@ -308,10 +308,15 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	}
 }
 
-func leaveNothingOwed(t *testing.T, rig *testserver.CheckStatesRig) {
+func removeOwedMarks(t *testing.T, rig *testserver.CheckStatesRig) {
 	t.Helper()
 	rig.Exec(t, `delete from check_states_owed where issue_key = $1`, rig.Issue)
 	rig.Exec(t, `delete from check_state_pull_scope_owed where issue_key = $1`, rig.Issue)
+}
+
+func leaveNothingOwed(t *testing.T, rig *testserver.CheckStatesRig) {
+	t.Helper()
+	removeOwedMarks(t, rig)
 	rig.Exec(t, `update check_states set event_seq = 1 where issue_key = $1 and event_seq = 0`, rig.Issue)
 	rig.Exec(t, `update check_state_sets set verification_serial = 1 where issue_key = $1 and verification_serial is null`, rig.Issue)
 	rig.Exec(t, `update check_state_serials set verification_serial = null, basis_owed = null, parent_verification_owed = null where issue_key = $1`, rig.Issue)
@@ -322,7 +327,7 @@ func leaveOnlyBasisOwed(t *testing.T, rig *testserver.CheckStatesRig) {
 	t.Helper()
 	leaveNothingOwed(t, rig)
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 2)
-	rig.Exec(t, `delete from check_states_owed where issue_key = $1`, rig.Issue)
+	removeOwedMarks(t, rig)
 	wantOwed(t, rig, "once version 2 is approved", true)
 }
 
@@ -471,6 +476,20 @@ func TestASetWithNoStampThatASettleStoppedInsideOfIsStillOwed(t *testing.T) {
 	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`, rig.Issue, partsHead(partsMadeReady))
 	settleOnePart(t, rig)
 	wantOwed(t, rig, "after a stop inside the head whose set has no stamp", true)
+	delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
+	wantEachStateOnce(t, rig, after, partsChangedStates-1)
+	wantOwed(t, rig, "after the next settle", false)
+}
+
+func TestTheRestOfAStoppedSettleIsOwedWhereTheIssueHasNoStamp(t *testing.T) {
+	t.Parallel()
+	rig := newChangedSetRig(t)
+	after := apitest.LastEventID(t, rig.Database)
+	leaveNothingOwed(t, rig)
+	rig.Exec(t, `update check_state_serials set verification_serial = null where issue_key = $1`, rig.Issue)
+	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`, rig.Issue, partsHead(partsMadeReady))
+	settleParts(t, rig, startedSettler(t, rig, "a settler that stops"), 2)
+	wantOwed(t, rig, "after a stop behind the head whose set has no stamp", true)
 	delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
 	wantEachStateOnce(t, rig, after, partsChangedStates-1)
 	wantOwed(t, rig, "after the next settle", false)

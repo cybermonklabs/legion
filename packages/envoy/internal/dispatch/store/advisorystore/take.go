@@ -273,18 +273,16 @@ func LockDeliverySessionGroups() Take {
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
-// DrainDeliveryChanges calls delivery_changes_drain(limit), which takes the change log's lock in
-// SQL, untimed, and answers how many pending delivery changes it moved into the log.
-func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64, error) {
-	var moved int64
-	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
-	return moved, err
-}
+// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
+// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
+// tries the key only while a change waits, and its answer does not say whether it tried, so the
+// registry does not time it.
+func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
-// untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
-// expression for the function's parameter in that position. A statement embeds the call to log a change
-// as a write of the changed row would log it.
+// untimed, and logs one delivery change. Each argument is an SQL expression for the function's
+// parameter in that position. A statement embeds the call to log a change as a write of the changed
+// row would log it.
 func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
@@ -303,8 +301,8 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
-func LockConditionalEditQueue(artifact string) Take {
-	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 }
 
 func LockProjectCopies(project string) Take {
@@ -374,6 +372,10 @@ func LockClickHouseMigration() Take {
 
 func LockDeferredIndexBuild() Take {
 	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
+}
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head

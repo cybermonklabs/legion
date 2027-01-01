@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -9,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,18 +19,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) {
-	storetest.SetDefaultParallel()
-	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m) }))
-}
 
 type fakeDaemon struct {
 	*httptest.Server
@@ -170,23 +164,6 @@ func configured(t *testing.T, daemonURL string) (*store.Store, Settings) {
 	database := storetest.Open(t)
 	seedLegionProject(t, database, "INFRA", daemonURL)
 	return database, Settings{Project: "INFRA", StateURL: daemonURL}
-}
-
-func seedProject(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project); err != nil {
-		t.Fatalf("seed project %s: %v", project, err)
-	}
-}
-
-func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL string) {
-	t.Helper()
-	seedProject(t, database, project)
-	if _, err := PutSettings(context.Background(), database.Pool, project, daemonURL,
-		model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
-		t.Fatalf("set the Legion setting of %s: %v", project, err)
-	}
 }
 
 func announcements(t *testing.T, database *store.Store, project string) func(what string) {
@@ -739,7 +716,7 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 				if !rig.runUntil(func() bool {
 					info := rig.consumerInfo()
 					return info.AckFloor.Stream >= uint64(streamSeq) && info.NumAckPending == 0 && info.NumPending == 0
-				}, 2*ReadRetryAfter, 20*time.Second) {
+				}, 2*ReadRetryAfter) {
 					t.Fatalf("the messages returned to NATS were not handled by the later generation: %+v", rig.consumerInfo())
 				}
 				then = owed{}
@@ -816,6 +793,46 @@ func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 
 	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 0 {
 		t.Errorf("a second prune deleted %d (err %v), want none", pruned, err)
+	}
+}
+
+// TestPruneReadsKeepsTheNewestReadOfEachReader ages a whole read and batches about different projects. What a newer read already
+// tells everyone who sees them goes. The rest stays: the whole read, since no newer read is seen by all, and each batch that is the
+// newest for whoever sees its projects alone.
+func TestPruneReadsKeepsTheNewestReadOfEachReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "LINUX")
+	var kept []time.Time
+	for index, read := range []struct {
+		kind     string
+		projects []string
+		stays    bool
+	}{
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindRead},
+		{kind: readKindRead, stays: true},
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX"}},
+		{kind: readKindEvents, projects: nil},
+		{kind: readKindEvents, projects: []string{"LINUX"}, stays: true},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX", "VAULT"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "VAULT"}, stays: true},
+	} {
+		at := time.Now().UTC().Add(-ReadRetention - time.Duration(20-index)*time.Hour).Truncate(time.Microsecond)
+		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, read.kind, nil, read.projects); err != nil {
+			t.Fatalf("record read %d: %v", index, err)
+		}
+		if read.stays {
+			kept = append(kept, at)
+		}
+	}
+	if _, err := PruneReads(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	rows := readRecords(t, database, "LINUX")
+	if !slices.EqualFunc(rows, kept, func(row readRecord, at time.Time) bool { return row.readAt.Equal(at) }) {
+		t.Errorf("the prune left %v, want the reads at %v", rows, kept)
 	}
 }
 
