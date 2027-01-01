@@ -13,6 +13,7 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
+import { ASK_THREAD_KEY } from "./ask-refusals";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -247,6 +248,16 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
+function refusedJustNow({
+  state,
+}: {
+  readonly state: Pick<QueryState, "error" | "errorUpdatedAt">;
+}): boolean {
+  return (
+    isReadRefusal(state.error) && Date.now() - state.errorUpdatedAt < APP_QUERY_DEFAULTS.staleTime
+  );
+}
+
 export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
@@ -264,6 +275,7 @@ export const issueQuery = (key: string | undefined, full = false) =>
     // a start from the background budget, behind the retries of every other refused read, so after
     // a loss of access it would keep the issue on screen for many seconds.
     retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+    retryOnMount: (query) => !refusedJustNow(query),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
@@ -488,7 +500,7 @@ export const artifactRowQuery = (artifactId: string) =>
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["ask-thread", threadId],
+    queryKey: [ASK_THREAD_KEY, threadId],
     queryFn: () => api.getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });

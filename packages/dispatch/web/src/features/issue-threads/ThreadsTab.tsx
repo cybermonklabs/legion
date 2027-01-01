@@ -88,6 +88,7 @@ import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shel
 import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
+import { ListedAskContext } from "../writes/read-hold";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -1287,6 +1288,7 @@ export default function ThreadsTab({
     loadingLine
   ) : list.error ? (
     <QueryError
+      error={list.failure}
       message="Couldn't load this issue's threads."
       onRetry={list.retry}
       retrying={list.retrying}
@@ -1296,6 +1298,7 @@ export default function ThreadsTab({
       {list.partFailed || list.refreshFailed || list.detailFailed ? (
         <div className="mb-3">
           <QueryError
+            error={list.failure}
             message={
               list.partFailed
                 ? "Couldn't load some of this issue's threads."
@@ -1370,12 +1373,14 @@ export default function ThreadsTab({
     paneNote(opened, looped)
   ) : (
     <HeadActsContext value={headActs}>
-      <ThreadPane
-        key={openedRow.thread_id}
-        thread={openedRow}
-        turnActions={turnActions}
-        withinIssue={issueKey}
-      />
+      <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
+        <ThreadPane
+          key={openedRow.thread_id}
+          thread={openedRow}
+          turnActions={turnActions}
+          withinIssue={issueKey}
+        />
+      </ListedAskContext>
     </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing
