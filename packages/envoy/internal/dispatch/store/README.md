@@ -310,7 +310,9 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
-In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the newest published release that is at least a day older than the tested commit on the new schema, so a removal waits until the release that its waiver names is that old.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an older release on the new schema.
+It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
+So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
@@ -1075,7 +1077,7 @@ A comment that Dispatch's status rule wrote gets no copy, because its vector is 
 A background sweep deletes the copies that an earlier release left unreadable (`store.SweepStaleMeaningVectorCopies`).
 
 Each meaning arm tests a graph hit against its live rows inside the walk, before the walk's limit counts it: the row's owner's current `project_key` must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's access and delete rules must admit it.
-Once a database has switched (`search_upkeep_switched`), a changed text waits in `embedding_queue` alone and its `embeddings` row stays as it was, so each arm, in the present and at a past time, also leaves out a vector for which the queue holds the same `kind` and `id` with another `content_hash` (`meaningVectorTextUnchanged`).
+Once a database has switched (`search_upkeep_switched`), a changed text waits in `embedding_queue` alone and its `embeddings` row stays as it was, so each arm also leaves out a vector for which the queue holds the same `kind` and `id` with another `content_hash` (`meaningVectorTextUnchanged`).
 The test asks for the first `id` from the vector's own on, in the order of `embedding_queue_pkey`, and compares that one.
 With a plain lookup of the `id`, an empty queue and no statistics on `embeddings`, the planner ran the test for each row that the search passed, not once for each vector.
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
@@ -1365,7 +1367,7 @@ Before you turn `DISPATCH_MEANING_VECTOR_ARMS` on in production, provide the emb
 The prewarm needs the extension `pg_prewarm`, which is not a trusted one.
 Where Dispatch's login may not create it, the pass logs that once and every large graph stays cold, until a superuser runs `create extension pg_prewarm;` in Dispatch's database.
 
-While the switch is off, a search of the present or at a past time whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
+While the switch is off, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
 Such a search starts no hedge, for the reason the boot refuses the hedge beside the switch, and `envoy_dispatch_search_degraded_total` counts none of its marks.
 The header is no part of the HTTP API's contract, and is removed with the switch.
 

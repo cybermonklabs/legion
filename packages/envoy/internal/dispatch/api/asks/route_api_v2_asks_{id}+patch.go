@@ -13,8 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Change an open ask: reword it, " +
 			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
 			"block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody " +
@@ -42,16 +42,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r))
 		},
-		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
+		Resource: "asks", Kind: routing.KindItem, Key: "{id}",
 		Query: askroutes.AskWriteQuery{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.EditAskV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskEditV2{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
-			Also:     []core.RouteAnswer{askDryRunAnswer},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
+			Also:     []routing.StatusBody{askDryRunAnswer},
 		},
 		Authorities: append(routing.AnyoneChanges("question", "options", "multiple", "urgency", "delete_count", "words_revision", "authored_question", "ref", "pictures", "uploads"), askAskedOfAuthority),
-		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
+		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
 		KeyedFor:      askDryRunKey,
