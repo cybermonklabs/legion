@@ -84,6 +84,7 @@ export interface TreeRowProps {
   readonly pending: boolean;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
+  readonly told?: string | undefined;
   readonly editing: boolean;
   readonly draft: string;
   readonly serves: readonly ServedRow[];
@@ -500,6 +501,7 @@ function TreeRowView({
   pending,
   unsaved = false,
   note,
+  told,
   editing,
   draft,
   serves,
@@ -684,6 +686,14 @@ function TreeRowView({
               {note}
             </span>
           )}
+          {told === undefined ? null : (
+            <span
+              className="col-span-full min-w-0 py-1 text-xs text-page-muted [overflow-wrap:anywhere]"
+              data-tree-told=""
+            >
+              {told}
+            </span>
+          )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
             <TreeMentionFailures
               attempts={row.node.failed_deliveries}
@@ -711,7 +721,7 @@ function TreeRowView({
         </div>
       </div>
       <span className="sr-only" data-tree-note={row.id} role="status">
-        {note}
+        {note ?? told}
       </span>
       {answerable ? (
         // The Answer button's place, no wider and no higher than nothing, so the button hangs

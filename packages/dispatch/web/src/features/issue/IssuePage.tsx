@@ -362,16 +362,18 @@ function IssueDetail({
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const threadsLanding = useThreadsLanding(
+  const { to: threadsLanding, waits: waitsOnHistory } = useThreadsLanding(
     route,
     landing,
     conversationPage.threads === true,
     search,
-    asksForDocument(navigation)
+    asksForDocument(navigation),
+    detailsHoldHistory
   );
   const waitsOnThreads =
-    conversationPage.threads === undefined &&
-    (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
+    waitsOnHistory ||
+    (conversationPage.threads === undefined &&
+      (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route)));
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -672,6 +674,7 @@ function IssueDetail({
                 isClosed={isClosed}
                 issueKey={issueKey}
                 target={treeRowOf(search)}
+                {...(isItemRoute(route) ? { turn: route } : {})}
                 visible={activeTab === "conversation"}
               />
             </React.Suspense>
