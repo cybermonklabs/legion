@@ -16,7 +16,18 @@
     "TestAnAdmittedSuspendAndResumeActOnTheActor",
     "TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock",
     "TestAnActorsAdoptionNamesTheCipherTokenRoute",
-    "TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent"
+    "TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent",
+    "TestTheEgressPolicyRefusesTwoCredentialsForOneHostAndPort",
+    "TestAnIssueActorsAdoptionCarriesTheProvisioningToken",
+    "TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod",
+    "TestATaskStartInAnActorKeepsItsSelectedActorAndCustody",
+    "TestAnEnrolledOhMyPiFreshStartNamesItsSession",
+    "TestAnActorsRoleLauncherIsServedTheLeakCheckBeforeItsStart",
+    "TestAnActorsRoleIsGivenItsRolesGitHubFilesBeforeItsStart",
+    "TestAnActorsRunningRoleIsSentFreshGitHubFiles",
+    "TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation",
+    "TestADrainIsTakenInItsLinksActivationOnlyOnceItsAlertIsDelivered",
+    "TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
