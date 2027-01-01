@@ -43,7 +43,7 @@ func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attr
 	t.Helper()
 	attributor := NewAttributor()
 	facts = withTestFactIDs(facts)
-	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
+	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.checkRepo(), facts.URL, attributionInputsFrom(facts))
 	if err != nil {
 		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
 	}

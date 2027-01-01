@@ -2,7 +2,7 @@
  *  issue with no parent that is not done draws the tree and its Threads tab; a child issue or a
  *  done issue whose tree holds no requirement or check keeps today's page; `?conversation=today`
  *  keeps today's page and no Threads tab anywhere; `?conversation=tree` draws a child's tree once
- *  it holds nodes, and a child's Spec view draws its own requirements and none of its parent's.
+ *  it holds nodes, and a child's Spec tab draws its own requirements and none of its parent's.
  *  With the tree turned off, which the row answers in whoami through the page's route since the
  *  harness's one server takes no setting of its own, an issue with no parent keeps today's page
  *  unless the address asks for the tree.
@@ -21,13 +21,17 @@ const SESSION = { id: sessionIds.planner, kind: "session" as const };
 const TODAYS_TABS = [
   "Dashboard",
   "Conversation",
-  "Children",
+  "Spec",
+  "Verification",
+  "Decisions",
+  "Plan",
   "Artifacts",
+  "Children",
   "Activity",
   "Collaborators",
 ];
 
-const TREE_TABS = [...TODAYS_TABS.slice(0, 2), "Threads", ...TODAYS_TABS.slice(2)];
+const TREE_TABS = [...TODAYS_TABS.slice(0, 6), "Threads", ...TODAYS_TABS.slice(6)];
 
 test.use({ conversation: "rule" });
 
@@ -140,7 +144,7 @@ async function expectNothingSwapped(
   });
 }
 
-const conversationPanel = (page: Page) => viewPanel(page, "All");
+const conversationPanel = (page: Page) => viewPanel(page, "Conversation");
 
 const todaysComposer = (page: Page) =>
   conversationPanel(page).getByRole("form", { name: "Comment composer" });
@@ -155,7 +159,7 @@ test("conversation-rule-top: with no stored choice, an issue with no parent that
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation`,
-    "issue-everything-panel",
+    "issue-conversation-panel",
     { panel: "tree", tabs: TREE_TABS },
     async () => {
       await expect(page.getByTestId("tree-tab")).toContainText("A thought written in the tree.");
@@ -177,7 +181,7 @@ test("conversation-rule-today: a child issue and a done issue whose trees hold n
   await expectNothingSwapped(
     page,
     `/issues/${child}/conversation`,
-    "issue-everything-panel",
+    "issue-conversation-panel",
     { panel: "today", tabs: TODAYS_TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
@@ -189,15 +193,15 @@ test("conversation-rule-today: a child issue and a done issue whose trees hold n
   await expectNothingSwapped(
     page,
     `/issues/${done}/conversation`,
-    "issue-everything-panel",
+    "issue-conversation-panel",
     { panel: "today", tabs: TODAYS_TABS },
     () =>
       expect(conversationPanel(page).getByRole("region", { name: "Conversation" })).toBeVisible()
   );
 });
 
-// SLOW(>=2s): one page load, settled, and a move to another view.
-test("conversation-rule-asked-today: ?conversation=today keeps today's page and no Threads tab on an issue with no parent, and the move to another view keeps it", async ({
+// SLOW(>=2s): one page load, settled, and a move to another tab.
+test("conversation-rule-asked-today: ?conversation=today keeps today's page and no Threads tab on an issue with no parent, and the move to another tab keeps it", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -206,7 +210,7 @@ test("conversation-rule-asked-today: ?conversation=today keeps today's page and 
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation?conversation=today`,
-    "issue-everything-panel",
+    "issue-conversation-panel",
     { panel: "today", tabs: TODAYS_TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
@@ -236,7 +240,7 @@ test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child
 });
 
 // SLOW(>=2s): one page load, settled.
-test("conversation-rule-views: on an issue with no parent whose tree holds no requirement and that has no written spec or verification, the Spec view draws the tree's view from the first paint", async ({
+test("conversation-rule-views: on an issue with no parent whose tree holds no requirement and that has no written spec or verification, the Spec tab draws the tree's view from the first paint", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -274,7 +278,7 @@ test("conversation-rule-off: with the tree turned off, an issue with no parent w
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation`,
-    "issue-everything-panel",
+    "issue-conversation-panel",
     { panel: "today", tabs: TODAYS_TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
@@ -289,7 +293,7 @@ test("conversation-rule-off: with the tree turned off, an issue with no parent w
 });
 
 // SLOW(>=2s): a parent and two children; one settled load and three loads.
-test("conversation-rule-child-spec: a child whose tree holds a requirement of its own draws it in its Spec view as its own, and none of the parent's; a child with none keeps today's Spec panel and Conversation page", async ({
+test("conversation-rule-child-spec: a child whose tree holds a requirement of its own draws it in its Spec tab as its own, and none of the parent's; a child with none keeps today's Spec panel and Conversation page", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -333,7 +337,7 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
     await page.goto(`/issues/${own}/spec`);
     await expect(
       rule,
-      "a child that works in its tree draws its own requirement in the Spec view by default"
+      "a child that works in its tree draws its own requirement in the Spec tab by default"
     ).toContainText("The child's own rule.");
     await expect(view.locator("[data-view-requirement]")).toHaveCount(1);
     await expect(view).not.toContainText("The parent's own rule.");
