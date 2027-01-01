@@ -520,6 +520,21 @@ class RequiredTest(RequiredFixture):
             with self.subTest(changed=changed):
                 self.assertEqual(expected, selector['related_targets']({changed}, definitions, set(), False))
                 self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
+        order = {'packages/envoy/checks/subject-order'}
+        self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
+        self.assertTrue(selector['changes_envoy_module'](order))
+
+    def test_a_change_of_a_release_list_selects_the_import_checks_alone(self):
+        order = 'packages/envoy/checks/subject-order'
+        for package in ('packages/envoy/checks/dead-code', order, 'docs/site'):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write('.github/go-release-targets.json')
+        head = self.commit()
+        check = f'//{order}:subject_order_test'
+        rows = f'source file //:BUILD.bazel\nsource file //{order}:BUILD.bazel\nsh_test rule {check}\n'
+        self.comparison(rows)
+        self.assertEqual([check], self.select(head, rows).stdout.splitlines())
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
