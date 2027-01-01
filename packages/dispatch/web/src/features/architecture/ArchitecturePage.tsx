@@ -14,7 +14,7 @@ import type {
 import { Chip } from "../../components/Chip";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { Timestamp } from "../../components/list/age";
+import { Timestamp, useTickedReading } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import {
@@ -72,6 +72,7 @@ import {
   componentTone,
   distrustedSources,
   indexComponents,
+  type SourceState,
   sourceState,
 } from "./logic/architecture-model";
 
@@ -186,6 +187,35 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   );
 }
 
+function sourcesKey(sources: readonly ArchitectureTreeSource[], now: number): string {
+  return [
+    sources.map((source) => sourceState(source, now)).join(" "),
+    ...distrustedSources(sources, now),
+  ].join("\n");
+}
+
+function sourceStateWord(word: string | undefined): SourceState {
+  if (word === "never-synced" || word === "stale" || word === "fresh") {
+    return word;
+  }
+  throw new Error(`Not a source state: ${word}`);
+}
+
+function drawnSources(
+  sources: readonly ArchitectureTreeSource[],
+  key: string
+): {
+  distrusted: ReadonlySet<string>;
+  lines: { source: ArchitectureTreeSource; state: SourceState }[];
+} {
+  const [states = "", ...distrusted] = key.split("\n");
+  const words = states.split(" ");
+  return {
+    distrusted: new Set(distrusted),
+    lines: sources.map((source, index) => ({ source, state: sourceStateWord(words[index]) })),
+  };
+}
+
 function ArchitectureTreeView({
   onRefresh,
   project,
@@ -218,8 +248,8 @@ function ArchitectureTreeView({
     view === "no-work"
       ? components.filter((component) => !component.external && component.total === 0)
       : childComponents(components, levelId);
-  const now = Date.now();
-  const distrusted = distrustedSources(sources, now);
+  const sourcesWords = useTickedReading((now) => sourcesKey(sources, now), sources.length > 0);
+  const { distrusted, lines } = drawnSources(sources, sourcesWords);
   const neverImported =
     components.length === 0 && sources.every((source) => source.last_commit === null);
 
@@ -396,13 +426,13 @@ function ArchitectureTreeView({
       <header
         className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
       >
-        {sources.map((source) => (
+        {lines.map(({ source, state }) => (
           <SourceLine
             key={source.repo}
-            now={now}
             onRefresh={() => onRefresh(source.repo)}
             refreshingRepo={refreshingRepo}
             source={source}
+            state={state}
           />
         ))}
         <p
@@ -547,17 +577,16 @@ function ArchitectureTreeView({
 }
 
 function SourceLine({
-  now,
   onRefresh,
   refreshingRepo,
   source,
+  state,
 }: {
-  now: number;
   onRefresh: () => void;
   refreshingRepo: string | null;
   source: ArchitectureTreeSource;
+  state: SourceState;
 }): ReactNode {
-  const state = sourceState(source, now);
   const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
