@@ -277,23 +277,45 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 	})
 }
 
-func TestAQuietJobThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) {
+type hides struct {
+	agentrun.Program
+	prompts atomic.Bool
+}
+
+func (p *hides) Shows(conversation string, sent []string) (agentrun.Shown, error) {
+	if p.prompts.Load() {
+		return agentrun.Shown{}, nil
+	}
+	return p.Program.Shows(conversation, sent)
+}
+
+func TestANoteThatTheConversationDoesNotShowGoesOutOnceWhenATurnHadIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := withJobs(t)
+		r, hidden := withJobs(t), &hides{}
+		wrap := r.wrap
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			hidden.Program = wrap(program)
+			return hidden
+		}
 		r.launch()
-		v := r.view("watch")
+		r.starts("Two")
 		r.stoppedTurn()
+		r.dies()
+		v := r.view("watch")
 		pass(time.Minute)
 		v.wantStates("job:One")
-		r.agent.Unshown = true
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Say("Done.")
-			return agentruntest.Outcome{}
-		}
+		hidden.prompts.Store(true)
 		r.turn("m-2", "Go on.")
 		pass(time.Minute)
 		wantHeld(t, r)
+		hidden.prompts.Store(false)
+		r.turn("m-3", "Once more.").next()
+		pass(time.Minute)
+		got := r.prompts()
+		if len(got) != 4 || !strings.Contains(got[2], "The stop ended your background subagent One") || !strings.Contains(got[2], ran+"\n- job Two") || got[3] != "Once more." {
+			t.Fatalf("the prompts are %q, want the words about both jobs in the third one alone", got)
+		}
 		v.wantStates("job:One", "saved")
 	})
 }
