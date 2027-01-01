@@ -17,7 +17,7 @@
     "body": {
       "items": [
         {
-          "kind": "doc",
+          "kind": "file",
           "markdown": "# Decision\n\nShip it.\n",
           "slug": "spec"
         }

@@ -18,7 +18,7 @@
       "items": [
         {
           "kind": "doc",
-          "markdown": "# Release\n\n## Requirements\n\nThe release job may read SHARED_KEY.\n",
+          "markdown": "# Release\n\n## Requirements\n\nThe release job may read OTHER_KEY.\n",
           "slug": "spec"
         }
       ]

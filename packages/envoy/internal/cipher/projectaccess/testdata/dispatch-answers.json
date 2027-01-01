@@ -34,7 +34,7 @@
       "project": "BRK",
       "slack_channels": [],
       "visibility": "public",
-      "visible": true
+      "visible": false
     }
   },
   {
