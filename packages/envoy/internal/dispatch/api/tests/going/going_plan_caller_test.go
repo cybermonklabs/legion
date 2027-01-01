@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -32,15 +33,14 @@ func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testin
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "newer.md", "content": "before\n"}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "newer.md", "content": apitest.AskSpec}, "")
 	apitest.RequireCommandStatus(t, "attach a document", created, http.StatusCreated)
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact.ID
-	apitest.RequireCommandStatus(t, "ask on the issue", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/asks", map[string]any{
-		"question": "Ship it?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	}, ""), http.StatusCreated)
 	service := api.ServerDepsForTest(w.Server).Docs.(testserver.ContentWriteRecorder).Service
+	apitest.SettleNow(t, service, w.Db, document)
+	apitest.RequireBlockAsk(t, w.Alice, issue, document, "a1")
 	if err := service.InjectUnknownElementForTest(t.Context(), document); err != nil {
 		t.Fatalf("write an element a newer build knows: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 			} else {
 				planner, run := w.PlannerClaims(t, time.Hour)
 				end()
-				core.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+				going.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
 			}
 			w.Unchanged(t, before)
 			var state, reason, row string
@@ -225,7 +225,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 			}
 			wantState, wantReason := "failed", apicode.AgentWriteNotApproved.FrameName()
 			if tc.browser {
-				wantState, wantReason = "stopped", core.GoingGrantSessionEndedForTest
+				wantState, wantReason = "stopped", going.GoingGrantSessionEndedForTest
 			}
 			if state != wantState || !strings.HasPrefix(reason, wantReason) || row != "approved" || landings != 0 {
 				t.Fatalf("the run is %s %q, its change %s with %d landings; want it %s %s, the change unwritten",
@@ -244,8 +244,8 @@ func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *test
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	run := strings.TrimPrefix(w.ApproveClose(t, issue), apitest.CommandBarRuns+"/")
 	check := func() *apirefusal.AgentRefusal {
-		if err := core.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
-			return core.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
+		if err := going.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
+			return going.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
 		}
 		return nil
 	}
@@ -283,7 +283,7 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
 		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else"},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -314,7 +314,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	}{
 		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
 		{"a fault of the server", "internal server error", apicode.InternalError, "internal server error"},
-		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, core.GoingRowRefusedWordsForTest},
+		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, going.GoingRowRefusedWordsForTest},
 	} {
 		for _, behind := range []struct {
 			name, state, reason string

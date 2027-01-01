@@ -6,5 +6,3 @@ package conversations
 // names has a package of its own.
 
 var PressTimeWaitForTest = (*PressTime).wait
-
-const SessionAnswersOldestForTest = sessionAnswersOldest

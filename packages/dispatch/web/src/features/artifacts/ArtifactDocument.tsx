@@ -5,6 +5,7 @@ import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
+import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
@@ -55,9 +56,11 @@ export function ArtifactDocument({
   askId,
   commentId,
   firstTextTiming,
+  onEditorHandle,
   onFirstText,
   highlightTerm,
   isClosed,
+  paragraphsActive = true,
   owner,
   onToolbarChange,
   onVersionChange,
@@ -69,9 +72,11 @@ export function ArtifactDocument({
   askId?: string;
   commentId?: string;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
+  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
+  paragraphsActive?: boolean;
   owner: MarginOwner;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -144,12 +149,13 @@ export function ArtifactDocument({
   }
 
   return (
-    <>
+    <DocumentParagraphsActive.Provider value={paragraphsActive}>
       {}
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
         firstTextTiming={firstTextTiming}
+        onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
@@ -165,6 +171,6 @@ export function ArtifactDocument({
         user={user.data}
         version={version}
       />
-    </>
+    </DocumentParagraphsActive.Provider>
   );
 }

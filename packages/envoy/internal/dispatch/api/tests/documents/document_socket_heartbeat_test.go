@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -144,7 +145,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 }
 
 // A document socket's heartbeat runs from its upgrade's decision of its caller
-// (whileCallerResolves), on what that decision admitted, and its read of the room's project only
+// (WhileCallerResolves), on what that decision admitted, and its read of the room's project only
 // from the admission's hand-off (seenDocumentSocket), so an admission that takes longer than a
 // heartbeat, or than the project read's interval, is checked while it waits and decided, not cut
 // short. Here a broker token's upgrade waits in its sight gate's read of the caller's viewer
@@ -154,7 +155,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 // socket stays open through two heartbeats after that and still serves. Controls, each a planted
 // edit: documentSocketStillResolves answering errSocketNotAdmitted for a broker token whatever its
 // decided caller refuses the slow admission at its first heartbeat, which arms no heartbeat after
-// it, and the row fails at its wait for the next; whileCallerResolves arming the project read's
+// it, and the row fails at its wait for the next; WhileCallerResolves arming the project read's
 // timer at its loop's start, not at the hand-off, starts a read on the lock at roomReadInterval,
 // and the row fails at its count of project reads.
 func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
@@ -228,7 +229,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	})
 
 	at := opened
-	for past := opened.Add(api.RoomReadIntervalForTest + heartbeat); at.Before(past); {
+	for past := opened.Add(requestkit.RoomReadIntervalForTest + heartbeat); at.Before(past); {
 		at = at.Add(heartbeat)
 		apitest.AwaitArmedAt(t, fake, "the heartbeat while the admission waits", at)
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()

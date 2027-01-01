@@ -29,8 +29,9 @@ func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T
 		cursor bool
 		damage func(reads *bustest.UnreadableReads, kept uint64)
 	}{
-		{"the lane's last message", false, func(reads *bustest.UnreadableReads, _ uint64) {
+		{"the lane's last message", false, func(reads *bustest.UnreadableReads, kept uint64) {
 			reads.Fail(bustest.LastRead, lane.subject(), -1)
+			reads.Damage(lane.subject(), kept)
 		}},
 		{"the lane's next message", false, func(reads *bustest.UnreadableReads, kept uint64) { reads.Damage(lane.subject(), kept) }},
 		{"the lane's cursor", true, func(reads *bustest.UnreadableReads, _ uint64) {
@@ -92,7 +93,12 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 					if _, err := wait(); err != nil {
 						return bus.StoredAck{}, err
 					}
+					newest, err := delivery.client.LastStoredMessage(ctx, unreadable)
+					if err != nil {
+						return bus.StoredAck{}, err
+					}
 					reads.Fail(bustest.LastRead, unreadable, -1)
+					reads.Damage(unreadable, newest.Sequence)
 					return bus.StoredAck{}, errPassAckLost
 				}, nil
 			}
@@ -118,6 +124,7 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 				if err != nil {
 					return ack, err
 				}
+				reads.Damage(subject, ack.Sequence)
 				cursor, err := json.Marshal(bus.KeptRoleCursor{ForwardUnconfirmed: ack.Sequence})
 				if err != nil {
 					return ack, err
@@ -183,4 +190,29 @@ func TestALaneThatADrainCannotReadWhileTheRetryWalksIsReadAgain(t *testing.T) {
 	pause("a retry of the lane that the second drain could not read")
 	clk.Advance(roleKeepDrainRetryPause)
 	awaitKeptHandoversIdle(t, &cfg, d.role)
+}
+
+func TestALaneThatTheSweepCannotReadIsReadAgainHoweverFarItsCopiesLie(t *testing.T) {
+	t.Parallel()
+	d := newUnreadableDrain(t, "unread-far")
+	later := listenerTestEnvelope(contracts.RoleTopicPrefix+d.role, "unread-far-later."+id.New())
+	if _, err := keepRoleMessage(d.cfg, d.role, later, bus.Keep{}); err != nil {
+		t.Fatalf("keep a second copy on role %s's lane: %v", d.role, err)
+	}
+	clk := clocktest.New(time.Now())
+	cfg := d.cfg
+	cfg.clock, cfg.keptSearchMax, cfg.sweeping = clocktest.TimeoutsAtGiveUp(t, clk), 1, true
+	startWalksThatOnlyClaimsWake(t, cfg)
+
+	endKeptRoleDrain(cfg, d.role, &keptRoleDrainError{lanes: []keptLaneFailure{{err: errors.New("this lane cannot be read"), unread: true}}})
+	clk.AwaitArmedAt(t, "the retry's pause", clk.Now().Add(roleKeepDrainRetryPause))
+	clk.Advance(roleKeepDrainRetryPause)
+	awaitKeptHandoversIdle(t, &cfg, d.role)
+
+	if len(d.forwards) != 2 {
+		t.Fatalf("the retry forwarded %d copies, want both", len(d.forwards))
+	}
+	if first, second := <-d.forwards, <-d.forwards; first != d.item.EventID || second != later.EventID {
+		t.Fatalf("the retry forwarded %s and then %s, want %s and then %s", first, second, d.item.EventID, later.EventID)
+	}
 }

@@ -281,7 +281,7 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return err
 		}
-		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
+		versions, err := service.ClosedIssueVersions(ctx, "DOC-1", nil)
 		if err != nil {
 			return err
 		}
@@ -470,7 +470,7 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	named := latestVersionNumber(t, issue.service, decisions)
 	request := openStoredApprovalAsk(t, issue.database, decisions, named)
 	if err := pgx.BeginFunc(ctx, issue.database.Pool, func(tx pgx.Tx) error {
-		_, err := RetireDocument(ctx, tx, decisions, DecisionStepActor, "The test retires it.")
+		_, err := RetireDocument(ctx, tx, events.NewBroker(), decisions, DecisionStepActor, "The test retires it.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)

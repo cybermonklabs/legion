@@ -19,14 +19,8 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
 	operator := args.Users[1].Permissions
-	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
+	operator.Publish.Deny = append(append(operator.Publish.Deny, bus.CatchupSessionSubjects), fanoutDenies()...)
 	return args
-}
-
-func listenerWithoutTailnet() *gcp.ClusteredHubListenerArgs {
-	listener := *clusteredArgs().Tailnet.Listener
-	listener.MachineID = pulumi.StringRef("example-listener")
-	return &listener
 }
 
 // accountLayout set to first-hold puts the step's server tag and its accounts block, every static
@@ -74,18 +68,15 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 			a.AccountLayoutEdgeMachines = []string{"example-edge"}
 		}},
 		{"a listener at native", "listener", `accountLayout "native"`, func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout, a.Listener = string(natslayout.StepNative), listenerWithoutTailnet()
+			a.AccountLayout, a.Listener = string(natslayout.StepNative), standaloneListener(clusteredArgs())
 		}},
 		{"a tailnet listener at native", "tailnet.listener", `accountLayout "native"`, func(a *gcp.ClusteredNatsHubArgs) {
 			tailnet := clusteredArgs()
 			a.AccountLayout, a.Tailnet, a.TailnetAuthKey = string(natslayout.StepNative), tailnet.Tailnet, tailnet.TailnetAuthKey
 		}},
 		{"bucket provisioning at native", "bucketProvisioning", "accountLayout", func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout, a.Listener = string(natslayout.StepNative), listenerWithoutTailnet()
+			a.AccountLayout, a.Listener = string(natslayout.StepNative), standaloneListener(clusteredArgs())
 			a.BucketProvisioning = &gcp.BucketProvisioningArgs{SeedSecretName: pulumi.String("example-seed"), SeedSecretKey: "seed"}
-		}},
-		{"the collector of waiting items at native", "waitingItemsMetricsImage", `accountLayout "native"`, func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout, a.WaitingItemsMetricsImage = string(natslayout.StepNative), listenerImage
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -116,28 +107,6 @@ func TestTheClusteredHubRendersTheLayoutOfNewServers(t *testing.T) {
 	require.Len(t, users, 1)
 	require.Empty(t, users[0].Account)
 	require.Equal(t, "native", hub.PodAnnotations[natslayout.StepAnnotation])
-}
-
-func TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares(t *testing.T) {
-	t.Parallel()
-	for step, account := range map[natslayout.Step]string{
-		natslayout.StepNone:        "$G",
-		natslayout.StepFirstHold:   "JETSTREAM",
-		natslayout.StepContainment: "STORE",
-	} {
-		t.Run("step="+string(step), func(t *testing.T) {
-			t.Parallel()
-			args := accountLayoutArgs()
-			args.AccountLayout = string(step)
-			args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
-			if step == natslayout.StepContainment {
-				args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
-			}
-			values := chartValues(t, runClusteredHub(t, args))
-			require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", account, "--listen", ":7778"},
-				dig(t, values, "podTemplate", "patch", 0, "value", "args"))
-		})
-	}
 }
 
 // staticPublishDeny reaches every static user the held render writes at each layout step, whatever

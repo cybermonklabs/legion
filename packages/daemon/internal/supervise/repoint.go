@@ -261,6 +261,9 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 }
 
 func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
+	if _, holds := m.pauseHolds(); holds && m.claim.Locator != nil && !m.processGone && m.claim.ProcessEndedAt().IsZero() {
+		return m.launch(ctx, ending)
+	}
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}

@@ -1322,6 +1322,24 @@ export function watchPicturePath(
   return () => {};
 }
 
+export async function fetchArtifactID(
+  queryClient: QueryClient,
+  route: DispatchReferenceRoute
+): Promise<string | undefined> {
+  switch (route.kind) {
+    case "artifact": {
+      const issue = await queryClient.fetchQuery(issueSummaryQuery(route.key));
+      return artifactAtAddress(issue.documents, route.slug)?.id;
+    }
+    case "document":
+      return (await queryClient.fetchQuery(documentSummaryQuery(route.project, route.slug))).id;
+    case "agent-artifact":
+      return (await queryClient.fetchQuery(agentArtifactQuery(route.session, route.slug))).id;
+    default:
+      return undefined;
+  }
+}
+
 export function needsSpecSlug(
   route: DispatchReferenceRoute
 ): route is Extract<IssueRoute, { kind: "spec" }> & { block: { id: string; pin: string } } {
