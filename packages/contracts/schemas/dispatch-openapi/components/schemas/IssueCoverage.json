@@ -12,6 +12,9 @@
     "has_plan": {
       "type": "boolean"
     },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
+    },
     "issue": {
       "type": "string"
     },

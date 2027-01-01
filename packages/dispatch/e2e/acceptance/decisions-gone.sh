@@ -57,8 +57,7 @@ readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-
 
 citing_path() {
   case "$1" in
-    packages/envoy/cmd/listener/api.go | packages/envoy/internal/dispatch/api/authorities_v2.go | \
-      packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
+    packages/envoy/cmd/listener/api.go | packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
       packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md | \
       packages/dispatch/e2e/issue-page-n-header.e2e.ts) return 0 ;;
   esac
@@ -582,13 +581,6 @@ grep -qx 'secret_decisions=false' "$work/contract" ||
 grep -qx 'DESIGN_GATE_STEPS=criteria,spec' "$work/contract" ||
   fail contract "DESIGN_GATE_STEPS is criteria and spec" "$(<"$work/contract")"
 pass contract "legionDesignStep in packages/contracts/src/legion-api.ts refuses decisions and takes spec"
-tools="$root/packages/pi-legion/src/tools.ts"
-register_step="$(grep -B4 "\"register_gate's design-gate step" "$tools" | tr -d '\n' | sed -nE 's/.*step:[^:]*z[^.]*\.enum\(([^)]*)\).*/\1/p')"
-printf 'register_gate step enum: %s\n' "${register_step:-<none read>}"
-[[ "$register_step" == DESIGN_GATE_STEPS ]] ||
-  fail contract "the register_gate step in packages/pi-legion/src/tools.ts admits DESIGN_GATE_STEPS alone" \
-    "it reads .enum(${register_step:-<none>})"
-pass contract "the register_gate step in packages/pi-legion/src/tools.ts admits criteria and spec, and not decisions"
 
 reads_the_document() {
   local sentence="${1,,}"

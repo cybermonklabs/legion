@@ -95,6 +95,7 @@ func stores() []store {
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
 	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
+	bucket(bus.RoleGroupsCopyBucket, StoreAccount, noCalls)
 	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
@@ -102,6 +103,7 @@ func stores() []store {
 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
@@ -299,6 +301,12 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, advisory := range natsgrant.CICopyAdvisories() {
 		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
 	}
+	for _, subject := range natsgrant.WebhookHandledCalls() {
+		if step == StepFirstHold && strings.HasPrefix(subject, jsAPI) {
+			continue
+		}
+		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
+	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}
@@ -490,9 +498,6 @@ func clientsStreamCalls(st store) []call {
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
-	if stream == kvStream+bus.WaitingItemsBucket {
-		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
-	}
 	return calls
 }
 
@@ -550,7 +555,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func flowControlPair(services []ContextService) []DisjointPair {

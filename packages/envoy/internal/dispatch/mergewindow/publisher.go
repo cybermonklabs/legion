@@ -54,13 +54,6 @@ func (j publicationJournal) query(ctx context.Context, q store.Queryer, query st
 	return q.Query(ctx, query, args...)
 }
 
-func (j publicationJournal) channel() string {
-	if j.named() {
-		return "dispatch_verification_owed"
-	}
-	return MergeWindowChannel
-}
-
 // The window passes its original statement at each call site to preserve its exact SQL text.
 func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
 	if j.named() {

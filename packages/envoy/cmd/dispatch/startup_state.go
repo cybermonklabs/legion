@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
@@ -115,7 +115,7 @@ type startupState struct {
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
-	meaningVectorResidency *core.MeaningVectorResidency
+	meaningVectorResidency *searchkit.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	built                  routes.AppContextOptions
@@ -148,21 +148,25 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	intakeStops      []stopStep
-	waitFill         func()
-	countStops       []stopStep
-	waitPush         func()
-	waitKeepWarm     func()
-	waitCancel       func()
-	waitMergeReads   func()
-	stopGitHubRate   func()
-	exitAfterIntakes func()
-	announcer        *startup.Announcer
-	background       api.Background
-	routesHandler    http.Handler
-	serving          chan struct{}
-	exitDeadline     time.Time
-	stopping         stopProgress
+	intakes            *intakeJoin
+	waitFill           func()
+	countStops         []stopStep
+	waitPush           func()
+	waitKeepWarm       func()
+	waitCancel         func()
+	waitMergeReads     func()
+	waitMergeBot       func()
+	upkeepStopped      <-chan struct{}
+	testerWaitsStopped <-chan struct{}
+	embeddingStopped   <-chan struct{}
+	stopGitHubRate     func()
+	exitAfterIntakes   func()
+	announcer          *startup.Announcer
+	background         api.Background
+	routesHandler      http.Handler
+	serving            chan struct{}
+	exitDeadline       time.Time
+	stopping           stopProgress
 }
 
 type startupWakes struct {
@@ -171,9 +175,8 @@ type startupWakes struct {
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake
-	factsEvents, factsState, factsChanges             <-chan struct{}
-	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}

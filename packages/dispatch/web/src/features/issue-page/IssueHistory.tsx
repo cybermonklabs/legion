@@ -646,11 +646,9 @@ export function IssueHistory({
 }
 
 function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement | null> {
-  let found: HTMLElement | null = null;
   return {
     get current() {
-      if (found === null || !found.contains(list.current)) found = scrollingAncestor(list.current);
-      return found;
+      return scrollingAncestor(list.current);
     },
   };
 }

@@ -6,9 +6,7 @@
     "judgement": 502,
     "pass_at": "2026-12-20T10:05:00Z",
     "mode": "stage",
-    "members": [
-      {"number": 30, "lower": 0}
-    ],
+    "members": [{ "number": 30, "lower": 0 }],
     "waits": []
   }
 }
