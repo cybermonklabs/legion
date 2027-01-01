@@ -9,11 +9,11 @@ import {
   type NatsTokenFunctions,
   untilReplaced,
 } from "../nats-credential";
+import type { TakeOrder } from "./session-mail";
 
 export type TransportPath = "relay" | "native";
 
 export interface NativePathCapabilities {
-  readonly host: "pi" | "claude" | "codex";
   readonly durableRecords: boolean;
   readonly confirmsDurableWrites: boolean;
   readonly removalRequestsAndReports: boolean;
@@ -22,7 +22,7 @@ export interface NativePathCapabilities {
     readonly sessionMailR7ToR11: boolean;
   };
   readonly listenerSocket: boolean;
-  readonly codexTakeBackApproved: boolean;
+  readonly takesBackQueued: boolean;
 }
 
 export interface TokenReplacement {
@@ -46,9 +46,9 @@ function nativeUnavailable(capabilities: NativePathCapabilities): string | undef
     return "this build does not have all required native mail library parts";
   }
   if (capabilities.listenerSocket) return "this host receives mail on the listener's socket";
-  if (capabilities.host === "codex" && !capabilities.codexTakeBackApproved) {
+  if (!capabilities.takesBackQueued) {
     return (
-      "this Codex build cannot take back a message already queued for agent input; " +
+      "this host cannot take back a message already queued for agent input; " +
       "use relay delivery or a host that supports taking it back"
     );
   }
@@ -79,7 +79,7 @@ export type DeliveryModes =
 export interface TransportConnection {
   close(): Promise<void>;
   sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void | Promise<void>): void;
+  onOrder(take: TakeOrder): void;
 }
 
 export interface TransportBroker extends NatsTokenFunctions {
@@ -126,7 +126,7 @@ export interface TransportPathController {
   setDeliveryModes(modes: DeliveryModes): Promise<void>;
   status(): TransportPathStatus;
   sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void | Promise<void>): void;
+  onOrder(take: TakeOrder): void;
   close(): Promise<void>;
 }
 
@@ -189,13 +189,14 @@ export function createTransportPath<Context>(
   let newest: NatsToken | undefined;
   const stood = new Map<string, NatsToken>();
   let lastAdmitted: NatsToken | undefined;
+  let stoodInFor: NatsToken | undefined;
   let admitted = options.firstConnectionStands;
   let started = false;
   let tail = Promise.resolve();
   let closing: Promise<void> | undefined;
   let cancelRetry: (() => void) | undefined;
   let failures = 0;
-  let takeOrder: ((order: Uint8Array) => void | Promise<void>) | undefined;
+  let takeOrder: TakeOrder | undefined;
   let downSince: number | undefined;
   let silence: TransportSilence | undefined;
   const life = new AbortController();
@@ -309,7 +310,9 @@ export function createTransportPath<Context>(
       return answer;
     }
     const isAlive = lastAdmitted.token.expiresAt.getTime() > Date.now();
-    return isAlive && areOfSameHolder(lastAdmitted, answer) ? lastAdmitted : answer;
+    if (!isAlive || !areOfSameHolder(lastAdmitted, answer)) return answer;
+    stoodInFor = answer;
+    return lastAdmitted;
   }
 
   function newAnswer(
@@ -360,13 +363,16 @@ export function createTransportPath<Context>(
         if (newest !== undefined && !selects(newest, current.path)) discardNatsToken(broker, newest);
       },
       stood: (token) => {
+        if (ended.aborted) return;
         for (const [accessToken, previous] of stood) {
           if (previous.token.expiresAt.getTime() <= Date.now()) stood.delete(accessToken);
         }
         stood.set(token.token.accessToken, token);
+        if (stoodInFor !== undefined) stood.set(stoodInFor.token.accessToken, stoodInFor);
         if (current.path === "native") lastAdmitted = token;
       },
       refused: (token) => {
+        if (ended.aborted) return;
         if (lastAdmitted?.token.accessToken === token.token.accessToken) lastAdmitted = undefined;
       },
     };
@@ -385,7 +391,9 @@ export function createTransportPath<Context>(
         ? options.startNative(input)
         : options.startRelay(input));
       if (current.life.signal.aborted) return;
-      current.handle.onOrder((order) => (isUp(current) ? takeOrder?.(order) : undefined));
+      current.handle.onOrder((order, reply) =>
+        isUp(current) ? takeOrder?.(order, reply) : undefined
+      );
       if (silence?.told === false) endSilence();
     } catch (error) {
       if (current.life.signal.aborted) return;
