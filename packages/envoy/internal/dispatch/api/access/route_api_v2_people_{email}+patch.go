@@ -38,8 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		// A link asked for while links are not yet available writes nothing, so it keeps no request key
 		// and binds no invocation.
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
-			asksLink := core.V2Body[PatchPersonInput](r).PasskeyLink != nil
-			return core.KeyedRoute{Unkeyed: true, WritesNothing: true}, asksLink && !s.Deps.PasskeyLinksAvailable
+			return core.KeyedRoute{Unkeyed: true, WritesNothing: true}, true
 		},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: PatchPersonInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: patchedPerson{}},
