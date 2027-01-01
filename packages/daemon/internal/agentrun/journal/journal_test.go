@@ -322,7 +322,8 @@ func TestOnlyTheOpenTurnChanges(t *testing.T) {
 	ended := r.begin("")
 	r.end(ended, launcherwire.EndReasonCompleted)
 	for name, change := range map[string]func() error{
-		"Stop": func() error { return r.Stop(ended) },
+		"Stop":   func() error { return r.Stop(ended) },
+		"Cancel": func() error { return r.Cancel(ended, Overdue{Name: ModelCall}) },
 		"EndTurn": func() error {
 			_, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}, nil)
 			return err
@@ -1546,6 +1547,100 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 				t.Errorf("Retry = %+v, want %+v", retry, tc.retry)
 			}
 		})
+	}
+}
+
+func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
+	t.Parallel()
+	const (
+		completed   = launcherwire.EndReasonCompleted
+		interrupted = launcherwire.EndReasonInterrupted
+	)
+	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour, Order: "order-1"}
+	for name, tc := range map[string]struct {
+		kind Kind
+		stop bool
+		end  launcherwire.EndReason
+		keys []string
+		owed bool
+	}{
+		"the program cancelled it":                {kind: KindWork, end: interrupted, owed: true},
+		"a turn of the program was cancelled":     {kind: KindProgram, end: interrupted, owed: true},
+		"the turn saved a report before the call": {kind: KindWork, end: interrupted, keys: []string{"report-1"}, owed: true},
+		"the turn completed all the same":         {kind: KindWork, end: completed},
+		"a person stopped the turn as well":       {kind: KindWork, stop: true, end: interrupted},
+		"a compaction was cancelled":              {kind: KindCompact, end: interrupted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turn, err := r.BeginTurn(tc.kind, "", "", "")
+			r.must(err)
+			r.must(r.Cancel(turn.ID, call))
+			later := call
+			later.Order = "order-2"
+			r.must(r.Cancel(turn.ID, later))
+			r.reopen()
+			if open, _ := r.OpenTurn(); open.Overdue == nil || *open.Overdue != call {
+				t.Fatalf("the open turn has the overdue call %+v, want the one of the first order", open.Overdue)
+			}
+			if tc.stop {
+				r.must(r.Stop(turn.ID))
+			}
+			r.end(turn.ID, tc.end, tc.keys...)
+			r.reopen()
+			debt, owed := r.Owed()
+			if owed != tc.owed || owed && (debt.End.Turn != turn.ID || debt.Overdue == nil || *debt.Overdue != call) {
+				t.Errorf("Owed = %+v, %v with the call %+v, want owed %v", debt, owed, debt.Overdue, tc.owed)
+			}
+			if r.Halted() != tc.stop {
+				t.Errorf("Halted = %v, want %v", r.Halted(), tc.stop)
+			}
+			if owed {
+				debt.Overdue.Name = "changed through the answer"
+				if again, _ := r.Owed(); *again.Overdue != call {
+					t.Error("the caller changed the journal through the answer of Owed")
+				}
+			}
+		})
+	}
+}
+
+func TestACancelHoldsBackNoMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("message-1")
+	r.busy("message-2")
+	r.must(r.Cancel(turn, Overdue{Name: ModelCall, Since: start, Limit: time.Hour}))
+	r.end(turn, launcherwire.EndReasonInterrupted)
+	r.wantMessage("after the cancel", "message-1", Message{State: MessageOwed, Turn: turn})
+	r.wantMessage("after the cancel", "message-2", Message{State: MessageOwed})
+}
+
+func TestWaiveDropsTheDebtAndKeepsTheReason(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	plain := r.begin("")
+	r.end(plain, launcherwire.EndReasonInterrupted)
+	if err := r.Waive(plain, "the issue was stopped"); !errors.Is(err, ErrNotOwed) {
+		t.Errorf("Waive of a turn that was not cancelled = %v, want ErrNotOwed", err)
+	}
+	turn := r.begin("")
+	r.must(r.Cancel(turn, Overdue{ID: "toolu_1", Name: "Bash", Since: start, Limit: time.Hour}))
+	r.end(turn, launcherwire.EndReasonInterrupted)
+	if err := r.Waive(plain, "the issue was stopped"); !errors.Is(err, ErrNotOwed) {
+		t.Errorf("Waive of an earlier turn = %v, want ErrNotOwed", err)
+	}
+	r.must(r.Waive(turn, "the issue was stopped"))
+	r.reopen()
+	if debt, owed := r.Owed(); owed {
+		t.Errorf("Owed = %+v after Waive", debt)
+	}
+	if end, _ := r.End(turn); end.Waived != "the issue was stopped" {
+		t.Errorf("the end says %q, want the reason", end.Waived)
+	}
+	if err := r.Waive(turn, "again"); !errors.Is(err, ErrNotOwed) {
+		t.Errorf("a second Waive = %v, want ErrNotOwed", err)
 	}
 }
 

@@ -34,6 +34,8 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
+	overdue      *journal.Overdue
+	open         []journal.Call
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -70,6 +72,7 @@ func (r *runner) prompt(t *turn) {
 	var note []acp.ContentBlock
 	if t.sent {
 		note = r.before(t)
+		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
@@ -443,7 +446,7 @@ func (h handler) Update(update acpclient.Update) {
 	defer h.reading.Unlock()
 	h.mu.Lock()
 	if h.own(update) {
-		h.calls.read(update, h.session == nil)
+		h.readCall(update)
 		if t := h.turn; t != nil && t.kind == journal.KindCompact {
 			t.compacting.read(update)
 		}

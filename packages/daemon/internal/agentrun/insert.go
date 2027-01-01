@@ -104,7 +104,7 @@ func (r *runner) hold(jobs ...journal.Held) {
 }
 
 func (r *runner) add(job Job) {
-	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.personStopped() ||
+	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.stoppedFromOutside() ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
 		return
 	}
@@ -170,9 +170,12 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-func (r *runner) personStopped() bool {
+func (r *runner) stoppedFromOutside() bool {
 	if r.turn != nil {
-		return r.turn.stopped
+		return r.turn.stopped || r.turn.overdue != nil
+	}
+	if debt, _ := r.journal.Owed(); debt.Overdue != nil {
+		return true
 	}
 	last, _ := r.journal.LastEnd()
 	return last.Reason == launcherwire.EndReasonStopped
@@ -242,7 +245,7 @@ func (r *runner) nextItem() func() {
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
 		case r.startsFor(it):
 			return func() { r.startFor(it) }
-		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
+		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped && t.overdue == nil:
 			session := r.session
 			return func() { r.steer(it, t, session) }
 		}

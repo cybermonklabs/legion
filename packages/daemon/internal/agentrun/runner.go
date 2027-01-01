@@ -202,7 +202,11 @@ type runner struct {
 	conversation string
 	session      *acpclient.Session
 	calls        calls
+	moved        time.Time
+	over         journal.Overdue
 	owed         string
+	allowed      string
+	anew         bool
 	wantsTask    bool
 	closing      bool
 	turn         *turn
@@ -257,6 +261,8 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.watchCalls(life) })
+	work.Go(func() { r.askToGoOn(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
@@ -332,9 +338,7 @@ func (r *runner) owesReport() bool {
 
 func (r *runner) recover(ctx context.Context) error {
 	debt, _ := r.journal.Owed()
-	for _, open := range debt.Calls {
-		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
-	}
+	r.calls = owedCalls(debt.Calls)
 	if open, found := r.journal.OpenTurn(); found {
 		r.turn = &turn{
 			id:           open.ID,
@@ -351,7 +355,7 @@ func (r *runner) recover(ctx context.Context) error {
 	}
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
-		r.owed = debt.End.Turn
+		r.owed, r.anew = debt.End.Turn, true
 	} else {
 		r.calls = nil
 	}
@@ -429,7 +433,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	for i := range r.calls {
 		r.calls[i].owed = true
 	}
-	if !r.owes() || !r.free() {
+	if _, asks := r.asks(); asks || !r.owes() || !r.free() {
 		r.announce()
 	}
 	return r.goOn()
@@ -439,7 +443,14 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	switch debt, asks := r.asks(); {
+	case asks:
+		return nil
+	case debt.Overdue != nil:
+		return r.begin(journal.KindWork, "", cancelledPrompt(*debt.Overdue, r.calls.open(), r.anew && r.hasTask()))
+	default:
+		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	}
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
@@ -502,7 +513,7 @@ func (r *runner) announce() {
 	}
 	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
-		state.Turn = r.turn.id
+		state.Turn, state.Overdue = r.turn.id, r.over
 	}
 	r.daemon.Changed(state)
 }

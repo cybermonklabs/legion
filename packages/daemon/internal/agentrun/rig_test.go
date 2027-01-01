@@ -635,6 +635,8 @@ type daemon struct {
 	onChange     func(agentrun.State)
 	answerReport func(json.RawMessage) (int, string, error)
 	takes        agentrun.Orders
+	goOn         func(turn string, call journal.Overdue) (refusal string, err error)
+	goOnAsked    []journal.Overdue
 
 	sendTakes, askTakes time.Duration
 }
@@ -769,6 +771,19 @@ func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (in
 		return 0, "", errDown
 	}
 	return 201, `{"declared":true}`, nil
+}
+
+func (d *daemon) MayGoOn(_ context.Context, turn string, call journal.Overdue) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.goOnAsked = append(d.goOnAsked, call)
+	if d.down {
+		return "", errDown
+	}
+	if d.goOn != nil {
+		return d.goOn(turn, call)
+	}
+	return "", nil
 }
 
 func (d *daemon) Changed(state agentrun.State) {
