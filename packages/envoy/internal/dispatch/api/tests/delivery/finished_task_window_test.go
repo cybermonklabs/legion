@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http/httptest"
 	"slices"
@@ -22,11 +23,10 @@ import (
 )
 
 type windowAttempt struct {
-	id, slot, task, team, role, roleType, kind string
-	bound                                      bool
-	started                                    time.Time
-	ended                                      *time.Time
-	inputs                                     []string
+	id, slot, task, team, role, kind string
+	bound                            bool
+	started                          time.Time
+	ended                            *time.Time
 }
 
 type windowSlot struct {
@@ -36,9 +36,9 @@ type windowSlot struct {
 }
 
 type windowStep struct {
-	task, role string
-	place      int
-	start, end time.Time
+	task, role, team string
+	place            int
+	start, end       time.Time
 }
 
 type windowIssue struct {
@@ -46,7 +46,6 @@ type windowIssue struct {
 	number   int
 	done     bool
 	closed   time.Time
-	legion   bool
 	slots    []windowSlot
 	attempts []windowAttempt
 	steps    []windowStep
@@ -56,7 +55,18 @@ type windowFixture struct {
 	rng    *rand.Rand
 	asOf   time.Time
 	issues []*windowIssue
-	counts map[string]int
+}
+
+const (
+	finishedWindowTasks  = 200
+	finishedWindowIssues = 800
+)
+
+func (w *windowFixture) addIssue(done bool, closed time.Time) *windowIssue {
+	number := len(w.issues) + 1
+	issue := &windowIssue{key: fmt.Sprintf("WIN-%d", number), number: number, done: done, closed: closed}
+	w.issues = append(w.issues, issue)
+	return issue
 }
 
 func (w *windowFixture) uuid() string {
@@ -64,125 +74,140 @@ func (w *windowFixture) uuid() string {
 		w.rng.Uint32()&0xfff, w.rng.Uint64()&0xffffffffffff)
 }
 
-func (w *windowFixture) hours(lo, hi float64) time.Duration {
-	return time.Duration((lo + w.rng.Float64()*(hi-lo)) * float64(time.Hour)).Truncate(time.Second)
+func (w *windowFixture) nativeAttempt(slot windowSlot, team string, started time.Time) windowAttempt {
+	return windowAttempt{
+		id: w.uuid(), slot: slot.key, task: slot.task, team: team, role: "implementer", kind: "step",
+		bound: true, started: started, ended: new(started.Add(time.Hour)),
+	}
 }
 
-func (w *windowFixture) team() string {
-	if w.rng.Float64() < 0.15 {
-		w.counts["hidden attempt"]++
-		return "HIDE"
-	}
-	return "WIN"
+func (w *windowFixture) closedNativeSlot(issue *windowIssue, key, task, team string, closed time.Time) windowSlot {
+	slot := windowSlot{key: key, task: task, closed: &closed}
+	issue.slots = append(issue.slots, slot)
+	issue.attempts = append(issue.attempts, w.nativeAttempt(slot, team, issue.closed.Add(-48*time.Hour)))
+	return slot
 }
 
-func (w *windowFixture) attempt(issue *windowIssue, slot, task, role, roleType string, started time.Time, open bool) *windowAttempt {
-	a := windowAttempt{id: w.uuid(), slot: slot, task: task, team: w.team(), role: role, roleType: roleType, kind: "step",
-		bound: w.rng.Float64() >= 0.07, started: started}
-	if !a.bound {
-		w.counts["launch without a session"]++
+func (w *windowFixture) nativeTask(issue *windowIssue, task string, runs int) {
+	key, anchor := task, issue.closed
+	for restart := range 2 {
+		slot := windowSlot{key: key, task: task}
+		if w.rng.IntN(4) != 0 {
+			slot.closed = new(anchor.Add(-time.Duration(w.rng.IntN(4)) * time.Hour))
+		}
+		issue.slots = append(issue.slots, slot)
+		for range runs {
+			started := anchor.Add(-time.Duration(1+w.rng.IntN(30)) * time.Hour)
+			a := w.nativeAttempt(slot, "WIN", started)
+			a.role = []string{"implementer", "reviewer", "tester"}[w.rng.IntN(3)]
+			if w.rng.IntN(4) == 0 {
+				a.team = "HIDE"
+			}
+			issue.attempts = append(issue.attempts, a)
+		}
+		if restart == 1 || w.rng.IntN(5) != 0 {
+			break
+		}
+		key, anchor = task+"@2", anchor.Add(time.Duration(1+w.rng.IntN(3))*time.Hour)
+		runs = 1 + w.rng.IntN(2)
 	}
-	if !open {
-		end := started.Add(w.hours(0.5, 8))
-		a.ended = &end
-	} else {
-		w.counts["open implement run"]++
-	}
-	issue.attempts = append(issue.attempts, a)
-	return &issue.attempts[len(issue.attempts)-1]
 }
 
-func (w *windowFixture) slot(issue *windowIssue, key, task string, closeAt time.Time, closeChance float64) {
-	s := windowSlot{key: key, task: task}
-	if w.rng.Float64() < closeChance {
-		at := closeAt
-		s.closed = &at
+func (w *windowFixture) nativeEligibility(issue *windowIssue) {
+	started := issue.closed.Add(-3 * time.Hour)
+	closed := issue.closed.Add(-time.Hour)
+	future := w.asOf.Add(time.Hour)
+	for _, task := range []string{"cancelled", "unbound", "retro", "future-start", "future-close", "open-slot"} {
+		slot := windowSlot{key: task, task: task, closed: &closed}
+		a := w.nativeAttempt(slot, "WIN", started)
+		switch task {
+		case "cancelled":
+			slot.cancelled = true
+		case "unbound":
+			a.bound = false
+		case "retro":
+			a.kind, a.role = "retro", "retro"
+		case "future-start":
+			a.started, a.ended = future, new(future.Add(time.Hour))
+		case "future-close":
+			slot.closed = &future
+		case "open-slot":
+			slot.closed, a.ended = nil, nil
+		}
+		issue.slots = append(issue.slots, slot)
+		issue.attempts = append(issue.attempts, a)
 	}
-	if w.rng.Float64() < 0.03 {
-		s.cancelled = true
-		w.counts["cancelled slot"]++
-	}
-	issue.slots = append(issue.slots, s)
 }
 
-func newWindowFixture(seed uint64, issues int, retros bool) *windowFixture {
-	w := &windowFixture{rng: rand.New(rand.NewPCG(seed, 17)), asOf: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), counts: map[string]int{}}
-	base := w.asOf.Add(-40 * 24 * time.Hour)
-	workRoles := [][2]string{{"implementer", ""}, {"joiner", ""}, {"builder", "implementation"}}
-	checkRoles := [][2]string{{"reviewer", ""}, {"tester", ""}, {"security-reviewer", "review"}}
-	for i := 1; i <= issues; i++ {
-		t0 := base.Add(time.Duration(i) * 90 * time.Minute)
-		is := &windowIssue{key: fmt.Sprintf("WIN-%d", i), number: i, done: w.rng.Float64() < 0.75, legion: w.rng.Float64() < 0.3}
-		is.closed = t0.Add(20*time.Hour + time.Duration(i)*time.Second)
-		w.issues = append(w.issues, is)
-		if is.legion {
-			w.counts["legion issue"]++
-			work := workRoles[w.rng.IntN(len(workRoles))][0]
-			if work == "builder" {
-				work = "implementer"
+func (w *windowFixture) positionalTask(issue *windowIssue, task, team string, steps int) {
+	roles := []string{"implementer", "tester", "reviewer"}
+	for p := range steps {
+		start := issue.closed.Add(-time.Duration(2+w.rng.IntN(30)) * time.Hour)
+		issue.steps = append(issue.steps, windowStep{
+			task: task, role: roles[w.rng.IntN(len(roles))], team: team, place: p + 1, start: start, end: start.Add(time.Hour),
+		})
+	}
+}
+
+func (w *windowFixture) mixedSources() {
+	open := w.addIssue(false, w.asOf)
+	future := w.addIssue(true, w.asOf.Add(time.Hour))
+	for _, issue := range []*windowIssue{open, future} {
+		w.closedNativeSlot(issue, "native", "native", "WIN", w.asOf)
+		w.positionalTask(issue, "positional", "WIN", 1)
+	}
+
+	first := w.addIssue(true, w.asOf.Add(-time.Hour))
+	tied := w.addIssue(true, first.closed)
+	crowded := w.closedNativeSlot(first, "native", "native", "WIN", first.closed.Add(-3*time.Hour))
+	for range 201 {
+		first.attempts = append(first.attempts, w.nativeAttempt(crowded, "HIDE", first.closed.Add(-5*time.Hour)))
+	}
+	w.closedNativeSlot(first, "shared", "shared", "WIN", first.closed.Add(-2*time.Hour))
+	w.closedNativeSlot(first, "shared@2", "shared", "HIDE", w.asOf)
+	w.closedNativeSlot(first, "private", "private", "HIDE", first.closed)
+	w.positionalTask(first, "shared", "WIN", 1)
+	w.positionalTask(first, "hidden-positional", "HIDE", 1)
+	w.nativeEligibility(first)
+	w.positionalTask(tied, "positional", "WIN", 1)
+
+	for range 30 {
+		issue := w.addIssue(w.rng.IntN(5) != 0, w.asOf.Add(-time.Duration(2+w.rng.IntN(4))*time.Hour))
+		source := w.rng.IntN(3)
+		for _, task := range []string{"work", "work2", "check"}[:1+w.rng.IntN(3)] {
+			if source != 0 {
+				w.nativeTask(issue, task, 1+w.rng.IntN(3))
 			}
-			start := t0.Add(w.hours(0, 5))
-			end := start.Add(w.hours(0.5, 8))
-			check := start.Add(w.hours(0.3, 9))
-			is.steps = append(is.steps, windowStep{"work", work, 1, start, end}, windowStep{"work", []string{"tester", "reviewer"}[w.rng.IntN(2)], 2, check, check.Add(time.Hour)})
-			if w.rng.Float64() < 0.3 {
-				later := check.Add(2 * time.Hour)
-				is.steps = append(is.steps, windowStep{"work", "implementer", 3, later, later.Add(time.Hour)})
+			if source != 1 {
+				w.positionalTask(issue, task, "WIN", 1+w.rng.IntN(4))
 			}
-			continue
-		}
-		tasks := []string{"work"}
-		if w.rng.Float64() < 0.3 {
-			tasks = append(tasks, "work2")
-		}
-		mode := w.rng.Float64()
-		var works []*windowAttempt
-		for _, task := range tasks {
-			w.slot(is, task, task, t0.Add(10*time.Hour+w.hours(0, 8)+time.Duration(i)*time.Second), 0.8)
-			role := workRoles[w.rng.IntN(len(workRoles))]
-			start := t0.Add(w.hours(0, 5))
-			a := w.attempt(is, task, task, role[0], role[1], start, w.rng.Float64() < 0.04)
-			works = append(works, a)
-			if mode >= 0.6 && mode < 0.85 {
-				c := checkRoles[w.rng.IntN(len(checkRoles))]
-				w.attempt(is, task, task, c[0], c[1], start.Add(w.hours(0.3, 9)), false)
-			}
-		}
-		if w.rng.Float64() < 0.12 {
-			w.counts["restarted task"]++
-			key := "work@2"
-			w.slot(is, key, "work", t0.Add(19*time.Hour+w.hours(0, 0.9)+time.Duration(i)*time.Second), 0.7)
-			role := workRoles[w.rng.IntN(len(workRoles))]
-			works = append(works, w.attempt(is, key, "work", role[0], role[1], t0.Add(w.hours(6, 9)), false))
-		}
-		if mode < 0.6 {
-			w.slot(is, "check", "check", t0.Add(12*time.Hour+w.hours(0, 6)+time.Duration(i)*time.Second), 0.8)
-			c := checkRoles[w.rng.IntN(len(checkRoles))]
-			for range 1 + map[bool]int{true: 1}[w.rng.Float64() < 0.25] {
-				earliest := works[0].started
-				for _, work := range works {
-					if work.started.Before(earliest) {
-						earliest = work.started
-					}
-				}
-				check := w.attempt(is, "check", "check", c[0], c[1], earliest.Add(w.hours(0.3, 9)), false)
-				for _, work := range works {
-					if w.rng.Float64() < 0.8 {
-						check.inputs = append(check.inputs, work.id)
-					}
-				}
-			}
-		}
-		if retros && w.rng.Float64() < 0.5 {
-			key := "generated/retro/1/default/work"
-			at := t0.Add(30 * time.Hour)
-			is.slots = append(is.slots, windowSlot{key: key, task: key, closed: &at})
-			is.attempts = append(is.attempts, windowAttempt{id: w.uuid(), slot: key, task: key, team: "WIN", role: "retro", kind: "retro",
-				bound: true, started: t0.Add(29 * time.Hour), ended: new(t0.Add(29*time.Hour + 30*time.Minute))})
-			w.counts["retro"]++
 		}
 	}
-	return w
+
+	large := w.addIssue(true, w.asOf.Add(-8*time.Hour))
+	for i := range finishedWindowIssues + 1 {
+		task := fmt.Sprintf("t%03d-native", i)
+		w.closedNativeSlot(large, task, task, "WIN", large.closed.Add(-time.Hour))
+		if i < 101 {
+			w.positionalTask(large, fmt.Sprintf("t%03d-positional", i), "WIN", 8)
+		}
+	}
+}
+
+func (w *windowFixture) issueLimit() {
+	boundaryClose := w.asOf.Add(-time.Hour)
+	first := w.addIssue(true, w.asOf)
+	w.closedNativeSlot(first, "hidden", "hidden", "HIDE", first.closed)
+	outside := w.addIssue(true, boundaryClose)
+	for range 7 {
+		w.addIssue(true, w.asOf)
+	}
+	inside := w.addIssue(true, boundaryClose)
+	for len(w.issues) < finishedWindowIssues+1 {
+		w.addIssue(true, w.asOf)
+	}
+	w.closedNativeSlot(outside, "native", "native", "WIN", boundaryClose)
+	w.positionalTask(inside, "positional", "WIN", 1)
 }
 
 func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
@@ -209,12 +234,9 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 				is.key, s.key, s.task, s.closed, s.cancelled)
 		}
 		for n, a := range is.attempts {
-			task := fmt.Sprintf(`{"role":%q}`, a.role)
-			if a.roleType != "" {
-				task = fmt.Sprintf(`{"role":%q,"type":%q}`, a.role, a.roleType)
-			}
 			batch.Queue(`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
-				values ($1, $2::uuid, $3, $4, gen_random_uuid(), $5, 'plan', 1, $6::jsonb, $7)`, is.key, a.id, a.slot, a.task, a.team, task, a.started)
+				values ($1, $2::uuid, $3, $4, gen_random_uuid(), $5, 'plan', 1, jsonb_build_object('role', $6::text), $7)`,
+				is.key, a.id, a.slot, a.task, a.team, a.role, a.started)
 			session := "bound"
 			if !a.bound {
 				session = ""
@@ -222,79 +244,68 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 			batch.Queue(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
 				values ($1, $2::uuid, 1, $3, $4, 1, $5, $6, gen_random_uuid(), $7)`, is.key, a.id, a.task, a.kind, n+1, session, a.ended)
 		}
-		for _, a := range is.attempts {
-			for _, input := range a.inputs {
-				batch.Queue(`insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, true)`,
-					is.key, a.id, input)
-			}
+		for _, st := range is.steps {
+			batch.Queue(`insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+				values ('step', gen_random_uuid()::text, 'step', 'live', 'project',
+					jsonb_build_object('issue', $1::text, 'generation', 1, 'task', $2::text, 'kind', 'step', 'step', $3::int,
+						'role', $4::text, 'started_at', $5::timestamptz, 'ended_at', $6::timestamptz, 'result', 'passed'),
+				$5, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || $7::text, 'project', $7::text), 0)`,
+				is.key, st.task, st.place, st.role, st.start, st.end, st.team)
 		}
 	}
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, is := range w.issues {
-		for _, st := range is.steps {
-			exec(`insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
-				values ('step', gen_random_uuid()::text, 'step', 'live', 'project',
-					jsonb_build_object('issue', $1::text, 'generation', 1, 'task', $2::text, 'kind', 'step', 'step', $3::int,
-						'role', $4::text, 'started_at', $5::timestamptz, 'ended_at', $6::timestamptz, 'result', 'passed'),
-					$5, '{"kind":"session","id":"legion-daemon:WIN"}', 0)`, is.key, st.task, st.place, st.role, st.start, st.end)
-		}
-	}
 	exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select n.kind, n.id, 'part_of', 'issue', n.attributes->>'issue', n.made_at, n.made_by, 0
 		from workflow_nodes n where n.kind = 'step' and n.attributes->>'issue' like 'WIN-%'`)
-	exec(`analyze`)
 }
 
-func (w *windowFixture) expect(sees func(team string) bool, window int) []core.FinishedTask {
-	slotOf := func(is *windowIssue, key string) windowSlot {
-		for _, s := range is.slots {
-			if s.key == key {
-				return s
-			}
+func (w *windowFixture) expect(seesTeam func(string) bool) []core.FinishedTask {
+	var done []*windowIssue
+	for _, issue := range w.issues {
+		if issue.done && !issue.closed.After(w.asOf) {
+			done = append(done, issue)
 		}
-		panic(key)
 	}
+	slices.SortFunc(done, func(a, b *windowIssue) int {
+		return cmp.Or(b.closed.Compare(a.closed), cmp.Compare(a.key, b.key))
+	})
+
 	var tasks []core.FinishedTask
-	for _, is := range w.issues {
-		if is.legion {
-			if is.done && len(is.steps) > 0 {
-				tasks = append(tasks, core.FinishedTask{IssueKey: is.key, TaskKey: "work", FinishedAt: is.closed})
-			}
-			continue
-		}
+	for _, issue := range done[:min(len(done), finishedWindowIssues)] {
 		byTask := map[string]time.Time{}
-		for _, a := range is.attempts {
-			if !a.bound || a.kind == "retro" || !sees(a.team) || a.started.After(w.asOf) {
+		for _, step := range issue.steps {
+			if seesTeam(step.team) {
+				byTask[step.task] = issue.closed
+			}
+		}
+		slots := map[string]windowSlot{}
+		for _, slot := range issue.slots {
+			slots[slot.key] = slot
+		}
+		for _, a := range issue.attempts {
+			if !a.bound || (a.kind == "retro" && a.role == "retro") || !seesTeam(a.team) || a.started.After(w.asOf) {
 				continue
 			}
-			s := slotOf(is, a.slot)
-			if s.cancelled {
+			slot := slots[a.slot]
+			if slot.cancelled {
 				continue
 			}
-			var finish time.Time
-			switch {
-			case s.closed != nil && !s.closed.After(w.asOf):
-				finish = *s.closed
-			case is.done:
-				finish = is.closed
-			default:
-				continue
+			finish := issue.closed
+			if slot.closed != nil && !slot.closed.After(w.asOf) {
+				finish = *slot.closed
 			}
 			if finish.After(byTask[a.task]) {
 				byTask[a.task] = finish
 			}
 		}
-		for task, finish := range byTask {
-			tasks = append(tasks, core.FinishedTask{IssueKey: is.key, TaskKey: task, FinishedAt: finish})
+		for _, task := range slices.Sorted(maps.Keys(byTask)) {
+			tasks = append(tasks, core.FinishedTask{IssueKey: issue.key, TaskKey: task, FinishedAt: byTask[task]})
+			if len(tasks) == finishedWindowTasks {
+				return tasks
+			}
 		}
-	}
-	slices.SortFunc(tasks, func(a, b core.FinishedTask) int {
-		return cmp.Or(b.FinishedAt.Compare(a.FinishedAt), cmp.Compare(a.IssueKey, b.IssueKey), cmp.Compare(a.TaskKey, b.TaskKey))
-	})
-	if len(tasks) > window {
-		tasks = tasks[:window]
 	}
 	return tasks
 }
@@ -303,43 +314,52 @@ func sameFinishedTask(a, b core.FinishedTask) bool {
 	return a.IssueKey == b.IssueKey && a.TaskKey == b.TaskKey && a.FinishedAt.Equal(b.FinishedAt)
 }
 
+func assertFinishedTaskWindow(t *testing.T, viewer string, got, want []core.FinishedTask) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("as %s, got %d rows, want %d", viewer, len(got), len(want))
+	}
+	for i := range min(len(got), len(want)) {
+		if !sameFinishedTask(got[i], want[i]) {
+			t.Errorf("as %s, row %d got %+v, want %+v", viewer, i+1, got[i], want[i])
+			break
+		}
+	}
+}
+
 func TestFinishedTaskWindowSelectsNewestVisibleTasks(t *testing.T) {
 	t.Parallel()
-	const window = 200
-	for _, c := range []struct {
-		name   string
-		seed   uint64
-		issues int
-		retros bool
+	for _, test := range []struct {
+		name  string
+		build func(*windowFixture)
 	}{
-		{"fewer than 200 finished tasks", 3, 100, false},
-		{"fewer than 200 finished tasks, other seed", 11, 105, false},
-		{"fewer than 200 finished tasks with retros", 29, 90, true},
-		{"more than 200 finished tasks", 47, 500, false},
-		{"more than 200 finished tasks with retros", 53, 500, true},
+		{"MixedSources", (*windowFixture).mixedSources},
+		{"IssueLimit", (*windowFixture).issueLimit},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			q := storetest.Open(t).Pool
-			w := newWindowFixture(c.seed, c.issues, c.retros)
+			w := &windowFixture{
+				rng:  rand.New(rand.NewPCG(53, 5)),
+				asOf: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+			}
+			test.build(w)
 			w.seed(t, q)
-			t.Logf("fixture: %v", w.counts)
-			for name, r := range map[string]struct {
-				viewer model.Viewer
-				sees   func(string) bool
+			for _, r := range []struct {
+				name     string
+				viewer   model.Viewer
+				seesTeam func(string) bool
 			}{
-				"server":   {*model.ServerViewer, func(string) bool { return true }},
-				"outsider": {model.Viewer{Person: "outsider@example.test", Open: true, AnyPrivate: true, Sees: []string{"WIN"}}, func(team string) bool { return team == "WIN" }},
-				"member":   {model.Viewer{Person: "member@example.test", Open: true, AnyPrivate: true, Sees: []string{"WIN", "HIDE"}}, func(string) bool { return true }},
+				{"server", *model.ServerViewer, func(string) bool { return true }},
+				{"outsider", model.Viewer{Person: "outsider@example.test", Open: true, AnyPrivate: true, Sees: []string{"WIN"}}, func(team string) bool { return team == "WIN" }},
+				{"member", model.Viewer{Person: "member@example.test", Open: true, AnyPrivate: true, Sees: []string{"WIN", "HIDE"}}, func(string) bool { return true }},
 			} {
-				want := w.expect(r.sees, window)
+				want := w.expect(r.seesTeam)
 				got, err := core.ReadFinishedTaskWindow(t.Context(), q, r.viewer, "WIN", w.asOf)
 				if err != nil {
-					t.Fatalf("as %s: %v", name, err)
+					t.Fatalf("as %s: %v", r.name, err)
 				}
-				if !slices.EqualFunc(got, want, sameFinishedTask) {
-					t.Errorf("as %s, read %v, want %v", name, got, want)
-				}
+				assertFinishedTaskWindow(t, r.name, got, want)
 			}
 		})
 	}
@@ -351,28 +371,22 @@ func TestFinishedTaskWindowRespectsIssueAuthorSight(t *testing.T) {
 	q := storetest.Open(t).Pool
 	asOf := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	finish := asOf.Add(-time.Hour)
-	const (
-		windowSize     = 200
-		newerPerSource = 201
-	)
+	const newerPerSource = finishedWindowIssues/2 + 1
 	fixture := &windowFixture{}
 	addIssue := func(finishedAt time.Time, native bool) core.FinishedTask {
-		number := len(fixture.issues) + 1
-		issue := &windowIssue{key: fmt.Sprintf("WIN-%d", number), number: number}
+		issue := fixture.addIssue(true, finishedAt)
 		start := finishedAt.Add(-time.Hour)
 		taskKey := "positional"
 		if native {
 			taskKey = "native"
 			issue.slots = []windowSlot{{key: taskKey, task: taskKey, closed: &finishedAt}}
 			issue.attempts = []windowAttempt{{
-				id: fmt.Sprintf("00000000-0000-4000-8000-%012x", number), slot: taskKey, task: taskKey, team: "WIN",
+				id: fmt.Sprintf("00000000-0000-4000-8000-%012x", issue.number), slot: taskKey, task: taskKey, team: "WIN",
 				kind: "step", role: "implementer", bound: true, started: start, ended: &finishedAt,
 			}}
 		} else {
-			issue.done, issue.closed = true, finishedAt
-			issue.steps = []windowStep{{task: taskKey, role: "implementer", place: 1, start: start, end: finishedAt}}
+			issue.steps = []windowStep{{task: taskKey, role: "implementer", team: "WIN", place: 1, start: start, end: finishedAt}}
 		}
-		fixture.issues = append(fixture.issues, issue)
 		return core.FinishedTask{IssueKey: issue.key, TaskKey: taskKey, FinishedAt: finishedAt}
 	}
 	older := []core.FinishedTask{addIssue(finish, true), addIssue(finish, false)}
@@ -388,19 +402,21 @@ func TestFinishedTaskWindowRespectsIssueAuthorSight(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	var reserved []graphstore.Node
 	for _, issue := range fixture.issues[len(older):] {
-		if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		reserved = append(reserved, graphstore.Node{
 			Kind: "issue", ID: issue.key, Supertag: "issue", State: graphstore.StateLive, MadeAt: finish,
 			MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
+	}
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, reserved...); err != nil {
+		t.Fatal(err)
 	}
 	for _, test := range []struct {
 		user string
 		want []core.FinishedTask
 	}{
-		{"alice", newer[:windowSize]},
+		{"alice", newer[:finishedWindowTasks]},
 		{"bob", older},
 	} {
 		request := httptest.NewRequestWithContext(ctx, "GET", "/", nil)
@@ -409,8 +425,6 @@ func TestFinishedTaskWindowRespectsIssueAuthorSight(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.EqualFunc(got, test.want, sameFinishedTask) {
-			t.Errorf("as %s, read %v, want %v", test.user, got, test.want)
-		}
+		assertFinishedTaskWindow(t, test.user, got, test.want)
 	}
 }
