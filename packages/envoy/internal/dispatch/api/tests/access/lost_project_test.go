@@ -161,7 +161,14 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 			})
 			var err error
 			lossGateFixture.digest, err = gateFixtureDigest(ctx, database)
-			return err
+			if err != nil {
+				return err
+			}
+			tag, err := database.Pool.Exec(ctx, "update projects set name = name || ' digest control' where key = $1", veiledProject)
+			if err != nil || tag.RowsAffected() != 1 {
+				return fmt.Errorf("digest control changed %d project rows: %v", tag.RowsAffected(), err)
+			}
+			return nil
 		},
 	})
 	got, err := gateFixtureDigest(t.Context(), database)
