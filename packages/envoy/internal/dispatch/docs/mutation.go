@@ -2630,9 +2630,6 @@ func (s *Service) refuseFailedRoom(room string, state *roomState) error {
 	return err
 }
 
-// storeRoomAhead stores, in tx, the updates that write's room took before write read it, ahead of
-// what the caller stores from that read. It refuses where the room has failed: an update that the
-// failed room dropped is in the read, and will never be stored.
 func (s *Service) storeRoomAhead(ctx context.Context, tx pgx.Tx, write *liveWrite, ahead string) error {
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, write.artifactID, write.point); err != nil {
 		return fmt.Errorf("store the room's updates ahead of %s: %w", ahead, err)

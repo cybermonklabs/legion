@@ -736,8 +736,6 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
-		// ANCHOR_MISSING applied nothing either, and the mark can still arrive with a save of the
-		// page that another process holds.
 		switch answer.RefusalCode() {
 		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name(), apicode.AnchorMissing.Name():
 			return false

@@ -1303,8 +1303,6 @@ func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 	}
 }
 
-// losesTheSave holds write where it has read the open document, fails the browser's save, so the
-// document's room fails and drops the words, and lets write go on.
 func (p *pendingRewrite) losesTheSave(t *testing.T, write func()) {
 	t.Helper()
 	evicting, failed, _ := apitest.HoldRoom(t, p.artifact)
