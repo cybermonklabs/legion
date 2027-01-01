@@ -19,7 +19,9 @@ So each module zip in `files.tar` is one that the pack's commit pins.
 `files.tar` can also hold a `.mod` file that no sums file of the commit pins, which go checked against the public checksum database during the download;
 a build that reads such a file adds its sum to `go.work.sum`, and [the build script](daemon-dispatch-skew-build.md) then exits 3.
 The test takes no pack and no module tree: it takes the two commits' objects and checkouts from `skew-repo`, below, and the two binaries.
-The target takes the Go SDK alone, the tool `go_sdk`, for `go tool test2json`, and not the tool `go`, which would bring `@go_module_proxy` into the test's inputs.
+The target takes the Go SDK alone, the tool `go_sdk`, whose `go` comes first on the test binary's `PATH`, and not the tool `go`, which would bring `@go_module_proxy` into the test's inputs.
+It also takes `//bazel/go:test2json`, the SDK's `cmd/test2json` built by one build action, as `SKEW_TEST2JSON`:
+the SDK ships no prebuilt test2json, so `go tool test2json` would build one in each arm, inside its 60 s.
 
 The target also takes the two binaries from the targets `daemon-build` and `dispatch-build`, each a `skew_go_build` of one pack, one build action of mnemonic `SkewGoBuild` that runs [`daemon-dispatch-skew-build.sh`](daemon-dispatch-skew-build.md) offline from that pack's own `files.tar`:
 the daemon's test binary, `go test -c -race ./internal/daemon`, and Dispatch, `go build -tags testhooks ./cmd/dispatch`.
@@ -127,7 +129,7 @@ A record of another kind or commit, a record without those lines, or a binary wh
 It appends each record to `sources.txt`.
 It links the checked Dispatch binary as `dispatch` in a directory of its own, the form that `LEGION_E2E_PREBUILT_ENVOY` names.
 Each arm runs the skew script with `--test-binary`, the checked daemon test binary, `--prebuilt-envoy`, that directory, and `--prebuilt-trees`, the directory of the two archives, so no arm compiles Go or checks out a commit:
-[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) unpacks each archive into its worktree and runs the binary under `go tool test2json` with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
+[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) unpacks each archive into its worktree and runs the binary under that test2json, which the launcher passes as `--test2json`, with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.
@@ -148,7 +150,7 @@ After each arm, the launcher keeps three files from the script's output.
 [`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md) writes `go-failures.txt` from that status, the tested package `github.com/sjawhar/legion/daemon/internal/daemon`, the script's log and its `test-binary.json`, at most its first 400 lines and then a line that counts the lines left out:
 first one line for each failure, the `RESULT` lines from the script's log and each failed package and failed build in the script's `test-binary.json`, then each failed package and build with go's output for it and the output block of each failed test, each block at most its first and last 30 lines.
 So a package that go could not load (`[setup failed]`), could not build (`[build failed]`), or whose test binary failed with no failed test (a bare `FAIL <package>`) is in the record too.
-`test-binary-stderr.txt` holds the standard error of `go tool test2json`, which merges the binary's own standard error into its events, without `go: downloading` lines, at most the last 200 lines.
+`test-binary-stderr.txt` holds the standard error of test2json, which merges the binary's own standard error into its events, without `go: downloading` lines, at most the last 200 lines.
 It cuts each line to 1000 bytes and replaces each run of 32 hexadecimal digits, and the password of each `postgres://` or `postgresql://` URL, with `[redacted]`;
 a 40-digit commit ID there keeps only its last 8 digits.
 A log or standard error that the launcher cannot read, or a file it cannot write, fails the arm after the launcher prints the arm's evidence.
@@ -294,7 +296,7 @@ Each of `pass/` and `failure/` holds:
 
 - `env-file.txt`, `postgres-limits.txt`, `cleanup-control.txt`, `postgres-final.txt` and `pg-stat-final.tsv`, which `skew-postgres` writes;
 
-- `go-failures.txt`, and `test-binary-stderr.txt` when the script wrote the standard error of `go tool test2json`;
+- `go-failures.txt`, and `test-binary-stderr.txt` when the script wrote the standard error of test2json;
 
 - `final-evidence.txt` and `database.txt`, the two records of the pass decision;
 
@@ -310,7 +312,7 @@ A run that stopped early lacks the files of the steps it did not reach.
   Only the Postgres container's limit and peak are this test's, and `skew-postgres` checks and records them.
   The builds' memory is the `SkewGoBuild` actions', which a remote executor bounds at 4 CPUs and 12 GiB and a local scheduler counts by their `resource_set`.
 
-- That `go test` itself, rather than the same compiled binary under `go tool test2json`, passes at the pins.
+- That `go test` itself, rather than the same compiled binary under test2json, passes at the pins.
   The compile and vet are `go test -c`'s; the run is the test binary's result under test2json, which matches `go test -json` for the named and the empty selector only.
   The pinned `testbuild` package no longer compiles Dispatch in the test: it takes the prebuilt Dispatch from `LEGION_E2E_PREBUILT_ENVOY`, with its check of the build tag `testhooks`.
 

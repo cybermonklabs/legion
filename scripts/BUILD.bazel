@@ -602,9 +602,11 @@ tool_harness_test(
         "e2e/daemon-dispatch-skew.sh",
         "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
+        "//bazel/go:test2json",
         "//bazel/sh:test-lib.sh",
         "//bazel/tools:zig-cc.sh",
     ],
+    env = {"SKEW_TEST_TEST2JSON": "$(rlocationpath //bazel/go:test2json)"},
     tools = [
         "git",
         "go_sdk",

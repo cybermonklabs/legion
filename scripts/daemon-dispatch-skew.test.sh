@@ -734,6 +734,7 @@ expect_status 0
 check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
 check "$case_name: writes the binary's exit status 0 to test-binary.exit" "$(is "$(binary_exit_file)" 0)"
 check "$case_name: says that the binary and the converter exited 0" "$(is "$(said 'test binary exited 0; go tool test2json exited 0')" 1)"
+check "$case_name: runs go tool test2json" "$(is "$(grep -cx test2json "$case_dir/go.args" || true)" 1)"
 check "$case_name: records a pass of TestAlpha in verdict.tsv" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestAlpha PASS 1 0 0)")"
 check "$case_name: runs the binary in the daemon worktree's package directory" "$(contains "$(sed -n 1p "$case_dir/binary.env")" '/daemon/packages/daemon/internal/daemon$')"
 check "$case_name: gives the binary the prebuilt Dispatch, no LEGION_TEST_BUILD_BAZEL and GOPROXY=off" "$(is "$(sed -n '2,4p' "$case_dir/binary.env")" "$(realpath "$work/envoy")"$'\n'unset$'\n'off)"
@@ -795,6 +796,32 @@ check "$case_name: runs the binary in the daemon worktree's package directory" "
 check "$case_name: gives the binary a Dispatch worktree unpacked from the archive of the Dispatch commit" "$(is "$(sed -n 6p "$case_dir/binary.env")" 'current tree from its archive')"
 check "$case_name: unpacks each archive without its times" "$(is "$(grep -c -- '^-xmf$' "$case_dir/argv/tar.args")" 2)"
 check "$case_name: unpacks the archive of each commit" "$(is "$(grep -cxF -e "$real_trees/$historical_commit.tar" -e "$real_trees/$current_commit.tar" "$case_dir/argv/tar.args")" 2)"
+test2json=$TEST_SRCDIR/${SKEW_TEST_TEST2JSON:?the test names the prebuilt test2json in SKEW_TEST_TEST2JSON}
+with_converter=("${with_trees[@]}" --test2json "$test2json")
+case_name='the prebuilt form with --test2json: a test binary whose named test passes'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_converter[@]}"
+expect_status 0
+check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
+check "$case_name: says that the binary and the prebuilt test2json exited 0" "$(is "$(said 'test binary exited 0; test2json exited 0')" 1)"
+check "$case_name: runs no go tool test2json" "$(is "$(grep -cx test2json "$case_dir/go.args" || true)" 0)"
+check "$case_name: records a pass of TestAlpha in verdict.tsv" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestAlpha PASS 1 0 0)")"
+mode=binary-exit7
+case_name='the prebuilt form with --test2json: a test binary that prints a passing test and PASS, then exits 7'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_converter[@]}"
+expect_status 1
+check "$case_name: writes the binary's own exit status 7 to test-binary.exit" "$(is "$(binary_exit_file)" 7)"
+check "$case_name: says that the binary exited 7 and the prebuilt test2json 1, and SKEW FAIL" "$(is "$(said 'test binary exited 7; test2json exited 1'):$(said 'SKEW FAIL')" 1:1)"
+mode=pass
+case_name='--test2json without a test binary'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' --test2json "$test2json"
+expect_status 2
+check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --test2json goes with --test-binary and --prebuilt-envoy')" 1)"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+case_name='--test2json that is no executable file'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --test2json "$work/envoy"
+expect_status 2
+check "$case_name: is refused" "$(is "$(said "daemon-dispatch-skew: --test2json is no executable file: $work/envoy")" 1)"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
 mode=binary-sums
 case_name='the prebuilt form with --prebuilt-trees: a test binary that changes the go.sum of the Dispatch worktree'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"

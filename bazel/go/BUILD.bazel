@@ -242,6 +242,8 @@ go_sdk_command(
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/skew-live:__pkg__",
         "//tools/models/internal/runner:__pkg__",
     ],
 )

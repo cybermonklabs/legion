@@ -93,6 +93,8 @@ In the daemon worktree's `packages/daemon/internal/daemon`, with `LEGION_TEST_BU
 The binary's environment is that of go test above, with `GOROOT/bin` first on `PATH`, `PWD` the package directory, `LEGION_E2E_PREBUILT_ENVOY=<directory>`, `GOPROXY=off`, `GOTOOLCHAIN=local` and `GOFLAGS=-mod=readonly`.
 In command mode the converter marks the package `fail` when the process fails, also after a framed `PASS`, as `go test -json` does.
 The script reads the status back from that file, writes `UNKNOWN` there in its place when the wrapper wrote no whole number, and prints `test binary exited <status>; go tool test2json exited <n>`.
+`--test2json <file>` goes with `--test-binary`: the script then runs `<file>`, an executable build of the SDK's `cmd/test2json`, in place of `go tool test2json`, and the line ends `test2json exited <n>`.
+The SDK ships no prebuilt test2json, so `go tool test2json` builds one into the go command's build cache before it runs it.
 The converter exits 1 for any failed child, so the script requires it to exit 0 exactly when the status is 0, and exits 3 otherwise.
 The verdict takes the status that the wrapper wrote to `test-binary.exit`, never the converter's.
 This is the test binary's result under test2json, not a go test verdict.
@@ -141,7 +143,7 @@ These pages describe the parts of the test:
 
 - [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md), which imports both packs and archives each commit's checkout in a build action.
 
-- [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from the test binary's events under `go tool test2json`.
+- [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from the test binary's events under test2json.
 
 - [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the fetch script downloads the Go modules that the commit pins.
 
@@ -155,7 +157,7 @@ A failed or skipped test prevents a passing run.
 So do a test that ran fewer times than `--count`, a nonzero go test exit, and a run in which no test reported a result (`SUMMARY UNKNOWN`).
 In a local run, once go test has ended, the script writes go test's own exit status, a whole number and a newline, to `go-test.exit` in `--out`, before its verdict, and prints `go test exited <n>` for people;
 a program that judges the run reads the file, since the log also holds whatever the tests printed.
-In the prebuilt form the file is `test-binary.exit`, with the test binary's own exit status or `UNKNOWN`, and the line is `test binary exited <status>; go tool test2json exited <n>`.
+In the prebuilt form the file is `test-binary.exit`, with the test binary's own exit status or `UNKNOWN`, and the line is `test binary exited <status>; go tool test2json exited <n>`, or `test2json exited <n>` with `--test2json`.
 In a local run, after go test, the script lists each `.sum` file that go test changed or added in either worktree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
 In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
 The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
@@ -212,6 +214,9 @@ A binary whose named test passes gets `SKEW PASS`, runs in the daemon worktree's
 A binary that changes the tracked `packages/envoy/go.sum` of the Dispatch worktree fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`.
 As a control, a copy of the script that runs no `git read-tree HEAD` fails the passing binary with exit status 3 and names the Dispatch worktree's `go.sum` as untracked.
 The test also checks that `--prebuilt-trees` needs `--test-binary`, that a path that is no directory is refused, and that a directory that lacks the Dispatch commit's archive is refused before any external command.
+With `--test2json`, the build of `//bazel/go:test2json`, the passing binary gets `SKEW PASS`, the line `test binary exited 0; test2json exited 0` and its verdict row, and the script runs no `go tool test2json`, which the run without `--test2json` does;
+the binary that exits 7 gets a `test-binary.exit` of 7 and the line `test binary exited 7; test2json exited 1`.
+`--test2json` without `--test-binary`, and a path that is no executable file, are refused before any external command.
 A stand-in `skew-postgres` records its arguments and environment.
 The test requires the pinned image by its digest, or the local tag of `SKEW_PG_TAG` with the digest as `--pin`, a container name under the prefix, exactly the six server settings with `max_connections=1039`, the env file `postgres.env` with mode 0600 and the one key `POSTGRES_PASSWORD`, the evidence and private directories, and `TESTCONTAINERS_RYUK_DISABLED=true` for the start and the removal although the caller set `false`.
 A copy of the script that starts its Postgres with `max_connections=100` fails the check of the server settings.

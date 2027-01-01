@@ -1,3 +1,5 @@
+"""daemon_dispatch_skew_live_test: the two arms of the live daemon and Dispatch skew test, one target each."""
+
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "deadline_test", "docker_images_check")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "tool_attributes")
@@ -5,6 +7,7 @@ load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "tool_attribute
 _IMAGE = "//bazel/images:ci_pgvector_textsearch"
 _LAUNCHER = "//scripts:e2e/daemon-dispatch-skew-live.sh"
 _SKEW_POSTGRES = "//packages/envoy/internal/skewpostgres/cmd/skew-postgres"
+_TEST2JSON = "//bazel/go:test2json"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _REPO = "skew-repo"
 _REPO_GROUPS = {
@@ -43,6 +46,14 @@ def _build_files(build):
     }
 
 def daemon_dispatch_skew_live_test(name):
+    """Declares the pass arm as name and the failure arm as name without _test and with _failure_test.
+
+    Each arm is a small deadline_test of 60 s that runs scripts/e2e/daemon-dispatch-skew-live.sh with the
+    pinned Postgres image, the skew-repo archives and the two binaries that build actions made.
+
+    Args:
+      name: the pass arm's name, which ends in _test.
+    """
     tags = ["requires-docker"]
     input_labels = _repo_files()
     for variable, build in _BUILDS.items():
@@ -56,11 +67,13 @@ def daemon_dispatch_skew_live_test(name):
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _LAUNCHER,
         "SKEW_PG_TAG": IMAGE_TAGS[_IMAGE],
         "SKEW_POSTGRES_BINARY": "$(rlocationpath %s)" % _SKEW_POSTGRES,
+        "SKEW_TEST2JSON": "$(rlocationpath %s)" % _TEST2JSON,
         "SKEW_WITH_TOOLS": "$(rlocationpath %s)" % _WITH_TOOLS,
     } | {variable: "$(rlocationpath %s)" % label for variable, label in input_labels.items()}
     data = merge_data([
         _LAUNCHER,
         _SKEW_POSTGRES,
+        _TEST2JSON,
         _WITH_TOOLS,
         "//scripts:e2e/daemon-dispatch-skew-event.jq",
         "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",

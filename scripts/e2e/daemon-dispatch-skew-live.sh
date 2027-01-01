@@ -352,6 +352,7 @@ ln -s "$runfiles/${SKEW_DAEMON_TREE:?}" "$work/trees/$daemon.tar"
 ln -s "$runfiles/${SKEW_DISPATCH_TREE:?}" "$work/trees/$dispatch.tar"
 step repo-linked
 test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
+test2json=$runfiles/${SKEW_TEST2JSON:?}
 check_build_record daemon "$test_binary" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
   e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
 check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
@@ -495,7 +496,7 @@ run_arm() {
   relay=$!
   TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
-    --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" --prebuilt-trees "$work/trees" \
+    --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" --prebuilt-trees "$work/trees" --test2json "$test2json" \
     >&"$relay_fd" 2>&1 {relay_fd}>&- &
   child=$!
   exec {relay_fd}>&-

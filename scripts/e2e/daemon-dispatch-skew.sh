@@ -2,7 +2,7 @@
 set -euo pipefail
 set +x
 
-daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false test_binary='' prebuilt_envoy='' prebuilt_trees=''
+daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false test_binary='' prebuilt_envoy='' prebuilt_trees='' test2json=''
 root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
 skew_postgres='' pg_evidence='' pg_private=''
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
@@ -69,12 +69,13 @@ trap "trap '' INT TERM HUP; exit 129" HUP
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --job) job=true; shift ;;
-    --daemon-ref|--dispatch-ref|--run|--group|--count|--out|--test-binary|--prebuilt-envoy|--prebuilt-trees)
+    --daemon-ref|--dispatch-ref|--run|--group|--count|--out|--test-binary|--prebuilt-envoy|--prebuilt-trees|--test2json)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
         --daemon-ref) daemon_ref=$2 ;; --dispatch-ref) dispatch_ref=$2 ;; --run) pattern=$2 ;;
         --group) group=$2 ;; --count) count=$2 ;; --out) out=$2 ;;
         --test-binary) test_binary=$2 ;; --prebuilt-envoy) prebuilt_envoy=$2 ;; --prebuilt-trees) prebuilt_trees=$2 ;;
+        --test2json) test2json=$2 ;;
       esac
       shift 2 ;;
     *) refuse "unknown argument: $1" ;;
@@ -101,6 +102,12 @@ if [ -n "$prebuilt_trees" ]; then
   [ -n "$test_binary" ] || refuse '--prebuilt-trees goes with --test-binary and --prebuilt-envoy'
   resolved=$(realpath -e -- "$prebuilt_trees") && [ -d "$resolved" ] || refuse "--prebuilt-trees is no directory: $prebuilt_trees"
   prebuilt_trees=$resolved
+fi
+converter='go tool test2json'
+if [ -n "$test2json" ]; then
+  [ -n "$test_binary" ] || refuse '--test2json goes with --test-binary and --prebuilt-envoy'
+  resolved=$(realpath -e -- "$test2json") && [ -f "$resolved" ] && [ -x "$resolved" ] || refuse "--test2json is no executable file: $test2json"
+  test2json=$resolved converter=test2json
 fi
 if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ]; }; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
@@ -396,19 +403,21 @@ PY
 form=go-test
 if [ -n "$test_binary" ]; then
   form=test-binary
-  goroot=$(go env GOROOT) || die 'could not read GOROOT, whose go tool test2json runs the test binary'
-  echo "test binary $test_binary -test.count=$count under go tool test2json in $daemon_tree/packages/daemon/internal/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree, LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy"
+  goroot=$(go env GOROOT) || die "could not read GOROOT, whose go is on the test binary's PATH"
+  echo "test binary $test_binary -test.count=$count under ${test2json:-go tool test2json} in $daemon_tree/packages/daemon/internal/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree, LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy"
 else
   echo "go test  -race -count=$count in $daemon_tree/packages/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree"
 fi
 run_tests() {
+  local -a convert=(go tool test2json)
+  [ -z "$test2json" ] || convert=("$test2json")
   if [ "$form" = test-binary ]; then
     cd "$daemon_tree/packages/daemon/internal/daemon" || exit
     unset LEGION_TEST_BUILD_BAZEL
     PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
       LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn \
       LEGION_TEST_OMP=$omp GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly SKEW_STATUS_FILE=$log_dir/test-binary.exit \
-      go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/daemon \
+      "${convert[@]}" -t -p github.com/sjawhar/legion/daemon/internal/daemon \
       bash -c '"$@"; status=$?; echo "$status" >"$SKEW_STATUS_FILE"; exit "$status"' skew-test \
       "$test_binary" -test.v=test2json -test.paniconexit0 -test.timeout="$((60 * count))m" -test.count="$count" -test.run "$pattern"
   else
@@ -447,19 +456,19 @@ fi
 echo "wal_lsn_after_go_test=$wal_after"
 echo "wal_bytes_during_go_test=$wal_bytes"
 if [ -s "$log_dir/$form.stderr.log" ]; then
-  if [ "$form" = go-test ]; then echo "--- go test's standard error"; else echo "--- go tool test2json's standard error"; fi
+  if [ "$form" = go-test ]; then echo "--- go test's standard error"; else echo "--- $converter's standard error"; fi
   cat "$log_dir/$form.stderr.log"
 fi
 if [ "$form" = go-test ]; then
   echo "go test exited $status"
 else
-  echo "test binary exited $status; go tool test2json exited ${statuses[0]}"
+  echo "test binary exited $status; $converter exited ${statuses[0]}"
 fi
 echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - start_seconds)) s"
 [ "${statuses[1]}" = 0 ] && [ "${statuses[2]}" = 0 ] && [ "$stderr_status" = 0 ] || die 'could not write the test log'
 [ "${statuses[3]}" -le 1 ] || die "the result reader failed (exit ${statuses[3]})"
 if [ "$form" = test-binary ] && { [ "$status" = 0 ] || [ "${statuses[0]}" = 0 ]; } && [ "$status" != "${statuses[0]}" ]; then
-  die "go tool test2json exited ${statuses[0]} and the test binary $status: the converter must exit 0 exactly when the binary did"
+  die "$converter exited ${statuses[0]} and the test binary $status: the converter must exit 0 exactly when the binary did"
 fi
 # go in a workspace adds the sum of a module that no sums file of the build pins to go.work.sum, even
 # with -mod=readonly. A sums file that go test changed, added or wrote where .gitignore hides it means
