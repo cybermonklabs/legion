@@ -66,6 +66,12 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 	return read, nil
 }
 
+// ErrNoMessage says that the stream's leader returned no message for the number or the filter that a read asked for.
+// It never proves the message absent: nats-server v2.15.4 gives the same answer for a load error and from a leader
+// that lost its quorum (server/jetstream_api.go). A caller proves absence only by a bound that it reads after the
+// miss and that a stale answer can only weaken, such as the stream's first sequence above the place searched.
+var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
+
 // ErrWrongSequence means that a server returned another number instead of the requested message.
 var ErrWrongSequence = fmt.Errorf("bus: the stream returned a different sequence: %w", ErrOtherAnswer)
 
@@ -127,7 +133,7 @@ type StreamValue struct {
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
 // the leader goes on listing a message that it does not return. A server can give one request the answer
 // of another, so each read here refuses an answer that names another stream, or a subject outside the one
-// it asked for.
+// it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := lastStored(ctx, api, stream, subject)
 	if LeaderReturnedNoMessage(err) {
@@ -138,13 +144,20 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	stored, err := storedKey(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
-	if err == nil {
-		err = refuseOutside(subject, stored.Subject)
-	}
-	if err != nil {
-		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
+	if stored, err = onSubject(subject, stored, err); err != nil {
+		return stored, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
 	return stored, nil
+}
+
+func onSubject(asked string, stored StreamValue, err error) (StreamValue, error) {
+	if err != nil && !errors.Is(err, ErrBrokenHeader) {
+		return StreamValue{}, err
+	}
+	if outside := refuseOutside(asked, stored.Subject); outside != nil {
+		return StreamValue{}, outside
+	}
+	return stored, err
 }
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
@@ -155,17 +168,15 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
-	if err == nil {
-		err = refuseOutside(filter, stored.Subject)
-	}
-	if err == nil && stored.Seq < seq {
-		err = fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
+	stored, err = onSubject(filter, stored, err)
+	if stored.Seq != 0 && stored.Seq < seq {
+		stored, err = StreamValue{}, fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
 	}
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
 	if err != nil {
-		return StreamValue{}, fmt.Errorf("bus: read stream %s's next message on %s from sequence %d: %w", stream, filter, seq, err)
+		return stored, fmt.Errorf("bus: read stream %s's next message on %s from sequence %d: %w", stream, filter, seq, err)
 	}
 	return stored, nil
 }
