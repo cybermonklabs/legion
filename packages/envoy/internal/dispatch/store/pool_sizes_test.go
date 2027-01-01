@@ -226,7 +226,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with default options: %v", err)
 	}
 	t.Cleanup(plain.Pool.Close)
-	plainRequest, err := OpenRequestPool(ctx, plain.Pool)
+	plainRequest, err := openRequestPoolAtItsShare(ctx, plain.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
 			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, workerSharedPoolSize)
 	}
-	request15, err := OpenRequestPool(ctx, withIdle.Pool)
+	request15, err := openRequestPoolAtItsShare(ctx, withIdle.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

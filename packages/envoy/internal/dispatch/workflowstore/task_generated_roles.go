@@ -463,7 +463,7 @@ func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *Ta
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
-	if attempt.Report.Commit != "" || !PlanTask(attempt.Definition).Checking() {
+	if checkedCommit(attempt) != "" || !PlanTask(attempt.Definition).Checking() {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {

@@ -5,18 +5,35 @@ package routes_test
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+func TestTheReferenceSummaryAdmitsTheReadersOfTheReferencesRead(t *testing.T) {
+	t.Parallel()
+	declared := map[string]core.ApiRouteForTest{}
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		declared[route.Method+" "+route.Pattern] = route
+	}
+	list, listed := declared["GET /api/v2/issues/{key}/references"]
+	summary, summarized := declared["GET /api/v2/issues/{key}/reference-summary"]
+	if !listed || !summarized {
+		t.Fatalf("the server declares the references read (%t) and its summary (%t), want both", listed, summarized)
+	}
+	if !reflect.DeepEqual(summary.Caller, list.Caller) || summary.Sight != list.Sight {
+		t.Fatalf("the summary admits the callers %+v at the sight %v, and the references read %+v at %v", summary.Caller, summary.Sight, list.Caller, list.Sight)
+	}
+}
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()

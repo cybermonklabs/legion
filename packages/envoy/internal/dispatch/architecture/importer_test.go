@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1970,7 +1971,7 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
 	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
-		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || sqlstatetest.InText(err.Error(), pgerrcode.UniqueViolation) {
 		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string

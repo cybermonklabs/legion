@@ -15,11 +15,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -97,7 +98,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					gates.Taken()
 					response := tour.Send(t, route, request, "")
 					visits.Add(route)
-					for sender, sql := range gates.UntimedQuestions() {
+					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
 						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
 					if response.Code != step.Status {
@@ -167,7 +168,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			if step.Method == http.MethodGet {
 				continue
 			}
-			if tour.StepRoute(t, step).Body.Kind == api.BodyNoneForTest {
+			if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
@@ -308,7 +309,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
-			if !core.KeyedMethodForTest(route) {
+			if !usecases.KeyedMethodForTest(route) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {

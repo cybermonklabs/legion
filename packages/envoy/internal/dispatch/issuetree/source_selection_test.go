@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -80,7 +81,7 @@ func selectionIndexDocument(t *testing.T, tx pgx.Tx, doc selectionDocument, mark
 		values ($1,1,$2,'[{"kind":"user","id":"alice"}]') returning created_at`, doc.id, markdown).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	_, won, stated, err := refs.IndexBlocks(t.Context(), tx, versions.HeadForm, doc.id, 1, at, markdown, indexed,
+	_, won, stated, err := refsindex.IndexBlocks(t.Context(), tx, versions.HeadForm, doc.id, 1, at, markdown, indexed,
 		nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index the selection document (won %t): %v", won, err)
@@ -96,8 +97,15 @@ func selectionServes(t *testing.T, tx pgx.Tx, doc selectionDocument, block, targ
 		values ($1,$2,$3,'block',$4,'serves',1,array['requirement'])`, doc.id, block, doc.ref+"#"+block, target)
 }
 
+func selectionReread(source *StoreSource) *StoreSource {
+	reread := *source
+	reread.placed = map[branchOwner]bool{}
+	return &reread
+}
+
 func selectionChildren(t *testing.T, source *StoreSource, parent Position, want ...string) {
 	t.Helper()
+	source = selectionReread(source)
 	var got []string
 	for page := 0; ; page++ {
 		if page > len(want) {
@@ -138,6 +146,7 @@ func selectionChildren(t *testing.T, source *StoreSource, parent Position, want 
 
 func selectionPage(t *testing.T, source *StoreSource) displaymodel.IssueTreeRead {
 	t.Helper()
+	source = selectionReread(source)
 	root := displaymodel.IssueTreeNode{Kind: "issue", ID: "TREE-1", Text: "Source selection"}
 	page, err := Page(t.Context(), unprepared{source}, Position{Kind: root.Kind, ID: root.ID}, &root,
 		displaymodel.IssueTreeRead{Issue: root.ID}, func(p Position) *string { return &p.After }, MaxChildren)

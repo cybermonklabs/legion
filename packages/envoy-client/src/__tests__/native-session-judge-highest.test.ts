@@ -81,6 +81,22 @@ test("only the page of a read from the start lowers the number, and a live copy 
   expect(b.judge.faults).toContain(lower);
 });
 
+test("a put-off message that comes again from memory raises no number, though a live copy of it came meanwhile", () => {
+  for (const isPutOff of [true, false]) {
+    const b = new Bench();
+    b.signed();
+    b.answer(b.send(read), { ...page([copy(2)]), through: through(2) });
+    b.judge.given(itemOf(2), b.seen);
+    if (isPutOff) b.judge.said(ID(2), "not-now", false, b.now);
+    b.answer(b.send(read), { ...page(), through: through(1) });
+    b.judge.live("mailbox-1", 2n, ID(2));
+    b.now += 5_000;
+    b.judge.given(itemOf(2), b.seen);
+    b.send(from(1));
+    expect(b.judge.faults.includes(lower)).toBe(!isPutOff);
+  }
+});
+
 test("a number that a message was only heard under is forgotten once the place has passed it", () => {
   const b = new Bench();
   b.signed();
