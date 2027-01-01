@@ -671,7 +671,7 @@ func TestEachCallOfFanoutsGrantCrosses(t *testing.T) {
 		var imported []string
 		for _, i := range mustAccount(t, l, "FANOUT").ServiceImports {
 			imported = append(imported, i.Subject)
-			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects"} {
+			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects", "KV_legion_agents"} {
 				if slices.Contains(strings.Split(i.Subject, "."), stream) {
 					require.Equal(t, containmentHolderAt(step, stream), i.From, i.Subject)
 				}
@@ -1766,6 +1766,46 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
 		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
 	}
+}
+
+// The operator signs in to CLIENTS, so each of its calls for the check of a slice's note reaches the
+// account that holds the store, and no other call of fan-out's bucket or the mailboxes crosses.
+func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
+	t.Parallel()
+	const fanout, mailboxes = "KV_envoy_fanout", "ENVOY_MAILBOXES"
+	calls := map[string]string{
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS":         "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES":             mailboxes,
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":                 "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES":                     mailboxes,
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*": fanout,
+		"$KV.envoy_fanout.sign.*":                                    fanout,
+	}
+	for _, step := range declaredSteps {
+		l := declared(t, step, Inputs{})
+		for call, stream := range calls {
+			var from []string
+			for _, i := range mustAccount(t, l, "CLIENTS").ServiceImports {
+				if bus.SubjectContains(i.Subject, call) {
+					from = append(from, i.From)
+				}
+			}
+			require.Equal(t, []string{holderOf(l, stream)}, from, "the accounts from which CLIENTS takes %s at %s", call, step)
+		}
+	}
+
+	contained := declared(t, StepContainment, Inputs{})
+	var crossed []string
+	for stream, own := range map[string][]string{fanout: {"$KV.envoy_fanout.>"}, mailboxes: nil} {
+		services, _ := importsReaching(t, contained, "CLIENTS", stream, own...)
+		for _, i := range services {
+			crossed = append(crossed, i.Subject)
+		}
+	}
+	require.ElementsMatch(t, []string{
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*", "$KV.envoy_fanout.sign.*",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+	}, crossed, "CLIENTS' imports that reach %s and %s after the containment cut", fanout, mailboxes)
 }
 
 func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
