@@ -127,7 +127,19 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	if renewing.Err() != nil {
 		t.Fatal("the agent stopped because its own context ended, not because the renewal panicked")
 	}
-	if logged := logs.String(); strings.Count(logged, " panicked\"") != 2 || strings.Count(logged, " panic_type=runtime.") != 2 {
+	logged := logs.String()
+	panics := map[string]bool{}
+	for line := range strings.Lines(logged) {
+		_, doing, panicked := strings.Cut(line, `msg="dispatch: `)
+		if doing, _, panicked = strings.Cut(doing, ` panicked"`); !panicked {
+			continue
+		}
+		if !strings.Contains(line, " panic_type=runtime.") {
+			t.Fatalf("the panic of %q logs no type of its value:\n%s", doing, logged)
+		}
+		panics[doing] = true
+	}
+	if !panics["claim a command-bar run"] || !panics["renew the command-bar leases"] {
 		t.Fatalf("the two panics log no line each with the type of its value:\n%s", logged)
 	}
 }
