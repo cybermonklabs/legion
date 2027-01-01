@@ -59,6 +59,12 @@ const THREADS_WIDTHS = [
 ] as const;
 const INBOX_LIST = "[data-testid='inbox-list']";
 
+interface InboxDecision {
+  readonly block: string;
+  readonly id: string;
+  readonly name: string;
+}
+
 function paragraphs(document: string, from: number, count: number): string[] {
   return Array.from({ length: count }, (_, index) => [
     `Paragraph ${from + index} of the ${document} says what the rollout needs at step ${from + index}, in words long enough to fill a line or two of the page.`,
@@ -357,6 +363,26 @@ async function expectBackAtTheRow(
   return next;
 }
 
+async function decisionWithARowAfter(page: Page, seeded: Seeded): Promise<InboxDecision> {
+  const decisions: readonly InboxDecision[] = [
+    { block: FAR, id: seeded.far, name: "the far decision's row" },
+    { block: SECOND, id: seeded.second, name: "the second decision's row" },
+    { block: PLAN, id: seeded.plan, name: "the plan decision's row" },
+  ];
+  await expect(inboxList(page).locator(`[data-inbox-row="${seeded.far}"]`)).toBeAttached();
+  const order = await inboxList(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row") ?? ""));
+  const found = decisions.find(({ id }) => {
+    const at = order.indexOf(id);
+    return at !== -1 && at < order.length - 1;
+  });
+  console.log(
+    `the Inbox lists ${order.length} rows; the case takes ${found?.name ?? "no decision"}`
+  );
+  expect(found, "a seeded decision has a row after it in the Inbox").toBeDefined();
+  return found as InboxDecision;
+}
 async function rowAfter(page: Page, list: string, rowId: string): Promise<string> {
   const next = await page.evaluate(
     ([selector, id]) => {
@@ -696,11 +722,12 @@ test("in the Inbox's two columns at 1440 px, Back after o on a decision puts its
   const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone");
-  const far = inboxList(page).locator(`[data-inbox-row="${seeded.far}"]`);
-  await walkTo(page, far, "the far decision's row");
-  await expect(selectedRow(page), "j opened the far decision").toHaveAttribute(
+  const decision = await decisionWithARowAfter(page, seeded);
+  const far = inboxList(page).locator(`[data-inbox-row="${decision.id}"]`);
+  await walkTo(page, far, decision.name);
+  await expect(selectedRow(page), `j opened ${decision.name}`).toHaveAttribute(
     "data-inbox-row",
-    seeded.far
+    decision.id
   );
   const reply = page.getByTestId("inbox-pane").locator("textarea").first();
   await reply.fill(DRAFT);
@@ -708,7 +735,7 @@ test("in the Inbox's two columns at 1440 px, Back after o on a decision puts its
   await expect(far, "Escape from the words gave the Inbox's row the focus").toBeFocused();
   await far.evaluate((row) => row.scrollIntoView({ block: "center" }));
   const next = await expectBackAtTheRow(page, INBOX_LIST, far, async () => {
-    await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
+    await expectLandedAt(page, `${spec}#b-${decision.block}`, `the Inbox's o on ${decision.name}`);
   });
   await expect(reply, "the words stayed in the Inbox's reply box").toHaveValue(DRAFT);
   await page.keyboard.press("j");
@@ -732,17 +759,18 @@ test("in the Inbox's one column at 800 px, Back after o on a decision puts its r
   await page.setViewportSize({ height: 900, width: 800 });
   await page.goto("/?assignee=everyone");
   await expect(readingView(page)).toHaveCount(0);
-  const far = inboxList(page).locator(`[data-inbox-row="${seeded.far}"]`);
-  await stepTo(page, far, "the far decision's row");
+  const decision = await decisionWithARowAfter(page, seeded);
+  const far = inboxList(page).locator(`[data-inbox-row="${decision.id}"]`);
+  await stepTo(page, far, decision.name);
   await page.keyboard.press("Enter");
-  await expect(readingViewOf(page, seeded.far), "Enter opened the far decision").toBeVisible();
+  await expect(readingViewOf(page, decision.id), `Enter opened ${decision.name}`).toBeVisible();
   const reply = readingView(page).locator("textarea").first();
   await reply.fill(DRAFT);
   await backToList(page);
-  await expect(far, "the list gave the far decision's row the focus").toBeFocused();
+  await expect(far, `the list gave ${decision.name} the focus`).toBeFocused();
   await far.evaluate((row) => row.scrollIntoView({ block: "center" }));
   const next = await expectBackAtTheRow(page, INBOX_LIST, far, async () => {
-    await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
+    await expectLandedAt(page, `${spec}#b-${decision.block}`, `the Inbox's o on ${decision.name}`);
   });
   await page.keyboard.press("j");
   await expect(
@@ -750,11 +778,11 @@ test("in the Inbox's one column at 800 px, Back after o on a decision puts its r
     "j went on from the Inbox's row"
   ).toBeFocused();
   await page.keyboard.press("k");
-  await expect(far, "k went back to the far decision's row").toBeFocused();
+  await expect(far, `k went back to ${decision.name}`).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(
-    readingViewOf(page, seeded.far),
-    "Enter opened the far decision again"
+    readingViewOf(page, decision.id),
+    `Enter opened ${decision.name} again`
   ).toBeVisible();
   await expect(
     readingView(page).locator("textarea").first(),
