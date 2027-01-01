@@ -616,6 +616,13 @@ type rig struct {
 	// socket was opened for beside the request it carried.
 	dialledForMu sync.Mutex
 	dialledFor   map[string]string
+	// standing is how many timers stood at the moment at, the end of the bound of the readings that
+	// the last tick woke (watchTick), before it woke them. Ten minutes on, a call's own timer for lost
+	// contact stands there, which is no reading that still runs (awaitWatchesArmed).
+	standing struct {
+		at     time.Time
+		timers int
+	}
 
 	service *proxyrulestest.Service
 
@@ -916,6 +923,8 @@ func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
 	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
+	r.standing.at = fake.Now().Add(watchInterval + watchReadBound)
+	r.standing.timers = armedAt(fake, r.standing.at)
 	fake.Advance(watchInterval)
 }
 

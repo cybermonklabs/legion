@@ -282,9 +282,14 @@ func watchMembers(s *Server, grantID string) int {
 
 // armedAt is how many timers are pending on fake at at.
 func armedAt(fake *clocktest.Fake, at time.Time) int {
+	return countAt(fake.Armed(), at)
+}
+
+// countAt is how many of armed are at at.
+func countAt(armed []time.Time, at time.Time) int {
 	n := 0
-	for _, armed := range fake.Armed() {
-		if armed.Equal(at) {
+	for _, deadline := range armed {
+		if deadline.Equal(at) {
 			n++
 		}
 	}
@@ -296,11 +301,13 @@ func armedAt(fake *clocktest.Fake, at time.Time) int {
 // tick woke has then ended.
 func awaitWatchesArmed(t *testing.T, r *rig, due time.Time) {
 	t.Helper()
-	fake := r.fake(t)
+	fake, bound, standing := r.fake(t), due.Add(watchReadBound-watchInterval), 0
+	if r.standing.at.Equal(bound) {
+		standing = r.standing.timers
+	}
 	fake.AwaitArmedCountAt(t, "the watch of every grant to arm again as its reading started", due, len(watchedGrantIDs(r.proxy)))
-	testwait.Until(t, "the watch's readings to end", func() (struct{}, bool) {
-		return struct{}{}, readingsEnded(r.proxy, fake, due.Add(-watchInterval))
-	})
+	fake.AwaitArmedWhere(t, "the watch's readings to end", func(armed []time.Time) bool { return countAt(armed, bound) <= standing })
+	testwait.Until(t, "the watch's reads of the values to end", func() (struct{}, bool) { return struct{}{}, !readingValues(r.proxy) })
 }
 
 // readingsEnded is whether each reading that the watch started at start has ended, once the timer of
@@ -308,17 +315,19 @@ func awaitWatchesArmed(t *testing.T, r *rig, due time.Time) {
 // hold is armed before that timer and taken down once both have returned (watchGrant), and the
 // reading has marked its read of the values by then (readValues).
 func readingsEnded(s *Server, fake *clocktest.Fake, start time.Time) bool {
-	if armedAt(fake, start.Add(watchReadBound)) > 0 {
-		return false
-	}
+	return armedAt(fake, start.Add(watchReadBound)) == 0 && !readingValues(s)
+}
+
+// readingValues is whether the watch reads the values of any grant now.
+func readingValues(s *Server) bool {
 	s.carried.mu.Lock()
 	defer s.carried.mu.Unlock()
 	for _, g := range s.carried.watches {
 		if g.readingValues {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // readCounts is how many connection reads each placeholder has had so far.
