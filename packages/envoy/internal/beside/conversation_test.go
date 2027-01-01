@@ -110,6 +110,7 @@ func TestAMessageOnItsWayIsNotTakenBack(t *testing.T) {
 	r.Put(Message{ID: "news", Blocks: textBlocks("text of news"), Quiet: true}, func(string) {})
 	h.awaitAsked(1)
 	require.False(t, r.TakeBack("news"))
+	require.False(t, r.Forget("news"))
 }
 
 // The model may have read it, although the launcher holds it back now.
@@ -913,6 +914,38 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(began), longestWait, "a refused message must not come again at once")
 	h.save()
 	r.wantSettled("m1")
+}
+
+func TestAMessageThatIsForgottenJustBeforeItIsSent(t *testing.T) {
+	t.Parallel()
+	c := NewConversation(nil, nil)
+	c.Put(Message{ID: "loss"}, func(string) {})
+	e, _, _ := c.next()
+	require.True(t, c.Forget("loss"))
+	c.send(t.Context(), nil, nil, e)
+	require.Equal(t, toSend, e.state)
+}
+
+func TestAForgottenMessageIsNotOfferedAgain(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.refuses["loss"] = true
+	r := join(t, h)
+	r.put("loss")
+	testwait.Eventually(t, "the launcher to refuse the message", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.entry("loss").refused > 0
+	})
+	require.True(t, r.Forget("loss"))
+	h.mu.Lock()
+	delete(h.refuses, "loss")
+	h.mu.Unlock()
+	r.Put(Message{ID: "again", Blocks: textBlocks("text of again"), Quiet: true}, func(string) {})
+	r.put("m1")
+	h.waitFor("m1", "again")
+	time.Sleep(longestWait + time.Second)
+	h.waitFor("m1", "again")
 }
 
 // The second can say that the first is over.

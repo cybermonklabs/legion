@@ -69,7 +69,10 @@ const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds
 // project is private, and when its pull request's repository is private.
 func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
+	if !store.HoldsViews() {
+		t.Fatal("the stage segments fixture must hold its refreshable views at startup")
+	}
+	needViews(t, store, timelineRefresh, ciRefresh, segmentsRefresh)
 	f, inserts := visitSegmentsFixture(t)
 	f.send(store)
 	admin := store.Client(telemetrytest.Admin)
@@ -79,8 +82,8 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		}
 	}
 	refreshTimeline(t, store)
-	refreshCI(t, store)
-	refreshSegments(t, store)
+	refreshView(t, store, ciRefresh)
+	refreshView(t, store, segmentsRefresh)
 
 	want := strings.Join([]string{
 		"implementer\t1\tci\t2400\t7200\t['10:10-10:40','11:00-11:10']",

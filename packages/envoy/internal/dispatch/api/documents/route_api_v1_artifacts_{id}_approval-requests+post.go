@@ -26,7 +26,9 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"PLAN_APPROVED_BY_REVIEW for an issue plan. A plan review approves that plan. A project document " +
 		"named plan.md is not an issue plan. The question is Approve <name> (version <N>)? for one document " +
 		"or Approve <name> (version <N>) and <name> (version <N>)? for two. Dispatch appends summary when " +
-		"supplied. A blank summary returns 400 SUMMARY_INPUT. Dispatch counts ask text against the cap using " +
+		"supplied. A blank summary returns 400 SUMMARY_INPUT. " +
+		"Where the person whom the request would wait on can't read the project, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. " +
+		"Dispatch counts ask text against the cap using " +
 		"the longest version numbers the question can name, each " +
 		core.CountInWords(len(strconv.FormatInt(maxApprovalVersion, 10)), "digit") + ". An oversized summary returns 400 " +
 		"CAP_EXCEEDED and names summary. The first request omits ask.approval.approved when there is no prior " +
