@@ -5,7 +5,7 @@ import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { createOnigurumaEngine } from "shiki/engine/oniguruma";
 import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
 import { ONIGURUMA_LANGUAGES } from "./code-highlighting-languages";
-import type { CodeLanguage } from "./code-languages";
+import { type CodeLanguage, fileLanguage } from "./code-languages";
 
 const corpus = {
   lean4: true,
@@ -83,6 +83,36 @@ for (const language of Object.keys(corpus) as CodeLanguage[]) {
     }
   });
 }
+
+test("a .tsx file's language reads TSX as the grammar of TSX does", async () => {
+  const text = await Bun.file(new URL("./__fixtures__/code/tsx.txt", import.meta.url)).text();
+  const language = fileLanguage("web/App.tsx");
+  if (language === undefined) throw new Error("no language for .tsx");
+  const grammars = await Promise.all([bundledLanguages[language](), bundledLanguages.tsx()]);
+  const [page, reference] = await Promise.all(
+    [createJavaScriptRegexEngine(), createOnigurumaEngine(import("shiki/wasm"))].map(
+      (engine, index) =>
+        createHighlighterCore({
+          engine,
+          langs: [structuredClone(grammars[index].default)],
+          themes: themeInputs,
+        })
+    )
+  );
+  try {
+    expect(ONIGURUMA_LANGUAGES).not.toContain(language);
+    for (const theme of themes) {
+      const colours = (engine: HighlighterCore, lang: string) =>
+        engine
+          .codeToTokensBase(text, { lang, theme, tokenizeTimeLimit: 0 })
+          .map((line) => line.map(({ content, color, fontStyle }) => [content, color, fontStyle]));
+      expect(colours(page, language)).toEqual(colours(reference, "tsx"));
+    }
+  } finally {
+    page.dispose();
+    reference.dispose();
+  }
+});
 
 test.each(["markdown", "javascript", "typescript", "restarted Markdown"] as const)(
   "the warmed worker preserves %s tokens",

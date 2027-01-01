@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -94,4 +96,18 @@ func RequireRoleOf(t testing.TB, requests *store.Store, when, role string) {
 		t.Fatalf("%s, send a full member's read: %v", when, err)
 	}
 	roles.Require(t, when, role)
+}
+
+// HideFromRequests hides the rows of table that fit the condition rows from the role of requests. A statement that runs as the tables' owner
+// still finds them, the server's own access checks among them, so what is missing afterwards was read in the role of requests. rows names
+// columns of the table alone, and a test calls this once for each table. A table without row security gets it, open but for those rows.
+func HideFromRequests(t testing.TB, database *store.Store, table, rows string) {
+	t.Helper()
+	changeState(t, database, `do $$ begin
+			if not (select relrowsecurity from pg_catalog.pg_class where oid = 'public.`+table+`'::regclass) then
+				alter table public.`+table+` enable row level security;
+				create policy open_in_a_test on public.`+table+` using (true) with check (true);
+			end if;
+		end $$`,
+		`create policy hidden_in_a_test on public.`+table+` as restrictive for select to `+store.RequestRole+` using ((`+rows+`) is not true)`)
 }

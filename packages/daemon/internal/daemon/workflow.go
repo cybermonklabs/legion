@@ -53,6 +53,8 @@ type workflowRuntime struct {
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
 	stopReleases                                            sync.Map
+	lostRetros                                              sync.Map
+	waitingRetros                                           sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -88,6 +90,7 @@ type workflowRuntime struct {
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
 	formerWaits                                             sync.Map
+	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -98,6 +101,7 @@ type workflowRuntime struct {
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]
 	gatewayClassLane                                        atomic.Pointer[outbox]
+	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
@@ -128,6 +132,7 @@ type workflowRuntime struct {
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
+	closedTaskReleases                                      closedTaskReleases
 	now                                                     func() time.Time
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
@@ -338,7 +343,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.retainedRelist = newRetainedRelist()
 	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, noticeEvents{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err

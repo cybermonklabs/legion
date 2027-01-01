@@ -11,11 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
@@ -684,11 +688,235 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 	l := &link{
 		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession,
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
-		put: func(m Message, _ func(string)) { *told = append(*told, m) }, takeBack: func(string) bool { return false }, mail: NewMail(MailConfig{}),
+		put: func(m Message, _ func(string)) {
+			if !slices.ContainsFunc(*told, func(each Message) bool { return each.ID == m.ID }) {
+				*told = append(*told, m)
+			}
+		},
+		takeBack: func(string) bool { return false }, forget: func(string) bool { return true }, mail: NewMail(MailConfig{}),
 	}
 	l.begin()
 	l.asked.Instance = ownInstance
 	return l, told
+}
+
+func pathRefused(reason string) (int, any) {
+	status := http.StatusServiceUnavailable
+	if reason == "path_too_old" || reason == "not_requested" {
+		status = http.StatusConflict
+	}
+	return status, listenerwire.DeliveryRefusal{Error: "install the plugin 9.9.9 or later", Reason: reason}
+}
+
+// A move of the session's mail refuses the session for some minutes, and the agent lost nothing then.
+func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"path_too_old", "path_elsewhere"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			state, refused := t.TempDir(), ""
+			start := func() (*link, *[]Message) {
+				return startLink(t, state, func(string, map[string]any) (int, any) {
+					if refused != "" {
+						return pathRefused(refused)
+					}
+					return http.StatusOK, registeredAnswer()
+				})
+			}
+			l, told := start()
+			for lost := range 2 {
+				refused = reason
+				if reason == "path_elsewhere" {
+					require.ErrorContains(t, l.register(t.Context()), reason)
+					l.elsewhere = l.elsewhere.Add(time.Minute - elsewhereHolds)
+					require.ErrorContains(t, l.register(t.Context()), reason, "Envoy is not asked again soon")
+					require.Len(t, *told, 2*lost)
+					l.elsewhere = l.elsewhere.Add(-time.Minute)
+				}
+				for range 2 {
+					require.NoError(t, l.register(t.Context()))
+				}
+				require.Len(t, *told, 2*lost+1)
+				require.False(t, (*told)[2*lost].Quiet, "an idle agent does not hear it")
+				require.Contains(t, text((*told)[2*lost]), "No message from Envoy comes into this conversation now")
+				require.Contains(t, text((*told)[2*lost]), "install the plugin 9.9.9 or later")
+				require.Contains(t, l.fault(), reason)
+
+				refused = ""
+				forgotten, out := "", false
+				l.forget = func(id string) bool { forgotten = id; return out }
+				require.NoError(t, l.register(t.Context()))
+				require.Len(t, *told, 2*lost+1, "the refusal can come after the news of its end")
+				out = true
+				_, err := l.registerAsked(t.Context(), nil)
+				require.NoError(t, err)
+				require.NoError(t, l.register(t.Context()))
+				require.Len(t, *told, 2*lost+2)
+				require.Equal(t, (*told)[2*lost].ID, forgotten)
+				require.True(t, (*told)[2*lost+1].Quiet)
+				require.Contains(t, text((*told)[2*lost+1]), "Messages from Envoy come into this conversation again")
+			}
+			require.NotEqual(t, (*told)[0].ID, (*told)[2].ID)
+
+			refused = "path_too_old"
+			require.NoError(t, l.register(t.Context()))
+			last := (*told)[4]
+			for _, saved := range []bool{false, true} {
+				if saved {
+					require.NoError(t, l.change(func(a *asked) { a.News = nil }))
+				}
+				again, told := start()
+				again.early.Store(true)
+				refused = reason
+				require.ErrorContains(t, again.register(t.Context()), reason)
+				require.Empty(t, *told, "the news takes the turn of the agent's task")
+				again.early.Store(false)
+				for range 2 {
+					require.NoError(t, again.register(t.Context()))
+				}
+				if saved {
+					require.Empty(t, *told, "a restart tells it again")
+				} else {
+					require.Equal(t, []Message{last}, *told, "a restart loses it")
+				}
+			}
+			again, told := start()
+			refused = ""
+			require.NoError(t, again.register(t.Context()))
+			require.Len(t, *told, 1)
+			require.Contains(t, text((*told)[0]), "come into this conversation again")
+		})
+	}
+}
+
+func TestAnotherConversationHearsNothingOfAnEarlierOnesPath(t *testing.T) {
+	t.Parallel()
+	for _, comesBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the earlier one comes back=%t", comesBack), func(t *testing.T) {
+			t.Parallel()
+			state, refused := t.TempDir(), true
+			answer := func(string, map[string]any) (int, any) {
+				if refused {
+					return pathRefused("path_too_old")
+				}
+				return http.StatusOK, registeredAnswer()
+			}
+			l, _ := startLink(t, state, answer)
+			require.NoError(t, l.register(t.Context()))
+			require.Len(t, l.wants().News, 1)
+			refused = false
+			if comesBack {
+				require.NoError(t, l.register(t.Context()))
+			}
+			require.NoError(t, l.change(func(a *asked) { a.Conversations = []string{ownSession, "session-0"} }))
+
+			next, told := startLink(t, state, answer)
+			require.Empty(t, next.wants().News)
+			require.NoError(t, next.register(t.Context()))
+			require.Empty(t, *told)
+			refused = true
+			require.NoError(t, next.register(t.Context()))
+			require.Len(t, *told, 1)
+		})
+	}
+}
+
+func TestOtherRefusalsAreNotToldAsAnotherPath(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"path_unknown", "consumer_error", "not_requested", ""} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			l, told := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return pathRefused(reason) })
+			l.elsewhere = time.Now().Add(-2 * elsewhereHolds)
+			for range 2 {
+				require.Error(t, l.register(t.Context()))
+			}
+			require.Empty(t, *told)
+		})
+	}
+}
+
+func startRefusedPod(t *testing.T, role string) (p *pod, moved *atomic.Bool, refused chan struct{}) {
+	t.Helper()
+	server := listenerservertest.Start(t)
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	moved, refused = new(atomic.Bool), make(chan struct{}, 100)
+	moved.Store(true)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/interests/subscribe" || !moved.Load() {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		status, said := pathRefused("path_too_old")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(said)
+		refused <- struct{}{}
+	}))
+	t.Cleanup(front.Close)
+	return newPodAt(t, server, front.URL, role, http.NotFoundHandler(), func(*hub) {}), moved, refused
+}
+
+// The agent is idle, and its mail would be what wakes it.
+func TestAnIdleAgentHearsThatItsMailIsOnAnotherPath(t *testing.T) {
+	t.Parallel()
+	p, moved, _ := startRefusedPod(t, "")
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	turns, heard := p.turns, p.hub.texts[p.waiting[0]]
+	p.mu.Unlock()
+	require.Equal(t, 1, turns)
+	require.Contains(t, heard, "install the plugin 9.9.9 or later")
+	require.Empty(t, p.registered(t).SessionID)
+
+	moved.Store(false)
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	p.awaitWaiting(t, 2)
+	p.send(t, 1)
+	p.awaitWaiting(t, 3)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, p.hub.texts[p.waiting[1]], "Messages from Envoy come into this conversation again")
+	require.Contains(t, p.hub.texts[p.waiting[2]], "message 1.")
+}
+
+func TestTheNewsOfAnotherPathWaitsForTheAgentsTask(t *testing.T) {
+	t.Parallel()
+	p, _, refused := startRefusedPod(t, legionsRole)
+	quiet := func() {
+		t.Helper()
+		testwait.Receive(t, "the program to ask Envoy", refused)
+		var said map[string]any
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+		require.Contains(t, said["registration_error"], "path_too_old")
+		for range 2 {
+			testwait.Receive(t, "the program to ask Envoy again", refused)
+		}
+		_, waiting := p.texts()
+		require.Empty(t, waiting, "the news takes the turn of the agent's task")
+	}
+	quiet()
+	p.killProgram(t)
+	for len(refused) > 0 {
+		<-refused
+	}
+	file := Settings{StateDir: p.state}.askedFile()
+	own, err := readAsked(file)
+	require.NoError(t, err)
+	one := news{ID: pathNews + "1", Text: "the news of an earlier start", Wakes: true}
+	own.News, own.CutOff = []news{one}, one.ID
+	require.NoError(t, own.save(file))
+	p.startProgram(t)
+	quiet()
+
+	p.begin()
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Equal(t, 1, p.turns)
+	require.Equal(t, one.Text, p.hub.texts[p.waiting[0]])
 }
 
 func registeredAnswer(topics ...string) listenerwire.SubscribeResponse {
@@ -760,7 +988,7 @@ func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 	require.Empty(t, l.wants().Role)
 
 	again, _ := startLink(t, state, answer)
-	require.Equal(t, []news{{notice.ID, text(notice)}}, again.wants().News)
+	require.Equal(t, []news{{ID: notice.ID, Text: text(notice)}}, again.wants().News)
 	again.put = func(_ Message, settled func(string)) { settled("") }
 	again.say(again.wants().News[0])
 	require.Empty(t, again.wants().News)
