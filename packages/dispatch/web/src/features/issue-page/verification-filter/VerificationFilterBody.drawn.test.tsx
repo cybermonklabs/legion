@@ -971,6 +971,12 @@ test("a chip draws the statements in one state alone, and pressing it again draw
       `${VERIFICATION_WORDS.states.not_met} 1`,
       `${VERIFICATION_WORDS.states.unknown} 0`,
     ]);
+    for (const chip of view.container.querySelectorAll("[data-verification-chip]")) {
+      expect(chip).toHaveAttribute("data-design-focus");
+      expect(chip).toHaveAttribute("data-palette", "page");
+      expect(chip).toHaveAttribute("data-page-chrome");
+      expect(chip.querySelector("[data-author-text]")?.textContent).toMatch(/^\d$/);
+    }
     const metChip = view.container.querySelector('[data-verification-chip="met"]');
     await user.click(metChip as Element);
     expect(
