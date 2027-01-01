@@ -41,7 +41,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := envoybustest.Connect([]string{url})
+	direct, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}

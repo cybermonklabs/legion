@@ -1896,15 +1896,17 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
-// answer's text names and the previous claimant's notice. For a marked event those recipients are
-// the rows recorded for it, in their places, with no lookup of any of them (addRecipients), also when
-// this build does not decode its payload. An unmarked event that it does not decode goes to its owner's
-// topics alone, and one that notifies and is of a type it does not declare to its owner's route too. A
-// session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
-// decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
-// route that does not parse, ends the list there: the destinations before it are returned with the
-// error, which backs the event off once they are sent. So a recipient read the batch has no answer
-// for (unansweredRecipients) still lets the owner topic, the route and the claimant go first.
+// answer's text names, the previous claimant's notice and the sessions of a check-in change.
+// For a marked event those recipients are the rows recorded for it, in their places, with no
+// lookup of any of them (addRecipients), also when this build does not decode its payload.
+// An unmarked event that it does not decode goes to its owner's topics alone, and one that
+// notifies and is of a type it does not declare to its owner's route too. A session a mention
+// of the comment is on its way to, or reached, is listed all the same: its copy is decided
+// once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
+// route that does not parse, ends the list there: the destinations before it are returned with
+// the error, which backs the event off once they are sent. So a recipient read the batch has
+// no answer for (unansweredRecipients) still lets the owner topic, the route and the claimant
+// go first.
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{project: item.project(), copyForm: item.copyForm, seen: map[string]struct{}{}, eventID: event.ID}
@@ -1980,6 +1982,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
+	addCheckInSessions(event, d)
 	return d, nil
 }
 
@@ -2047,6 +2050,17 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 		return
 	}
 	d.addSessions([]string{lost.ID}, "publish claim change to", model.RecipientReasonPreviousClaimant)
+}
+
+func addCheckInSessions(event model.Event, d *destinations) {
+	if event.Type != model.CheckInChanged {
+		return
+	}
+	for _, member := range []string{"session_id", "previous_session_id"} {
+		if sessionID := model.StoredPayloadString(event.Payload, member); sessionID != "" {
+			d.addDirectSession(sessionID, recipientLabels[model.RecipientReasonCheckInChange], sessionID, model.RecipientReasonCheckInChange)
+		}
+	}
 }
 
 // addFollowerRoutes delivers an ask's answer, edit, hand-back, resolution, and every reply on it
@@ -2502,7 +2516,7 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 }
 
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
-	if event.Type == model.ControllerFeedEventType {
+	if event.Type == model.ControllerFeedEventType || event.Type == model.CheckInChanged {
 		return nil
 	}
 	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
@@ -2624,6 +2638,10 @@ func payloadSummary(event model.Event, slug string) string {
 	case event.Type == "subscription.removed", event.Type == "ask.follower_added", event.Type == "ask.follower_removed",
 		event.Type == "thread.follower_added", event.Type == "thread.follower_removed":
 		detail = followerSession(event)
+	case event.Type == model.CheckInChanged:
+		if change, err := model.CheckInChangedEvent.Payload(event); err == nil {
+			detail = change.Change
+		}
 	case event.Type == "issue.claimed", event.Type == "issue.released":
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
 		change, _ := claimChangeOf(event)
