@@ -688,7 +688,7 @@ async function consent() {
       await screenshot(
         "machine-consent",
         activePage.locator("section").filter({
-          has: activePage.getByRole("heading", { name: "Enter machine login code", exact: true }),
+          has: activePage.getByRole("heading", { name: "Machine logins", exact: true }),
         }),
         typed
       );

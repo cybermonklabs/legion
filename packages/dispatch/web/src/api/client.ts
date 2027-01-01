@@ -82,8 +82,8 @@ import {
   storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
-import { readContext, sameRead } from "./read-purpose";
-import { type WebRead, webRequestHeaders } from "./request-context";
+import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
+import { webRequestHeaders } from "./request-context";
 
 import type {
   Actor,
@@ -548,7 +548,11 @@ export function isRetryableQueryError(error: unknown): boolean {
   );
 }
 
-const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const BUSY_CODES: ReadonlySet<string> = new Set([
+  "DATABASE_BUSY",
+  "REQUEST_BODIES_BUSY",
+  "REQUEST_TIMEOUT",
+]);
 const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
@@ -1152,7 +1156,7 @@ export class DispatchApiClient {
     trees = true
   ): Promise<T> {
     const reads = (init.method ?? "GET").toUpperCase() === "GET";
-    const purpose = reads ? readContext().purpose : "write";
+    const context = reads ? readContext() : undefined;
     const limit = deadlineMs !== undefined ? deadlineMs : reads ? REQUEST_DEADLINE_MS : null;
     const readAnswer =
       timing === undefined
@@ -1165,7 +1169,7 @@ export class DispatchApiClient {
     if (limit === null) {
       try {
         return await readAnswer(
-          await this.answered(path, init, purpose, undefined, timing, uploaded, undefined, trees)
+          await this.answered(path, init, context, undefined, timing, uploaded, undefined, trees)
         );
       } catch (error) {
         timing?.failed();
@@ -1200,8 +1204,8 @@ export class DispatchApiClient {
         await this.answered(
           path,
           { ...init, signal },
-          purpose,
-          moved,
+          context,
+          { moved, quiet },
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
@@ -1269,8 +1273,8 @@ export class DispatchApiClient {
   private answered(
     path: string,
     init: RequestInit,
-    purpose: WebRead,
-    arrived?: () => void,
+    context: ReadContext | undefined,
+    deadline?: { readonly moved: () => void; readonly quiet: () => void },
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
@@ -1282,21 +1286,30 @@ export class DispatchApiClient {
       headers: [
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
-        ...Object.entries(webRequestHeaders(purpose)),
         [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES],
-      ],
+      ] as [string, string][],
     } satisfies RequestInit;
+    const arrived = deadline?.moved;
     const progress = (part?: UploadProgress) => {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
     const attempt = async (): Promise<Response> => {
+      const start = context === undefined ? undefined : waitForStart(context, init.signal);
+      if (start !== undefined) {
+        deadline?.quiet();
+        await start;
+        deadline?.moved();
+      }
       let answer: Response;
       const observed = beginRead(path);
       try {
         const header = timing?.attempt();
-        const outgoing: RequestInit =
-          header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
+        const page = Object.entries(webRequestHeaders(context?.purpose ?? "write"));
+        const outgoing: RequestInit = {
+          ...sent,
+          headers: [...sent.headers, ...page, ...(header === undefined ? [] : [header])],
+        };
         const upload = uploadFor(outgoing, this.upload);
         answer =
           upload === undefined
@@ -1753,8 +1766,8 @@ export class DispatchApiClient {
     return this.read("/api/v2/priorities/{id}/acts", { id }, query);
   }
 
-  getInbox() {
-    return this.read("/api/v1/inbox", {});
+  getInbox(signal?: AbortSignal) {
+    return this.read("/api/v1/inbox", {}, undefined, { signal });
   }
 
   getMyInbox(
@@ -2507,14 +2520,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/references/questions", {}, { id, kind });
   }
 
-  getDeliverySettings() {
-    return this.read("/api/v2/settings/delivery", {});
-  }
-
-  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
-    return this.put("/api/v2/settings/delivery", {}, input, bounds);
-  }
-
   getLegionDaemon(project: string) {
     return this.read("/api/v1/projects/{key}/legion/daemon", { key: project });
   }
@@ -2568,8 +2573,8 @@ export class DispatchApiClient {
     return this.send(agentStateRequest(sessionID, input), bounds);
   }
 
-  async whoAmI(): Promise<AuthenticatedUser> {
-    const user = await this.json<AuthenticatedUser>("/auth/whoami");
+  async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
+    const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
     return user;
   }

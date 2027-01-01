@@ -106,7 +106,7 @@ func listedHead(hold, services []natsversion.Service, declared ...asks.Declarati
 }
 
 func declares(writer, link string) asks.Declaration {
-	return asks.Declaration{Row: "L1", Owner: "EXAMPLE-2", Writer: writer, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: link}
+	return asks.Declaration{Row: "L1", Issue: "EXAMPLE-2", Writer: writer, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: link}
 }
 
 func (p plantedHead) judged(t *testing.T) []window.Rule {

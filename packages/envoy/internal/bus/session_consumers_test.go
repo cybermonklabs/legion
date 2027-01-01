@@ -1094,8 +1094,12 @@ func TestAConsumerMadeAgainKnowsWhatTheOneBeforeItHandedOut(t *testing.T) {
 			if err != nil || kept.Created {
 				t.Fatalf("UNKNOWN: the start after that is %+v (%v), want the consumer kept", kept, err)
 			}
-			if made.HandedOut != handedOut || kept.HandedOut != handedOut {
-				t.Fatalf("the consumer that was made again says that the one before it handed out mail through %d, and through %d at its next start, want %d", made.HandedOut, kept.HandedOut, handedOut)
+			standing, _, err := consumers.Standing(ctx, session, filters)
+			if err != nil {
+				t.Fatalf("read the consumer as it stands: %v", err)
+			}
+			if made.HandedOut != handedOut || kept.HandedOut != handedOut || standing.HandedOut != handedOut {
+				t.Fatalf("the consumer that was made again says that the one before it handed out mail through %d, through %d at its next start and through %d as it stands, want %d", made.HandedOut, kept.HandedOut, standing.HandedOut, handedOut)
 			}
 			again := pullSession(t, consumers, session, PullRequeued(len(stored)))
 			if !row.acknowledged {
@@ -2994,7 +2998,7 @@ func TestACreateThatWasNeverSentLeavesNoneUnderWay(t *testing.T) {
 	sessionConsumersOnStream(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
 	consumers := sessionConsumersOn(relayedClient(t, relay, withLossAtOnce()), 0, nil)
-	_, create, err := consumers.Prepare(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0, 0, false)
+	_, create, err := consumers.PrepareAt(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0, 0, false, AtOwnStart)
 	if err != nil || create == nil {
 		t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 	}

@@ -512,3 +512,26 @@ func (r *realRig) claimsSince(from time.Duration) (n int) {
 	}
 	return n
 }
+
+func TestRealServiceALateClaimByForceLeavesTheRoleToTheSessionAtWork(t *testing.T) {
+	t.Parallel()
+	for _, late := range ms(3000, 8000, 20000) {
+		t.Run(late.String(), func(t *testing.T) {
+			playReal(t, func(t *testing.T, r *realRig) {
+				r.real.losesFirst(native.RoleCallVerbClaim, realTreatment{requestLate: late})
+				r.start(t)
+				after(time.Second)
+				r.asks(t, true)
+				after(time.Second)
+				other := r.real.other(otherSession)
+				epoch := other.claim(reviewer, soft, 0).HolderEpoch
+				after(20 * time.Minute)
+				if now := r.wantHolder(t, reviewer, otherSession); now != epoch {
+					t.Errorf("the other session holds the epoch %d, want %d as before", now, epoch)
+				}
+				wantHeard(t, r.rig, reviewer, lost)
+				tenureLostTo(t, r.rig, reviewer, otherSession)
+			})
+		})
+	}
+}
