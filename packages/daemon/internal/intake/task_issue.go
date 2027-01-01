@@ -130,7 +130,7 @@ func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, stri
 		switch {
 		case ancestorReopenOf(event, payload):
 			reopen = event.Seq
-		case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !dispatch.ActiveStatus(payload.Status):
+		case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed):
 			reopen = 0
 		}
 		return nil
