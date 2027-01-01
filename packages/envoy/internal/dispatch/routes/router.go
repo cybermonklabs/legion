@@ -616,7 +616,10 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			failMount(w, req, err, "revoke session", apicode.SessionFailed, "dispatch: revoke sessions failed", "email", email)
+			if !core.AnswersConflict(req, err) && !accesslog.ClosedByClient(w, err) {
+				slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
+			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "revoke session")
 			return
 		}
 	}

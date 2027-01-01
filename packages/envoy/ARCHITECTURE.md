@@ -962,9 +962,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The settlement after the typing puts them right, because it writes a new version or marks the document again.
   In a full document whose text is ahead, no version can be written, so its windows keep the block IDs of the latest version until it has room.
 
-- An issue that a PATCH names and its first read does not find stays missing for the whole request, also when a deadlock makes the write run again.
-  Every attempt then gives the same refusal, whoever creates that issue in between.
-  Only its locks can differ: a later attempt also locks the tree of an issue that was created in between.
+- An issue that a PATCH names and its first read does not find stays missing for that attempt of the request, whoever creates the issue in between.
+  A new attempt, after a conflict in the database, reads again and can find it.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
