@@ -575,11 +575,15 @@ talk() {
   local where
   where=$(pod_of "$1") && cluster exec -i "$where" -c roles -- bun run - "$2" "$1" "${@:3}" <"$root/scripts/e2e/agent-roles-client.ts"
 }
-in_pod() { cluster exec -i "$1" -c roles -- sh -c 'for e in /proc/[0-9]*/environ; do
-    v=$(tr "\0" "\n" <"$e" 2>/dev/null) || continue
-    case $v in *LEGION_ROLE=*) PATH=$(printf "%s\n" "$v" | sed -n "s/^PATH=//p"):$PATH; break ;; esac
-  done
-  exec "$@"' sh "${@:2}" </dev/null; }
+in_pod() {
+  local path
+  path=$(cluster exec -i "$1" -c roles -- sh -c 'for e in /proc/[0-9]*/environ; do
+      v=$(tr "\0" "\n" <"$e" 2>/dev/null) || continue
+      case $v in *LEGION_ROLE=*) printf "%s\n" "$v" | sed -n "s/^PATH=//p"; break ;; esac
+    done
+    echo "$PATH"' </dev/null) || return
+  cluster exec -i "$1" -c roles -- env "PATH=${path//$'\n'/:}" "${@:2}" </dev/null
+}
 
 read_of() { talk "$1" read >"$at/read-$1.new" && mv "$at/read-$1.new" "$at/read-$1.json"; }
 of() { jq -r "${@:2}" "$at/read-$1.json"; }
