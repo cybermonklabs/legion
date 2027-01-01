@@ -26,6 +26,7 @@ type dispatchStaging struct {
 	Tree      string                  `json:"tree"`
 	StartedAt time.Time               `json:"started_at"`
 	EndedAt   *time.Time              `json:"ended_at"`
+	TestedAt  *time.Time              `json:"tested_at"`
 	Verdict   string                  `json:"verdict"`
 	Members   []dispatchStagingMember `json:"members"`
 	Pushes    []dispatchStagingPush   `json:"pushes"`
