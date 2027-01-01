@@ -667,7 +667,7 @@ func runtimeRed(t *testing.T) {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
 			}
 			if c.scenario.ReRun {
-				mine := slices.DeleteFunc(slices.Clone(left), func(l mergebot.StagingLeft) bool { return l.Staging != s.ID })
+				mine := slices.DeleteFunc(slices.Clone(left), func(l mergebot.StagingLeftTold) bool { return l.Staging != s.ID })
 				h.assert("later-attempt-read", "c-branch-checks", nil, len(mine) == 0, mine)
 			}
 		})
