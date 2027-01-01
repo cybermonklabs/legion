@@ -52,7 +52,10 @@ func (startup *startupState) startGitHubLoops() func() {
 	if mergeGroupCancel != nil {
 		cancelApp = boot.CancelApp.ID
 	}
-	primaryApp := startup.dispatchApp()
+	var primaryApp int64
+	if appCfg != nil {
+		primaryApp = appCfg.ID
+	}
 	rateScopes := newGitHubRateScopes(primaryApp, cancelApp)
 	gitHubCalls.OnInstallation(rateScopes.see)
 
@@ -133,8 +136,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithBranchRules(branchRules).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository).
-			WithDispatchApp(primaryApp)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}

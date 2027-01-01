@@ -17,9 +17,8 @@ func checksReadAtOlderHead(p *mergewindow.PullRequest) { p.GitHubReadiness.HeadC
 
 func rulesUnread(p *mergewindow.PullRequest) { p.GitHubReadiness.Rules = nil }
 
-// answeredConflicting has the git worker answer that p's head conflicts with main.
 func answeredConflicting(p *mergewindow.PullRequest) {
-	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: "base", Branch: "main", Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"m.txt"}}
+	p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
 }
 
 // TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest: #1's change conflicts with #2, which ranks
@@ -151,7 +150,7 @@ func TestARefusedPullRequestGetsNoWaitForAPeerRead(t *testing.T) {
 		wait   bool
 	}{
 		{"ready", func(*mergewindow.PullRequest) {}, true},
-		{"git answers a conflict with main", answeredConflicting, false},
+		{"GitHub reports a conflict with its base", answeredConflicting, false},
 		{"its own required check failed", failedChecks, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

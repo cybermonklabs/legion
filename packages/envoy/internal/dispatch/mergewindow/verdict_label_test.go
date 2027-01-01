@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -175,19 +174,13 @@ func TestMergeWindowPeerReadKeepsHeldLabel(t *testing.T) {
 	r, labels := gatedRig(t)
 	r.issue("ACME-1", "ACME", 1, "A")
 	r.issue("ACME-2", "ACME", 2, "M")
-	holder := r.open(1, "ACME-1", true, "s.txt")
+	r.open(1, "ACME-1", true, "s.txt")
 	r.open(2, "ACME-2", true, "s.txt")
 	r.pass(true)
 	r.requireHeld(t, "confirmed hold", 2, 1)
 	requireWrites(t, "confirmed hold", labels, "add "+mergewindowtest.Repo+" #2")
 
-	// #1 moves to a head that still edits s.txt, and the git worker gives no verdict for it: #1's
-	// conflict with main is unread, so whether #1 holds #2 is a peer read.
-	next := r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"})
-	r.h.Push(1, next)
-	r.h.Settle(1, next)
-	r.h.Approve(1, next)
-	r.h.AnswerGit(next, conflicts.VerdictError)
+	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
 	r.pass(true)
 	if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged {
 		t.Fatalf("pending peer verdict = %+v (judged %t); want no current judgement", v, ok)

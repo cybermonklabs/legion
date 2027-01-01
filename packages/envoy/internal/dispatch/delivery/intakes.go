@@ -81,9 +81,6 @@ type IntakeDeps struct {
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
 	Outcomes     *EventOutcomes
-	// DispatchApp is Dispatch's own GitHub App, from which the window posts its check: a new run of
-	// that check asks nothing of the readiness facts. Zero names no App, and such a run counts as any.
-	DispatchApp int64
 }
 
 func (deps IntakeDeps) missing() []string {
@@ -132,7 +129,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.pushes = deps.Pushes
 	intake.windowRepos = deps.WindowRepos
 	intake.windowCI = deps.WindowCI
-	intake.dispatchApp = deps.DispatchApp
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes

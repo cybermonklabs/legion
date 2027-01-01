@@ -95,6 +95,7 @@ type windowTestGitHub struct {
 	pullsPerPage         int
 	direct               map[int]map[string]any
 	rest                 map[int]map[string]any
+	nextReviews          map[int][]any
 	spelling             string
 	base                 string
 	comparison           string
@@ -104,7 +105,6 @@ type windowTestGitHub struct {
 	stackRefused         bool
 	directRefused        bool
 	refuseDirectReads    int
-	refuseBatchOf        int
 	readinessRepos       map[string]bool
 	readinessPages       map[string]map[string]any
 	readinessQueryTime   func(repo, query string)
@@ -113,6 +113,10 @@ type windowTestGitHub struct {
 	rulesRefused         bool
 	readinessRulesFail   bool
 	readinessPageRefused bool
+	readinessReviewNode  map[string]any
+	readinessClassic     bool
+	readinessClassicGone bool
+	classicBranchReads   int
 	refuseInternal       bool
 	nodeRefused          map[int]string
 	omitDirect           map[int]bool
@@ -123,6 +127,7 @@ type windowTestGitHub struct {
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
 	beforeDirectOf       func(repo string)
+	beforeReviews        func()
 	beforeREST           func()
 	queue                []any
 	directReads          int
@@ -137,6 +142,10 @@ type windowTestGitHub struct {
 	restForbidden        bool
 	restRead             map[string]int
 	app                  *fakeGitHub
+	reviewsPastBound     bool
+	reviewPages          int
+	reviewPageHead       string
+	reviewsRefused       bool
 	requestID            string
 	initialReads         map[int]int
 }
@@ -241,23 +250,21 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		rollup := strings.Contains(body.Query, "statusCheckRollup")
 		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
 			strings.Contains(body.Query, "object(oid:$oid)")
+		reviewPage := strings.Contains(body.Query, "pullRequest(number:$number)")
 		state.mu.Lock()
 		allowRollup := state.readinessRepos[scope] && readinessRollup &&
 			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
 		readinessQueryTime := state.readinessQueryTime
+		allowReviews := state.readinessRepos[scope] && (readinessRollup || reviewPage)
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf
-		beforeList := state.beforeList
+		beforeList, beforeReviews := state.beforeList, state.beforeReviews
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if rollup && !allowRollup {
 			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
 		}
-		// Dispatch reads no review: GitHub's review decision is the whole review fact (spec v190:
-		// "The reader reads no review, CODEOWNERS file or team").
-		for _, asked := range []string{"approvalCheck:", "latestOpinionatedReviews", "latestReviews", "reviews(", "PullRequestReview", "node(id:"} {
-			if strings.Contains(body.Query, asked) {
-				t.Errorf("a reader asked GitHub for %s: %s", asked, body.Query)
-			}
+		if strings.Contains(body.Query, "approvalCheck:") || (strings.Contains(body.Query, "latestOpinionatedReviews") && !allowReviews) {
+			t.Errorf("the readiness and ordinary readers must not ask for local approval evidence: %s", body.Query)
 		}
 		if readinessQueryTime != nil {
 			readinessQueryTime(scope, body.Query)
@@ -282,6 +289,9 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		if beforeDirectOf != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirectOf(queueOf)
+		}
+		if beforeReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
+			beforeReviews()
 		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
@@ -316,6 +326,21 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
+			state.reviewPages++
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
+			return
+		case strings.Contains(body.Query, "pullRequest(number:$number)"):
+			state.reviewPages++
+			number, _ := body.Variables["number"].(float64)
+			page := map[string]any{"hasNextPage": false}
+			nodes := state.nextReviews[int(number)]
+			if state.reviewsPastBound {
+				page = map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}
+				nodes = []any{}
+			}
+			pull := map[string]any{"headRefOid": state.reviewPageHead, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"pullRequest": pull}, nil)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
 			if strings.Contains(body.Query, "mergeable") && !strings.Contains(body.Query, "stack{") {
@@ -358,6 +383,12 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "stack"))
 			}
 			data["repository"] = repository
+		case strings.Contains(body.Query, "node(id:$id)"):
+			if state.readinessReviewNode != nil && body.Variables["id"] == state.readinessReviewNode["id"] {
+				node := maps.Clone(state.readinessReviewNode)
+				node["__typename"] = "PullRequestReview"
+				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
+			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
 			if state.readinessPageRefused {
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
@@ -366,9 +397,9 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
-		case state.directRefused || slices.Contains(windowAliasNumbers(body.Variables), state.refuseBatchOf) ||
-			state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) && !strings.Contains(body.Query, "statusCheckRollup"):
-			if !state.directRefused && state.refuseDirectReads > 0 {
+		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) &&
+			!strings.Contains(body.Query, "statusCheckRollup"):
+			if !state.directRefused {
 				state.refuseDirectReads--
 			}
 			state.directReads++
@@ -485,9 +516,17 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
-		// Dispatch reads no classic branch protection: GitHub's review decision applies it.
-		t.Errorf("a reader asked GitHub for the branch %s", req.PathValue("branch"))
-		w.WriteHeader(http.StatusNotFound)
+		state.mu.Lock()
+		state.classicBranchReads++
+		classic, gone := state.readinessClassic, state.readinessClassicGone
+		state.mu.Unlock()
+		if gone {
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
+			return
+		}
+		mustEncode(t, w, map[string]any{"name": req.PathValue("branch"), "protected": true,
+			"protection": map[string]any{"enabled": classic, "required_status_checks": map[string]any{"enforcement_level": "off", "contexts": []any{}, "checks": []any{}}}})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()

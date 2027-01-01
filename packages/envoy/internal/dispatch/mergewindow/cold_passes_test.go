@@ -69,10 +69,6 @@ type coldConflictWorker struct {
 	answeredByBase   map[string]map[mergewindow.ConflictKey]bool
 	repeatedAnswered []mergewindow.ConflictKey
 	repeatedInPass   []mergewindow.ConflictKey
-	// baseAsked counts, by base, the questions of each head's conflict with main, which the pass
-	// asks first in requests of their own, outside the budget of questions of two pull requests.
-	baseAsked            map[string]int
-	baseRequestsThisPass int
 }
 
 func newColdConflictWorker(t *testing.T, conflictPairs map[[2]string]bool) (*coldConflictWorker, *conflicts.Client) {
@@ -105,7 +101,6 @@ func (cw *coldConflictWorker) startPass(budget, expectedBlocked int) (ready, blo
 	cw.clientFinishedThisPass = 0
 	cw.blockedThisPass = 0
 	cw.requestsThisPass = 0
-	cw.baseRequestsThisPass = 0
 	cw.askedThisPass = map[mergewindow.ConflictKey]bool{}
 	cw.passReady = make(chan struct{})
 	cw.blockedAny = make(chan struct{})
@@ -113,7 +108,7 @@ func (cw *coldConflictWorker) startPass(budget, expectedBlocked int) (ready, blo
 }
 
 func (cw *coldConflictWorker) checkPassReadyLocked() {
-	if cw.expectedBlocked > 0 && cw.clientFinishedThisPass-cw.baseRequestsThisPass >= cw.passBudget && cw.blockedThisPass >= cw.expectedBlocked {
+	if cw.expectedBlocked > 0 && cw.clientFinishedThisPass >= cw.passBudget && cw.blockedThisPass >= cw.expectedBlocked {
 		select {
 		case <-cw.passReady:
 		default:
@@ -144,20 +139,6 @@ func (cw *coldConflictWorker) serve(w http.ResponseWriter, r *http.Request) {
 	cw.mu.Lock()
 	cw.totalRequests++
 	cw.requestsThisPass++
-	if baseRequest(req) {
-		cw.baseRequestsThisPass++
-		if cw.baseAsked == nil {
-			cw.baseAsked = map[string]int{}
-		}
-		cw.baseAsked[req.Base] += len(req.Questions)
-		cw.mu.Unlock()
-		out := conflicts.Response{Answers: make([]conflicts.Answer, 0, len(req.Questions))}
-		for _, q := range req.Questions {
-			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
-		}
-		_ = json.NewEncoder(w).Encode(out)
-		return
-	}
 	if cw.askedByBase[req.Base] == nil {
 		cw.askedByBase[req.Base] = map[mergewindow.ConflictKey]bool{}
 	}
@@ -217,13 +198,6 @@ func (cw *coldConflictWorker) stats(base string) (totalReqs, passReqs, passAnswe
 	defer cw.mu.Unlock()
 	return cw.totalRequests, cw.requestsThisPass, cw.answeredThisPass, len(cw.askedByBase[base]), len(cw.answeredByBase[base]),
 		slices.Clone(cw.repeatedAnswered), slices.Clone(cw.repeatedInPass)
-}
-
-// baseQuestions is the count of questions of each head's conflict with main asked at base.
-func (cw *coldConflictWorker) baseQuestions(base string) int {
-	cw.mu.Lock()
-	defer cw.mu.Unlock()
-	return cw.baseAsked[base]
 }
 
 func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
@@ -382,9 +356,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 			if distinctAsked != totalQuestions || distinctAnswered != totalQuestions {
 				t.Fatalf("across %d passes at base1: distinct asked=%d answered=%d, want %d", pass, distinctAsked, distinctAnswered, totalQuestions)
 			}
-			if asked := cw.baseQuestions(base1); asked != prCount {
-				t.Fatalf("across %d passes at base1: the passes asked %d questions of the base, want each of the %d heads once", pass, asked, prCount)
-			}
 		}
 	}
 
@@ -432,9 +403,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	}
 	if base2Asked != totalQuestions || base2Answered != totalQuestions {
 		t.Fatalf("new base asked %d / answered %d questions, want %d (old-base answers must not be reused)", base2Asked, base2Answered, totalQuestions)
-	}
-	if asked := cw.baseQuestions(base2); asked != prCount {
-		t.Fatalf("the pass at the new base asked %d questions of the base, want each of the %d heads once", asked, prCount)
 	}
 	completed, hasRetry := readPassRow()
 	if completed == "" || hasRetry {

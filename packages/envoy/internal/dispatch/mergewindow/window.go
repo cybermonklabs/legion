@@ -299,7 +299,7 @@ func newWindow(s Snapshot) *window {
 			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		}
 		if awaitsAnswer(layer) {
-			best, base := p.withBestAnswers(), w.bases[p.BaseRef]
+			best, base := p.withBestAnswers(layer), w.bases[p.BaseRef]
 			if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
 				layer = r
 				if QueuePlaceUnread(p) {
@@ -352,13 +352,17 @@ func awaitsAnswer(r Readiness) bool {
 	return r.Fact == UnreadReviews || r.Fact == UnreadMergeability
 }
 
-// withBestAnswers is pull request p as the best answers would leave it, where unread waits for its
-// review or for the git worker's conflict result: approved by GitHub, with no conflict in git.
-func (p PullRequest) withBestAnswers() PullRequest {
+// withBestAnswers is pull request p as GitHub's best answers would leave it, where unread waits for
+// its review or its conflict result: approved, with no conflict. GitHub's test merge comes with the
+// conflict result, so until that answer the checks at the head are taken for the ones that count.
+func (p PullRequest) withBestAnswers(unread Readiness) PullRequest {
 	best := *p.GitHubReadiness
-	best.Review = "APPROVED"
+	best.Conflict, best.Review = MergeableYes, "APPROVED"
+	if unread.Fact == UnreadMergeability && best.MergeChecks == nil {
+		best.MergeChecks = &GitHubReadinessChecks{Commit: "unanswered"}
+	}
 	p.GitHubReadiness = &best
-	return p.WithGitClean()
+	return p
 }
 
 func runningHoldOf(s Snapshot, p PullRequest, base string) runningHold {
@@ -665,7 +669,7 @@ func (w *window) unread(i int) bool {
 		return false
 	}
 	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" && !staleStackFact(w.readiness[i]) ||
+	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
 
@@ -1218,8 +1222,8 @@ func (w *window) canDeferPeerRead(i int) bool {
 		return true
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
-	base := w.bases[p.BaseRef]
-	return p.gitHubReadinessAt(base) != nil && p.gitCleanAt(base) && (!answered || take.Take)
+	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+	return o != nil && o.Conflict == MergeableYes && (!answered || take.Take)
 }
 
 func compareFacts(a, b string) int {
@@ -1278,9 +1282,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if !p.Rank.Known {
 		unread.add(UnreadRankFact(p), "", p.Number)
 	}
-	if !w.staleStackAnswer(i, w.readiness[i]) {
-		unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
-	}
+	unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
 	if p.Draft && slices.Contains(p.Unread, UnreadState) {
 		unread.add(fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number), p.UnreadCauses[UnreadState], p.Number)
 	}

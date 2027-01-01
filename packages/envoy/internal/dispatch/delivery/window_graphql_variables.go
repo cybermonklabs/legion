@@ -25,6 +25,17 @@ type windowCheckPageVariables struct {
 	Owner string `json:"owner"`
 }
 
+type windowReviewNodeVariables struct {
+	ID string `json:"id"`
+}
+
+type windowReviewPageVariables struct {
+	Cursor string `json:"cursor"`
+	Name   string `json:"name"`
+	Number int    `json:"number"`
+	Owner  string `json:"owner"`
+}
+
 type windowPullVariables struct {
 	Name    string
 	Owner   string
