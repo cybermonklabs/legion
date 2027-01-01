@@ -273,17 +273,17 @@ type ObjectPass struct {
 }
 
 // WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
-// the rows that remain, for docs' block-index tick, which runs it where a build before this one
-// may have written rows with no node (docs' readEventsAfterCursor): on every tick while a process
+// the rows that remain, for docs' object pass (ReconcileObjectNodes), which runs it where a build
+// before this one may have written rows with no node: on every tick while a process
 // of another build serves and the first tick after one did, on a tick whose events leave the store
-// a row with no node or a node with no row (EventsOweObjectPass), on each process's first tick,
-// and once a process has finished no pass for docs' objectPassInterval. That build
+// a row with no node or a node with no row (EventsOweObjectPass), and once no process of this build
+// has finished a pass for docs' objectPassInterval. That build
 // creates an issue, a document, an ask and a message with no node, and a conversation's file with
 // no event either, so the pass reads rows, not events: it writes, through writeObjectBatch alone,
 // the node of every row its marker does not mark, as the backfill does.
 //
 // It writes at most batches batches across the four kinds, zero being no bound, so one tick never
-// holds the block-index lease for the whole backlog a first deploy leaves: it answers More where it
+// holds the object pass's lease for the whole backlog a first deploy leaves: it answers More where it
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
 // rows the last one marked. A kind that fails holds back none of the others: the run goes on to
 // them and answers every failure joined, and the next run reads the failed kind's rows again. A

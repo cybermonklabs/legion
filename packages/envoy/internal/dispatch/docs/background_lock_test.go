@@ -303,7 +303,7 @@ func TestTheEventCursorWaitsForACommentWhoseOwnerIsHeld(t *testing.T) {
 	}
 	release := holdIssue(t, database, "CORE-1")
 	var tick BlockIndexTick
-	if full, _, err := service.readEventsAfterCursor(ctx, &tick); err != nil || !full {
+	if full, err := service.readEventsAfterCursor(ctx, &tick); err != nil || !full {
 		t.Fatalf("the tick beside the held issue answered full=%t (%v), want more to read", full, err)
 	}
 	if !commentNamesItsNode(t, database, free) || commentNamesItsNode(t, database, busy) {
@@ -313,7 +313,7 @@ func TestTheEventCursorWaitsForACommentWhoseOwnerIsHeld(t *testing.T) {
 		t.Fatalf("the cursor stands at %d, want just before event %d, whose comment has no node", cursor, busyEvent)
 	}
 	release()
-	if _, _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
+	if _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
 		t.Fatalf("the tick after the issue was given back: %v", err)
 	}
 	if !commentNamesItsNode(t, database, busy) || blockIndexEventCursor(t, database, "") < busyEvent {
@@ -350,21 +350,25 @@ func TestTheObjectPassStaysOwedWhileAnOwnerIsHeld(t *testing.T) {
 	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
+	// The end of a pass is stored in the row of this build's cursor.
+	if _, err := service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
+		t.Fatalf("store this build's event cursor: %v", err)
+	}
 	release := holdIssue(t, database, "CORE-2")
 	ended := make(chan error, 1)
 	go func() {
-		_, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		_, err := service.ReconcileObjectNodes(ctx)
 		ended <- err
 	}()
 	testwait.Eventually(t, "the node of the free issue's document", func() bool { return hasNode("CORE-1") })
-	if hasNode("CORE-2") || objectNodesOwed(t, database) == nil {
+	if hasNode("CORE-2") || !objectPassOwed(t, service) {
 		t.Fatal("beside the held issue the pass wrote the node of its document, or is no longer owed")
 	}
 	release()
-	if err := testwait.Receive(t, "the tick to end", ended); err != nil {
-		t.Fatalf("the tick: %v", err)
+	if err := testwait.Receive(t, "the pass to end", ended); err != nil {
+		t.Fatalf("the object pass: %v", err)
 	}
-	if !hasNode("CORE-2") || objectNodesOwed(t, database) != nil {
+	if !hasNode("CORE-2") || objectPassOwed(t, service) {
 		t.Fatal("after the issue was given back the pass left a document without a node, or is still owed")
 	}
 }
