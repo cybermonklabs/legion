@@ -1,7 +1,6 @@
+import type { CommentWithTrees, MessageWithTrees } from "@legion/contracts";
 import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
 import type { CSSProperties, ReactNode, Ref } from "react";
-
-import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import {
   focusVisibleRing,

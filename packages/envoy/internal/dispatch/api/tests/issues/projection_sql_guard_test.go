@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1376,20 +1377,37 @@ func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
 	}
 }
 
+// migrationText reads a migration. It finds none where the newest baseline covers the file and the file is gone.
+func migrationText(t *testing.T, file string) (text string, found bool) {
+	t.Helper()
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
+	if errors.Is(err, fs.ErrNotExist) {
+		migrations, loadErr := store.EmbeddedMigrations()
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		if pgmigratetest.CoveredAndGone(migrations, file) {
+			return "", false
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body), true
+}
+
 func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	t.Parallel()
-	migrations := store.Migrations()
 	for _, file := range []string{
 		"20261221081301_text_trees_legacy_validate.down.sql",
 		"20261221081302_text_trees_partitioned.down.sql",
 	} {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
-			body, err := fs.ReadFile(migrations, "migrations/"+file)
-			if err != nil {
-				t.Fatal(err)
+			original, found := migrationText(t, file)
+			if !found {
+				return
 			}
-			original := string(body)
 			wantCommands := 1
 			if strings.Contains(file, "20261221081302") {
 				wantCommands = 2
@@ -1447,11 +1465,10 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 	for name, byHand := range migrationsReadByHand {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-			if err != nil {
-				t.Fatal(err)
+			read, found := migrationText(t, name)
+			if !found {
+				return
 			}
-			read := string(body)
 			changed := read + "delete from comments;\n"
 			for _, text := range []struct {
 				sql        string

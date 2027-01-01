@@ -1,7 +1,6 @@
+import type { HandoffSummary } from "@legion/contracts";
 import { Sign } from "@legion/design/forms";
 import type { MouseEvent, ReactNode } from "react";
-
-import type { HandoffSummary } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { isPlainClick } from "../../lib/plain-click";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";

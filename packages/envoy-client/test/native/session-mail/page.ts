@@ -1,3 +1,4 @@
+import { AGENT_TOPIC_PREFIX } from "@legion/contracts";
 import type {
   CanonicalScope,
   SessionGivenCopy,
@@ -9,10 +10,10 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { maySee } from "./copies";
-import { DIRECT } from "./fanout";
 import { givenOf } from "./given-again";
 import { inheritedBy } from "./handover-view";
 import type { Ledger } from "./ledger";
+import { isClosedLane } from "./topics";
 import type { CopyEntry, Entry, SessionRecord } from "./types";
 
 const bytes = new TextEncoder();
@@ -36,11 +37,17 @@ function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): numb
   );
 }
 
+const cameByTopic = ({ copy, message }: CopyEntry): boolean =>
+  !message.mentions.includes(copy.session) &&
+  !message.origin_subject.startsWith(AGENT_TOPIC_PREFIX) &&
+  !isClosedLane(message.origin_subject);
+
 function elsewhere(
   { woke, others_place, maybe_up_to = 0n, former_handled }: SessionRecord,
-  { seq, message }: CopyEntry,
+  entry: CopyEntry,
   isOwn: boolean
 ): SessionHandledElsewhere {
+  const { seq, message } = entry;
   if (message.isInstruction || (isOwn && woke !== true)) return "no";
   if (seq <= maybe_up_to) return "maybe";
   if (!isOwn) return "no";
@@ -48,7 +55,7 @@ function elsewhere(
   const isMaybe =
     former_handled?.log_id === message.log_id &&
     message.log_seq <= former_handled.log_seq &&
-    !message.origin_subject.startsWith(DIRECT);
+    cameByTopic(entry);
   return isMaybe ? "maybe" : "no";
 }
 

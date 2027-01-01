@@ -393,6 +393,7 @@ go_test(
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "limited_member_test.go",
         "listener_kept_copies_test.go",
         "live_delivery_lane_batch_test.go",
         "live_delivery_later_send_test.go",
