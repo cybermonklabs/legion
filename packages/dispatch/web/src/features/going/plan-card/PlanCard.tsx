@@ -99,6 +99,7 @@ import {
   type RowBody,
   type RowEdits,
   type RowView,
+  reviewWaitWords,
   rowView,
   specLead,
   type ValueChange,
@@ -151,7 +152,13 @@ export interface RunModel {
   readonly enter: () => void;
   readonly enterApproves: boolean;
   readonly failure:
-    | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
+    | {
+        readonly action: RunAction | undefined;
+        readonly bound?: boolean;
+        readonly deep?: RunAction;
+        readonly own: boolean;
+        readonly text: string;
+      }
     | undefined;
   readonly foot: string | undefined;
   readonly hint: string | undefined;
@@ -1044,6 +1051,10 @@ function PlanRowItem({
       ? fields.filter((field) => field.ok).map((field) => `${subjectOf(field)} undone.`)
       : [];
   const warned = view.kept && row.state === "waiting";
+  const waitsWhy =
+    row.state === "waiting" && row.review?.outcome === "waits"
+      ? reviewWaitWords(row.review)
+      : undefined;
   const editing = useRowEditing(model, row, reviewing);
   const chips = reviewing
     ? view.chips
@@ -1060,14 +1071,24 @@ function PlanRowItem({
       : undefined;
   const marks = (
     <>
-      {view.needs.map((need) => (
-        <span className={`ml-2 ${QUIET_CHIP}`} key={need}>
-          after {need + 1}
+      {reviewing && view.needs.some((need) => !isTicked(model.ticks, need)) ? (
+        <span className={`ml-2 ${QUIET_CHIP}`} data-plan-needs="">
+          Needs the change above
         </span>
-      ))}
+      ) : null}
       {model.changed.has(row.row) ? (
         <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-          Changed since the plan
+          {changedWords(view)}
+        </span>
+      ) : null}
+      {row.outcome_unknown === true && row.state === "waiting" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          {MARKS.unknown.words}
+        </span>
+      ) : null}
+      {row.review?.outcome === "passed" && row.state === "done" ? (
+        <span className={`ml-2 ${QUIET_CHIP}`} data-plan-review="passed">
+          Ran · passed review
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
@@ -1158,6 +1179,14 @@ function PlanRowItem({
               {view.also}
             </p>
           )}
+          {waitsWhy === undefined ? null : (
+            <p
+              className={`min-w-0 break-words text-xs ${inlineWarningText}`}
+              data-plan-review="waits"
+            >
+              Waits for you: {waitsWhy}
+            </p>
+          )}
         </div>
         {newIssue || !reviewing || (chips.length === 0 && !warned) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
@@ -1215,6 +1244,13 @@ function PlanRowItem({
         {row.reason === undefined || row.state === "waiting" ? null : (
           <p className={`text-xs ${failed ? dangerText : textMutedOnSurfaceMuted}`}>{row.reason}</p>
         )}
+        {failed && row.retry !== true && model.replaced !== true ? (
+          <span>
+            <Button data-plan-instead="" onClick={model.toBox} variant="link">
+              Say what to do instead
+            </Button>
+          </span>
+        ) : null}
         {undoneInPart.map((message) => (
           <p className={`text-xs ${textMutedOnSurface}`} key={message}>
             {message}
@@ -2003,6 +2039,48 @@ function saidNow({ phase, reply, writing }: RunModel): string | undefined {
   }
 }
 
+function changedWords(view: RowView): string {
+  const now = view.changes
+    .map((change) => partsText(change.before))
+    .filter((words) => words !== "");
+  return now.length === 0
+    ? "Changed since the plan"
+    : `Changed since the plan: now ${now.join(", ")}`;
+}
+
+function RunEnd({
+  failure,
+  steps,
+}: {
+  readonly failure: NonNullable<RunModel["failure"]>;
+  readonly steps: readonly RunStep[];
+}): ReactNode {
+  const quiet = failure.own || failure.bound === true;
+  const did = didWords(steps.filter((step) => step.kind !== "left")).join(", ");
+  const text =
+    failure.bound === true && did !== "" ? `${failure.text} · ${did} so far` : failure.text;
+  return (
+    <div
+      className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${
+        quiet ? `border ${borderDefault} ${surfaceMutedBg}` : calloutDangerBg
+      }`}
+      data-plan-end={failure.bound === true ? "bound" : failure.own ? "stopped" : "failed"}
+    >
+      <p className={`min-w-0 flex-1 text-sm ${textPrimaryOnSurface}`}>{text}</p>
+      {failure.action === undefined ? null : (
+        <Button onClick={failure.action.run} variant="secondary">
+          {failure.action.label}
+        </Button>
+      )}
+      {failure.deep === undefined ? null : (
+        <Button onClick={failure.deep.run} variant="secondary">
+          {failure.deep.label}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export interface RunViewProps {
   readonly children?: ReactNode;
   readonly model: RunModel;
@@ -2049,19 +2127,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
       {said === undefined ? null : <RunWords model={model} words={said} />}
       <RunFoot model={model} />
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
-        <div
-          className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${
-            model.failure.own ? `border ${borderDefault} ${surfaceMutedBg}` : calloutDangerBg
-          }`}
-          data-plan-end={model.failure.own ? "stopped" : "failed"}
-        >
-          <p className={`min-w-0 flex-1 text-sm ${textPrimaryOnSurface}`}>{model.failure.text}</p>
-          {model.failure.action === undefined ? null : (
-            <Button onClick={model.failure.action.run} variant="secondary">
-              {model.failure.action.label}
-            </Button>
-          )}
-        </div>
+        <RunEnd failure={model.failure} steps={model.steps} />
       ) : null}
       {model.lost === undefined ? null : (
         <p className={`text-sm ${textSecondaryOnSurface}`} data-plan-lost="">

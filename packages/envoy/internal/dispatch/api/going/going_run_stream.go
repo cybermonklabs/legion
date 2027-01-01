@@ -215,10 +215,15 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if again, err := goingrun.Repeated(ctx, tx, run, goingNewIssueRepeat); err != nil {
+	again, err := goingrun.Repeated(ctx, tx, run, goingNewIssueRepeat)
+	if err == nil && again == "" {
+		again, err = goingrun.Continued(ctx, tx, run)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	} else if again != "" {
+	}
+	if again != "" {
 		made, err := goingrun.Read(ctx, tx, again, asker)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

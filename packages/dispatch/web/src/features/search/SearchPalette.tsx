@@ -57,6 +57,7 @@ import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
 import { NewReply } from "../going/plan-card/NewReply";
 import { Spinner } from "../going/plan-card/plan-parts";
+import { QueuedWords } from "../going/plan-card/QueuedWords";
 import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
@@ -1338,6 +1339,7 @@ function PaletteDialog({
               <NewReply onClick={changeBar.newReply} />
             </div>
           )}
+          {changeBar.view === undefined ? null : <QueuedWords queued={changeBar.queued} />}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined || runView === undefined ? null : (
             <runView.KeptRunLine {...changeBar.kept} />

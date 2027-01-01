@@ -69,6 +69,7 @@ go_test(
         "going_routes_test.go",
         "going_run_bounds_test.go",
         "going_run_context_test.go",
+        "going_run_continue_test.go",
         "going_run_corrections_test.go",
         "going_run_header_test.go",
         "going_run_issue_patch_test.go",

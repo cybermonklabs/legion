@@ -110,6 +110,7 @@ export const BOUND_CODES: Readonly<Record<string, true>> = {
   MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
+  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
@@ -275,7 +276,11 @@ function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefine
   const returned = rows.some((row) => row.state === "approved")
     ? rows.filter((row) => row.state === "waiting").map((row) => row.row)
     : [];
-  return returned.length === 0 ? moved : new Set([...moved, ...returned]);
+  const carried = rows
+    .filter((row) => row.state === "waiting" && row.changed_since_approval === true)
+    .map((row) => row.row);
+  const more = [...returned, ...carried];
+  return more.length === 0 ? moved : new Set([...moved, ...more]);
 }
 
 function lineKey(line: UndoLine): string {

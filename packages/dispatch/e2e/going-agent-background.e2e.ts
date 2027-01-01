@@ -184,7 +184,7 @@ test("a plan closed at once ends with a chip that says it waits, and Approve in 
   await page.goto("/");
   const card = page.locator("[data-waiting-plan]");
   await expect(card, "the waiting plan in the Inbox").toHaveCount(1);
-  await card.getByRole("button", { name: "Open the plan" }).click();
+  await card.getByRole("button", { name: "Review" }).click();
   const approve = card.getByTestId("plan-run").getByRole("button", { name: "Approve 1 change" });
   await expect(approve, "Approve once the plan can be read").toBeEnabled();
   await approve.click();

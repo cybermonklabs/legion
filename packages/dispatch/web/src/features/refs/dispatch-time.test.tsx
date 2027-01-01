@@ -4,7 +4,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { TimedWords, timeWords } from "./dispatch-time";
-import { instantOf, isTimeAddress } from "./time-link";
+import { instantOf, isTimeAddress, zonedTimeTitle } from "./time-link";
 
 afterEach(cleanup);
 
@@ -42,7 +42,7 @@ test("plain words draw each time link as a time with the full date on hover, and
   expect(times).toHaveLength(1);
   expect(times[0]?.textContent).toBe("5 days ago");
   expect(times[0]?.getAttribute("datetime")).toBe("2026-11-18T11:35:00Z");
-  expect(times[0]?.getAttribute("title")).toBe(new Date("2026-11-18T11:35:00Z").toLocaleString());
+  expect(times[0]?.getAttribute("title")).toBe(zonedTimeTitle(new Date("2026-11-18T11:35:00Z")));
   expect(view.container.textContent).toBe("Closed 5 days ago, reopened later.");
 });
 
@@ -84,7 +84,7 @@ test("plain words draw a time link whose words are an issue's key as that issue'
     expect(chip.closest("time")).toHaveAttribute("datetime", instant);
     expect(chip).toHaveAttribute(
       "title",
-      `PDF export: fonts missing on mobile · ${new Date(instant).toLocaleString()}`
+      `PDF export: fonts missing on mobile · ${zonedTimeTitle(new Date(instant))}`
     );
     const times = view.container.querySelectorAll("time");
     expect(times).toHaveLength(2);
