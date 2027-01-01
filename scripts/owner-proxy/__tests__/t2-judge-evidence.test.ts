@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ import {
   writeJudgeInstructions,
 } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { finalJudgeEntry } from "../../../skills/owner-proxy/scripts/lib/judge-records.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { prepareDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
 import { privateJudgeEnvironment } from "./fixtures/private-judge-environment.ts";
@@ -128,6 +130,41 @@ function dispatchFixture(kind: "questions" | "approvals", repository: string | n
   };
   return { work, read };
 }
+
+test("missing architecture guidance leaves the approval verdict due one hour after arrival", () => {
+  const { work } = dispatchFixture("approvals");
+  const verdict = {
+    verdict: "cannot_judge" as const,
+    cannot_judge_reason: "Missing guidance",
+    evidence: [],
+  };
+  const entry = finalJudgeEntry({
+    job: {
+      work: readWork({ ...work, free_at: null }),
+      started: createdAt,
+      session: "fixture",
+      configPath: "/fixture/config",
+      ledger: "/fixture/ledger",
+      checkout: "/fixture",
+      standalone: true,
+    },
+    config: { model: "fixture/model" },
+    mode: "shadow",
+    result: {
+      verdict,
+      verdict_before: verdict,
+      verdict_before_at: createdAt,
+      verdict_before_hash: createHash("sha256").update(JSON.stringify(verdict)).digest("hex"),
+    },
+    seal: {},
+    guidanceReceipt: { missing_architecture: "example/service" },
+    finished: createdAt,
+    cost: 0,
+    records: [],
+  });
+  expect(entry.missing_architecture).toBe("example/service");
+  expect(entry.due).toBe("2026-04-01T02:00:00.000Z");
+});
 
 test.each(["questions", "approvals"] as const)(
   "parent %s packet uses the judged revision to include earlier facts and exclude later ones",

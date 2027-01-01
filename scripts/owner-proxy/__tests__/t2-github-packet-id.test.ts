@@ -168,6 +168,7 @@ test("a GitHub resume reads the native replacement packet when its saved packet 
           ledger,
           report_to: `file:${join(directory, "reports.jsonl")}`,
           model: "fixture-model",
+          github: { orgs: [repository.split("/")[0]] },
           kinds: {
             approvals: "off",
             questions: "off",
@@ -175,6 +176,14 @@ test("a GitHub resume reads the native replacement packet when its saved packet 
             deployments: "off",
           },
         })
+      ),
+      writeFile(
+        join(directory, "dispatch"),
+        `#!/bin/sh
+[ "$*" = 'api --path /api/v1/projects' ] || exit 77
+printf '%s\\n' '${JSON.stringify([{ key: binding.project, default_repo: repository }])}'
+`,
+        { mode: 0o700 }
       ),
       writeFile(
         join(jobDir, "job.json"),
