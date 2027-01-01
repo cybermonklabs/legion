@@ -214,7 +214,7 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 		aboveOrTied := func(j int) bool {
 			return !w.prs[j].Rank.Known || CompareRank(w.prs[j].Rank, w.prs[i].Rank) != Below
 		}
-		if aboveOrTied(sibling) || slices.ContainsFunc(x.lenders[sibling], aboveOrTied) {
+		if aboveOrTied(sibling) || slices.ContainsFunc(x.lenders[sibling], aboveOrTied) || slices.ContainsFunc(w.sources[sibling].holds, aboveOrTied) {
 			return true
 		}
 	}
