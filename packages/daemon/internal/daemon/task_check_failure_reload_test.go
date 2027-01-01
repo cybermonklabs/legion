@@ -1556,7 +1556,7 @@ func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 	for _, tc := range []struct {
 		name, brief, mismatch, whileUnread, replay string
-		unread, unavailable                        bool
+		unread, unavailable, legacyReadback        bool
 		wantNotices                                int
 	}{
 		{name: "omitted before the check failed", wantNotices: 1},
@@ -1570,6 +1570,9 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 		{name: "another launch", brief: "build", mismatch: "launch", wantNotices: 1},
 		{name: "another binding", brief: "build", mismatch: "binding", wantNotices: 1},
 		{name: "older Dispatch omits stored text", brief: "legacy", wantNotices: 1},
+		{name: "older Dispatch omits a confirmed read brief", brief: "build", legacyReadback: true},
+		{name: "older Dispatch omits a confirmed unread brief", brief: "build", legacyReadback: true, unread: true},
+		{name: "older Dispatch omits a brief naming another check", brief: "lint", legacyReadback: true, wantNotices: 1},
 		{name: "Dispatch cannot read the brief", brief: "build", unavailable: true},
 		{name: "a retired session gives way to a successor in the same process", replay: "session", wantNotices: 1},
 		{name: "a retired session gives way to a read brief in the same process", replay: "session", brief: "build"},
@@ -1623,6 +1626,15 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 				snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, PullRequests: []dispatch.WorkflowPull{pull},
 					Tasks:    []dispatch.WorkflowTaskSlot{{Key: task, Attempt: custodyTestAttempt}},
 					Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, Current: true}}}}
+			if tc.legacyReadback {
+				w := &workflowRuntime{bootStore: st, log: quietLogger()}
+				binder := &ciFailureBriefBinding{text: text}
+				binding := report.Binding{BindingID: launch.BindingID, TeamRun: launch.TeamRun}
+				if _, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, text.Text); err != nil {
+					t.Fatal(err)
+				}
+				board.text.Text = ""
+			}
 			if tc.replay != "" {
 				board.text.Text = "Build the change."
 				board.snapshot.Plan = &dispatch.WorkflowPlan{}
@@ -1852,6 +1864,15 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			}
 		})
 	}
+}
+
+type ciFailureBriefBinding struct {
+	dispatch.TaskWorkflowClient
+	text report.SavedTaskText
+}
+
+func (b *ciFailureBriefBinding) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{TaskText: &b.text}, nil
 }
 
 type ciFailureCommandBoard struct {

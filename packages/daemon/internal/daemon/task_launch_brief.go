@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskbranch"
@@ -181,6 +184,34 @@ func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch
 			text.WriteString(workflow.CheckFailureMessage(snapshot.Issue, pull.Repository, pull.Number, check.ID, pull.Head))
 		}
 	}
+}
+
+const taskBriefCheckSource = "task-brief-check"
+
+func taskBriefCheckKey(launch store.SavedTaskLaunch, boundAt time.Time, check record.TaskCheckFailure) string {
+	return fmt.Sprintf("%s/%s/%d/%s/%s/%s", launch.BindingID, boundAt.UTC().Format(time.RFC3339Nano),
+		check.Pull, strings.ToLower(check.Repository), check.Head, check.Check)
+}
+
+func rememberTaskBriefChecks(ctx context.Context, pool *store.Pool, launch store.SavedTaskLaunch, brief report.SavedTaskText) error {
+	var keys []string
+	for paragraph := range strings.SplitSeq(brief.Text, "\n\n") {
+		if check, ok := workflow.ReadTaskCheckFailureMessage(launch.Issue, paragraph); ok {
+			keys = append(keys, taskBriefCheckKey(launch, *brief.BoundAt, check))
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	records := record.NewStore()
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range keys {
+			if _, err := records.MarkProcessed(ctx, tx, taskBriefCheckSource, key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func writeTaskBriefSection(text *strings.Builder, heading, body string) {

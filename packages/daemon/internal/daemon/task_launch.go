@@ -179,6 +179,9 @@ func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.Task
 		return report.Confirmation{}, fmt.Errorf("Dispatch saved no task text for %s attempt %s launch %d, and its agent reads its task there",
 			launch.Issue, launch.Attempt, launch.Launch)
 	}
+	if err := rememberTaskBriefChecks(ctx, w.bootStore.Pool(), launch, *bound.TaskText); err != nil {
+		w.log.Warn("could not remember the checks in the saved task brief", "task", launch.Task, "issue", launch.Issue, "error", err)
+	}
 	return bound, nil
 }
 

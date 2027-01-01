@@ -2885,7 +2885,20 @@ func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedT
 		return false, fmt.Errorf("read the task brief for the CI notice to %s: %w", launch.Session, err)
 	}
 	brief := word.TaskText
-	if !word.Eligible || brief == nil || brief.BoundAt == nil || !briefNamesTaskCheck(launch.Issue, brief.Text, check) {
+	if !word.Eligible || brief == nil || brief.BoundAt == nil {
+		return false, nil
+	}
+	told := briefNamesTaskCheck(launch.Issue, brief.Text, check)
+	if brief.Text == "" {
+		told, err = store.ReadOnly(ctx, r.pool, "read the known check in the task brief", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.Processed(ctx, tx, taskBriefCheckSource, taskBriefCheckKey(launch, *brief.BoundAt, check))
+		})
+		if err != nil {
+			r.logger().Warn("could not read the checks in the saved task brief", "task", launch.Task, "issue", launch.Issue, "error", err)
+			return false, nil
+		}
+	}
+	if !told {
 		return false, nil
 	}
 	if brief.ReadAt == nil || brief.ReadAt.IsZero() {
