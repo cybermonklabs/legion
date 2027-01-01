@@ -395,14 +395,17 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	creator := bootReadsCreator("ci-bot[bot]", 4101)
 	s.lane.awaitApplied(older)
 	gapped := s.awaitStatusRead("the server error for ci/gapped", bootReadsGappedAtH1, time.Time{})
-	s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
+	required := s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
 	s.requireHeldByGap("after an older status and a server error for each", bootReadsGappedAtH1, bootReadsRequiredAtH3)
 	s.requireWindowWaits("after a server error")
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusOK, bootReadsStatusContextAnswer(bootReadsRequired, "success", s.base, creator))
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "", time.Time{}, nil))
-	s.awaitStatusRead("the answer that names no ci/gapped", bootReadsGappedAtH1, gapped)
+	s.askStatusAgain(bootReadsRequiredAtH3, required)
+	s.askStatusAgain(bootReadsGappedAtH1, gapped)
+	gapped = s.awaitStatusRead("the answer that names no ci/gapped", bootReadsGappedAtH1, gapped)
 	s.requireHeldByGap("after an answer that names no such context", bootReadsGappedAtH1)
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "failure", s.base.Add(time.Minute), creator))
+	s.askStatusAgain(bootReadsGappedAtH1, gapped)
 	s.awaitWindowReady("after GitHub answered ci/required")
 	s.awaitHead("ci/gapped with the failure that GitHub answered at last", func(head cievents.Head) (string, bool) {
 		held := slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Name == bootReadsGapped })
@@ -608,9 +611,11 @@ func (s *bootReadsServer) markedFlow() {
 	read = s.awaitStatusRead("the server error", bootReadsMarkedAtH1, read)
 	s.requireIncomplete("after a server error")
 	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsMarked, "", time.Time{}, nil))
-	s.awaitStatusRead("the answer that names no such context", bootReadsMarkedAtH1, read)
+	s.askStatusAgain(bootReadsMarkedAtH1, read)
+	read = s.awaitStatusRead("the answer that names no such context", bootReadsMarkedAtH1, read)
 	s.requireIncomplete("after an answer that names no such context")
 	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsMarked, "success", at(3), creator))
+	s.askStatusAgain(bootReadsMarkedAtH1, read)
 	s.awaitMarked("the success that GitHub answered at last", cievidence.Status{State: "success", CreatedAt: at(3)})
 	s.awaitDeliveryPass()
 	s.requireRepairReads(t, s.owedReads(bootReadsGapReads+bootReadsMarkedReads-1))
@@ -627,6 +632,15 @@ func (s *bootReadsServer) statusReadAt(at bootReadsContext) time.Time {
 		return time.Time{}
 	}
 	return *read
+}
+
+func (s *bootReadsServer) askStatusAgain(at bootReadsContext, read time.Time) {
+	s.t.Helper()
+	if _, err := s.database.Pool.Exec(s.t.Context(), `update ci_commit_statuses c set read_at = n.origin from ci_repair_needs n
+		where c.head_sha = $1 and c.context = $2 and c.read_at = $3
+			and n.kind = 'status' and n.head_sha = c.head_sha and n.object_name = c.context`, at.head, at.name, read); err != nil {
+		s.t.Fatalf("move the read of %s at %s back to what made it owed: %v", at.name, read, err)
+	}
 }
 
 func (s *bootReadsServer) awaitStatusRead(what string, at bootReadsContext, before time.Time) time.Time {
