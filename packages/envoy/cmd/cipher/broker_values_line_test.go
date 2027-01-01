@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // forged is a broker-answer value that, printed as it came, would end the line it is on, start a
@@ -78,7 +79,7 @@ func reachedAs(t *testing.T, srv *httptest.Server, host string) string {
 	}
 	t.Cleanup(direct.CloseIdleConnections)
 	base := http.DefaultTransport
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	http.DefaultTransport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != named {
 			return base.RoundTrip(r)
 		}
