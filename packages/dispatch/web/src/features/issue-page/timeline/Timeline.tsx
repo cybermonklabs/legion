@@ -35,6 +35,7 @@ import {
   taskTimes,
   timeWindow,
   type Zoom,
+  waitsOnUnestimated,
 } from "./timeline-arithmetic";
 import { useTimelineKeys } from "./timeline-keys";
 import { TIMELINE_WORDS } from "./timeline-words";
@@ -73,6 +74,7 @@ const SINCE_PARTS = [
 ] as const satisfies readonly { label: string; value: Since }[];
 const TICK_ROOM = 48;
 const LABEL_ROOM = 40;
+const DUE_ROOM = 84;
 
 function keyOf(
   tasks: IssueTimeline["tasks"],
@@ -112,8 +114,8 @@ function keyOf(
     },
     {
       look: "bg-page-decision",
-      shown: pulls.some((marks) => marks.reviewed !== undefined),
-      words: TIMELINE_WORDS.pr_reviewed_key,
+      shown: pulls.some((marks) => marks.open !== undefined),
+      words: TIMELINE_WORDS.pr_open_key,
     },
     {
       look: "w-[7px]! rounded-full bg-page-decision",
@@ -159,6 +161,7 @@ function TimelineChart({
     [timeZone]
   );
   const planned = useMemo(() => forecasts(read.tasks, now), [now, read.tasks]);
+  const waits = useMemo(() => waitsOnUnestimated(read.tasks), [read.tasks]);
   const tasks = useMemo(
     () =>
       only === undefined
@@ -230,10 +233,18 @@ function TimelineChart({
     onLand?.(row, land);
   }, [land, onLand]);
   const nowPlace = share(axis, now);
-  const shownTicks = axis.ticks.filter(
-    (tick) => Math.abs(share(axis, tick.at) - nowPlace) * (room / 100) >= LABEL_ROOM
-  );
   const duePlace = due === undefined ? undefined : share(axis, due);
+  const dueShown = duePlace !== undefined && duePlace >= 0 && duePlace <= 100;
+  const apart = (one: number, other: number, gap: number) =>
+    Math.abs(one - other) * (room / 100) >= gap;
+  const dueLeft = dueShown && duePlace > 50;
+  const clearOfDue = (place: number) =>
+    !dueShown ||
+    apart(place, duePlace, dueLeft === place < duePlace ? DUE_ROOM : LABEL_ROOM / 2);
+  const shownTicks = axis.ticks.filter((tick) => {
+    const place = share(axis, tick.at);
+    return apart(place, nowPlace, LABEL_ROOM) && clearOfDue(place);
+  });
   const label = "absolute bottom-2 -translate-x-1/2 text-[11px] leading-4 whitespace-nowrap";
   const key = keyOf(
     tasks,
@@ -289,28 +300,40 @@ function TimelineChart({
                 {(tick.day ? day : hours.format)(tick.at)}
               </span>
             ))}
-            <span
-              aria-hidden="true"
-              className={`${label} z-2 bg-page-paper px-1 font-semibold`}
-              data-timeline-now=""
-              style={{ left: `${Math.min(100, Math.max(0, nowPlace))}%` }}
-            >
-              {TIMELINE_WORDS.now}
-            </span>
+            {clearOfDue(nowPlace) ? (
+              <span
+                aria-hidden="true"
+                className={`${label} z-2 bg-page-paper px-1 font-semibold`}
+                data-timeline-now=""
+                style={{ left: `${Math.min(100, Math.max(0, nowPlace))}%` }}
+              >
+                {TIMELINE_WORDS.now}
+              </span>
+            ) : null}
             <div className="absolute inset-x-0 top-[18px] bottom-0">
               <Lines frame={frame} />
             </div>
-            {due === undefined || duePlace === undefined || duePlace < 0 || duePlace > 100 ? null : (
-              <svg
-                aria-label={TIMELINE_WORDS.due(day(due - 1))}
-                className="absolute top-[13px] z-2 -ml-px h-[11px] w-[9px] text-page-waiting"
-                data-timeline-due=""
-                role="img"
-                style={{ left: `${duePlace}%` }}
-                viewBox="0 0 9 11"
-              >
-                <path d="M1 10.5V.8h6.6L6 3.3l1.6 2.5H1" fill="currentColor" />
-              </svg>
+            {due === undefined || !dueShown ? null : (
+              <>
+                <span
+                  className={`absolute bottom-2 z-2 text-[11px] leading-4 font-semibold whitespace-nowrap text-page-waiting-text ${
+                    dueLeft ? "-translate-x-full pr-2.5" : "pl-2.5"
+                  }`}
+                  data-timeline-due=""
+                  style={{ left: `${duePlace}%` }}
+                  {...pageChrome}
+                >
+                  {TIMELINE_WORDS.due(day(due - 1))}
+                </span>
+                <svg
+                  aria-hidden="true"
+                  className="absolute top-[13px] z-2 -ml-px h-[11px] w-[9px] text-page-waiting"
+                  style={{ left: `${duePlace}%` }}
+                  viewBox="0 0 9 11"
+                >
+                  <path d="M1 10.5V.8h6.6L6 3.3l1.6 2.5H1" fill="currentColor" />
+                </svg>
+              </>
             )}
           </div>
         </div>
@@ -327,6 +350,7 @@ function TimelineChart({
               planned={planned.get(task.key)}
               stop={task.key === stop}
               task={task}
+              waits={waits.has(task.key)}
             />
           ))}
         </ol>

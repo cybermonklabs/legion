@@ -137,7 +137,7 @@ function outputName(output: TimelineOutput, frame: Frame): string {
         ? words.closed
         : output.draft
           ? words.draft
-          : output.first_review_at === null
+          : output.awaits_first_review
             ? words.waits
             : words.reviewed;
   return `#${output.number} ${output.title}, ${state}`;
@@ -174,7 +174,7 @@ function OutputMark({
     );
   }
   const marks = pullRequestMarks(output, frame.now);
-  const ends = [marks.waits?.from, marks.waits?.to, marks.reviewed?.from, marks.reviewed?.to]
+  const ends = [marks.waits?.from, marks.waits?.to, marks.open?.from, marks.open?.to]
     .concat(marks.merged)
     .flatMap((at) => at ?? []);
   if (ends.length === 0) return null;
@@ -194,7 +194,7 @@ function OutputMark({
   return (
     <>
       {piece(marks.waits, "border border-page-decision")}
-      {piece(marks.reviewed, "bg-page-decision")}
+      {piece(marks.open, "bg-page-decision")}
       {dot === undefined ? null : (
         <i
           aria-hidden="true"
@@ -243,7 +243,11 @@ function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode 
     ...(used > 0 || estimate === undefined
       ? []
       : [TIMELINE_WORDS.expected(hoursWords(estimate))]),
-    ...(task.in_plan ? [] : [TIMELINE_WORDS.not_in_plan]),
+    ...(!task.in_plan
+      ? [TIMELINE_WORDS.not_in_plan]
+      : estimate === undefined
+        ? [TIMELINE_WORDS.no_estimate]
+        : []),
   ];
   if (used === 0 && words.length === 0) return null;
   return (
@@ -286,6 +290,7 @@ export function TaskRow({
   planned,
   stop,
   task,
+  waits,
 }: {
   changed: boolean;
   frame: Frame;
@@ -293,6 +298,7 @@ export function TaskRow({
   planned: Span | undefined;
   stop: boolean;
   task: TimelineTask;
+  waits: boolean;
 }): ReactNode {
   const { axis, now } = frame;
   const state = taskState(task);
@@ -304,9 +310,11 @@ export function TaskRow({
   const facts = [
     ...(done !== undefined
       ? [frame.day(done)]
-      : planned === undefined
-        ? []
-        : [TIMELINE_WORDS.by(frame.day(planned.to))]),
+      : planned !== undefined
+        ? [TIMELINE_WORDS.by(frame.day(planned.to))]
+        : waits
+          ? [TIMELINE_WORDS.no_date]
+          : []),
     ...(agents === 0 ? [] : [TIMELINE_WORDS.agent_count(agents)]),
   ];
   const runs = task.runs.flatMap((run) => {

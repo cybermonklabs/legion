@@ -113,6 +113,30 @@ export function forecasts(tasks: readonly TimelineTask[], now: number): Readonly
   return planned;
 }
 
+export function waitsOnUnestimated(tasks: readonly TimelineTask[]): ReadonlySet<string> {
+  const byKey = new Map(tasks.map((task) => [task.key, task]));
+  const unestimated = (task: TimelineTask): boolean =>
+    task.done_at === null && (!task.in_plan || task.estimate_minutes === null);
+  const reaches = (task: TimelineTask): boolean => {
+    const seen = new Set([task.key]);
+    const next = [...task.needs];
+    for (let key = next.pop(); key !== undefined; key = next.pop()) {
+      const need = byKey.get(key);
+      if (need === undefined || seen.has(key)) continue;
+      seen.add(key);
+      if (unestimated(need)) return true;
+      if (need.done_at === null) next.push(...need.needs);
+    }
+    return false;
+  };
+  return new Set(
+    tasks
+      .filter((task) => task.in_plan && task.done_at === null && task.estimate_minutes !== null)
+      .filter(reaches)
+      .map((task) => task.key)
+  );
+}
+
 export interface Arrow {
   readonly from: string;
   readonly to: string;
@@ -185,7 +209,7 @@ export function agentsAtOnce(
 
 export interface PullRequestMarks {
   readonly merged?: number;
-  readonly reviewed?: Span;
+  readonly open?: Span;
   readonly waits?: Span;
 }
 
@@ -198,15 +222,18 @@ export function pullRequestMarks(pull: TimelinePullRequest, now: number): PullRe
   const start = known.length === 0 ? undefined : Math.min(...known);
   const end = merged ?? instant(pull.closed_at) ?? (pull.state === "open" ? now : undefined);
   const last = end ?? (known.length === 0 ? undefined : Math.max(...known));
-  const waitEnd = review ?? last;
+  const waitEnd = review ?? (pull.awaits_first_review ? last : undefined);
+  const waits =
+    start === undefined || waitEnd === undefined || waitEnd <= start
+      ? undefined
+      : { from: start, to: waitEnd };
+  const openFrom = waits?.to ?? start;
   return {
     ...(merged === undefined ? {} : { merged }),
-    ...(review === undefined || last === undefined || last <= review
+    ...(openFrom === undefined || last === undefined || last <= openFrom
       ? {}
-      : { reviewed: { from: review, to: last } }),
-    ...(start === undefined || waitEnd === undefined || waitEnd <= start
-      ? {}
-      : { waits: { from: start, to: waitEnd } }),
+      : { open: { from: openFrom, to: last } }),
+    ...(waits === undefined ? {} : { waits }),
   };
 }
 

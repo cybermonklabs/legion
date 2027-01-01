@@ -16,6 +16,8 @@ export const TIMELINE_WORDS = {
   expected: (hours: string) => `${hours} expected`,
   key: "Key",
   merged_key: "Merged",
+  no_date: "no date: waits for a task without an estimate",
+  no_estimate: "no estimate",
   no_step: "No step running",
   not_in_plan: "not in the plan",
   now: "Now",
@@ -29,7 +31,7 @@ export const TIMELINE_WORDS = {
     reviewed: "reviewed",
     waits: "waits for a first review",
   },
-  pr_reviewed_key: "PR reviewed",
+  pr_open_key: "PR open",
   pr_waits_key: "PR waits for a first review",
   roles: {
     accept: "Accept",

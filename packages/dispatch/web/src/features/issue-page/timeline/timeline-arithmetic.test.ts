@@ -19,6 +19,7 @@ import {
   taskState,
   taskTimes,
   timeWindow,
+  waitsOnUnestimated,
 } from "./timeline-arithmetic";
 import {
   hoursFromNow,
@@ -115,6 +116,23 @@ test("a task with no estimate has no forecast, and neither has a task that waits
   expect([...forecasts(tasks, NOW).keys()]).toEqual(["t3"]);
 });
 
+test("a task waits on one without an estimate through any open need, but not through a done one", () => {
+  const tasks = [
+    timelineTask("t1", { estimate_minutes: null }),
+    timelineTask("t2", { needs: ["t1"] }),
+    timelineTask("t3", { needs: ["t2"] }),
+    timelineTask("t4", { done_at: hoursFromNow(-1), estimate_minutes: null }),
+    timelineTask("t5", { needs: ["t4"] }),
+    timelineTask("t6", { done_at: hoursFromNow(-1), needs: ["t1"] }),
+    timelineTask("t7", { needs: ["t6", "x"] }),
+    timelineTask("t8", { needs: ["t9"] }),
+    timelineTask("t9", { needs: ["t8"] }),
+    timelineTask("t10", { needs: ["x"] }),
+    timelineTask("x", { estimate_minutes: null, in_plan: false }),
+  ];
+  expect([...waitsOnUnestimated(tasks)].sort()).toEqual(["t10", "t2", "t3", "t7"]);
+});
+
 test("a done task ends at its done time, and tasks not in the plan or in a cycle have no forecast", () => {
   const tasks = [
     timelineTask("t1", { done_at: hoursFromNow(-2) }),
@@ -190,7 +208,7 @@ test("a task's state is done from its done time, under way from its first run, e
   ).toEqual(["done", "under_way", "not_started"]);
 });
 
-test("a pull request waits from its opening to its first review, is reviewed until its merge, and marks the merge", () => {
+test("a pull request waits from its opening to its first review, is open until its merge, and marks the merge", () => {
   expect(
     pullRequestMarks(
       pullRequest(1, {
@@ -203,16 +221,27 @@ test("a pull request waits from its opening to its first review, is reviewed unt
     )
   ).toEqual({
     merged: at(-1),
-    reviewed: { from: at(-3), to: at(-1) },
+    open: { from: at(-3), to: at(-1) },
     waits: { from: at(-5), to: at(-3) },
   });
+});
+
+test("a pull request waits up to now only while it awaits its first review, and a review of no known time leaves it open throughout", () => {
+  expect(
+    [true, false].map((awaits) =>
+      pullRequestMarks(
+        pullRequest(6, { awaits_first_review: awaits, opened_at: hoursFromNow(-4) }),
+        NOW
+      )
+    )
+  ).toEqual([{ waits: { from: at(-4), to: NOW } }, { open: { from: at(-4), to: NOW } }]);
 });
 
 test("each null time of a pull request drops its mark, and one with no time at all draws nothing", () => {
   expect(pullRequestMarks(pullRequest(2, { opened_at: null }), NOW)).toEqual({});
   expect(
     pullRequestMarks(pullRequest(3, { first_review_at: hoursFromNow(-1), opened_at: null }), NOW)
-  ).toEqual({ reviewed: { from: at(-1), to: NOW } });
+  ).toEqual({ open: { from: at(-1), to: NOW } });
   expect(
     pullRequestMarks(
       pullRequest(4, { closed_at: null, merged_at: null, opened_at: null, state: "closed" }),

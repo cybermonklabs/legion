@@ -346,6 +346,7 @@ export interface TimelinePullRequest {
   readonly state: string;
   readonly draft: boolean;
   readonly opened_at: string | null;
+  readonly awaits_first_review: boolean;
   readonly first_review_at: string | null;
   readonly merged_at: string | null;
   readonly closed_at: string | null;

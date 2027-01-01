@@ -112,7 +112,7 @@ test("each row says its state, its hours against its estimate, its agents and wh
       "9h of 3h expected",
       "4h of 10h expected",
       "2h expected",
-      null,
+      TIMELINE_WORDS.no_estimate,
       "1h expected",
       `2h · ${TIMELINE_WORDS.not_in_plan}`,
     ]);
@@ -127,6 +127,12 @@ test("each row says its state, its hours against its estimate, its agents and wh
     expect(says("c")).toContain(`by ${day(TIMELINE_NOW + 8 * HOUR)}`);
     expect(says("x")).toContain("1 agent");
     for (const key of ["d", "e", "x"]) expect(says(key)).not.toContain("by ");
+    expect(["c", "d", "e", "x"].map((key) => says(key).includes(TIMELINE_WORDS.no_date))).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ]);
     expect(
       keys.map((key) =>
         [...rowOf(view, key).querySelectorAll('[role="img"][aria-label^="Still expected"]')].map(
@@ -173,6 +179,8 @@ test("a pull request mark is a link named by its number, title and state, and a 
       outputs: [
         pullRequest(7, { first_review_at: hoursFromNow(-1) }),
         pullRequest(8, { draft: true }),
+        pullRequest(10, { awaits_first_review: false }),
+        pullRequest(11),
         pullRequest(9, { merged_at: hoursFromNow(-1), state: "merged" }),
         timelineDocument("spec-md", -3),
       ],
@@ -180,6 +188,14 @@ test("a pull request mark is a link named by its number, title and state, and a 
   );
   try {
     expect(view.container.querySelectorAll("[data-timeline-task]")).toHaveLength(0);
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-key] li")].map((entry) => entry.textContent)
+    ).toEqual([
+      TIMELINE_WORDS.pr_waits_key,
+      TIMELINE_WORDS.pr_open_key,
+      TIMELINE_WORDS.merged_key,
+      TIMELINE_WORDS.document_key,
+    ]);
     const outputs = view.container.querySelector("[data-timeline-outputs]");
     expect(outputs?.textContent).toContain(TIMELINE_WORDS.outputs);
     expect(
@@ -190,6 +206,8 @@ test("a pull request mark is a link named by its number, title and state, and a 
     ).toEqual([
       ["#7 Change 7, reviewed", "https://github.com/example/repo/pull/7"],
       ["#8 Change 8, draft", "https://github.com/example/repo/pull/8"],
+      ["#10 Change 10, reviewed", "https://github.com/example/repo/pull/10"],
+      ["#11 Change 11, waits for a first review", "https://github.com/example/repo/pull/11"],
       [`#9 Change 9, merged ${day(TIMELINE_NOW - HOUR)}`, "https://github.com/example/repo/pull/9"],
       [`Document spec-md, ${day(TIMELINE_NOW - 3 * HOUR)}`, `/issues/${TIMELINE_KEY}/artifacts/spec-md`],
     ]);
@@ -236,9 +254,7 @@ test("work that began within 4 days opens on All, and the due date draws its fla
     expect(view.getByRole("button", { name: TIMELINE_WORDS.zooms.all }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.container.querySelector("[data-timeline-due]")?.getAttribute("aria-label")).toBe(
-      "Due 26 Nov"
-    );
+    expect(view.container.querySelector("[data-timeline-due]")?.textContent).toBe("Due 26 Nov");
   } finally {
     view.unmount();
   }

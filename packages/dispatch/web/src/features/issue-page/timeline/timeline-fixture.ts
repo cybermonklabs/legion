@@ -51,6 +51,7 @@ export function pullRequest(
   extra: Partial<TimelinePullRequest> = {}
 ): TimelinePullRequest {
   return {
+    awaits_first_review: extra.first_review_at === undefined || extra.first_review_at === null,
     closed_at: null,
     draft: false,
     first_review_at: null,
