@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -140,7 +139,7 @@ var replayJobStarted, replayJobDone = time.Date(2026, 12, 28, 23, 0, 0, 0, time.
 // replayCostGitHub is the fake GitHub of the replay test: two merged pull requests and their
 // commits, #42 labelled a task (outside the population, so its delivery deletes its row) and #44
 // with no task label (its delivery cannot classify it and is left to the reconcile), the workflow
-// runs of the deploy, the pull-request checks and the CI-results workflows, which it answers in
+// runs of the deploy and the pull-request checks workflows, which it answers in
 // progress until completed is set, except the checks run 603, which it answers completed with a
 // jobs listing short of its total (not whole, so the jobs it stores are not final), every run's
 // jobs, and the merge queue's timeline. It lists each run's one job started and completed when
@@ -174,7 +173,6 @@ func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
 		replayDeployRun: ".github/workflows/deploy.yml", replayChecksRun: ".github/workflows/pr-checks.yml",
 		replayChecksShort: ".github/workflows/pr-checks.yml", replayChecksOld: ".github/workflows/pr-checks.yml",
 		replayFinal: ".github/workflows/deploy.yml", replayFinalMoved: ".github/workflows/deploy.yml",
-		ciResultsRunID: contracts.CIResultsPushPath,
 	}
 	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
@@ -282,10 +280,9 @@ func replayPayload(t *testing.T, fields map[string]string) string {
 }
 
 // This fixture rewinds the delivery durable and replays its stream through the production
-// intake. Workflow deliveries have terminal stored runs and jobs by the takeover, and the
-// CI-results run has a recorded refusal. The merged pull requests still need live
-// classification, as at main: #42's delivery classifies it again, and #44's, which main kept for
-// the reconcile, is applied again as main applies it.
+// intake. Workflow deliveries have terminal stored runs and jobs by the takeover. The merged pull
+// requests still need live classification, as at main: #42's delivery classifies it again, and
+// #44's, which main kept for the reconcile, is applied again as main applies it.
 func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -442,8 +439,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			workflow(settings.DeployWorkflowPath, replayFinal)),
 		replayEnvelope("replay-final-moved", contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "in_progress"),
 			workflow(settings.DeployWorkflowPath, replayFinalMoved)),
-		replayEnvelope("replay-ci-results", ciResultsSubject(contracts.CIResultsPushPath, "completed"),
-			ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")),
 		*mergeGroupEnvelope(t, "replay-asked", mergeGroupFields(deliveryRepo, "checks_requested", "h1")),
 		*mergeGroupEnvelope(t, "replay-destroyed", destroyed),
 	} {
@@ -471,7 +466,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		{"the merge queue's timeline", http.MethodPost, "/graphql"},
 		{"the deploy run", http.MethodGet, "/repos/acme/widgets/actions/runs/600"},
 		{"the pull-request checks run", http.MethodGet, "/repos/acme/widgets/actions/runs/601"},
-		{"the CI-results run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", ciResultsRunID)},
 		{"a run whose final jobs are stored", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayFinal)},
 		{"the run whose final jobs a re-run replaces", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayFinalMoved)},
 		{"the completed pull-request checks run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayChecksShort)},
@@ -495,10 +489,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 
 	stopFirst()
 	completed.Store("runs", true)
-	ciKey := specresults.RunKey{Repository: deliveryRepo, RunID: ciResultsRunID, Attempt: 1}
-	if read, err := NewCIResults(pool, newClient()).Read(ctx, deliveryProject, ciKey); err != nil || read.Outcome != specresults.ReadRefused {
-		t.Fatalf("record the CI-results workflow's refusal before takeover: %+v, %v", read, err)
-	}
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayChecksShort, &finalAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayChecksShort, Name: "widgets-release / widgets-release",
 		StartedAt: &started, CompletedAt: &finalDone, Conclusion: &success,
