@@ -375,11 +375,7 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 func (s *server) controllerStartGrant(w http.ResponseWriter, r *http.Request, secret string) {
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	stored, found, err := s.controller.Controller(r.Context(), s.project)
-	current := found && !s.controllerLaunched && subtle.ConstantTimeCompare(stored.CapabilityHash, capabilityHash(secret)) == 1
-	if err == nil && s.controllerLaunched {
-		current, err = s.controllersBootToken(r.Context(), secret)
-	}
+	stored, current, err := s.controllerStartedWith(r.Context(), secret)
 	switch {
 	case err != nil:
 		s.logRequestFailure(r, err, "api: read the controller record for a login")
@@ -393,6 +389,20 @@ func (s *server) controllerStartGrant(w http.ResponseWriter, r *http.Request, se
 	// The grant is the controller's, whatever session it registered, and ends when a later start replaces it.
 	grant, err := s.grants.MintController(string(claim.ControllerToken(s.project)), stored.Generation)
 	s.writeControllerGrant(w, r, grant, err)
+}
+
+// controllerStartedWith answers the controller's record, and whether secret is the one that the present
+// controller was started with.
+func (s *server) controllerStartedWith(ctx context.Context, secret string) (controller.Record, bool, error) {
+	stored, found, err := s.controller.Controller(ctx, s.project)
+	if err != nil || s.controllerLaunched {
+		current := false
+		if err == nil {
+			current, err = s.controllersBootToken(ctx, secret)
+		}
+		return stored, current, err
+	}
+	return stored, found && subtle.ConstantTimeCompare(stored.CapabilityHash, capabilityHash(secret)) == 1, nil
 }
 
 func (s *server) controllersBootToken(ctx context.Context, token string) (bool, error) {
