@@ -46,6 +46,13 @@ func takesRunTimeName(name string) string {
 	return "takes the name " + name + " in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own " + name
 }
 
+// createsRunTimeName is why check refuses a CREATE TABLE, VIEW or TYPE that names no schema and creates
+// name, a name that the previous daemon's Go source gives at run time: both takesName and
+// takesRunTimeName.
+func createsRunTimeName(name string) string {
+	return takesName(name) + "; " + takesRunTimeName(name)
+}
+
 // refusal is what check prints for one refused statement: its reason, then with a kind its text and
 // the finding a record can list, and with no kind its text and no finding.
 type refusal struct{ kind, statement, reason string }
@@ -656,15 +663,16 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 
 // TestANameThePreviousDaemonGivesAtRunTimeRefuses runs check where the previous daemon's Go source
 // builds indexes of claims at run time, as store.BuildClaimIndexes does, and no migration creates them.
-// A CREATE TABLE with no schema of the name of each refuses with its finding, as one of a name that the
-// previous release's migrations leave in public does (runtimeNames): in public it fails, or with IF NOT
-// EXISTS does nothing, and where a schema comes before public it takes the name that the previous
-// daemon drops with no schema when it finds an invalid leftover of the index. So does the name of an
-// index that one string of the source creates and then drops, since the daemon can stop between the
-// two, that of an index that one string creates on a table in another schema and then moves to public
-// with its table, also where another string first creates an index of that name on another table, or
-// that another string moves, and the name that a string creates after another statement, such as a DROP
-// or a LOCK, and the names in the other forms that a string can take: an upper-case CREATE after white
+// A CREATE TABLE with no schema of the name of each, which runtimeNames reads, refuses with its finding
+// and two reasons. The first is that of a name that the previous release's migrations leave in public:
+// in public it fails, or with IF NOT EXISTS does nothing, and where a schema comes before public it
+// takes the name that the previous daemon drops with no schema when it finds an invalid leftover of the
+// index. The second is that of a statement in another form, which follows. So does the name of an index
+// that one string of the source creates and then drops, since the daemon can stop between the two, that
+// of an index that one string creates on a table in another schema and then moves to public with its
+// table, also where another string first creates an index of that name on another table, or that
+// another string moves, and the name that a string creates after another statement, such as a DROP or a
+// LOCK, and the names in the other forms that a string can take: an upper-case CREATE after white
 // space, a + of constants, a CREATE in public, an ALTER ... RENAME TO, and an ALTER ... SET SCHEMA
 // public. A statement in another form that gives such a name in public refuses with its finding too, a
 // CREATE TABLE in public or a CREATE INDEX: on a database where the previous daemon has not run yet,
@@ -716,7 +724,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const scratchIndex = "create temp table claims_scratch (token text);\ncreate index claims_architect on claims_scratch using hash (token);"
 	const split = "create table claims_split_token (id integer);"
 	table := func(name string) string { return "create table " + name + " (id integer);" }
-	refuses := func(name string) []refusal { return []refusal{{"CREATE", table(name), takesName(name)}} }
+	refuses := func(name string) []refusal { return []refusal{{"CREATE", table(name), createsRunTimeName(name)}} }
 	for _, tc := range []struct {
 		name, sql string
 		// source is whether the previous release has the Go source.
@@ -726,19 +734,19 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		want  string
 		extra map[string]string
 	}{
-		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, takesName("claims_architect")}}, "", nil},
-		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, takesName("claims_release_stopped")}}, "", nil},
-		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, takesName("claims_rebuilt")}}, "", nil},
-		{"a table of the name of an index that one string moves to public with its table", staged, true, []refusal{{"CREATE", staged, takesName("claims_staged_token")}}, "", nil},
-		{"a table of the name of an index that a string creates after a DROP", redo, true, []refusal{{"CREATE", redo, takesName("claims_redo")}}, "", nil},
+		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, createsRunTimeName("claims_architect")}}, "", nil},
+		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, createsRunTimeName("claims_release_stopped")}}, "", nil},
+		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, createsRunTimeName("claims_rebuilt")}}, "", nil},
+		{"a table of the name of an index that one string moves to public with its table", staged, true, []refusal{{"CREATE", staged, createsRunTimeName("claims_staged_token")}}, "", nil},
+		{"a table of the name of an index that a string creates after a DROP", redo, true, []refusal{{"CREATE", redo, createsRunTimeName("claims_redo")}}, "", nil},
 		{"a table of the name of an index that one string creates and another moves to public with its table", split, true,
-			[]refusal{{"CREATE", split, takesName("claims_split_token")}}, "",
+			[]refusal{{"CREATE", split, createsRunTimeName("claims_split_token")}}, "",
 			form("const splitIndex = `create index claims_split_token on staging.claims_split (token)`", "const splitMove = `alter table staging.claims_split set schema public`")},
 		{"a table of the name of an index that two strings create on two tables, where the second moves its table to public", table("claims_cache_token"), true,
 			refuses("claims_cache_token"), "",
 			form("const cacheOld = `create index claims_cache_token on staging.cache_old (token)`",
 				"const cacheNew = `create index claims_cache_token on staging.cache_new (token); alter table staging.cache_new set schema public`")},
-		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, takesName("claims_locked")}}, "", nil},
+		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, createsRunTimeName("claims_locked")}}, "", nil},
 		{"a table in public of the name of an index that the previous daemon builds", inPublic, true, []refusal{{"CREATE", inPublic, takesRunTimeName("claims_architect")}}, "", nil},
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, takesRunTimeName("claims_architect")}}, "", nil},
 		{"control: a hash index of a new name", "create index claims_other on claims using hash (token);", true, nil, "", nil},
