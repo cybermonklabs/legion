@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The tables `embedding_window_membership_repair` and `embedding_window_membership_owed` of the one-time repair of search windows go, with their function, and so does the function `search_upkeep_kept_triggers_stand()`. No server reads them any more.
+  Do not roll back to `legion-envoy-v100.0.0`: its servers read both tables in each round of their block index.
+time: 2027-01-01T22:55:00Z
+custom:
+  Issue: INFRA-7301

@@ -1216,10 +1216,6 @@ The refusal stands before the run and not in a file, because the migrations that
 
 **What stays.**
 `search_upkeep_switched` stays for good.
-`search_upkeep_kept_triggers_stand()` answers false on every database, and nothing calls it.
-Only the migration of a later release may drop it: a call of `embedding_windows_enqueue` that began before `20270101203007_window_writer_without_the_older_shape` and is still open at the drop would fail.
-Nothing in this release reads `embedding_window_membership_repair` and `embedding_window_membership_owed`.
-Only the migration of a later release may drop them: the block-index workers of `legion-envoy-v100.0.0` and of each later release before this one, which can run beside it, read both in each round.
 
 ## Repacking search_items after a bm25 index build
 
