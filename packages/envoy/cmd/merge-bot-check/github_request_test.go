@@ -19,14 +19,15 @@ func TestRateLimitDeadlineRunsFromTheFirstRefusalSinceAnAnswer(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		between int
-		sends   int64
+		name     string
+		between  int
+		sends    int64
+		answered bool
 	}{
-		{"no read between the two refusals", 0, 1},
-		{"a read answered 200 between the two refusals", http.StatusOK, 2},
-		{"a read answered 404 between the two refusals", http.StatusNotFound, 2},
-		{"a read answered 401 between the two refusals", http.StatusUnauthorized, 2},
+		{"no read between the two refusals", 0, 1, false},
+		{"a read answered 200 between the two refusals", http.StatusOK, 2, true},
+		{"a read answered 404 between the two refusals", http.StatusNotFound, 2, true},
+		{"a read answered 401 twice, with a new token between, between the two refusals", http.StatusUnauthorized, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,8 +74,8 @@ func TestRateLimitDeadlineRunsFromTheFirstRefusalSinceAnAnswer(t *testing.T) {
 				_, _, _ = client.request(t.Context(), http.MethodGet, "/between", nil)
 			}
 			_, _, err := client.request(t.Context(), http.MethodGet, "/second", nil)
-			if answered := tc.between != 0; seconds.Load() != tc.sends || answered != (err == nil) {
-				t.Errorf("the second read sent %d times and gave %v; want %d sends, answered %t", seconds.Load(), err, tc.sends, answered)
+			if seconds.Load() != tc.sends || tc.answered != (err == nil) {
+				t.Errorf("the second read sent %d times and gave %v; want %d sends, answered %t", seconds.Load(), err, tc.sends, tc.answered)
 			}
 		})
 	}
@@ -87,32 +88,103 @@ type lateClock struct {
 
 func (c *lateClock) Now() time.Time { return c.Fake.Now().Add(c.late()) }
 
-func TestRateLimitDeadlineHoldsWhenTheTokenCommandIsSlow(t *testing.T) {
+func TestRateLimitDeadlineHoldsAtTheSend(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-	fake := clocktest.New(start)
-	fake.MoveAtEachArm(t)
-	command, tokens := goalTokenScript(t)
-	clk := &lateClock{fake, func() time.Duration {
-		if tokens() > 1 {
-			return time.Minute
-		}
-		return 0
-	}}
-	var sent atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		sent.Add(1)
+	for _, tc := range []struct {
+		name  string
+		late  time.Duration
+		sends int64
+	}{
+		{"a token command that ends exactly at the deadline", 0, 2},
+		{"a token command that ends a nanosecond past the deadline", time.Nanosecond, 1},
+		{"a token command that ends a minute past the deadline", time.Minute, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			fake.MoveAtEachArm(t)
+			command, tokens := goalTokenScript(t)
+			clk := &lateClock{fake, func() time.Duration {
+				if tokens() > 1 {
+					return tc.late
+				}
+				return 0
+			}}
+			var sent atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				sent.Add(1)
+				if fake.Now().Before(start.Add(rateLimitDeadline)) {
+					w.Header().Set("X-RateLimit-Resource", "core")
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(rateLimitDeadline-time.Second).Unix(), 10))
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.Header().Set("X-RateLimit-Remaining", "14000")
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			defer server.Close()
+			client := &apiClient{http: server.Client(), github: server.URL, clock: clk, budget: &goalBudget{remaining: -1, clock: clk}, tokenCommand: command}
+			_, _, err := client.request(t.Context(), http.MethodGet, "/repos/acme/widgets/pulls/1", nil)
+			var refusal *rateLimitError
+			answered := tc.sends == 2
+			if sent.Load() != tc.sends || tokens() != 2 || answered != (err == nil) || !answered && (!errors.As(err, &refusal) || refusal.next.IsZero()) {
+				t.Errorf("gave %v after %d requests and %d tokens; want %d requests and 2 tokens, answered %t, else the deadline named", err, sent.Load(), tokens(), tc.sends, answered)
+			}
+		})
+	}
+}
+
+func TestRateLimitRenewalAfterA401IsNeitherAResendNorAnAnswer(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	refuse := func(w http.ResponseWriter, reset time.Time) {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(rateLimitDeadline-time.Second).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
 		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer server.Close()
-	client := &apiClient{http: server.Client(), github: server.URL, clock: clk, budget: &goalBudget{remaining: -1, clock: clk}, tokenCommand: command}
-	_, _, err := client.request(t.Context(), http.MethodGet, "/repos/acme/widgets/pulls/1", nil)
-	var refusal *rateLimitError
-	if !errors.As(err, &refusal) || refusal.next.IsZero() || sent.Load() != 1 || tokens() != 2 {
-		t.Errorf("a token command that ran a minute past the deadline gave %v after %d requests and %d tokens; want the deadline named after 1 request and 2 tokens", err, sent.Load(), tokens())
+	}
+	for _, tc := range []struct {
+		name     string
+		answer   func(w http.ResponseWriter, now time.Time)
+		sends    int64
+		deadline bool
+	}{
+		{"refused at every other try", func(w http.ResponseWriter, now time.Time) { refuse(w, now.Add(-10*time.Second)) }, 5, false},
+		{"refused past the deadline after the 401", func(w http.ResponseWriter, now time.Time) {
+			switch {
+			case now.Before(start.Add(20 * time.Minute)):
+				refuse(w, start.Add(20*time.Minute))
+			case now.Before(start.Add(45 * time.Minute)):
+				refuse(w, start.Add(45*time.Minute))
+			default:
+				w.Header().Set("X-RateLimit-Remaining", "14000")
+				_, _ = fmt.Fprint(w, `{}`)
+			}
+		}, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(start)
+			clk.MoveAtEachArm(t)
+			var sent atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if sent.Add(1) == 2 {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				tc.answer(w, clk.Now())
+			}))
+			defer server.Close()
+			command, _ := goalTokenScript(t)
+			client := &apiClient{http: server.Client(), github: server.URL, clock: clk, budget: &goalBudget{remaining: -1, clock: clk}, rateLimits: &rateLimits{}, tokenCommand: command}
+			_, _, err := client.request(t.Context(), http.MethodGet, "/repos/acme/widgets/pulls/1", nil)
+			var refusal *rateLimitError
+			if !errors.As(err, &refusal) || sent.Load() != tc.sends || refusal.next.IsZero() == tc.deadline {
+				t.Errorf("a read refused, then answered 401, then %s, gave %v after %d sends; want the refusal after %d sends, past the deadline %t", tc.name, err, sent.Load(), tc.sends, tc.deadline)
+			}
+		})
 	}
 }
 

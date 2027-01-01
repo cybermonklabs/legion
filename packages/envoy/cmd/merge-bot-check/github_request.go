@@ -140,7 +140,7 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		c.budget.note(resp.Header)
 		if c.budget.refused(resp) {
 			_ = resp.Body.Close()
-			refusal = &rateLimitError{method: method, path: req.URL.Path, status: resp.StatusCode}
+			refusal = &rateLimitError{method: method, path: req.URL.RequestURI(), status: resp.StatusCode}
 			if err := c.resend(limits, &resends, path, refusal); err != nil {
 				return nil, "", err
 			}
@@ -148,7 +148,6 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
 			_ = resp.Body.Close()
-			limits.answered()
 			if !canRenew {
 				return nil, "", fmt.Errorf("GitHub %s %s: HTTP 401 again with the new token --github-token-command gave (exit 0)", method, req.URL.Path)
 			}
@@ -170,7 +169,7 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
 			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
-				refusal = &rateLimitError{method: method, path: req.URL.Path, status: resp.StatusCode}
+				refusal = &rateLimitError{method: method, path: req.URL.RequestURI(), status: resp.StatusCode}
 				if err := c.resend(limits, &resends, path, refusal); err != nil {
 					return nil, "", err
 				}

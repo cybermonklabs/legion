@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,15 +122,21 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 	defer standIn.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var refused atomic.Int64
+	var mu sync.Mutex
+	refused, later := map[string]int{}, []string{}
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/issues/") && strings.HasSuffix(r.URL.Path, "/events") {
-			if refused.Add(1) > 100 {
+			if refused[r.URL.Path]++; refused[r.URL.Path] > 10 {
 				cancel()
 			}
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit"}`)
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/reviews") || strings.HasSuffix(r.URL.Path, "/check-runs") || strings.HasPrefix(r.URL.Path, "/api/v2/") {
+			later = append(later, r.URL.Path)
 		}
 		standIn.Config.Handler.ServeHTTP(w, r)
 	}))
@@ -143,14 +151,22 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", gateway.URL,
 		"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, &stdout, &stderr)
-	t.Logf("verdict-time with every issue-event read refused for a secondary limit: exit %d after %d refused reads", code, refused.Load())
-	if code != 3 || refused.Load() < 4 || refused.Load() > 32 || strings.Contains(stdout.String(), "PASS") ||
-		!strings.Contains(stderr.String(), "UNKNOWN: GitHub GET /repos/acme/widgets/issues/") || !strings.Contains(stderr.String(), "refused for a rate limit") {
-		t.Fatalf("exit=%d after %d refused reads; want 3 after 4 to 32 (8 readers, 4 sends each), naming the refusal: %s%s", code, refused.Load(), &stdout, &stderr)
+	mu.Lock()
+	reads, most := 0, 0
+	for _, n := range refused {
+		reads, most = reads+n, max(most, n)
 	}
+	t.Logf("verdict-time with every issue-event read refused for a secondary limit: exit %d; refused sends per read %v; reads after the issue events %v", code, refused, later)
+	if code != 3 || most != 4 || reads > 4*len(refused) || len(later) != 0 || stdout.Len() != 0 || !verdictRefusalLine.MatchString(stderr.String()) {
+		t.Errorf("exit=%d, %d refused sends of %d reads (at most %d of one), %d reads after the issue events; want 3, at most 4 sends of each read, none after, and only the refusal on stderr: %s%s",
+			code, reads, len(refused), most, len(later), &stdout, &stderr)
+	}
+	mu.Unlock()
 	stdout.Reset()
 	stderr.Reset()
-	if replay := run(t.Context(), []string{"verdict-time", "--from-file", record}, &stdout, &stderr); replay != 3 || !strings.Contains(stderr.String(), "refused for a rate limit") {
-		t.Fatalf("replay exit=%d, want 3 naming the refusal: %s%s", replay, &stdout, &stderr)
+	if replay := run(t.Context(), []string{"verdict-time", "--from-file", record}, &stdout, &stderr); replay != 3 || stdout.Len() != 0 || !verdictRefusalLine.MatchString(stderr.String()) {
+		t.Errorf("replay exit=%d, want 3 with only the refusal on stderr: %s%s", replay, &stdout, &stderr)
 	}
 }
+
+var verdictRefusalLine = regexp.MustCompile(`\AUNKNOWN: GitHub GET /repos/acme/widgets/issues/[0-9]+/events\S*: HTTP 403, refused for a rate limit 4 times; [^\n]*\n\z`)
