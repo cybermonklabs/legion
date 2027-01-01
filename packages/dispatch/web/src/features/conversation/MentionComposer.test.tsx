@@ -2029,6 +2029,7 @@ test.each([
   const view = render(
     <Surface>
       <ComposerAskSettings
+        addOptionId="add-option"
         multiple={false}
         onAddOption={() => {}}
         onMultipleChange={() => {}}
