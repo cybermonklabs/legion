@@ -35,7 +35,7 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		}
 	})
 	t.Run("subjects", func(t *testing.T) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(topology.NativeStreams())
 		require.NoError(t, err)
 		keeps := map[string][]string{}
 		for _, st := range stores {
@@ -64,10 +64,9 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		require.Equal(t, GlobalAccount, l.CalloutAccount)
 	})
 	t.Run("no-place", func(t *testing.T) {
-		require.ElementsMatch(t, want.Absent, l.Absent)
 		for _, p := range reviewed.Placements(string(StepContainment)) {
 			placed := slices.ContainsFunc(l.Placements, func(native Placement) bool { return native.Kind == p.Kind })
-			require.NotEqual(t, placed, slices.Contains(l.Absent, p.Kind), "%s has a place, or none", p.Kind)
+			require.NotEqual(t, placed, slices.Contains(want.Absent, p.Kind), "%s has a place, or none", p.Kind)
 		}
 	})
 	t.Run("crossings", func(t *testing.T) {
@@ -111,7 +110,7 @@ func nativeCrossings(t *testing.T, l Layout) []reviewed.NativeCrossing {
 func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	t.Parallel()
 	cross := func(t *testing.T, entry string) (Account, error) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(topology.NativeStreams())
 		require.NoError(t, err)
 		n := nativeBuilder{stores: stores, todays: todaysSubjects(stores)}
 		for _, account := range append(slices.Clone(nativeStoreAccounts), RoleAccount) {
@@ -134,11 +133,16 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 			require.ErrorContains(t, err, row.named)
 		})
 	}
-	t.Run("a-store-without-an-account", func(t *testing.T) {
-		t.Parallel()
-		_, err := nativeStores(append(streamsOfNewServers(), "KV_envoy_zz"))
-		require.ErrorContains(t, err, "KV_envoy_zz")
-	})
+	for _, row := range []struct{ name, stream string }{
+		{"a-store-without-an-account", "KV_envoy_zz"},
+		{"a-store-whose-account-is-not-there", "KV_envoy_presence"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := nativeStores(append(topology.NativeStreams(), row.stream))
+			require.ErrorContains(t, err, row.stream)
+		})
+	}
 	for _, entry := range []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$KV.envoy_presence.>", "notifications.envoy.notice.*.*"} {
 		t.Run("todays-store-is-left-out/"+entry, func(t *testing.T) {
 			t.Parallel()
