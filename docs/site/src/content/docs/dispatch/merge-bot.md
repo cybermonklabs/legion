@@ -178,7 +178,9 @@ layer of a chain made by hand, whose base branch is the head branch of the layer
 never counts that decision. Where the trunk's rules require an approval, a code owner's review or a
 team's review, the layer is not ready until it is a layer of a GitHub stack and GitHub gives its
 decision under the trunk's rules; while its other facts pass, the window reads that decision as
-unread and the bot knows that only the GitHub stack gives it. Where the trunk's rules require no
+unread and the bot knows that only the GitHub stack gives it. The window judges such a layer Not
+judged at its head and lists it in no admission; the bot reads that verdict as the layer's
+admission, in its group, at a staging's end and in a landing. Where the trunk's rules require no
 review, the layer's checks decide.
 
 In land mode the bot makes such a chain a GitHub stack as soon as a judgment of the window shows
