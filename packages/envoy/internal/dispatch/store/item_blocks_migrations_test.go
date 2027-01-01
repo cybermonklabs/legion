@@ -149,7 +149,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 
 func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeItemBlocks)
 	seedBlockIndexIssue(t, store)
 	insertComment := func(body string) string {
@@ -173,9 +172,7 @@ func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
 	racedMessage := insertMessage("Raced")
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 	for _, item := range []struct{ what, kind, id string }{
 		{"a comment stored before 0142", "comment", olderComment},
 		{"a comment written between 0142 and its trigger", "comment", racedComment},

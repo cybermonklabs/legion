@@ -113,9 +113,7 @@ func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T
 		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1)
 		returning id::text`, document)
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 
 	assertOwedIn(t, store, "refs_one_source_seed_owed")
 	assertOwedIn(t, store, "refs_one_source_owed")

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,10 +44,7 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 		t.Fatalf("seed pre-0064 approval ask: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	facts.LoadHandWrittenRows(t, store.Pool)
+	migrateOlderRows(t, store)
 	var requestedVersion *int
 	if err := store.Pool.QueryRow(ctx, `
 		select (approval->>'requested_version')::integer

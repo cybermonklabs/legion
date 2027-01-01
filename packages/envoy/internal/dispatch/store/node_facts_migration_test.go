@@ -174,9 +174,7 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 	assertWrittenVersion(t, store, "a comment the trigger recorded", "comments", raced, new(2))
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 	assertWrittenVersion(t, store, "a comment written between versions 1 and 2", "comments", comment, new(1))
 	assertWrittenVersion(t, store, "a comment written before version 1", "comments", early, nil)
 	assertWrittenVersion(t, store, "a question written between versions 1 and 2", "asks", ask, new(1))

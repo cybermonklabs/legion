@@ -99,14 +99,11 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 
 func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsGrammar)
 	fixture := writeRefsGrammarFixture(t, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 
 	assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},
@@ -118,7 +115,6 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 
 func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, lastRefsGrammarTrigger)
 	fixture := writeRefsGrammarFixture(t, store)
 	owed := readOwedIn(t, store, "refs_grammar_owed")
@@ -128,9 +124,7 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 
 	after := assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},

@@ -1,0 +1,317 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"path"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const itemsFactsCorrected, itemsFollowGraph = 20270101000000, 20270101000100
+
+const (
+	factsAnsweredAsk = "90000000-0000-4000-8000-000000000005"
+	factsFirstAct    = `{"session": "s1"}`
+	factsSecondAct   = `{"session": "s2"}`
+)
+
+func answerFactSQL(ask, kind, value string, event int, asserted bool) string {
+	return `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+		('ask', '` + ask + `', '` + kind + `', 'value', '` + value + `', timestamptz '` + factsAskedAt + `' + interval '` + strconv.Itoa(event) + ` minutes',
+		 '{"kind":"user","id":"answerer ` + strconv.Itoa(event) + `"}', ` + strconv.Itoa(event) + `, ` + strconv.FormatBool(asserted) + `);`
+}
+
+func answeredRowSQL(ask, answer string) string {
+	return `update asks set state = 'answered', answer = '` + answer + `' where id = '` + ask + `';`
+}
+
+func actsOf(t *testing.T, database *Store, ask string) string {
+	t.Helper()
+	var acts string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(string_agg(format('%s %s of event %s, minute %s, by %s', case when asserted then 'states' else 'ends' end, to_id::jsonb,
+			source_event, extract(minute from at - $2)::int, who ->> 'id'), '; ' order by seq), '')
+		from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'answer_act'`, ask, factsAskedAt).Scan(&acts); err != nil {
+		t.Fatal(err)
+	}
+	return acts
+}
+
+// migrationText is the text of a migration and a connection that runs it: the pool refuses a statement with a block of PL/pgSQL.
+func migrationText(t *testing.T, database *Store, version int) (string, *pgx.Conn) {
+	t.Helper()
+	files, err := fs.Glob(migrationFiles, "migrations/"+strconv.Itoa(version)+"_*.up.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the files of migration %d: %q, %v", version, files, err)
+	}
+	text, err := fs.ReadFile(migrationFiles, path.Clean(files[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrating, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = migrating.Close(context.WithoutCancel(t.Context())) })
+	return string(text), migrating
+}
+
+// migrateOlderRows migrates as a boot does, up to the migrations that judge each comment and each question
+// by its node. Only a server writes the node of a row that is older than the graph, and none runs here.
+func migrateOlderRows(t *testing.T, database *Store) {
+	t.Helper()
+	if err := database.migrate(t.Context(), migrationsThrough(t, migrationBefore(t, itemsFactsCorrected))); err != nil {
+		t.Fatalf("migrate rows that are older than the graph: %v", err)
+	}
+}
+
+type stoppedMigration struct{ name, write, want string }
+
+func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
+	t.Helper()
+	text, migrating := migrationText(t, database, version)
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := migrating.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := tx.Exec(t.Context(), test.write); err != nil {
+				t.Fatalf("write the rows: %v", err)
+			}
+			_, err = tx.Exec(t.Context(), text)
+			switch {
+			case test.want == "" && err != nil:
+				t.Errorf("the migration stopped: %v", err)
+			case test.want != "" && (err == nil || !strings.HasPrefix(err.Error(), "ERROR: items_follow_graph: "+test.want+" (SQLSTATE ")):
+				t.Errorf("the migration answered %v, want it to stop and say %q alone", err, test.want)
+			}
+		})
+	}
+}
+
+func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	copyOfMessages := func(done string) string {
+		return `drop table if exists moved_posts_copy; create table moved_posts_copy (done boolean not null); insert into moved_posts_copy values (` + done + `)`
+	}
+	author := func(table, id, kind string, size int) string {
+		return `update ` + table + ` set author = jsonb_build_object('kind', '` + kind + `', 'id', repeat('é', ` + strconv.Itoa(size/2) + `) || repeat('s', ` + strconv.Itoa(size%2) + `)) where id = '` + id + `'`
+	}
+	follower := func(size int) string {
+		return `insert into ask_followers (ask_id, session_id) values ('` + factsAsk + `', repeat('s', ` + strconv.Itoa(size) + `))`
+	}
+	address := func(size int) string {
+		return `update artifacts set slug = repeat('a', ` + strconv.Itoa(size-len("BAR-1/")) + `) where id = '` + factsDocument + `'`
+	}
+	withoutNode := func(count int, ids ...string) string {
+		return fmt.Sprintf("comments without a node: %d, the first by id: %s. Run the release before this one until it has written them", count, strings.Join(ids, ", "))
+	}
+	const manyComments = "81000000-0000-4000-8000-"
+	var firstTwenty []string
+	for n := 1; n <= 20; n++ {
+		firstTwenty = append(firstTwenty, fmt.Sprintf("%s%012d", manyComments, n))
+	}
+	const notCopied = `the copy of the messages has not ended. Run the release before this one until it has`
+	requireStops(t, database, itemsFactsCorrected, []stoppedMigration{
+		{"a database without the copy of the messages", `drop table if exists moved_posts_copy`, ``},
+		{"a copy of the messages that has ended", copyOfMessages("true"), ``},
+		{"a copy of the messages that has not ended", copyOfMessages("false"), notCopied},
+		{"a copy of the messages that has not begun", copyOfMessages("true") + `; delete from moved_posts_copy`, notCopied},
+		{"two comments without a node", `delete from graph_nodes where kind = 'comment' and id in ('` + factsComment + `', '` + factsDirectPost + `')`,
+			withoutNode(2, factsComment, factsDirectPost)},
+		{"more comments without a node than the message names", `insert into comments (id, artifact_id, body, author, created_at)
+			select ('` + manyComments + `' || lpad(n::text, 12, '0'))::uuid, '` + factsDocument + `', 'b', ` + authorAndTimeGiven + ` from generate_series(21, 1, -1) n`,
+			withoutNode(21, firstTwenty...)},
+		{"the longest address of a document", address(512), ``},
+		{"a document with a longer address", address(513), `document ` + factsDocument + ` has an address of 513 bytes`},
+		{"the longest session ids", author("comments", factsComment, "session", 1024) + `;` + author("asks", factsAsk, "session", 1024) + `;` + follower(1024), ``},
+		{"a comment of a session with a longer id", author("comments", factsComment, "session", 1025), `comment ` + factsComment + ` has an author whose session id has 1025 bytes`},
+		{"a question of a session with a longer id", author("asks", factsAsk, "session", 1025), `question ` + factsAsk + ` has an author whose session id has 1025 bytes`},
+		{"a follower with a longer id", follower(1025), `question ` + factsAsk + ` has a follower whose session id has 1025 bytes`},
+		{"a person with a longer id", author("comments", factsComment, "user", 1025) + `;` + author("asks", factsAsk, "user", 1025), ``},
+		{"two addresses that are too long", address(513) + `;` + follower(1025),
+			`document ` + factsDocument + ` has an address of 513 bytes; question ` + factsAsk + ` has a follower whose session id has 1025 bytes`},
+	})
+}
+
+func TestOneSourceFactsCorrectWhoActedForTheAnswerer(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	first := func(ask string) string { return answerFactSQL(ask, "answered_at", "one", 1, true) }
+	second := func(ask string) string { return answerFactSQL(ask, "answered_at", "two", 3, true) }
+	acted := func(ask string) string { return first(ask) + answerFactSQL(ask, "answer_act", factsFirstAct, 1, true) }
+	reopened := func(ask string) string { return acted(ask) + answerFactSQL(ask, "answered_at", "one", 2, false) }
+	const firstStated, secondStated = `states ` + factsFirstAct + ` of event 1, minute 1, by answerer 1`, `states ` + factsSecondAct + ` of event 3, minute 3, by answerer 3`
+	const firstEnded = `ends ` + factsFirstAct + ` of event 3, minute 3, by answerer 3`
+	tests := []struct {
+		name, answer string
+		facts        func(ask string) string
+		want         string
+	}{
+		{"an act that the graph lacks", `{"act":` + factsFirstAct + `}`, first, firstStated},
+		{"another act after a reopening", `{"act":` + factsSecondAct + `}`, func(ask string) string { return reopened(ask) + second(ask) }, firstStated + `; ` + secondStated},
+		{"no act after a reopening", `{}`, func(ask string) string { return reopened(ask) + second(ask) }, firstStated + `; ` + firstEnded},
+		{"another act of a changed answer", `{"act":` + factsSecondAct + `}`, func(ask string) string { return acted(ask) + second(ask) }, firstStated + `; ` + secondStated},
+		{"no act of a changed answer", `{}`, func(ask string) string { return acted(ask) + second(ask) }, firstStated + `; ` + firstEnded},
+		{"an open question with the act of its earlier answer", ``, reopened, firstStated + `; ends ` + factsFirstAct + ` of event 2, minute 2, by answerer 2`},
+		{"an act that the graph has in another spelling", `{"act":{"session_proven":true,"session":"s1"}}`, func(ask string) string {
+			return first(ask) + answerFactSQL(ask, "answer_act", `{"session":"s1","session_proven":true}`, 1, true)
+		}, `states {"session": "s1", "session_proven": true} of event 1, minute 1, by answerer 1`},
+		{"an act that is null", `{"act":null}`, first, ``},
+		{"an act that has ended", `{}`, func(ask string) string {
+			return acted(ask) + second(ask) + answerFactSQL(ask, "answer_act", factsFirstAct, 3, false)
+		}, firstStated + `; ` + firstEnded},
+	}
+	ask := func(number int) string { return "90000000-0000-4000-9000-00000000000" + strconv.Itoa(number) }
+	for number, test := range tests {
+		id := ask(number)
+		answered := askRowSQL(id, authorAndTimeGiven)
+		if test.answer != "" {
+			answered += answeredRowSQL(id, test.answer)
+		}
+		execFixture(t, t.Context(), database, test.name, itemNodeSQL("ask", id)+statedDocumentSQL("ask", id, "owned_by")+answered+test.facts(id))
+	}
+	if err := database.migrate(t.Context(), migrationsThrough(t, itemsFollowGraph)); err != nil {
+		t.Fatal(err)
+	}
+	for number, test := range tests {
+		if acts := actsOf(t, database, ask(number)); acts != test.want {
+			t.Errorf("%s: the graph has\n%s\nwant\n%s", test.name, acts, test.want)
+		}
+	}
+}
+
+func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	execFixture(t, t.Context(), database, "answer a question whose act the graph lacks",
+		answeredRowSQL(factsAsk, `{"act":`+factsFirstAct+`}`)+answerFactSQL(factsAsk, "answered_at", "one", 1, true))
+	answering, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = answering.Rollback(context.WithoutCancel(t.Context())) }()
+	var backend int32
+	if err := answering.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := answering.Exec(t.Context(), answeredRowSQL(factsAsk, `{"act":`+factsSecondAct+`}`)+
+		answerFactSQL(factsAsk, "answered_at", "two", 3, true)+answerFactSQL(factsAsk, "answer_act", factsSecondAct, 3, true)); err != nil {
+		t.Fatal(err)
+	}
+	text, migrating := migrationText(t, database, itemsFactsCorrected)
+	corrected := make(chan error, 1)
+	go func() {
+		_, err := migrating.Exec(context.WithoutCancel(t.Context()), text)
+		corrected <- err
+	}()
+	testwait.Until(t, "the correction to wait for the answer", func() (struct{}, bool) {
+		select {
+		case err := <-corrected:
+			t.Fatalf("the correction ended beside an open answer: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, backend).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, waiting
+	})
+	if err := answering.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-corrected; err != nil {
+		t.Fatal(err)
+	}
+	if acts, want := actsOf(t, database, factsAsk), `states `+factsSecondAct+` of event 3, minute 3, by answerer 3`; acts != want {
+		t.Errorf("the graph has\n%s\nwant\n%s", acts, want)
+	}
+}
+
+func linkSQL(fromKind, fromID, kind, toKind, toID string) string {
+	return `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+		('` + fromKind + `', '` + fromID + `', '` + kind + `', '` + toKind + `', '` + toID + `', '` + factsAskedAt + `', '{}', 0);`
+}
+
+func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
+	t.Parallel()
+	const capital, plain, message = "80000000-0000-4000-8000-00000000000C", "a000000000004000800000000000000d", "b0000000-0000-4000-8000-00000000000a"
+	stored := func(id string) string {
+		if id == plain {
+			return "a0000000-0000-4000-8000-00000000000d"
+		}
+		return strings.ToLower(id)
+	}
+	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	links := []string{
+		linkSQL("ask", plain, "followed_by", "session", "s2"),
+		linkSQL("ask", plain, "part_of", "artifact", "BAR-1/a"),
+		linkSQL("comment", capital, "part_of", "ask", plain),
+		linkSQL("requirement", "R-1", "part_of", "message", strings.ToUpper(message)),
+	}
+	mentions := []string{
+		linkSQL("message", message, "mentions", "comment", capital),
+		linkSQL("message", message, "mentions", "ask", strings.ToUpper(stored(plain))),
+		linkSQL("message", message, "mentions", "message", strings.ToUpper(message)),
+	}
+	execFixture(t, t.Context(), database, "write the posts as an older server spells them",
+		itemNodeSQL("comment", capital)+statedDocumentSQL("comment", stored(capital), "owned_by")+commentRowSQL(stored(capital), authorAndTimeGiven)+
+			itemNodeSQL("ask", plain)+statedDocumentSQL("ask", stored(plain), "anchored_to")+
+			`insert into asks (id, issue_key, question, block_id, block_artifact_id, author, created_at) values ('`+stored(plain)+`', 'BAR-1', 'q', 'q9', '`+factsDocument+`', `+authorAndTimeGiven+`);`+
+			strings.Join(links, "")+strings.Join(mentions, ""))
+	linksOf := func(where string) string {
+		t.Helper()
+		var found string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(concat_ws(' ', from_kind, from_id, kind, to_kind, to_id), E'\n' order by seq), '') from graph_tuples where `+where).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	const named, mentioned = `kind in ('followed_by', 'part_of') and from_id not like '90000000-%'`, `kind = 'mentions' and to_kind <> 'artifact'`
+	before := linksOf(mentioned)
+	if count := strings.Count(before, "\n") + 1; count != len(mentions) {
+		t.Fatalf("the texts mention %d posts, want %d:\n%s", count, len(mentions), before)
+	}
+	if err := database.migrate(t.Context(), migrationsThrough(t, itemsFollowGraph)); err != nil {
+		t.Fatal(err)
+	}
+	if after := linksOf(mentioned); after != before {
+		t.Errorf("the mentions of the texts are\n%s\nwant\n%s", after, before)
+	}
+	want := strings.Join([]string{
+		"ask " + stored(plain) + " followed_by session s2",
+		"ask " + stored(plain) + " part_of artifact BAR-1/a",
+		"comment " + stored(capital) + " part_of ask " + stored(plain),
+		"requirement R-1 part_of message " + message,
+	}, "\n")
+	if got := linksOf(named); got != want {
+		t.Errorf("the links of the posts are\n%s\nwant\n%s", got, want)
+	}
+	var nodes string
+	if err := database.Pool.QueryRow(t.Context(), `select string_agg(id, ' ' order by id) from graph_nodes where kind in ('ask', 'comment') and lower(replace(id, '-', '')) in ($1, $2)`,
+		strings.ReplaceAll(stored(capital), "-", ""), plain).Scan(&nodes); err != nil {
+		t.Fatal(err)
+	}
+	if want := stored(capital) + " " + stored(plain); nodes != want {
+		t.Errorf("the nodes of the posts are %s, want %s", nodes, want)
+	}
+}

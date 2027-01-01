@@ -135,7 +135,6 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 
 func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeAskBlocks)
 	seedBlockIndexIssue(t, store)
 	insertAsk := func(question string) string {
@@ -149,9 +148,7 @@ func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	racedAsk := insertAsk("Raced?")
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 	for _, ask := range []struct{ what, id string }{
 		{"an ask stored before 20261101143211", olderAsk},
 		{"an ask written between 20261101143211 and its trigger", racedAsk},

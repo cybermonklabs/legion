@@ -16,14 +16,11 @@ const (
 
 func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsForms)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 
 	assertOwedIn(t, store, "refs_forms_owed",
 		owedSource{"artifact", fixture.document},
@@ -34,7 +31,6 @@ func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 
 func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, lastRefsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
@@ -44,9 +40,7 @@ func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 		t.Fatalf("the triggers owed %v, want the comment among them", owed)
 	}
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 
 	after := assertOwedIn(t, store, "refs_forms_owed",
 		owedSource{"artifact", fixture.document},

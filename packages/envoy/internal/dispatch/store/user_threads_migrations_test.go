@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const beforeUserThreads = 94
@@ -85,10 +83,7 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		returning id::text`, file)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	facts.LoadHandWrittenRows(t, store.Pool)
+	migrateOlderRows(t, store)
 
 	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
@@ -177,9 +172,7 @@ func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
 		t.Fatalf("before the seed: %+v (found %v), want the trigger's unread row", row, ok)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 	row, ok := readUserThread(t, store, "alice", comment)
 	if !ok || row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
 		t.Fatalf("after the seed: %+v (found %v), want a read row naming %s", row, ok, reply)
@@ -228,9 +221,7 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateOlderRows(t, store)
 	row, ok := readUserThread(t, store, "alice", root)
 	if !ok || !row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
 		t.Fatalf("after the catch-up: %+v (found %v), want an unread row naming %s", row, ok, reply)
@@ -254,10 +245,7 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 			jsonb_build_object('user', 'bob', 'selected', '["eu-west-1"]'::jsonb, 'at', now() - interval '1 hour'))
 		returning id::text`)
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	facts.LoadHandWrittenRows(t, store.Pool)
+	migrateOlderRows(t, store)
 	for _, login := range []string{"alice", "bob"} {
 		if row, ok := readUserThread(t, store, login, ask); !ok || row.unread {
 			t.Fatalf("%s's row after the deploy: %+v (found %v), want read", login, row, ok)
