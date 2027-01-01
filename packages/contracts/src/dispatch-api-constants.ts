@@ -641,9 +641,10 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
  * turned on. The page and the `dispatch` command both retry by this rule, and each first takes
  * some answers as Dispatch's refusal, before consulting it. The page takes a Define's 5xx that
- * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), and a close's
- * `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's checks failed). The command takes an
- * answer that carries `TEXT_REFUSAL_HEADER`.
+ * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), a Rewrite's
+ * `503 REWRITE_NO_MODEL` (the deployment configures no model for it; a model busy or down for a
+ * moment never answers it), and a close's `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's
+ * checks failed). The command takes an answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
