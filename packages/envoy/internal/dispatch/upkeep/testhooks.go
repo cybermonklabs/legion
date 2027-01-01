@@ -27,9 +27,9 @@ type runnerHooks struct {
 	beforeHeldRetry      func()
 }
 
-func (h runnerHooks) runAfterIssueMarks(ctx context.Context) error {
-	if h.afterIssueMarks == nil {
-		return nil
+func (h runnerHooks) runAfterIssueMarks(ctx context.Context, keys []string, err error) error {
+	if err != nil || len(keys) == 0 || h.afterIssueMarks == nil {
+		return err
 	}
 	return h.afterIssueMarks(ctx)
 }
@@ -41,9 +41,9 @@ func (h runnerHooks) runBeforeBatchCommit(ctx context.Context) error {
 	return h.beforeBatchCommit(ctx)
 }
 
-func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx) error {
-	if h.beforeActivationFill == nil {
-		return nil
+func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx, err error) error {
+	if err != nil || h.beforeActivationFill == nil {
+		return err
 	}
 	return h.beforeActivationFill(ctx, tx)
 }

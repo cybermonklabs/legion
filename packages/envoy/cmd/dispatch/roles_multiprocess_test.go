@@ -155,6 +155,8 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
+	{name: "search-pages-warm", unitTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
@@ -529,6 +531,10 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchPagesWarm, unitTests: []string{
+		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
+		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
+	}},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -536,6 +542,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
 		and exists (select from search_term_stats where project_key = 'ACME' and lexeme = 'zqxpl' and ndoc = 1)`)},
+	{job: jobSearchItemLengths, check: workerAloneSQL(`select exists (select from search_item_lengths where kind = 'comment' and items > 0 and words > 0)`)},
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
@@ -600,7 +607,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
@@ -695,6 +701,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
+	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"

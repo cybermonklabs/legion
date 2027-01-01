@@ -71,15 +71,12 @@ func (r *runner) readIssueTexts(ctx context.Context, tx pgx.Tx, keys []string) (
 		}
 		return nil
 	})
-	if err != nil {
+	if err = r.runAfterIssueMarks(ctx, marked, err); err != nil {
 		return nil, err
 	}
 
 	if len(marked) == 0 {
 		return states, nil
-	}
-	if err := r.runAfterIssueMarks(ctx); err != nil {
-		return nil, err
 	}
 
 	rows, err = tx.Query(ctx, issueVectors, marked)

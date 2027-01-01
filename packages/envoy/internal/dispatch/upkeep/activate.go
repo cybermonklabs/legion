@@ -371,10 +371,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
-		return err
-	}
-	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+	_, err = tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources)
+	if err = r.runBeforeActivationFill(ctx, tx, err); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
