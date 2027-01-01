@@ -23,15 +23,17 @@ export function refusalOf(
     : reason;
 }
 
+/** @internal Without a mailbox that is read and has the message, only the reason stays, until a page shows it again. */
 export function remember(
   state: Refusals,
   id: string,
-  store: string,
+  store: string | undefined,
   reason: SessionRefuseReason,
   now: number
 ): Refusals {
+  const reasons = new Map(state.reasons).set(id, reason);
+  if (store === undefined) return { ...state, reasons };
   const pending = new Map(state.pending);
-  const reasons = new Map(state.reasons);
   const closed = new Map(state.closed);
   const closedUntil = pending.get(id)?.closedUntil ?? closed.get(id);
   closed.delete(id);
@@ -40,7 +42,6 @@ export function remember(
     store,
     reason,
   });
-  reasons.set(id, reason);
   return { pending, reasons, closed };
 }
 

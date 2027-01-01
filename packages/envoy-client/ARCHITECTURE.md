@@ -1452,6 +1452,9 @@ One such reading is enough, since each copy of its page goes into the row or is 
 A session that ends does not, since it leaves its waiting mail to the next program.
 Nor does one in which the loss of a project is open, since a sign-in is still to say which of that mail comes.
 A word that a project is taken away counts as held, since it waits for the host's save and not for a page.
+A word of the host ends such a message in every mailbox that the session still reads, also where it comes after the replaced session runs again.
+So a refusal then goes for the copy in one of those mailboxes: filed for the one that the session no longer reads, it could never go out, and nothing behind the other copy could be confirmed.
+Where none of them has the message, only the reason stays, and a page that brings the message again is answered with it.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
 One receipt goes for all places.
