@@ -166,6 +166,58 @@ var writtenAgainBy = map[string]string{
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 }
 
+// writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
+func writtenForDirectPosts() map[string]string {
+	again := maps.Clone(writtenAgain)
+	for reason, objects := range map[string][]string{
+		"the first one gives a row the same keys unless it is a direct post or names one, and such a row gets its keys from the steps of direct posts": {
+			"function broadcasts_row_security_stamp", "function comment_block_state_row_security_stamp", "function comment_block_texts_row_security_stamp",
+			"function comment_blocks_row_security_stamp", "function comment_deliveries_row_security_stamp",
+			"function comment_fallback_copies_row_security_stamp", "function comment_mentions_row_security_stamp",
+			"function comment_thread_follows_row_security_stamp", "function comments_row_security_stamp", "function delivery_intents_row_security_stamp",
+			"function embedding_window_states_row_security_stamp", "function embeddings_row_security_stamp", "function going_events_row_security_stamp",
+			"function going_request_posts_row_security_stamp", "function going_request_sources_row_security_stamp",
+			"function item_person_mentions_row_security_stamp", "function kept_delivery_expiries_row_security_stamp",
+			"function post_body_history_row_security_stamp", "function request_keys_row_security_stamp", "function search_items_row_security_stamp",
+			"function search_text_versions_row_security_propagate", "function search_text_versions_row_security_stamp",
+			"function search_text_versions_spec_row_security_stamp", "function user_threads_row_security_stamp",
+			"function write_suggestions_row_security_stamp", "trigger zz_row_security_stamp on comment_block_state",
+			"trigger zz_row_security_stamp on comment_block_texts", "trigger zz_row_security_stamp on comment_blocks",
+			"trigger zz_row_security_stamp on comment_deliveries", "trigger zz_row_security_stamp on comment_fallback_copies",
+			"trigger zz_row_security_stamp on comment_mentions", "trigger zz_row_security_stamp on comment_thread_follows",
+			"trigger zz_row_security_stamp on comments", "trigger zz_row_security_stamp on search_text_versions",
+			"trigger zz_row_security_stamp_unfilled on comment_block_state", "trigger zz_row_security_stamp_unfilled on comment_block_texts",
+			"trigger zz_row_security_stamp_unfilled on comment_blocks", "trigger zz_row_security_stamp_unfilled on comment_deliveries",
+			"trigger zz_row_security_stamp_unfilled on comment_fallback_copies", "trigger zz_row_security_stamp_unfilled on comment_mentions",
+			"trigger zz_row_security_stamp_unfilled on comment_thread_follows", "trigger zz_row_security_stamp_unfilled on comments",
+			"trigger zz_row_security_stamp_unfilled on search_text_versions",
+		},
+		"no row keeps what the first one answered": {
+			"function dispatch_comment_anchor_keys", "function dispatch_comment_block_anchor_keys", "function dispatch_comment_receipt_event_keys",
+			"function dispatch_comment_search_keys", "function dispatch_direct_message_keys", "function dispatch_session_failed_delivery_event_keys",
+			"function dispatch_status_comments", "function dispatch_text_version_search_keys",
+		},
+		"the first one judges the columns that stand then, and the later one also the owner and the further projects that these files add": {
+			"policy dispatch_row_security on comment_block_state", "policy dispatch_row_security on comment_block_texts",
+			"policy dispatch_row_security on comment_blocks", "policy dispatch_row_security on comment_deliveries",
+			"policy dispatch_row_security on comment_fallback_copies", "policy dispatch_row_security on comment_mentions",
+			"policy dispatch_row_security on comment_thread_follows", "policy dispatch_row_security on comments",
+			"policy dispatch_row_security on search_text_versions",
+		},
+		"the first one marks a comment as changed when nothing but its later key columns changes": {
+			"function comments_watermark",
+		},
+		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project": {
+			"function comments_row_security_propagate",
+		},
+	} {
+		for _, object := range objects {
+			again[object] = reason
+		}
+	}
+	return again
+}
+
 var (
 	sqlComment   = regexp.MustCompile(`(?m)--[^\n]*`)
 	writtenNames = map[string]*regexp.Regexp{
@@ -209,14 +261,14 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			files[name] = heldMigration(t, at)
 		}
 	}
-	again := writtenByMore(files)
+	again, reasons := writtenByMore(files), writtenForDirectPosts()
 	for _, object := range slices.Sorted(maps.Keys(again)) {
 		unexplained := slices.DeleteFunc(slices.Clone(again[object]), func(file string) bool { return writtenAgainBy[file] != "" })
-		if writtenAgain[object] == "" && len(unexplained) > 1 {
+		if reasons[object] == "" && len(unexplained) > 1 {
 			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
 		}
 	}
-	for object := range writtenAgain {
+	for object := range reasons {
 		if again[object] == nil {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}
