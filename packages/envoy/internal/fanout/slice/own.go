@@ -12,17 +12,15 @@ import (
 
 func (c *core) doubt(s *session) {
 	own := look.Copy{MailboxID: c.mailboxID, Session: s.name, Seq: s.row.Copy, MessageID: s.row.MessageID, StoredAt: s.row.StoredAt}
-	to := c.reachOf(s)
+	row, to := s.row, c.reachOf(s)
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		var newest storedEntry
 		_, verdict, err := c.d.OwnCopies.Search(c.ctx, own, func(ctx context.Context) (uint64, error) {
-			ctx, cancel := context.WithTimeout(ctx, lookTimeout)
-			defer cancel()
 			var err error
-			newest, err = c.newestCopy(ctx, s.name, own.Seq, to)
-			return newest.Answer.Seq, err
+			newest, err = c.newestCopy(ctx, s.name, row, to)
+			return newest.at, err
 		}, func() { c.r.queue.put(func() { c.searchWrong(s) }) })
 		if err == nil && verdict == look.Above {
 			c.r.queue.put(func() { c.standShort(s) })
@@ -84,13 +82,18 @@ func (c *core) doubtEnds(s *session, newest storedEntry, verdict look.Verdict, e
 		return
 	case verdict == look.Damaged:
 		slog.ErrorContext(c.ctx, "fanout: a session's newest copy is damaged, and its next one goes on past it", "slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy)
+		c.entries.judgedMissing(c.ctx, s.row.Copy, nil)
 	}
-	if !c.d.Writer.Recover(s.name, s.row.Copy, s.row.StoredAt, min(newest.Answer.Seq, s.row.Copy)) {
+	before, stands := s.row.Copy, min(newest.Answer.Seq, s.row.Copy)
+	if newest.damaged {
+		before = stands
+	}
+	if !c.d.Writer.Recover(s.name, before, s.row.StoredAt, stands) {
 		c.later(func() { c.doubt(s) })
 		return
 	}
 	s.settling, s.tell = false, false
-	if verdict == look.Damaged {
+	if verdict == look.Damaged || newest.damaged {
 		c.tellDamaged(s)
 	}
 	if c.short[s] {
@@ -110,17 +113,34 @@ func (c *core) doubtEnds(s *session, newest storedEntry, verdict look.Verdict, e
 }
 
 func (c *core) tellDamaged(s *session) {
+	since := look.NewJudge().RowLostSince(c.now())
 	list, ok := s.listAt(c.applied)
-	if !ok {
+	if !ok || s.owesRowLost() || s.stood != nil && s.stood.asked.Since <= since {
 		return
 	}
 	next := route.Message{LogID: c.logID, Seq: c.front.p.LogSeq + 1}
 	if len(s.open) > 0 {
 		next = s.open[0].m
 	}
-	gap := native.FanoutGap{Reason: native.FanoutGapRowLost, Since: uint64(s.row.StoredAt / 1e6)}
+	gap := native.FanoutGap{Reason: native.FanoutGapRowLost, Since: since}
 	if o := c.ownGap(s, list, gap, next, nil); o != nil {
 		o.byID = true
-		s.open = slices.Insert(s.open, 0, o)
+		at := 0
+		if s.sent != nil {
+			at = 1
+		}
+		s.open = slices.Insert(s.open, at, o)
 	}
+}
+
+func (o *openCopy) gap() native.FanoutGap {
+	if o.copy.Kind != native.SessionLiveGap {
+		return native.FanoutGap{}
+	}
+	gap, _ := native.DecodeFanoutGap(o.copy.Body)
+	return gap
+}
+
+func (s *session) owesRowLost() bool {
+	return slices.ContainsFunc(s.open, func(o *openCopy) bool { return o.gap().Reason == native.FanoutGapRowLost })
 }

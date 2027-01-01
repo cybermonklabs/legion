@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
 --- a/packages/envoy/internal/fanout/slice/proof.go
 +++ b/packages/envoy/internal/fanout/slice/proof.go
-@@ -249,6 +249,8 @@
+@@ -262,6 +262,8 @@
  		bound := c.bound(r.Header.LogID)
  		message := ofMessage(r.Header.Kind)
  		switch {

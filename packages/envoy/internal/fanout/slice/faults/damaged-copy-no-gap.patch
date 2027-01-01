@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/internal/fanout/slice/own.go
 --- a/packages/envoy/internal/fanout/slice/own.go
 +++ b/packages/envoy/internal/fanout/slice/own.go
-@@ -91,7 +91,6 @@
+@@ -94,7 +94,6 @@
  	}
  	s.settling, s.tell = false, false
- 	if verdict == look.Damaged {
+ 	if verdict == look.Damaged || newest.damaged {
 -		c.tellDamaged(s)
  	}
  	if c.short[s] {

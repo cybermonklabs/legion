@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/look.go b/packages/envoy/internal/fanout/look/look.go
 --- a/packages/envoy/internal/fanout/look/look.go
 +++ b/packages/envoy/internal/fanout/look/look.go
-@@ -192,8 +192,8 @@
+@@ -193,8 +193,8 @@
  	if err != nil {
  		return Start{}, err
  	}

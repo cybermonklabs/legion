@@ -3,8 +3,11 @@
 package slice
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -236,33 +241,67 @@ func TestACopyNumberAboveTheMailboxesStopsTheSliceUntilTheyReachIt(t *testing.T)
 	}
 }
 
-func TestAnUnreadableNewestCopyHoldsItsSessionAlone(t *testing.T) {
+func TestASessionGoesOnBehindANewestCopyWhoseHeaderIsBroken(t *testing.T) {
 	rig := newRig(t)
-	damaged, other := rig.name(0), rig.name(1)
-	rig.list(damaged)
-	rig.list(other)
-	var marks <-chan marked
-	run := rig.runner(rig.start("first"), func(_ *Config, d *Dependencies) { marks = tellMarks(d) })
+	session := rig.name(0)
+	rig.list(session)
+	run := rig.runner(rig.start("first"), nil)
 	run.begin()
-	first := rig.mail(damaged, "first")
+	first := rig.mail(session, "first")
 	rig.passed(first)
-	unreadable := rig.send(&nats.Msg{Subject: rig.mailbox(damaged), Data: []byte("damaged")})
-	owed, passes := rig.mail(damaged, "owed"), rig.mail(other, "passes")
-	place := rig.passed(passes)
-	if got := sourcesOf(rig.copies(other)); place.Stopped != nil || !rig.hasMark(damaged) || !reflect.DeepEqual(got, []uint64{passes}) {
-		t.Fatalf("beside an unreadable copy the place says %+v, the session is marked %t and the other one has copies of %v, want no stop, a mark and %v", place.Stopped, rig.hasMark(damaged), got, []uint64{passes})
+	broken := rig.send(&nats.Msg{Subject: rig.mailbox(session), Data: []byte("damaged")})
+	owed := rig.mail(session, "owed")
+	if place := rig.passed(owed); place.Stopped != nil || rig.hasMark(session) {
+		t.Fatalf("behind a copy whose header is broken the place says %+v and the session is marked %t, want neither a stop nor a mark", place.Stopped, rig.hasMark(session))
 	}
-	if err := rig.raw.DeleteMsg(native.MailboxStream, unreadable, nats.Context(rig.ctx)); err != nil {
-		t.Fatal(err)
+	rig.drop(native.MailboxStream, broken)
+	copies := rig.copies(session)
+	if got := sourcesOf(copies); !reflect.DeepEqual(got, []uint64{first, 0, owed}) || copies[1].header.MailboxBefore != broken || rig.gapAt(copies[1].seq).Reason != native.FanoutGapRowLost {
+		t.Fatalf("the mailbox holds %+v, want message %d, a gap for a lost row behind copy %d, and message %d", copies, first, broken, owed)
 	}
-	rig.giveOwed(run, testwait.Receive(t, "the mark", marks))
-	testwait.Until(t, "the mark to end", func() (int64, bool) {
-		ended := run.Counts().MarksEnded
-		return ended, ended == 1
+	if missing := run.Counts().MissingCopies; missing != 1 {
+		t.Fatalf("%d copies count as missing, want the broken one", missing)
+	}
+}
+
+type refusedRows struct {
+	State
+	ends  atomic.Bool
+	tries atomic.Int64
+}
+
+func (r *refusedRows) WriteRow(ctx context.Context, slice int, session string, row native.FanoutRow, revision uint64) (state.Answer, error) {
+	if r.ends.Load() {
+		return r.State.WriteRow(ctx, slice, session, row, revision)
+	}
+	r.tries.Add(1)
+	return state.Answer{Outcome: state.Unknown}, errors.New("the store takes no row")
+}
+
+func TestARefusedRowIsLoggedAndWrittenAgainAfterAPause(t *testing.T) {
+	const pause = 200 * time.Millisecond
+	rig := newRig(t)
+	session := rig.name(0)
+	rig.list(session)
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	rows := &refusedRows{State: rig.states}
+	run := rig.runner(rig.start("first"), func(cfg *Config, d *Dependencies) { cfg.RetryEvery, d.State = pause, rows })
+	began := time.Now()
+	run.begin()
+	mail := rig.mail(session, "whose row is refused")
+	testwait.Until(t, "the third try", func() (int64, bool) {
+		tries := rows.tries.Load()
+		return tries, tries >= 3
 	})
-	if got := sourcesOf(rig.copies(damaged)); !reflect.DeepEqual(got, []uint64{first, owed}) {
-		t.Fatalf("the mailbox names messages %v, want %v once each in order", got, []uint64{first, owed})
+	if took := time.Since(began); took < 2*pause {
+		t.Fatalf("three tries of a refused row took %s, want a pause of %s between them", took, pause)
 	}
+	if lines := logged.Lines("a row is not stored"); !strings.Contains(lines, "the store takes no row") {
+		t.Fatalf("the log says %q of a refused row, want the store's answer", lines)
+	}
+	rows.ends.Store(true)
+	rig.passed(mail)
 }
 
 func TestASessionWhoseNewestCopyEndedGetsItsNextOne(t *testing.T) {

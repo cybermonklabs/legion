@@ -1,15 +1,15 @@
 diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/internal/fanout/slice/own.go
 --- a/packages/envoy/internal/fanout/slice/own.go
 +++ b/packages/envoy/internal/fanout/slice/own.go
-@@ -85,10 +85,7 @@
- 	case verdict == look.Damaged:
- 		slog.ErrorContext(c.ctx, "fanout: a session's newest copy is damaged, and its next one goes on past it", "slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy)
+@@ -88,10 +88,7 @@
+ 	if newest.damaged {
+ 		before = stands
  	}
--	if !c.d.Writer.Recover(s.name, s.row.Copy, s.row.StoredAt, min(newest.Answer.Seq, s.row.Copy)) {
+-	if !c.d.Writer.Recover(s.name, before, s.row.StoredAt, stands) {
 -		c.later(func() { c.doubt(s) })
 -		return
 -	}
-+	c.d.Writer.Recover(s.name, s.row.Copy, s.row.StoredAt, min(newest.Answer.Seq, s.row.Copy))
++	c.d.Writer.Recover(s.name, before, s.row.StoredAt, stands)
  	s.settling, s.tell = false, false
- 	if verdict == look.Damaged {
+ 	if verdict == look.Damaged || newest.damaged {
  		c.tellDamaged(s)

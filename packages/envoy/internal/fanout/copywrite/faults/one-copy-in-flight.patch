@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -149,6 +149,7 @@
+@@ -151,6 +151,7 @@
  	closed   bool
  	drained  chan struct{}
  	readErr  error
@@ -9,7 +9,7 @@ diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/en
  }
  
  // New creates a writer; zero QuietOpen and RequestTimeout use one and the client's own limit.
-@@ -291,7 +292,9 @@
+@@ -293,7 +294,9 @@
  			s.writing = true
  			w.mu.Unlock()
  			pos.read = pos.read.upTo(req)

@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -44,4 +43,4 @@ func stoppedFor(partition int, cause string) string {
 	return fmt.Sprintf("envoy_fanout_partition_stopped{partition=%q,cause=%q}", strconv.Itoa(partition), cause)
 }
 
-func noPass() time.Duration { return 0 }
+func noPass() int64 { return 0 }

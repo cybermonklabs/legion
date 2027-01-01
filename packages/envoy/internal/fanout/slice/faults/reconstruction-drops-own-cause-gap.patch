@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -407,7 +407,7 @@
+@@ -433,7 +433,7 @@
  		if c.isNewer(s.row.List, list) {
  			state.ApplyList(&s.row, c.accepted(list))
  		}
@@ -13,7 +13,7 @@ diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/inter
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -53,7 +53,7 @@
+@@ -58,7 +58,7 @@
  
  func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
  	note := s.row.SubagentBeforeList

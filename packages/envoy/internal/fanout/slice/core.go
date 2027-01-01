@@ -101,11 +101,15 @@ type core struct {
 
 	wakes     *wakes
 	answering answering
+	forged    forgedLine
+	stoodAt   map[string]uint64
+	step      time.Duration
 }
 
 func newCore(r *Runner) *core {
 	c := &core{
-		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow, room: make(chan uint64, 1),
+		step: requestTimeout,
+		r:    r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow, room: make(chan uint64, 1),
 		quiet: readLane{limit: r.cfg.QuietReads}, reading: readLane{limit: r.cfg.RowWrites}, mailRoom: make(chan struct{}, r.cfg.Window),
 	}
 	c.wakes = newWakes(c, r.d.Wakes)
@@ -120,6 +124,7 @@ func (c *core) run(parent context.Context, start Start) error {
 	if c.entries, err = newEntries(c.d.Mailboxes, c.cfg.Slice); err != nil {
 		return err
 	}
+	c.entries.step = c.step
 	c.r.count.missing.Add(int64(c.entries.goOnFrom(start.entries, func() { c.r.count.missing.Add(1) })))
 	c.load(start)
 	c.wakes.begin(start.Place)
@@ -134,6 +139,7 @@ func (c *core) run(parent context.Context, start Start) error {
 		case <-c.ctx.Done():
 			return context.Cause(c.ctx)
 		case <-ticker.C:
+			c.tellForged()
 			c.watch()
 		case <-c.r.queue.wake:
 			for _, event := range c.r.queue.take() {
@@ -169,7 +175,7 @@ func (c *core) load(start Start) {
 	c.read, c.applied = from.Seq, from.Seq
 	c.front = newFrontier(begins)
 	c.front.holding = true
-	c.reads, c.compared = newReads(from.Seq, start.compared), start.copiesRead
+	c.reads, c.compared, c.stoodAt = newReads(from.Seq, start.compared), start.copiesRead, start.stoodAt
 	c.reads.add(readMessage{Known: from})
 	c.reads.add(readMessage{Known: c.placedAt().Known})
 	c.route = route.New(c.d.Lists, c.d.Visible, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
@@ -263,6 +269,14 @@ func (c *core) workFor(limit time.Duration, do func(context.Context) func()) {
 		ctx, cancel := context.WithTimeout(c.ctx, limit)
 		defer cancel()
 		c.r.queue.put(do(ctx))
+	}()
+}
+
+func (c *core) walk(do func(context.Context) func()) {
+	c.workers.Add(1)
+	go func() {
+		defer c.workers.Done()
+		c.r.queue.put(do(c.ctx))
 	}()
 }
 
@@ -405,6 +419,9 @@ func (c *core) message(m route.Message) error {
 		return err
 	}
 	c.applied = m.Seq
+	if verdict.Forged != "" {
+		c.refusedAsForged(m, verdict.Forged)
+	}
 	work := c.front.add(m.Seq, m.StoredAt, 1)
 	work.m = &m
 	if onList {

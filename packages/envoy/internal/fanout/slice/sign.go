@@ -372,8 +372,8 @@ func (c *core) lost(name string, turn uint64) {
 func (c *core) markAged(s *session, unread look.Range) {
 	b := s.behind
 	c.r.count.endedByAge(unread.First, unread.Last)
-	onward := b.mark
-	onward.LogID, onward.LogSeq, onward.LogAt = c.logID, unread.Last+1, 0
+	onward := c.markMoved(s, b.mark, unread.Last+1)
+	onward.LogID = c.logID
 	goOn := func() {
 		c.rewriteMark(s.name, onward, func(err error) {
 			if err == nil && s.behind == b {
