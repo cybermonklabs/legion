@@ -424,7 +424,7 @@ cmd_run() {
     -url "http://127.0.0.1:$(port dispatch)" -listener "http://127.0.0.1:$(port listener)" -nats "nats://127.0.0.1:$(port nats)" -nats-mon "http://127.0.0.1:$(port nats_monitor)" \
     -pprof "http://127.0.0.1:$(pprof_port 0)" -metrics "http://127.0.0.1:$(server_port 0)" -pg-file "$OV/secrets/pg" -token-file "$OV/secrets/token" -listener-token-file "$OV/secrets/listener-token" \
     -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple "$rate" -session-multiple 1 -warmup "$warmup" -grace 20s -rng-seed 1 \
-    -build-commit "$(state ".builds.$build.commit")" -personal-token-file "$OV/secrets/personal-token" -broker-token-file "$OV/secrets/broker-token" \
+    -build-commit "$(state ".builds.$build.commit")" -personal-token-file "$OV/secrets/personal-token" -service-token-file "$OV/secrets/personal-token" -broker-token-file "$OV/secrets/broker-token" \
     -broker-key-file "$OV/secrets/broker-key.pem" -daemon-broker-tokens-file "$OV/secrets/daemon-broker-tokens.json" \
     -steps "$steps" -repeats clients -inflight-cap "${OVERLOAD_INFLIGHT:-25000}" -proxy-control "http://127.0.0.1:$(port proxy_stats)" "$@" >"$dir/loadgen.log" 2>&1 || rc=$?
   if ((rc != 0)); then

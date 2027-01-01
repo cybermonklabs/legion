@@ -784,8 +784,8 @@ func TestTheRoutesOfARunStandWithTheirOwnTimes(t *testing.T) {
 	outside.sent, outside.serverMs = d.steps[len(d.steps)-1].To.UnixNano(), 9000
 	d.tries = append(d.tries, outside)
 	want := []overloadRouteTimes{
-		{Route: "GET /api/v1/inbox", Requests: 4158, Database: 112560.0 / (112560 + 37800), MedianMs: 150, P95Ms: 700, P99Ms: 700, LongestMs: 700},
-		{Route: "GET /api/v1/issues/{key}", Requests: 37800, Database: 37800.0 / (112560 + 37800), MedianMs: 40, P95Ms: 40, P99Ms: 40, LongestMs: 40},
+		{Route: "GET /api/v1/inbox", Requests: 4158, Database: 112560.0 / (112560 + 37800), EachMs: 112560.0 / 4158, MedianMs: 150, P95Ms: 700, P99Ms: 700, LongestMs: 700},
+		{Route: "GET /api/v1/issues/{key}", Requests: 37800, Database: 37800.0 / (112560 + 37800), EachMs: 1, MedianMs: 40, P95Ms: 40, P99Ms: 40, LongestMs: 40},
 	}
 	if got := d.routeTimes(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the routes read\n%+v, want\n%+v", got, want)
