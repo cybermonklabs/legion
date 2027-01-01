@@ -70,7 +70,7 @@ func holdsInEveryRun(t *testing.T, how string, first, share int) {
 	} {
 		t.Run(kind, func(t *testing.T) {
 			for i, run := range list {
-				if i%share != first {
+				if i%share != first && !(how == "" && len(run.Faults) == 0 && kind == "single") {
 					continue
 				}
 				t.Run(run.String(), func(t *testing.T) {
@@ -126,6 +126,9 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 	runs := read(t)
 	lost := func(call, how string) rolemailruns.At {
 		return rolemailruns.At{Call: call, Fault: runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == how })]}
+	}
+	of := func(name string) rolemailruns.Script {
+		return runs.Scripts[slices.IndexFunc(runs.Scripts, func(s rolemailruns.Script) bool { return s.Name == name })]
 	}
 	begins := rolemailruns.Step{Do: "start"}
 	for _, order := range []struct {
@@ -291,6 +294,24 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			nil,
 			"", "",
 		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 5", "answer_unreadable")}, Script: of("two pages in a row show a new gap")},
+			[]string{"", quick, slow, beside},
+			[]string{"catchup a: an answer that cannot be read"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 2", "answer_lost")}, Script: of("the mail is lost while a message is put off")},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 2", "request_late")}, Script: of("a page shows a new gap, and the next one comes after a whole read")},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
 	} {
 		t.Run(order.run.Script.Name, func(t *testing.T) {
 			for _, how := range order.right {
@@ -415,7 +436,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"takes a pending role by force", "gaps beside a loss/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"takes a refused role by force", "a lost role/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"claims again without a pause", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
-	{"ends the pause of a claim at a new connection", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
+	{"forgets the pauses of its claims at a new connection", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
 	{"claims a role that is not allowed on a new connection", "hidden mail in front/as it stands", "only what it may get: a claim of * goes out after a not_allowed for the present rights"},
 	{"goes on after not_allowed", "the rights shrink/claim b 1, answer_late", "only what it may get: a claim of * goes out after a not_allowed for the present rights"},
 	{"releases at once a role whose lease is gone", "gaps beside a loss/host a, never answered", "the end: role * is released * after the host gave it up, while * is open"},
@@ -453,6 +474,21 @@ var brokenClients = []struct{ how, run, text string }{
 	{"does not repeat a heartbeat without an answer", "the rights change twice/heartbeat, never answered", "heartbeat again: the * without an answer has not gone again after *"},
 	{"sends the end only once", "the program ends/end 1, answer_lost", "heartbeat again: the * without an answer has not gone again after *"},
 	{"takes an old heartbeat's answer for the newest one's", "the rights change twice/heartbeat 3, request_late", "heartbeat again: the * without an answer has not gone again after *"},
+	{"waits for a push while no heartbeat is answered", "the host puts off/heartbeat, never answered", "at the end: * is still in the mailbox; the host's record of it is *"},
+	{"reads the mail every 30 seconds while no heartbeat is answered", "the host puts off/heartbeat, never answered", "no spin: the mail of * is read again * after the last time while no heartbeat is answered, and nothing asked for either"},
+	{"looks no more once its quick looks are over", "an older lease comes back long after the host gave the role up/as it stands", "the end: role b stands for the session * after an older lease of it has come back, and the host does not have it"},
+	{"frees a late epoch that the host has handed back", "an older lease comes back long after the host handed the role back/as it stands", "the end: role b goes by release, and it should by hand_back"},
+	{"ends its wish by the newest refusal", "a claim without an answer can still win when its holder lets go/claim b 2, request_lost", "no early end: the host hears that role b is lost, and a claim of * before can still win"},
+	{"looks with each heartbeat for as long as it runs", "an older lease comes back long after the host gave the role up/as it stands", "no spin: a read asks who holds role b * after the last answer, and nothing has moved for *"},
+	{"reads on after a page with a new gap", "the mail is lost, and a page after a push shows it/as it stands", "only a new read: the host gets *, which no page brought in the present hold, connection and rights"},
+	{"leaves out a page with a new gap and waits for the next push", "the mail is lost, and a page after a push shows it/as it stands", "only a new read: a page has shown a new gap of a, and * later the mail is not read from its start"},
+	{"leaves out a page with a new gap and reads on from there", "the mail is lost, and a page after a push shows it/as it stands", "only a new read: the mail of a is read on, and the last page has shown a new gap"},
+	{"gives the page that shows a new gap", "the mail is lost between two pages, and a new message has a lower number/as it stands", "only a new read: the host gets *, which no page brought in the present hold, connection and rights"},
+	{"takes a gap for new until the host has saved it", "the mail is lost between two pages, and a new message has a lower number/as it stands", "each on its own: * could go to the host for *, and has not"},
+	{"sorts by number across a loss of the mail", "the mail is lost while messages from before still wait in the library/as it stands", "order: the host gets * before *"},
+	{"gives a new gap before what was put off", "the mail is lost while a message is put off/as it stands", "order: the host gets a gap of a before *"},
+	{"reads from the start at once after a second dropped page", "two pages in a row show a new gap/as it stands", "no spin: the mail of a is read from its start again * before the pause after a second dropped page is over"},
+	{"counts two dropped pages as in a row whatever comes between them", "a page shows a new gap, and the next one comes after the end of the mail/as it stands", "only a new read: a page has shown a new gap of a, and * later the mail is not read from its start"},
 	{"waits for more than 30 seconds with a heartbeat", "the rights shrink/heartbeat 2, answer_unavailable", "heartbeat again: the * without an answer has not gone again after *"},
 	{"waits with the end as long as the service names", "the program ends/end 1, answer_unavailable", "heartbeat again: the * without an answer has not gone again after *"},
 	{"sends a heartbeat every 200 seconds", "gaps/as it stands", "heartbeat again: no heartbeat has gone out for *"},

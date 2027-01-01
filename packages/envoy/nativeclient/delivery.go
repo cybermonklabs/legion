@@ -21,10 +21,10 @@ const (
 	putOff
 )
 
-type place struct{ seq, turn uint64 }
+type place struct{ numbering, seq, turn uint64 }
 
 func (p place) compare(q place) int {
-	return cmp.Or(cmp.Compare(p.seq, q.seq), cmp.Compare(p.turn, q.turn))
+	return cmp.Or(cmp.Compare(p.numbering, q.numbering), cmp.Compare(p.seq, q.seq), cmp.Compare(p.turn, q.turn))
 }
 
 type entry struct {
@@ -61,6 +61,7 @@ type row struct {
 	putOffs    uint64
 	flows      bool
 	unread     bool
+	numbering  uint64
 	reached    uint64
 	run        uint64
 	giving     *entry
@@ -166,7 +167,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 func (r *row) nextLocked() *entry {
 	for {
 		at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
-		if at < 0 || r.entries[at].place.seq > r.reached {
+		if at < 0 || r.entries[at].place.numbering == r.numbering && r.entries[at].place.seq > r.reached {
 			return nil
 		}
 		e := r.entries[at]
@@ -245,6 +246,11 @@ func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 func (r *row) keepOpenLocked() {
 	r.reached = 0
 	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && !e.item.isGap() })
+	r.numbering, r.restFrom.numbering = 0, 0
+	for _, e := range r.entries {
+		e.place.numbering = 0
+	}
+	slices.SortStableFunc(r.entries, func(a, b *entry) int { return a.place.compare(b.place) })
 }
 
 func (r *row) say(w Word) {
@@ -320,13 +326,22 @@ func (r *row) knowsLocked(like func(*entry) bool) bool {
 	return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
 }
 
+func (r *row) numbersAnew(isDropped bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if isDropped || slices.ContainsFunc(r.entries, func(e *entry) bool { return e.run == r.run && !e.item.isGap() }) {
+		r.numbering, r.reached = r.numbering+1, 0
+		r.wake()
+	}
+}
+
 func (r *row) owes(gap Item, after uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.knowsLocked(func(e *entry) bool { return e.item.isGap() && !e.item.Gap.Before(gap.Gap) }) {
+	if r.knowsLocked(func(e *entry) bool { return e.item.isGap() && e.item.Gap.Equal(gap.Gap) }) {
 		return
 	}
-	at := place{after, 1}
+	at := place{r.numbering, after, 1}
 	if n := len(r.entries); n > 0 && r.entries[n-1].place.compare(at) >= 0 {
 		at = r.entries[n-1].place
 		at.turn++
@@ -348,7 +363,7 @@ func (r *row) add(copies []*entry, reached uint64, anew bool) {
 			}
 			continue
 		}
-		c.run = r.run
+		c.run, c.place.numbering = r.run, r.numbering
 		at, _ := slices.BinarySearchFunc(r.entries, c.place, func(e *entry, p place) int { return e.place.compare(p) })
 		r.entries = slices.Insert(r.entries, at, c)
 	}
