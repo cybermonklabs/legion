@@ -673,6 +673,7 @@ go_library(
         "step_log.go",
         "stepcheck.go",
         "stepprobe.go",
+        "stream_times.go",
         "stub_request_lines.go",
         "stubbroker.go",
         "stubchat.go",
@@ -3254,6 +3255,7 @@ go_test_part(
 # gazelle:exclude opendocs_lists_test.go
 # gazelle:exclude prheads_test.go
 # gazelle:exclude replay_seed_creator_test.go
+# gazelle:exclude stream_times_test.go
 # keep
 go_test(
     name = "loadtest_background_test",
@@ -3283,6 +3285,7 @@ go_test(
         "opendocs_lists_test.go",
         "prheads_test.go",
         "replay_seed_creator_test.go",
+        "stream_times_test.go",
         "stubembed_serve_test.go",
         "testmain_test.go",
     ],
@@ -3327,6 +3330,7 @@ go_test(
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/loadtest/githubfake",
         "//packages/envoy/testnatsstream",

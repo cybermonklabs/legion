@@ -2061,6 +2061,10 @@ case $verb in
       *"/work/loadgen attribution-passes "*)
         printf '%s\n' "${c##*attribution-passes }" >>"$FAKE_DIR/attribution-passes-runs"
         ;;
+      *"/work/loadgen stream-times "*)
+        printf '%s\n' "${c##*stream-times }" >>"$FAKE_DIR/stream-times-runs"
+        (($(wc -l <"$FAKE_DIR/stream-times-runs") > ${FAKE_STREAM_TIMES_FAIL:-0})) || exit 1
+        ;;
       'sh -c umask 077; IFS= read -r token'*)
         IFS= read -r service
         [ -n "$service" ] || exit 1
@@ -4321,7 +4325,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility" "$fake/stream-times-runs"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -10327,6 +10331,11 @@ owes_at=$(grep -n -m1 'from artifact_version_pass_owed' "$fake/kubectl.log" | cu
   ((held_at < seedfin_at && mult_at < released_at && released_at < served_at && served_at < owes_at && owes_at < run_at)); } ||
   fail "tenfold --seed did not hold the version pass until the multiply, release it before the copy's Dispatch, and wait for it before the replay (kubectl.log: held $held_at, multiply $mult_at, released $released_at, Dispatch $served_at, waited $owes_at, replay $run_at)"
 jq -e '.version_pass_held and (.dispatch_env | has("DISPATCH_VERSION_PASS") | not)' "$run_dir/state.json" >/dev/null || fail "state.json does not say that the copy's servers run the version pass"
+stopped_at=$(awk -v from="$run_at" 'NR > from && /scale deployment dispatch --replicas 0/ { n = NR } END { print n }' "$fake/kubectl.log")
+times_at=$(grep -n -m1 '/work/loadgen stream-times ' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$stopped_at" ] && [ -n "$times_at" ] && ((stopped_at < times_at)) &&
+  [ "$(cat "$fake/stream-times-runs")" = "-pg-file \"\$f\" -nats nats://nats.$ns.svc:4222 -step /work/steps/ts sh" ]; } ||
+  fail "tenfold --seed did not read the stream's own times once, after Dispatch stopped (kubectl.log: stopped $stopped_at, read $times_at): $(cat "$fake/stream-times-runs" 2>&1)"
 [ "$(jq -r .attribution_issue "$run_dir/state.json")" = LGA-1 ] || fail "state.json does not name the issue the staged pull requests credit"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 created_at=$(awk '/create database dispatch template dispatch_seed/ { print NR; exit }' "$fake/kubectl.log")
@@ -10402,6 +10411,25 @@ unset LOADTEST_HOLD_ON_FAILURE
 if wait "$held_pid"; then fail "a held tenfold whose step had stopped exited 0"; fi
 { [ ! -f "$fake/lock.json" ] && grep -qF 'tearing run' "$tmp/held-out"; } || fail "a held tenfold did not run down once its file was gone: $(tail -n 5 "$tmp/held-out")"
 pass "with LOADTEST_HOLD_ON_FAILURE's file there, a tenfold whose step stopped keeps its copy, on which a second step runs, and runs down once the file is gone"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-kept
+for held_case in let-go term; do
+  reset_fake
+  : >"$tmp/hold-take-down"
+  LOADTEST_HOLD_TAKE_DOWN=$tmp/hold-take-down FAKE_STREAM_TIMES_FAIL=1 bash "$cluster" tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}" >"$tmp/held-out" 2>&1 &
+  held_pid=$!
+  until grep -qF "the step is done; run" "$tmp/held-out"; do
+    kill -0 "$held_pid" 2>/dev/null || fail "tenfold did not keep a run whose step was done: $(tail -n 5 "$tmp/held-out")"
+    sleep 0.2
+  done
+  [ -f "$fake/lock.json" ] || fail "tenfold keeps a run whose lock is gone"
+  [ "$(wc -l <"$fake/stream-times-runs")" = 2 ] || fail "a read of the stream's times that failed once was made $(wc -l <"$fake/stream-times-runs") times, not 2"
+  if [ "$held_case" = term ]; then kill -TERM "$held_pid"; else rm -f -- "$tmp/hold-take-down"; fi
+  wait "$held_pid" || fail "a kept tenfold exited $? in case $held_case: $(tail -n 5 "$tmp/held-out")"
+  [ ! -f "$fake/lock.json" ] || fail "a kept tenfold did not run down in case $held_case: $(tail -n 5 "$tmp/held-out")"
+done
+pass "with LOADTEST_HOLD_TAKE_DOWN's file there, a tenfold whose step is done stays up until the file is gone or a TERM comes, and then runs down and exits 0"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log

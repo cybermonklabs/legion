@@ -9644,6 +9644,18 @@ attribution_passes_read() {
     note "replay-mix $name: loadgen attribution-passes wrote no $ATTRIBUTION_PASSES_FILE; the judge finds the attribution part unmeasured"
 }
 
+stream_times_read() {
+  local name=$1 script try
+  note "replay-mix $name: reading when the stream stored each message of the window, and its clock beside the database's (loadgen stream-times)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '%s\n/work/loadgen stream-times -pg-file "$f" -nats %s -step %s\n' "$COPY_DSN_ENV_PREFIX" "nats://${P}nats.$NS.svc:4222" "/work/steps/$name")
+  for try in 1 2 3; do
+    ! runner_exec -i sh -c "$script" sh || return 0
+    note "replay-mix $name: loadgen stream-times wrote no stream-times.jsonl.gz (try $try of 3)"
+  done
+  note "replay-mix $name: nothing shows when a message of the window was on the bus"
+}
+
 replay_images_json() {
   local name=$1 dir=$RUN_DIR/steps/$1 images script sha _
   if [ -n "${OPT[fleet]:-}" ]; then
@@ -9931,6 +9943,7 @@ replay_mix_run() {
   done
   REPLAY_STOPPED_AT=$(utc_ms)
   replay_logs_stop "$name"
+  [ "$copy_source" != seed ] || stream_times_read "$name"
   stub_embed_stop "replay-mix $name"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
   if [ -n "$fake_latency" ]; then
@@ -10751,6 +10764,8 @@ cmd_tenfold() {
   [ -z "$probe" ] || probe_visibility_set tenfold private
   jq -n --arg at "$(utc_now)" '{completed_at: $at}' >"$RUN_DIR/$TENFOLD_COPY_DONE" || die "tenfold: writing $TENFOLD_COPY_DONE failed"
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
+  tenfold_hold "${LOADTEST_HOLD_TAKE_DOWN:-}" "the step is done" "what it left can be read"
+  exit_on_signal
   down_run
   RUN_TAKEN=""
 }
@@ -10768,9 +10783,9 @@ tenfold_seed() {
 }
 
 tenfold_hold() {
-  local file=${LOADTEST_HOLD_ON_FAILURE:-}
-  { [ -n "$file" ] && [ -e "$file" ] && jq -e '.completed_at' "$RUN_DIR/$TENFOLD_COPY_DONE" >/dev/null 2>&1; } || return 0
-  note "tenfold: stopped with status $1 after the copy was done; run $RUN stays up while $file is there, so cluster.sh replay-mix can take the step again"
+  local file=$1
+  { [ -n "$file" ] && [ -e "$file" ]; } || return 0
+  note "tenfold: $2; run $RUN stays up while $file is there, so $3"
   trap 'rm -f -- "$file"' TERM INT HUP
   while [ -e "$file" ]; do
     sleep 2 &
@@ -10784,7 +10799,8 @@ tenfold_exit() {
   replay_deleted_watch_cancel
   checker_tmp_remove
   if [ -n "${RUN_TAKEN:-}" ]; then
-    tenfold_hold "$rc"
+    ! jq -e '.completed_at' "$RUN_DIR/$TENFOLD_COPY_DONE" >/dev/null 2>&1 ||
+      tenfold_hold "${LOADTEST_HOLD_ON_FAILURE:-}" "stopped with status $rc after the copy was done" "cluster.sh replay-mix can take the step again"
     note "tenfold: exiting with status $rc; tearing run $RUN down"
     isolated down_run
     ((ISOLATED_RC == 0)) || note "tenfold: down failed; run: cluster.sh down --namespace $NS --run $RUN"
