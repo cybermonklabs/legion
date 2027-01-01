@@ -437,6 +437,35 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   ).toBeVisible();
 });
 
+// SLOW(>=2s): one page load, and the menus of two rows opened with a finger.
+test("tree-touch-menu-other: with one row's menu open, a tap on another row's bullet opens that row's menu with the focus in it, and that row is the chosen one", async ({
+  page,
+}) => {
+  const key = await newIssue("Two menus and one finger");
+  const above = await comment(key, `dispatch://${key}`, "The post above it.");
+  const below = await comment(key, `dispatch://${key}`, "The post whose menu is open.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${below}`);
+  const other = rowOf(page, `comment/${above}`);
+  const menu = page.locator("[data-tree-menu]");
+  await row.locator("[data-tree-bullet]").tap();
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  // The menu opens under its bullet and lies over the rows below, so the other row is the one above.
+  const bullet = await other.locator("[data-tree-bullet]").boundingBox();
+  if (bullet === null) throw new Error("the other row's bullet is not drawn");
+  await page.touchscreen.tap(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2);
+  await expect(menu).toHaveCount(1);
+  await expect(other.locator("[data-tree-bullet]")).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  await expect(menu.getByRole("menuitem").first(), "the menu keeps the focus").toBeFocused();
+  await expect(other, "the row of the open menu is the chosen one").toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+});
+
 async function fitSteps(holder: Locator): Promise<readonly string[]> {
   return holder.evaluate((element) =>
     [...element.attributes].flatMap((each) =>

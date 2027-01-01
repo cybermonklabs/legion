@@ -584,7 +584,11 @@ func (s *Server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
+		read := refs.Edges
+		if query.Within {
+			read = refs.EdgesWithin
+		}
+		if list.edges, err = read(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
 		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {
