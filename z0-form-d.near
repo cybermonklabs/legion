@@ -1,4 +1,13 @@
+file autovac.sql 77f3f27726e27dcc6d6ef5b6e41b647894e9482c2c585fcaa0e51a7594107db9
+file settle.sql 3006c7011dd0040e1941ee88d21004208117735f572417e383f50d845d11383a
 step program copied ef6da52373676533bb15467ab4ec532fc26e5b1f
+step sql settle.sql z_own_copied
+step sql settle.sql z_fill_a
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
 step lane copiedeight copied 2 slots=8
+step sql autovac.sql z_own_copied
+step sql autovac.sql z_fill_a
+step sql autovac.sql z_own_ends
+step sql autovac.sql z_kept_Rt
+step sql autovac.sql z_base_Rt
 step nearest copiednearest copied slots=8
