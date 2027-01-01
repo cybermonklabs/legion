@@ -428,39 +428,45 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 
 // TestMergeBotLandingStopsWhereAPersonUnstacksTheGitHubStackItMade: where a person unstacks the
 // GitHub stack that a landing made of a chain made by hand while that landing runs, the landing
-// makes no stack of the chain again: it merges none of the chain and stops. A stack the landing did
-// not make, gone before the unit starts, the landing makes again
+// makes no stack of the chain again: it merges none of the chain and stops, also where the landing
+// made the stack before a restart and lost its record of it. A stack the window read at the
+// staging, gone before the unit starts, the landing makes again
 // (TestMergeBotStackLandsOnlyAGitHubStackThatStillHoldsTheUnit).
 func TestMergeBotLandingStopsWhereAPersonUnstacksTheGitHubStackItMade(t *testing.T) {
 	t.Parallel()
+	dropAfterSuccesses := func(g *landingGitHub) {
+		g.onPost = func(post githubapp.CheckRunPost) {
+			if post.HeadSHA == "head-3" && post.Conclusion == "success" {
+				dropStackOf(g, 2)
+			}
+		}
+	}
 	for _, row := range []struct {
 		name    string
-		unstack func(*stagingRig, *landingGitHub)
+		unstack func(*landingGitHub)
+		made    []string
 	}{
-		{"before the window reads the stack", func(_ *stagingRig, g *landingGitHub) {
-			g.onCreateStack = func() { dropStackOf(g, 2) }
-		}},
-		{"after the successes, before the merge call", func(_ *stagingRig, g *landingGitHub) {
-			g.onPost = func(post githubapp.CheckRunPost) {
-				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
-					dropStackOf(g, 2)
-				}
-			}
-		}},
+		{"before the window reads the stack", func(g *landingGitHub) { g.onCreateStack = func() { dropStackOf(g, 2) } },
+			[]string{"create stack [2 3]"}},
+		{"after the successes, before the merge call", dropAfterSuccesses, []string{"create stack [2 3]"}},
+		{"made before a restart, its record lost", func(g *landingGitHub) {
+			g.stacks[3] = []int{2, 3}
+			dropAfterSuccesses(g)
+		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, g := newHandLandingRig(t)
 			g.mu.Lock()
-			row.unstack(r, g)
+			row.unstack(g)
 			g.mu.Unlock()
 			g.pending = 1
 			r.landSteps(t, g, 10)
 			made := slices.DeleteFunc(g.stackCalls(), func(c string) bool { return !strings.HasPrefix(c, "create stack ") })
 			if failure := landingFailure(t, r); landed(t, r) || !strings.Contains(failure, "a person unstacked [2 3]") ||
-				!slices.Equal(made, []string{"create stack [2 3]"}) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
-				t.Fatalf("after a person unstacked the stack the landing made: landed=%t failure=%q stacks made %v merges %v; want the landing stopped for that, one stack made and none of the chain merged; calls=%v",
-					landed(t, r), failure, made, g.merges(), g.calls)
+				!slices.Equal(made, row.made) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
+				t.Fatalf("after a person unstacked the stack the landing made: landed=%t failure=%q stacks made %v merges %v; want the landing stopped for that, the stacks made %v and none of the chain merged; calls=%v",
+					landed(t, r), failure, made, g.merges(), row.made, g.calls)
 			}
 		})
 	}

@@ -133,3 +133,36 @@ func TestALandingDoesNotKnowWhomAFailedReadOfItsIssueNames(t *testing.T) {
 		t.Fatalf("landing recheck = %v, which names %#v; want unreadable issue facts and names that are not known", err, named)
 	}
 }
+
+func TestALayerThatWaitsForItsGitHubStackStaysForTheLandingAtTheConclusionOfItsTestInLandMode(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	at := time.Now()
+	lower := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", HeadRef: "branch-1", StackKnown: true, Rank: mergewindow.DeliveryRank{Known: true}}
+	mergewindowtest.SetGitHubInputs(&lower, "base")
+	upper := mergewindow.PullRequest{Number: 2, Head: "head-2", BaseRef: "branch-1", HeadRef: "branch-2", StackKnown: true, Rank: mergewindow.DeliveryRank{Known: true}}
+	mergewindowtest.SetGitHubInputs(&upper, "head-1")
+	upper.GitHubReadiness.Review = "NONE"
+	rules := *upper.GitHubReadiness.Rules
+	rules.Ref, rules.Reviews = "main", mergewindow.ReviewRules{Approvals: 1}
+	rules.Checks.Version = mergewindowtest.RulesVersion(rules)
+	upper.GitHubReadiness.Rules = &rules
+	for _, mode := range []string{ModeLand, ModeStage} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{Modes: Modes{repo: mode}, Stagings: windowInputOnly{}}
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base",
+				PullRequests: []mergewindow.PullRequest{lower, upper}, GitHubReadinessCompleteAt: &at},
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Admissions: []mergewindow.Admission{
+					{Number: 1, Head: "head-1", Kind: mergewindow.Free}, {Number: 2, Head: "head-2", Kind: mergewindow.NotJudged}}})
+			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}}
+			notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
+			if mode == ModeLand && (!ready || !judged || len(notReady) != 0) {
+				t.Fatalf("in land mode the conclusion = %+v, ready %t, judged %t; want #2, which waits only for the review decision of its GitHub stack, kept for the landing to make the stack", notReady, ready, judged)
+			}
+			if mode == ModeStage && (ready || len(notReady) != 1 || notReady[0].Number != 2) {
+				t.Fatalf("in stage mode the conclusion = %+v, ready %t; want #2 not ready", notReady, ready)
+			}
+		})
+	}
+}

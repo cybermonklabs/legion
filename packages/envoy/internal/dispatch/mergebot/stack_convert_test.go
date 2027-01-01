@@ -3,6 +3,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -340,7 +341,8 @@ func addAwaitingLayer(r *stagingRig, g *landingGitHub, number int) {
 // TestMergeBotReadsAChainItMadeAStackOfAsUnstackedOnlyWhereGitHubNoLongerHoldsIt: a chain the bot
 // recorded making a stack of counts as unstacked by a person where it shares at least its two lowest
 // layers, at their heads, with the chain at hand, and GitHub's stack no longer starts with those
-// layers.
+// layers. A record that a longer record extends at the same heads counts for nothing, so a head
+// changed above it is a change of the chain.
 func TestMergeBotReadsAChainItMadeAStackOfAsUnstackedOnlyWhereGitHubNoLongerHoldsIt(t *testing.T) {
 	t.Parallel()
 	chain := func(layers ...string) []mergebot.Member {
@@ -371,6 +373,10 @@ func TestMergeBotReadsAChainItMadeAStackOfAsUnstackedOnlyWhereGitHubNoLongerHold
 		{"the top layer's head changed", made, chain("1@a", "2@b", "3@x"), nil, false},
 		{"the bottom layer's head changed", made, chain("1@x", "2@b", "3@c"), nil, false},
 		{"one layer shared", [][]mergebot.Member{chain("1@a", "2@x")}, chain("1@a", "2@b", "3@c"), nil, false},
+		{"a head changed above a record that a longer record extends", [][]mergebot.Member{chain("1@a", "2@b"), chain("1@a", "2@b", "3@c")},
+			chain("1@a", "2@b", "3@x"), nil, false},
+		{"the chain of the longer record, in no stack", [][]mergebot.Member{chain("1@a", "2@b"), chain("1@a", "2@b", "3@c")},
+			chain("1@a", "2@b", "3@c"), nil, true},
 		{"nothing recorded", nil, chain("1@a", "2@b", "3@c"), nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -403,5 +409,71 @@ func TestMergeBotAsksGitHubForAStackGitHubRefusedOnlyAtOtherHeads(t *testing.T) 
 	r.judge(t)
 	if got, want := stackCalls(g), []string{"create stack [1 2 3]", "create stack [1 2 3]"}; !slices.Equal(got, want) {
 		t.Fatalf("after #2's head changed the bot wrote the stack calls %v, want %v; logs=%s", got, want, r.logs.String())
+	}
+}
+
+// TestMergeBotStartsNoStagingInAStepThatCouldNotMakeTheGitHubStackOfAChain: where another process
+// holds the merge-window lease, or the window's input changed since its judgment, the bot makes no
+// GitHub stack of a chain that waits only for its review decision, and starts no staging of the
+// ready unit below it in that step; once it holds the lease at the judgment's input, it makes the
+// stack.
+func TestMergeBotStartsNoStagingInAStepThatCouldNotMakeTheGitHubStackOfAChain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		block func(*testing.T, *stagingRig) func()
+	}{
+		{"another process holds the lease", func(_ *testing.T, r *stagingRig) func() {
+			lease := r.b.WindowLease
+			r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+			return func() { r.b.WindowLease = lease }
+		}},
+		{"the window's input changed", func(t *testing.T, r *stagingRig) func() {
+			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='a newer pass' where repo=$1`, stagingRepo); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='' where repo=$1`, stagingRepo); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newEarlyConversionRig(t, mergebot.ModeLand)
+			unblock := row.block(t, r)
+			r.judge(t)
+			r.b.Step(t.Context())
+			if all, calls := r.all(t), stackCalls(g); len(all) != 0 || len(calls) != 0 {
+				t.Fatalf("with the stack unmade the bot staged %+v and wrote %v; want no staging and no stack call in that step", all, calls)
+			}
+			unblock()
+			r.b.Step(t.Context())
+			if all, calls := r.all(t), stackCalls(g); len(all) != 0 || !slices.Equal(calls, []string{"create stack [1 2 3]"}) {
+				t.Fatalf("once it could, the bot staged %+v and wrote %v; want the stack made and no staging", all, calls)
+			}
+		})
+	}
+}
+
+// TestMergeBotRecordsAWholeGitHubStackOfTheChainItFindsAsOneItMade: where GitHub already holds the
+// whole chain in a stack when the bot would make one, as after a stack call whose record was lost,
+// the bot records the chain as one it made, so after a person unstacks it the bot makes no stack of
+// it again at the same heads.
+func TestMergeBotRecordsAWholeGitHubStackOfTheChainItFindsAsOneItMade(t *testing.T) {
+	t.Parallel()
+	r, g := newEarlyConversionRig(t, mergebot.ModeLand)
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
+	g.mu.Lock()
+	g.stacks[3] = []int{1, 2, 3}
+	g.mu.Unlock()
+	r.judge(t)
+	g.mu.Lock()
+	delete(g.stacks, 3)
+	g.mu.Unlock()
+	r.judge(t)
+	if got := stackCalls(g); len(got) != 0 || !strings.Contains(r.logs.String(), "a person unstacked it") {
+		t.Fatalf("after a person unstacked the stack the bot found whole, the bot wrote the stack calls %v; want none, for a person unstacked it; logs=%s", got, r.logs.String())
 	}
 }

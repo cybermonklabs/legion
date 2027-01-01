@@ -1097,6 +1097,11 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 		}
 		switch {
 		case startsWith(open, chain) || !startsWith(chain, open):
+			if stack.Number != 0 && len(chain) > 1 && startsWith(open, chain) && readOutsideStacks(numbers, prs) {
+				if err := l.recordMadeStack(ctx, live); err != nil {
+					return true, err
+				}
+			}
 			return !windowReadStack(numbers, prs, stack.Number, trunk), nil
 		case stack.Number == 0 && len(chain) == 1:
 			return prs[chain[0]].Stack != nil, nil
@@ -1150,6 +1155,23 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 		l.refuseLayers(chain[len(numbers):])
 		chain, stack = numbers, again
 	}
+}
+
+func (l *landing) recordMadeStack(ctx context.Context, chain []Member) error {
+	made, err := l.store.LandingStacks(ctx, l.s.Repo, l.s.ID, chain[0])
+	if err != nil || slices.ContainsFunc(made, func(m []Member) bool { return slices.EqualFunc(m, chain, sameMember) }) {
+		return err
+	}
+	l.b.log().Info("dispatch: merge bot: GitHub holds the chain in a stack that the window read as none, as after a stack call whose record was lost; the landing records it as its own",
+		"repo", l.s.Repo, "staging", l.s.ID, "chain", chain)
+	return l.store.RecordLandingStack(ctx, l.s.Repo, l.s.ID, chain)
+}
+
+func readOutsideStacks(numbers []int, prs map[int]mergewindow.PullRequest) bool {
+	return !slices.ContainsFunc(numbers, func(n int) bool {
+		p := prs[n]
+		return p.Stack != nil || !p.StackKnown || slices.Contains(p.Unread, mergewindow.UnreadStack)
+	})
 }
 
 func (l *landing) refuseLayers(layers []int) {

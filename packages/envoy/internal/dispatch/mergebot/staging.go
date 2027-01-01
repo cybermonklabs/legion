@@ -112,8 +112,12 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		}
 		if !ok && !converted {
 			converted = true
-			if _, err := b.convertChains(ctx, repo); err != nil {
+			wait, err := b.convertChains(ctx, repo)
+			if err != nil {
 				b.log().Warn("dispatch: merge bot: make a GitHub stack of a chain made by hand", "repo", repo, "error", err)
+				return
+			}
+			if wait {
 				return
 			}
 		}
