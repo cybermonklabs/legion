@@ -85,6 +85,7 @@ func (o sessionDeliveryOutcome) relayed() bool {
 
 type sessionRelay interface {
 	registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor)
+	recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{}
 }
 
 type sessionDelivery struct {

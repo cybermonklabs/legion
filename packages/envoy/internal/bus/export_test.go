@@ -12,7 +12,7 @@ import (
 
 const ReconnectRecheck = reconnectRecheck
 
-const LeaderReadTry = leaderReadTry
+var LeaderReadTry = leaderReadTry.again
 
 func AsPublished(items []contracts.Envelope) []BatchItem {
 	batch := make([]BatchItem, len(items))

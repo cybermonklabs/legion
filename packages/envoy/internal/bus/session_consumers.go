@@ -38,6 +38,14 @@ const (
 	// SessionConsumerCallTimeout is how long one call on a session consumer waits for the server's
 	// answer. The server weighs every two filters of a consumer at each write of it, whichever
 	// setting the write changes, so a write of the longest filter list takes seconds.
+	// nats-server takes about 3.1 seconds for the longest list that the tests hold, 4,806 filters.
+	//
+	// With a wait of 2 seconds, each restart of such a session that has a message awaiting an
+	// acknowledgement would fail on its second update, and the session would receive nothing. The
+	// same still happens while nats-server takes longer than about 5 seconds for one update: each
+	// restart fails, and the relay tries again until an update is answered in its time. The
+	// session's messages wait in the stream meanwhile, unacknowledged, so this holds them back and
+	// loses none that the stream still keeps.
 	SessionConsumerCallTimeout = 5 * time.Second
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
@@ -122,6 +130,15 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 	return name, nil
 }
 
+// nats-server can still make a filter update that got no answer, so the listener remembers that
+// update's list for the consumer, and until it forgets the list the next registration, filter write
+// or restart that keeps the consumer sends its own update, even where the consumer already shows
+// its plan. nats-server starts on the updates of all connections in the order it received them, but
+// it checks several at a time and makes each one when its check ends, so it can make a short list
+// before a longer one that it received first.
+//
+// The reads of the stream's state are shared (streamState): a hub that does not answer is asked for
+// four stream reads a second for all sessions together, which share them.
 type SessionConsumers struct {
 	sessionTestHooks
 	consumersPullObserver
@@ -437,6 +454,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // or while the filter changes. While NATS names an end of the stream before the consumer's position
 // and nothing tells an old answer from a loss, it keeps the consumer and answers Unsettled, and the
 // caller asks again (SettleEnd).
+//
+// It sets the consumer's AckWait to requeueAckWait, waits requeueWait, and sets AckWait back. The
+// short AckWait can stay on the consumer in three ways: the listener crashes between the two
+// updates, the second update fails or gets no answer in its time, or nats-server makes an
+// unanswered first update after it answered the second.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -570,7 +592,7 @@ func updateNotMade(err error) bool {
 }
 
 func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
-	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) || errors.Is(err, ErrSessionConsumerNotFound) {
 		return SessionConsumerStart{}, recreateConsumerGone, nil, nil
 	}
 	return SessionConsumerStart{}, "", nil, err
@@ -590,12 +612,41 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
+	if ctx.Err() != nil {
+		current, readErr := s.info(restore, name)
+		if readErr != nil {
+			return nil, errors.Join(namedOn(ctx, s.client.Connection(), err), readErr)
+		}
+		ackWait := config.AckWait
+		config = current.Config
+		config.AckWait = ackWait
+	}
 	restored, restoreErr := s.sendUpdate(restore, name, config)
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
 		return nil, err
 	}
 	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
 	return restored, nil
+}
+
+// NotReturned is how many of the messages that the restart start had the server put back can still be
+// missing, where came of them reached the relay. The server counts the messages that await an
+// acknowledgement and does not say which they are, so an acknowledgement of an earlier delivery can be
+// of one that came or of a missing one. It counts as of one that came, unless the counts say otherwise.
+// The first message that the server names does not settle it: a replicated consumer's leader counts an
+// acknowledgement at once, and names the first message by what its replicas have stored. A message that
+// was delivered since the restart and is still on its way is not missing. The answer holds until a
+// message delivered since then is acknowledged, so a relay asks before it hands on the first one.
+func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart, came int) (int, error) {
+	info, err := s.info(ctx, start.Name)
+	if err != nil {
+		return 0, err
+	}
+	missing := min(info.NumAckPending, start.Requeued-came)
+	if info.Delivered.Stream == start.PriorDelivered {
+		missing = min(missing, start.Requeued-int(info.Delivered.Consumer-start.PriorSent))
+	}
+	return max(missing, 0), nil
 }
 
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {

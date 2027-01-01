@@ -21,6 +21,8 @@ _MISSING_STORE_LINE = [
 ]
 
 # keep
+_LOSS_HTTP = ["TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds"]
+
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
@@ -66,6 +68,8 @@ _FANOUT_SIZE = [
 
 # keep
 _FANOUT_VISIBILITY = [
+    "TestADoubledFieldOnARolesSubjectReachesNoRole",
+    "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress",
     "TestAFollowedWakeForSlackNeedsNoPrivateList",
     "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList",
     "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes",
@@ -78,6 +82,8 @@ _FANOUT_VISIBILITY = [
     "TestStoredFrameDoorPaths",
     "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole",
     "TestTheExpiryWalkOwesNoForgedStoredFrame",
+    "TestTheExpiryWalkReadsACICopyByItsExactKeys",
+    "TestTheReadersBehindTheDoorTakeExactKeys",
     "TestTheRelayLoopRefusesForgedStoredFrames",
     "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope",
 ]
@@ -128,6 +134,7 @@ _ROLE_PASS_LIFETIME = [
     "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
     "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
     "TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns",
+    "TestARefusalHandledAfterTheConfirmationEndsTheHandOvers",
     "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
     "TestAStopAnswersAHandOverThatItsSubscriptionAlreadyHolds",
     "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
@@ -280,6 +287,7 @@ go_library(
         "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
+        "role_keep_walks.go",
         "role_lane.go",
         "role_lane_refusal.go",
         "role_pass.go",
@@ -1223,6 +1231,7 @@ go_test(
         "lock_held_loss_test.go",
         "log_text_test.go",
         "lookup_refusal_fields_test.go",
+        "loss_http_test.go",
         "lost_reply_cursor_test.go",
         "lost_reply_keep_test.go",
         "lost_reply_lists_test.go",
@@ -1519,6 +1528,7 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_keep_walks_test.go",
         "role_kept_refused_test.go",
         "role_kept_repeat_test.go",
         "role_kept_unread_test.go",
@@ -1745,7 +1755,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _LOSS_HTTP + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1811,6 +1821,7 @@ go_test(
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/lossdispatchtest",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
@@ -2398,6 +2409,20 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_HTTP),
+    ],
+    deadline = 60,
+    services = ["postgres_dispatch"],
+)
+
+# keep
+go_test_part(
     name = "listener_expiry_runs_test",
     of = "listener_test",
     args = [
@@ -2569,6 +2594,7 @@ _FANOUT_CONTROLS = [
     ("no_ci_copy_door", "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject/configured_alias", "resolved=false err=<nil>, want resolved=true"),
     ("no_expiry_comparison", "TestTheExpiryWalkOwesNoForgedStoredFrame", "expiry stored-frame door keeps only the genuine frame:"),
     ("no_stored_copy_comparison", "TestAStoredDuplicateRefusesForgedFrames/agent_names_role", "stored duplicate door: got"),
+    ("late_refusal_untold", "TestARefusalHandledAfterTheConfirmationEndsTheHandOvers/once_the_listener_has_taken_the_answer", "the listener to say that it takes no hand-over"),
     ("loose_envelope_read", "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress/publisher_names_team", "doubled topic: a message stored on"),
 ]
 

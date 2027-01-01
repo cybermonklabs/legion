@@ -50,6 +50,10 @@ const (
 	relayHeaderFirstHandlingReply = "Envoy-First-Handling-Reply"
 	relayFirstHandlingPrefix      = "first:v1:"
 	directSendProofWriteBudget    = 500 * time.Millisecond
+	directSendRecordPause         = 100 * time.Millisecond
+	directSendPublishReserve      = time.Second
+	directSendAcceptTime          = contracts.UserTurnAcceptLongest
+	directSendUnprovenTime        = time.Minute
 )
 
 const (
@@ -1713,6 +1717,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // start and its filter's settling are done and the lock is released, before the pull; each waits
 // on the run's context, and a run cancelled while one held it returns relayEnded. Every other
 // build passes both at once.
+//
+// A relay's restart whose consumer call gets no answer still drops the kept registration, so the
+// session's next heartbeat takes the full path and is refused while the hub stays silent.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
@@ -2607,6 +2614,20 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 }
 
+func (m *sessionRelays) notReturned(ctx context.Context, sessionID string, start bus.SessionConsumerStart, came int) int {
+	read, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	defer cancel()
+	missing, err := m.delivery.consumers.NotReturned(read, start, came)
+	if err != nil && ctx.Err() == nil {
+		m.logger.Warn("session relay could not read how many of the unconfirmed messages its restart had the server put back are missing, so it counts each one that did not come",
+			slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("came", came), slog.String("error", err.Error()))
+	}
+	if err != nil {
+		return start.Requeued - came
+	}
+	return missing
+}
+
 type readyFrame struct {
 	msg     bus.SessionMessage
 	role    string
@@ -2667,11 +2688,22 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	streamID, gapReason, owed, carried := start.StreamID, bus.RelayGapRetention, "", ""
 	earlier := map[uint64]uint64{}
 	if start.Requeued > 0 {
-		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
-			run.requeueRepeats++
-			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
-				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
-			return relayRewind
+		came, err := pull.AwaitRequeued(ctx, start)
+		if err == nil && came < start.Requeued && run.requeueRepeats < relayRequeueRepeats {
+			missing := start.Requeued
+			if came > 0 {
+				missing = m.notReturned(ctx, sessionID, start, came)
+			}
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			if missing > 0 {
+				run.requeueRepeats++
+				m.logger.Info("session relay restarts again: not all of the unconfirmed messages its restart had the server put back came",
+					slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("came", came),
+					slog.Int("missing", missing), slog.Int("repeat", run.requeueRepeats))
+				return relayRewind
+			}
 		}
 	}
 	run.requeueRepeats = 0
@@ -3671,14 +3703,44 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 	m.lines.Add()
 	go func() {
 		defer m.lines.Done()
-		ctx, cancel := clock.WithShownTimeout(m.cfg.clk(), context.Background(), directSendProofWriteBudget)
-		defer cancel()
-		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
-			!errors.Is(err, bus.ErrCursorMoved) {
-			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID),
-				slog.String("error", err.Error()))
+		if err := m.keepDirectSendRecord(directSendAcceptTime, func(ctx context.Context) error {
+			return m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at)
+		}); err != nil && !errors.Is(err, bus.ErrCursorMoved) {
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID), slog.String("error", err.Error()))
 		}
 	}()
+}
+
+func (m *sessionRelays) recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{} {
+	ended := make(chan struct{})
+	m.lines.Add()
+	go func() {
+		defer m.lines.Done()
+		defer close(ended)
+		if err := m.keepDirectSendRecord(directSendUnprovenTime, func(ctx context.Context) error {
+			return m.cfg.client.RecordDirectSendOrigin(ctx, attempt, publication)
+		}); err != nil {
+			m.logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID), slog.String("error", err.Error()))
+		}
+	}()
+	return ended
+}
+
+func (m *sessionRelays) keepDirectSendRecord(within time.Duration, write func(context.Context) error) error {
+	clk := m.cfg.clk()
+	lasting, cancel := clk.WithTimeout(m.ctx, within)
+	defer cancel()
+	for pause := directSendRecordPause; ; pause = min(2*pause, time.Second) {
+		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), directSendProofWriteBudget)
+		err := write(ctx)
+		cancel()
+		if err == nil || errors.Is(err, bus.ErrCursorMoved) || errors.Is(err, bus.ErrInvalidSubject) {
+			return err
+		}
+		if clk.Sleep(lasting, pause) != nil {
+			return err
+		}
+	}
 }
 
 func relayFirstHandling(data []byte) (string, bool) {
