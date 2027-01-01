@@ -65,7 +65,7 @@ func relationKind(object pgquery.ObjectType) nameKind {
 // effect only where PostgreSQL finds a schema before public, such as the role's own, made outside the
 // migrations. A statement that creates or renames a schema, or lets a role search or create in one,
 // refuses with no finding in classifyMigrationAfter (schemaChange).
-func shadowOf(node *pgquery.Node, existing map[string]nameKind, temporary map[string]bool) error {
+func shadowOf(node *pgquery.Node, existing, temporary map[string]nameKind) error {
 	var elsewhere, reasons []string
 	for _, created := range createdRelations(node, temporary) {
 		switch schema := created.schema; {
@@ -107,10 +107,11 @@ type createdRelation struct {
 // index of each PRIMARY KEY, UNIQUE or EXCLUDE constraint and the sequence that an identity column
 // names with SEQUENCE NAME. An ALTER TABLE also lists such an index and the sequence of a serial or
 // identity column where PostgreSQL chooses the name, since it creates them in the table's schema; a
-// CREATE TABLE lists the table, in that schema, instead. temporary holds the tables that the
-// migration's earlier statements created as temporary, which PostgreSQL finds first for a table named
-// with no schema. A quoted name that holds a dot names no schema.
-func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRelation {
+// CREATE TABLE lists the table, in that schema, instead. temporary holds the kinds of the relations
+// and types that the migration's earlier statements made in pg_temp and did not end (publicNames),
+// which PostgreSQL finds first for a relation named with no schema. A quoted name that holds a dot
+// names no schema.
+func createdRelations(node *pgquery.Node, temporary map[string]nameKind) []createdRelation {
 	var created []createdRelation
 	qualified := func(schema, name string) string {
 		if schema == "" {
@@ -192,7 +193,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 		}
 	case *pgquery.Node_IndexStmt:
 		rel := typed.IndexStmt.GetRelation()
-		index := table(rel, rel.GetSchemaname() == "" && temporary[rel.GetRelname()])
+		index := table(rel, rel.GetSchemaname() == "" && temporary[rel.GetRelname()]&relationKinds != 0)
 		index.name, index.object, index.kind = typed.IndexStmt.GetIdxname(), "an index on "+index.object, plainRelation
 		if index.name != "" {
 			index.object = fmt.Sprintf("index %s on %s", index.name, qualified(rel.GetSchemaname(), rel.GetRelname()))
@@ -204,7 +205,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 			break
 		}
 		rel := alter.GetRelation()
-		altered := table(rel, rel.GetSchemaname() == "" && temporary[rel.GetRelname()])
+		altered := table(rel, rel.GetSchemaname() == "" && temporary[rel.GetRelname()]&relationKinds != 0)
 		for _, command := range alter.GetCmds() {
 			cmd := command.GetAlterTableCmd()
 			switch cmd.GetSubtype() {
@@ -226,8 +227,8 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 // release, by path, leave in public, with their kinds, read in the order Migrate applies them: each
 // that a statement creates, or renames or moves a relation or type to, with no schema or in public,
 // and that no later statement drops, renames or moves away. A temporary relation is in pg_temp until
-// its migration's session ends with DISCARD ALL. A DO block or a function body can create one that
-// the check cannot read.
+// a DISCARD TEMP or DISCARD ALL of its migration ends it, or the migration's session ends with
+// DISCARD ALL. A DO block or a function body can create one that the check cannot read.
 func previousNames(files map[string]string) (map[string]nameKind, error) {
 	names := make(map[string]nameKind)
 	indexes := make(map[[2]string]string)
@@ -249,7 +250,7 @@ func previousNames(files map[string]string) (map[string]nameKind, error) {
 	return names, nil
 }
 
-// publicNames applies one statement of a previous migration to names, the relations and types in
+// publicNames applies one statement of a migration to names, the relations and types in
 // public; to indexes, the table of each index that a CREATE INDEX made, by the schema and the name of
 // the index; and to temporary, the relations and types that the migration made in pg_temp. Each map of
 // names holds the kinds of each name (nameKind). It adds each name that the statement creates, or
@@ -263,7 +264,8 @@ func previousNames(files map[string]string) (map[string]nameKind, error) {
 // the table removes it, a rename of the table keeps it, and a SET SCHEMA of the table moves it. An
 // index of a name that a relation in its schema has already fails, or with IF NOT EXISTS does nothing,
 // so it changes nothing here. A DROP ... CASCADE removes nothing else that depends on what it drops,
-// such as a view.
+// such as a view. DISCARD TEMP and DISCARD ALL end each relation and type in pg_temp, and DISCARD
+// PLANS and DISCARD SEQUENCES none.
 func publicNames(stmt *pgquery.Node, names map[string]nameKind, indexes map[[2]string]string, temporary map[string]nameKind) {
 	// made is the schema where the statement creates what it names in schema: public where it names
 	// none, and pg_temp for a temporary relation or in a temporary schema.
@@ -444,6 +446,11 @@ func publicNames(stmt *pgquery.Node, names map[string]nameKind, indexes map[[2]s
 				schema, name := split(object.GetTypeName().GetNames())
 				remove(found(schema, name, typeKinds), name, typeKinds)
 			}
+		}
+	case *pgquery.Node_DiscardStmt:
+		if target := typed.DiscardStmt.GetTarget(); target == pgquery.DiscardMode_DISCARD_TEMP || target == pgquery.DiscardMode_DISCARD_ALL {
+			clear(temporary)
+			maps.DeleteFunc(indexes, func(index [2]string, _ string) bool { return index[0] == "pg_temp" })
 		}
 	}
 }

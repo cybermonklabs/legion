@@ -390,6 +390,12 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // name of an index or a sequence, while a table and an enum, or an index and a sequence, refuse for
 // each other's name. An index that has the name of an enum adds its name too. A temporary enum hides
 // no table: a DROP or a rename of the table's name past it drops or renames the table in public.
+// DISCARD TEMP and DISCARD ALL end each temporary table, so a later DROP of its name drops the table
+// in public; DISCARD PLANS ends none. In the migration, a temporary table stops counting once a DROP
+// of its name, or DISCARD TEMP or DISCARD ALL, ends it: an index claims on a table of its name then
+// refuses, also after a rename of the temporary table, and so does one on a table of the name of a
+// temporary enum. A temporary table created as a query counts too, and DISCARD PLANS keeps one: an
+// index claims on either passes.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -486,7 +492,19 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"drop table gone_rel;\n" +
 		"create type kind_state as enum ('a');\n" +
 		"create table kind_host (id integer);\n" +
-		"create index kind_state on kind_host (id);\n"
+		"create index kind_state on kind_host (id);\n" +
+		"create table cleared (id integer);\n" +
+		"create temp table cleared (id integer);\n" +
+		"discard temp;\n" +
+		"drop table cleared;\n" +
+		"create table cleared_all (id integer);\n" +
+		"create temp table cleared_all (id integer);\n" +
+		"discard all;\n" +
+		"drop table cleared_all;\n" +
+		"create table planned (id integer);\n" +
+		"create temp table planned (id integer);\n" +
+		"discard plans;\n" +
+		"drop table planned;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -501,6 +519,8 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const indexOfIndex = "create index claims_by_token on probe using hash (token);"
 	const indexOfSequence = "create index claim_numbers on probe using hash (token);"
 	const indexOfBoth = "create index kind_state on probe using hash (token);"
+	const tempProbe = "create temp table probe (token text);"
+	const tempProbeAsQuery = "create temp table probe as select 'a'::text as token;"
 	type unqualified struct {
 		name, sql string
 		// listed holds the kind and the text of the statement whose finding a record lists.
@@ -573,6 +593,9 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of a temporary table", "create table scratch_host (id integer);", nil, nil},
 		{"control: a table of the name of an index of a temporary table", "create table scratch_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of a table that an index created only if it did not exist left in place", "CREATE", "held", "create table held (id integer);"),
+		{"control: a table of the name of a table dropped after DISCARD TEMP ended its temporary namesake", "create table cleared (id integer);", nil, nil},
+		{"control: a table of the name of a table dropped after DISCARD ALL ended its temporary namesake", "create table cleared_all (id integer);", nil, nil},
+		refuses("a table that takes the name of a table whose temporary namesake DISCARD PLANS keeps", "CREATE", "planned", "create table planned (id integer);"),
 		{"a hash index that takes the name claims", probe + "\n" + hashIndex, nil, []refusal{{"INDEX", hashIndex, takesName("claims")}}},
 		{"a hash index created only if it does not exist that takes the name claims", probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
 		refuses("a PRIMARY KEY of a column that takes the name claims", "CREATE", "claims", "create table probe (token text constraint claims primary key);"),
@@ -601,6 +624,20 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		refuses("a table that takes the name a table was renamed to past a temporary enum of its old name", "CREATE", "bar_rel", "create table bar_rel (id integer);"),
 		{"control: a table of the name a table was renamed from past a temporary enum of that name", "create table foo_rel (id integer);", nil, nil},
 		{"control: a table of the name of a table dropped past a temporary enum of its name", "create table gone_rel (id integer);", nil, nil},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that a DROP ended",
+			tempProbe + "\ndrop table probe;\n" + probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that was renamed",
+			tempProbe + "\nalter table probe rename to scratch;\n" + probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that DISCARD TEMP ended",
+			tempProbe + "\ndiscard temp;\n" + probe + "\n" + hashIndexIfNotExists, [][2]string{{"DISCARD", "discard temp;"}}, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that DISCARD ALL ended",
+			tempProbe + "\ndiscard all;\n" + probe + "\n" + hashIndexIfNotExists, [][2]string{{"DISCARD", "discard all;"}}, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"control: a hash index claims on a temporary table after DISCARD PLANS",
+			tempProbe + "\ndiscard plans;\n" + hashIndex, [][2]string{{"DISCARD", "discard plans;"}}, nil},
+		{"control: a hash index claims on a temporary table created as a query",
+			tempProbeAsQuery + "\n" + hashIndex, [][2]string{{"CREATE TABLE AS", tempProbeAsQuery}}, nil},
+		{"a hash index that takes the name claims on a table of the name of a temporary enum",
+			"create type pg_temp.probe as enum ('a');\n" + probe + "\n" + hashIndex, nil, []refusal{{"INDEX", hashIndex, takesName("claims")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)

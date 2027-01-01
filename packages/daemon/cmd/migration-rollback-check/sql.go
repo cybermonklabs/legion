@@ -126,7 +126,11 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		result.checked = make(map[column]string)
 	}
 	var problems []error
-	temporaryTables := make(map[string]bool)
+	// temporary holds the kinds of the relations and types that the migration's earlier statements made
+	// in pg_temp and did not end, which PostgreSQL finds first for a name with no schema. publicNames
+	// follows them, as in a previous migration; public and indexes hold what it follows in public.
+	temporary := make(map[string]nameKind)
+	public, indexes := make(map[string]nameKind), make(map[[2]string]string)
 	// created holds the names of relations and types the migration has created where an
 	// unqualified type name can find them before pg_catalog's: in pg_temp, which PostgreSQL searches
 	// first for types, or in a schema the search path can name. "*" stands for the tables of an
@@ -145,18 +149,13 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 	unsettled := earlier
 	for _, statement := range parsed.GetStmts() {
 		stmt := statement.GetStmt()
-		if table := stmt.GetCreateStmt().GetRelation(); table != nil {
-			schema := table.GetSchemaname()
-			if schema == "pg_temp" || (schema == "" && table.GetRelpersistence() == "t") {
-				temporaryTables[table.GetRelname()] = true
-			}
-		}
 		checks := addedColumnChecks(stmt)
 		for _, c := range checks {
 			result.checked[c.column] = ""
 		}
 		part, classified := classifyStatement(stmt)
-		shadow := shadowOf(stmt, existing, temporaryTables)
+		shadow := shadowOf(stmt, existing, temporary)
+		publicNames(stmt, public, indexes, temporary)
 		refusal := classified
 		if shadow != nil {
 			refusal = shadow
@@ -281,7 +280,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		}
 		for _, index := range part.indexes {
 			index.SQL = text
-			index.EarlierTempTable = index.Schema == "" && temporaryTables[index.Table]
+			index.EarlierTempTable = index.Schema == "" && temporary[index.Table]&relationKinds != 0
 			result.indexes = append(result.indexes, index)
 		}
 	}
