@@ -4298,9 +4298,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
     ).not.toBeInTheDocument();
-    await waitFor(() =>
-      expect(within(region).getByRole("button", { name: "Filter" })).toHaveFocus()
-    );
+    await waitFor(() => expect(within(region).getByRole("button", { name: "View" })).toHaveFocus());
     expect(search).not.toHaveFocus();
   } finally {
     page.view.unmount();

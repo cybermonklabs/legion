@@ -6,8 +6,8 @@
 @@ -127,9 +127,6 @@
  }
  
- func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
--	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
+ func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+-	if whole, ok := ctx.Value(keptWithinKey{}).(context.Context); ok {
 -		return whole, func() {}
 -	}
  	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)

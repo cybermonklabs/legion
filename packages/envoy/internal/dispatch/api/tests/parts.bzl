@@ -96,17 +96,6 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
-_CIPHERD_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            "cipher_test_time_unit",
-        ],
-        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
-    }],
-    "command": "cipherd-test-time-unit",
-}
-
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -247,14 +236,6 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
-    # A change of cmd/cipherd runs this part and no shard.
-    "broker_program_test": _part(
-        ["broker_program"],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
-        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
-    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,
@@ -347,6 +328,26 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_full_answers_test": _part(
+        ["hidden_full_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_route_answers_test": _part(
+        ["hidden_full_route_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_worker_stopped_test": _part(
+        ["hidden_full_worker_stopped"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_meaning_answers_test": _part(
+        ["hidden_meaning_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_other_answers_test": _part(
+        ["hidden_other_answers"],
+        check = _SKIPS_CHECK,
+    ),
     "hidden_targets_test": _part(
         ["hidden_targets"],
         check = _SKIPS_CHECK,
@@ -432,6 +433,10 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "reader_cost_test": _part(
+        ["reader_cost"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(

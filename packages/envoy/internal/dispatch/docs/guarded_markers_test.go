@@ -644,6 +644,81 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 	}
 }
 
+func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repeats := func(t *testing.T, f guardedHistory) []byte {
+		t.Helper()
+		both, err := mergeUpdates([][]byte{f.update, f.later})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return both
+	}
+	for _, test := range []struct {
+		name    string
+		waiting func(t *testing.T, f guardedHistory) []byte
+		behind  uint64
+		pruned  bool
+	}{
+		{name: "the part that waits starts where the held one ends", waiting: func(_ *testing.T, f guardedHistory) []byte { return f.later }},
+		{name: "the part that waits repeats the held one", waiting: repeats},
+		{name: "the refusal starts behind the held part that is repeated", waiting: repeats, behind: 5},
+		{name: "an unfinished prune takes the held part back", pruned: true, waiting: func(_ *testing.T, f guardedHistory) []byte { return f.later }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			room := createDocument(t, database, "Earlier.")
+			p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
+			appendUpdates(t, p, room, f.base, f.predecessor, f.update)
+			later, err := insertedRanges(f.later)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := later[0].clock
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, test.waiting(t, f)); err != nil {
+				t.Fatalf("store the part that waits: %v", err)
+			}
+			if test.pruned {
+				end = 0
+				state, err := mergeUpdates([][]byte{f.base, f.predecessor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ceiling := storedRows(t, database, room)[1].version
+				if _, err := database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling, state) values ($1, $2, $3)`, room, ceiling, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var from uint64
+			if test.behind > 0 {
+				end += test.behind
+				from = end
+			}
+			won, refused, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: from}}, errors.New("membership"))
+			if want := []crdt.ID{{Client: f.client, Clock: end}}; err != nil || !slices.Equal(won, want) || !slices.Equal(refused, want) {
+				t.Fatalf("the refusal from clock %d answered %v and %v, %v, want %v twice: the document holds the clocks before it", from, won, refused, err, want)
+			}
+			rows := storedRows(t, database, room)
+			if !test.pruned && !bytes.Equal(rows[2].update, f.update) {
+				t.Error("the refusal changed the row that the document holds")
+			}
+			requireGuardedClient(t, rows[len(rows)-1].update, f.client, end, false)
+			if test.behind == 0 {
+				if left := guardedMarkerCount(t, database, room); left != 0 {
+					t.Errorf("%d marks are left after the refusal, want none", left)
+				}
+				return
+			}
+			left, err := insertedRanges(rows[len(rows)-1].update)
+			if want := []guardedRange{{client: f.client, length: end}}; err != nil || !slices.Equal(left, want) {
+				t.Errorf("after the refusal the row that waits holds %v, %v, want %v", left, err, want)
+			}
+		})
+	}
+}
+
 func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 	t.Parallel()
 	for _, old := range []bool{false, true} {
