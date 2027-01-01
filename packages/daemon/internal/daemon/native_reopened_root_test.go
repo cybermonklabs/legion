@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -1082,6 +1083,8 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	const project = "CAPTURE"
 	const oldRoot = "CAPTURE-869"
 	const absentRoot = "CAPTURE-868"
+	const independentRoot = "CAPTURE-867"
+	const stoppedSibling = "CAPTURE-866"
 	rootKey, childKey, parentKey := writeRoot, writeChild, writeRoot
 	middleKey, rootParent := "", ""
 	switch tc.root {
@@ -1119,6 +1122,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	todoPayload["ancestors"] = ancestors
 	todo := reopenEvent(1000+seq, childKey, seq, "issue.updated", mover, todoPayload)
 	w, board, logs := newWriteBoard(t, "todo", seq, nil, nil)
+	w.bootStore = openOutboxStore(t, w.pool)
+	checkProtectedSiblings := cold && tc.middle == "mem" && tc.row == "mem"
+	var independentWorker claim.Token
 	capacity := 3
 	liveFormer := tc.row == "moved" && tc.root == "R5"
 	if liveFormer {
@@ -1126,6 +1132,41 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	if cold {
 		capacity = 1
+	}
+	if checkProtectedSiblings {
+		capacity++
+		independent := closedWriteChild()
+		independent.Key, independent.Tree, independent.Title = independentRoot, independentRoot, independentRoot
+		independent.Status, independent.DispatchStatus, independent.Phase, independent.HandedOver = "in_progress", "in_progress", phase.Implementing, true
+		putOutboxIssue(t, w.pool, w.records, independent)
+		sibling := closedWriteChild()
+		sibling.Key, sibling.Tree, sibling.Title, sibling.DispatchStatus = stoppedSibling, rootKey, stoppedSibling, record.DoneStatus
+		putOutboxIssue(t, w.pool, w.records, sibling)
+		seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			if err := openTreeTx(ctx, tx, project, independentRoot); err != nil {
+				return err
+			}
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: independentRoot, Index: 1, AdmittedAt: catchUpClock()}); err != nil {
+				return err
+			}
+			if _, err := records.MarkStoppedBy(ctx, tx, []string{stoppedSibling}, stoppedSibling, "user:a-person"); err != nil {
+				return err
+			}
+			_, err := records.HoldStopSeq(ctx, tx, stoppedSibling, stoppedSibling, 1)
+			return err
+		})
+		projectToken, err := claim.ProjectToken(project)
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		independentWorker, err = claim.NewToken(projectToken, independentRoot, claim.RoleImplementer)
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		if _, err := w.bootStore.PutClaim(ctx, supervise.Claim{Token: independentWorker, Project: projectToken, Issue: independentRoot,
+			Tree: independentRoot, Role: claim.RoleImplementer, Generation: independent.Generation, State: supervise.StateWorking}); err != nil {
+			t.Fatalf("SETUP: seed the independent worker: %v", err)
+		}
 	}
 	w.admission = admit.New(w.records, w.engine, capacity, project, w.log)
 	closedRoot := *readIssue(t, w.pool, writeRoot)
@@ -1166,6 +1207,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			return records.PutSlot(ctx, tx, record.Slot{Issue: oldRoot, Index: 0, AdmittedAt: catchUpClock()})
 		})
 	}
+	formerStandaloneMiddle := tc.middle == "self" && tc.row == "mem"
 	if tc.middle != "" && tc.middle != "none" {
 		middle := closedWriteChild()
 		middle.Key, middle.Title, middle.Tree, middle.Parent = middleKey, middleKey, rootKey, new(rootKey)
@@ -1174,8 +1216,11 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			middle.Tree = middleKey
 			middle.LingerUntil = new(time.Now().Add(-time.Hour))
 		}
+		if formerStandaloneMiddle {
+			middle.Parent = nil
+		}
 		putOutboxIssue(t, w.pool, w.records, middle)
-		if tc.middle == "self" && tc.row == "mem" {
+		if formerStandaloneMiddle {
 			seedFinishedReopenTree(t, w, middleKey)
 		}
 	}
@@ -1262,11 +1307,12 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		reopenEvent(1002, childKey, 2, "issue.closed", person, closePayload),
 	}
 	board.logs[childKey] = append(earlier, board.logs[childKey]...)
-	addRuleMove := func(key, under, below, to string, actor map[string]any, firstID int64) {
+	addRuleMove := func(key, under, below, to string, actor map[string]any, firstID, firstSeq int64) {
 		board.logs[key] = []json.RawMessage{
-			reopenEvent(firstID, key, 3, "child.status", actor, map[string]any{"child_key": below, "from": record.DoneStatus, "to": to}),
-			reopenEvent(firstID+1, key, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(key, "in_progress", under, true, 4)),
-			reopenEvent(firstID+2, key, 5, "comment.created", parentStatusRuleActor, map[string]any{"body": "The child reopened."}),
+			reopenEvent(firstID, key, firstSeq, "child.status", actor, map[string]any{"child_key": below, "from": record.DoneStatus, "to": to}),
+			reopenEvent(firstID+1, key, firstSeq+1, "issue.updated", parentStatusRuleActor,
+				reopenIssuePayload(key, "in_progress", under, true, firstSeq+1)),
+			reopenEvent(firstID+2, key, firstSeq+2, "comment.created", parentStatusRuleActor, map[string]any{"body": "The child reopened."}),
 		}
 	}
 	board.issues = make(map[string]dispatch.Issue)
@@ -1279,6 +1325,10 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		board.issues[key] = row
 	}
 	show(childKey, "todo", parentKey, tc.labelled, seq)
+	if checkProtectedSiblings {
+		show(independentRoot, "in_progress", rootKey, true, 1)
+		show(stoppedSibling, record.DoneStatus, rootKey, false, 1)
+	}
 	if liveFormer || cold {
 		show(oldRoot, "in_progress", "", true, 2)
 	} else if tc.row == "moved" {
@@ -1286,18 +1336,27 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	show(rootKey, "in_progress", rootParent, true, 5)
 	if middleKey == "" {
-		addRuleMove(rootKey, rootParent, childKey, "todo", mover, 1013)
+		addRuleMove(rootKey, rootParent, childKey, "todo", mover, 1013, 3)
 	} else {
-		show(middleKey, "in_progress", rootKey, true, 5)
-		addRuleMove(middleKey, rootKey, childKey, "todo", mover, 1023)
-		closedMiddle := reopenIssuePayload(middleKey, record.DoneStatus, rootKey, true, 2)
+		middleFirstSeq, previousMiddleParent := int64(3), rootKey
+		if formerStandaloneMiddle {
+			middleFirstSeq, previousMiddleParent = 4, ""
+		}
+		show(middleKey, "in_progress", rootKey, true, middleFirstSeq+2)
+		addRuleMove(middleKey, rootKey, childKey, "todo", mover, 1020+middleFirstSeq, middleFirstSeq)
+		closedMiddle := reopenIssuePayload(middleKey, record.DoneStatus, previousMiddleParent, true, 2)
 		closedMiddle["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 		earlier := []json.RawMessage{
-			reopenEvent(1021, middleKey, 1, "issue.created", person, reopenIssuePayload(middleKey, "backlog", rootKey, true, 1)),
+			reopenEvent(1021, middleKey, 1, "issue.created", person, reopenIssuePayload(middleKey, "backlog", previousMiddleParent, true, 1)),
 			reopenEvent(1022, middleKey, 2, "issue.closed", person, closedMiddle),
 		}
+		if formerStandaloneMiddle {
+			reparented := reopenIssuePayload(middleKey, record.DoneStatus, rootKey, true, 3)
+			reparented["changed"], reparented["closed_at"] = []string{"parent"}, closedMiddle["closed_at"]
+			earlier = append(earlier, reopenEvent(1023, middleKey, 3, "issue.updated", person, reparented))
+		}
 		board.logs[middleKey] = append(earlier, board.logs[middleKey]...)
-		addRuleMove(rootKey, rootParent, middleKey, "in_progress", parentStatusRuleActor, 1013)
+		addRuleMove(rootKey, rootParent, middleKey, "in_progress", parentStatusRuleActor, 1013, 3)
 	}
 	var lateRow *dispatch.Issue
 	var lateStop intake.IssueHint
@@ -1341,7 +1400,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			grand.Key, grand.Title, grand.Tree, grand.Parent, grand.RowVersion = oldRoot, oldRoot, oldRoot, nil, 0
 			putOutboxIssue(t, w.pool, w.records, grand)
 			show(oldRoot, "in_progress", "", true, 5)
-			addRuleMove(oldRoot, "", rootKey, "in_progress", parentStatusRuleActor, 1033)
+			addRuleMove(oldRoot, "", rootKey, "in_progress", parentStatusRuleActor, 1033, 3)
 			seedFinishedReopenTree(t, w, rootKey)
 		}
 	case "liveroot":
@@ -1354,6 +1413,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	board.listed = nil
 	for _, key := range append([]string{childKey}, ancestors...) {
 		board.listed = append(board.listed, summaryOf(board.issues[key]))
+	}
+	if checkProtectedSiblings {
+		board.listed = append(board.listed, summaryOf(board.issues[independentRoot]), summaryOf(board.issues[stoppedSibling]))
 	}
 	ancestorRequested, releaseAncestor := make(chan string), make(chan struct{})
 	wire := &reopenMatrixBoard{
@@ -1409,7 +1471,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			// a task binding and can take a slot if the daemon incorrectly queues it as its own root.
 			view.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "spec"}}}
 		}
-		if row.Parent != nil && (tc.root != "linkedroot" || key != rootKey) {
+		if row.Parent != nil && key != independentRoot && (tc.root != "linkedroot" || key != rootKey) {
 			view.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: "default/child"}
 		}
 		if key == childKey && wire.fault != "" {
@@ -1430,7 +1492,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	w.handlers = admit.Handlers(w.records, project, w.engine, w.admission)
 	q.life, q.lifecycleHandlers = t.Context(), w.handlers
-	w.bootStore, w.taskIssues, w.life = openOutboxStore(t, w.pool), q, t.Context()
+	w.taskIssues, w.life = q, t.Context()
 	if tc.row == "moved" && lateRow != nil {
 		move := intake.IssueHint{Issue: childKey, Kind: "issue.updated", ParentChanged: true, Event: 1003, Revision: 3}
 		if err := q.applyTaskTreeEvidence(ctx, snapshot, move, wire.IssueEvent); err != nil {
@@ -1794,8 +1856,8 @@ deciding:
 		}
 	}
 	if cold {
-		if got := slotHolders(t, w.pool); !slices.Equal(got, []string{oldRoot}) {
-			t.Fatalf("WINDOW: want the busy tree to hold the only slot throughout the child's decision, got %v", got)
+		if got := slotHolders(t, w.pool); !slices.Equal(got, holders) {
+			t.Fatalf("WINDOW: the deciding transaction changed the occupied slots from %v to %v", holders, got)
 		}
 		show(oldRoot, "in_progress", "", false, 3)
 		payload := reopenIssuePayload(oldRoot, "in_progress", "", false, 3)
@@ -1834,6 +1896,20 @@ deciding:
 	}
 	if liveFormer && (!outcome.Other.Slotted || outcome.Other.Tree != oldRoot || outcome.Other.Phase != phase.Implementing) {
 		t.Errorf("END: joining the child disturbed the running former tree: %+v", outcome.Other)
+	}
+	if checkProtectedSiblings {
+		team := readIssue(t, w.pool, independentRoot)
+		worker, found, err := w.bootStore.ReadClaim(ctx, independentWorker)
+		if team == nil || team.Tree != independentRoot || team.Phase != phase.Implementing ||
+			!slices.Contains(afterCapacityRelease, independentRoot) || err != nil || !found ||
+			worker.Tree != independentRoot || worker.State != supervise.StateWorking {
+			t.Errorf("END: readmitting the chain disturbed its independent sibling: team=%+v worker=%s/%s found=%t error=%v slots=%v",
+				team, worker.Tree, worker.State, found, err, afterCapacityRelease)
+		}
+		if stopped := readIssue(t, w.pool, stoppedSibling); stopped == nil ||
+			stopped.StoppedBy != stoppedSibling || stopped.StopSeq != 1 || stopped.Phase != phase.Done {
+			t.Errorf("END: the readmitted tree resumed a stopped sibling: %+v", stopped)
+		}
 	}
 	if tc.root == "linkedroot" && (outcome.Other.ReopenSeq != 4 || outcome.Root.Tree != rootKey || outcome.Root.Parent != oldRoot) {
 		t.Errorf("END: linked reopen lost an independent tree or its plain parent link: %+v", outcome)

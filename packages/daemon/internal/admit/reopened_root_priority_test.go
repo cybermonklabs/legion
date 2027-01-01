@@ -1,14 +1,20 @@
 package admit
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // TestARootTheParentStatusRuleReopenedTakesThePriorityOfItsListing: a listing shows a closed, lingering handed-over
@@ -58,5 +64,51 @@ func TestC16AnOldReopenProofCannotReadmitAClosedRootAgain(t *testing.T) {
 	got := issue(t, pool, key)
 	if got.Generation != 2 || got.ReadmittedSeq != 4 {
 		t.Fatalf("the prior reopen proof changed the root's generation to %d (reopen sequence %d), want generation 2 at 4", got.Generation, got.ReadmittedSeq)
+	}
+}
+
+func TestAnOvertakenChildCannotApplyAStandingAncestorReopen(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name           string
+		childSeq       int64
+		wantGeneration uint64
+		wantReopenSeq  int64
+	}{
+		{name: "the child is still behind", childSeq: 2, wantGeneration: 2, wantReopenSeq: 4},
+		{name: "the child has a later revision", childSeq: 5, wantGeneration: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedNoRankRoute(t, pool)
+			rootRow := record.Issue{Key: root, Tree: root, Project: testProject, Title: root, Rank: "A", HandedOver: true,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done, Generation: 1,
+				Status: record.DoneStatus, DispatchStatus: record.DoneStatus, LastDispatchSeq: 2, LingerUntil: new(fixedNow.Add(time.Hour))}
+			putIssue(t, pool, rootRow)
+			childRow := rootRow
+			childRow.Key, childRow.Title, childRow.Parent, childRow.LastDispatchSeq, childRow.LingerUntil = child, child, new(root), tc.childSeq, nil
+			putIssue(t, pool, childRow)
+			confirmNeverMerged(t, pool, root)
+			proof := intake.ListedIssue(dispatch.IssueSummary{Key: root, ResolvedRepo: rootRow.Repo, Title: root,
+				Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 5})
+			proof.AncestorReopenSeq = 4
+			fact := intake.DispatchIssue{Key: child, Seq: 4, Parent: root, Status: "todo", ReopenedAncestors: []intake.DispatchIssue{proof}}
+			admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, silent())
+			if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "apply a child's standing ancestor proof", treelock.Exclusive(),
+				func(ctx context.Context, tx pgx.Tx) error {
+					if err := store.LockAdmission(ctx, tx); err != nil {
+						return err
+					}
+					return admission.ApplyReopenedAncestors(ctx, tx, fact)
+				}); err != nil {
+				t.Fatal(err)
+			}
+			if got := issue(t, pool, root); got.Generation != tc.wantGeneration || got.ReadmittedSeq != tc.wantReopenSeq {
+				t.Fatalf("root generation and reopen at child revision %d = %d and %d, want %d and %d",
+					tc.childSeq, got.Generation, got.ReadmittedSeq, tc.wantGeneration, tc.wantReopenSeq)
+			}
+		})
 	}
 }
