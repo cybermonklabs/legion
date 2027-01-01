@@ -1365,9 +1365,10 @@ func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 type ArtifactVersionOptions struct {
-	Download       bool `json:"-" dispatch:"private"`
-	Blocks         bool `json:"-" dispatch:"private"`
-	TaskIdentities bool `json:"-" dispatch:"private"`
+	Download       bool  `json:"-" dispatch:"private"`
+	Blocks         bool  `json:"-" dispatch:"private"`
+	TaskIdentities bool  `json:"-" dispatch:"private"`
+	FromByte       int64 `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options ArtifactVersionOptions, missing error) {
@@ -1483,7 +1484,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size, options.FromByte)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
