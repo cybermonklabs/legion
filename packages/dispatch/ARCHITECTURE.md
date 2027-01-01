@@ -242,6 +242,7 @@ Each concern goes through one module (paths under `web/src/`):
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   A lost live connection and an event that names a change of access are no refusal, so neither takes a drawn page away.
   After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `accessSensitiveReads` that nothing observes lose their answers at once; the others keep theirs until they are answered or refused.
+  The issue query that a document draws is the exception (`discardData`): its rows go at once, drawn or not, since an access change can take single rows out of it.
   A read that loses its answer so forgets that it failed, but not that it was refused.
   A refusal outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
@@ -262,7 +263,7 @@ Each concern goes through one module (paths under `web/src/`):
   `standsFailed` in `features/refs/reference-target.ts` tells only that nothing was ever loaded, so a part that uses it alone keeps its data at a refusal too.
   The Legion block, Referenced by, an issue's activity, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
   So does an opened, paged list of an issue's references in Artifacts; the counts above it keep what they have without a line.
-  The default assignees in Settings keep what they have without a line, unless Dispatch refuses the read or a listed project has none in it.
+  The default assignees in Settings keep what they have under the line of the projects, and have a line of their own where Dispatch refuses the read or a listed project has none in it.
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs, which a 403 or 404 takes out, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
