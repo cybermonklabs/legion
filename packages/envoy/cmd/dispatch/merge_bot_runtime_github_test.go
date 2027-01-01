@@ -573,11 +573,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if h.scenario.Failure == "stale" {
 				head = strings.Repeat("f", 40)
 			}
-			state, mergeCommit, mergedAt := "open", any(nil), any(nil)
+			state, mergeCommit, mergedAt, base := "open", any(nil), any(nil), h.testMerge(number).recorded
 			if p.Merged {
-				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
+				state, mergeCommit, mergedAt, base = "closed", p.MergeCommit, p.MergedAt, h.pullBaseSHA(p)
 			}
-			return encode(map[string]any{"id": number, "number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "archived": false}}})
+			return encode(map[string]any{"id": number, "number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -623,10 +623,12 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
 		out := map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "reviewDecision": "APPROVED", "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
 		if base := h.pullBaseSHA(p); base != "" {
+			shown := h.testMerge(p.Number)
 			out["baseRef"] = map[string]any{"target": map[string]string{"oid": base}}
-			testMerge := fmt.Sprintf("%x", sha256.Sum256([]byte(base+p.Head)))[:40]
+			out["baseRefOid"] = shown.recorded
+			testMerge := fmt.Sprintf("%x", sha256.Sum256([]byte(shown.base+p.Head)))[:40]
 			out["potentialMergeCommit"] = map[string]any{"oid": testMerge, "parents": map[string]any{
-				"nodes": []map[string]string{{"oid": base}, {"oid": p.Head}}}, "readinessMerge": nil}
+				"nodes": []map[string]string{{"oid": shown.base}, {"oid": p.Head}}}, "readinessMerge": nil}
 			if strings.Contains(request.Query, "statusCheckRollup") {
 				contexts := []any{}
 				for _, at := range h.pulls {
@@ -693,6 +695,55 @@ func (h *mergeBotRuntime) pullBaseSHA(p runtimePull) string {
 		}
 	}
 	return ""
+}
+
+// runtimeTestMergeAge is how old GitHub lets a test merge commit get before it makes a new one.
+const runtimeTestMergeAge = 12 * time.Hour
+
+type runtimeTestMerge struct {
+	recorded string // baseRefOid and the REST base.sha
+	base     string // the first parent of potentialMergeCommit
+}
+
+// testMerge answers the bases the stand-in GitHub shows for the open pull request number. Since
+// 2026-02-19 GitHub makes a new test merge commit only when the head changes, when the merge base
+// of the head and the base branch changes, or when the test merge commit is older than 12 hours
+// (https://blog.github.com/changelog/2026-02-19-changes-to-test-merge-commit-generation-for-pull-requests/).
+// A squash merge of another pull request moves main but keeps the merge base, so the test merge
+// commit stays on the old main. Live run 20270101T061747Z-7961306c2fcb-e838 showed this: for ten
+// minutes after #109 merged, #110 showed MERGEABLE with a test merge commit whose first parent,
+// like baseRefOid and the REST base.sha, was the old main. The recorded base changes only with
+// the head: a test merge commit made again by age keeps it (#11 of the same repository). A layer of
+// a stack shows its lower layer's head, as before. Callers hold h.mu.
+func (h *mergeBotRuntime) testMerge(number int) runtimeTestMerge {
+	i := slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Number == number })
+	if i < 0 {
+		return runtimeTestMerge{}
+	}
+	p := &h.pulls[i]
+	current := h.pullBaseSHA(*p)
+	if *mergeBotRuntimeFreshTestMerges || p.Merged || p.BaseRef != "main" || current == "" {
+		return runtimeTestMerge{recorded: current, base: current}
+	}
+	now := time.Now()
+	switch {
+	case p.TestMergeHead != p.Head:
+		p.RecordedBase, p.TestMergeBase, p.TestMergeHead, p.TestMergeAt = current, current, p.Head, now
+	case now.Sub(p.TestMergeAt) >= runtimeTestMergeAge || !h.sameMergeBase(p.TestMergeBase, current, p.Head):
+		p.TestMergeBase, p.TestMergeAt = current, now
+	}
+	return runtimeTestMerge{recorded: p.RecordedBase, base: p.TestMergeBase}
+}
+
+// sameMergeBase is whether head has one merge base with a and with b. A failed read answers
+// false, so GitHub makes a new test merge commit, as the stand-in did before testMerge.
+func (h *mergeBotRuntime) sameMergeBase(a, b, head string) bool {
+	if a == b {
+		return true
+	}
+	x, errA := h.bareGit("merge-base", a, head)
+	y, errB := h.bareGit("merge-base", b, head)
+	return errA == nil && errB == nil && x == y
 }
 
 // storage is the repository the stand-in's answers read: served in the live mode's dry run, where

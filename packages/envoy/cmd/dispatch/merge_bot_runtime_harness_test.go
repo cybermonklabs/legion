@@ -51,6 +51,11 @@ const runtimeBuildsEnv = "DISPATCH_MERGE_BOT_RUNTIME_BUILDS"
 
 var mergeBotRuntimeControl = flag.String("control", os.Getenv("LEGION_MERGE_BOT_RUNTIME_CONTROL"), "plant one merge-bot runtime fault (see assertions.json)")
 
+// mergeBotRuntimeFreshTestMerges makes the stand-in GitHub make a new test merge commit at each read,
+// as GitHub did before 2026-02-19 (testMerge). It is the control that shows which waits of a run the
+// stale test merge commits cause.
+var mergeBotRuntimeFreshTestMerges = flag.Bool("fresh-test-merges", false, "make the stand-in GitHub's test merge commit new at each read, as before 2026-02-19")
+
 // The repository the runtime's Dispatch serves. They are variables so that the live mode
 // (merge_bot_rehearsal_live_test.go) can name the scratch repository it runs against; the
 // stand-in keeps these values.
@@ -95,6 +100,12 @@ type runtimePull struct {
 	Merged        bool
 	MergeCommit   string
 	MergedAt      time.Time
+
+	// What the stand-in GitHub keeps of an open pull request's base (testMerge): the base it recorded
+	// at the first read or the last head change, and the base, head and time of its test merge commit.
+	RecordedBase                 string
+	TestMergeBase, TestMergeHead string
+	TestMergeAt                  time.Time
 }
 
 func runtimePullFile(number int) string {
@@ -212,6 +223,8 @@ type mergeBotRuntime struct {
 	// served is the repository the stand-in's answers read when it differs from bare: in the
 	// live mode's dry run the stand-in is the upstream and bare is the harness's mirror.
 	served string
+	// accepted holds the stagings acceptBuildPassForLanding accepted, so a later call takes the next.
+	accepted []uuid.UUID
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -615,7 +628,7 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	const what = "the build-service staging to send its push"
 	sent := func() bool {
 		for _, row := range h.stagings() {
-			if row.Tester == mergebot.TesterBuild && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
+			if row.Tester == mergebot.TesterBuild && !slices.Contains(h.accepted, row.ID) && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
 				s = row
 				return true
 			}
@@ -639,6 +652,7 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	if s.Repo != runtimeRepo || s.StartedMode != mergebot.ModeLand || !s.EndedAt.IsZero() || s.Pushes[0].Run != 0 {
 		h.t.Fatalf("want an in-flight build-service staging in land mode: %+v", s)
 	}
+	h.accepted = append(h.accepted, s.ID)
 	const target = "//pkg:x_test"
 	push := s.Pushes[0].N
 	members := make([]mergebot.BuildReportMember, 0, len(s.Members))
