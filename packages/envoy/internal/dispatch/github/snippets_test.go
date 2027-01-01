@@ -308,6 +308,9 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	if err != nil || !won {
 		t.Fatalf("replacement claim: %v %v", won, err)
 	}
+	if ok, err := Publish(t.Context(), database.Pool, first, publication); err != nil || ok {
+		t.Fatalf("a claimant whose claim another holds published: %v %v", ok, err)
+	}
 	if ok, err := Publish(t.Context(), database.Pool, second, publication); err != nil || !ok {
 		t.Fatalf("winner publish: %v %v", ok, err)
 	}
