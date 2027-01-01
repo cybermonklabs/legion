@@ -74,7 +74,8 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		made := []string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_project_hidden_private(", "alter policy dispatch_search_"}
 		for _, migration := range shippedMigrations(t) {
 			switch {
-			case migration.Version <= lastOfOpenRole, strings.Contains(migration.SQL, "\ndrop table "), strings.Contains(migration.Name, "_direct_post"):
+			case migration.Version <= lastOfOpenRole, strings.Contains(migration.SQL, "\ndrop table "),
+				strings.Contains(migration.Name, "_direct_post_"), strings.Contains(migration.Name, "_direct_posts_fill"):
 			case slices.ContainsFunc(made, func(name string) bool { return strings.Contains(migration.SQL, name) }):
 				for _, table := range madeTable.FindAllStringSubmatch(migration.SQL, -1) {
 					made = append(made, "public."+table[1])
