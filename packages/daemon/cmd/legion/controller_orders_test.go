@@ -192,8 +192,8 @@ func TestTheControllerReadsTheStateAndEndsItsOwnPause(t *testing.T) {
 		t.Errorf("the state after the resume = %d, stdout %q, stderr %q; want 0 and no pause", code, out, errb)
 	}
 	d.startController()
-	if code, out, errb := runController(t, "state"); code != 1 || out != "" || !strings.Contains(errb, "403") {
-		t.Errorf("the state for a controller that a later start replaced = %d, stdout %q, stderr %q; want 1 and the daemon's 403", code, out, errb)
+	if code, out, errb := runController(t, "state"); code != 1 || out != "" || !strings.Contains(errb, "403") || !strings.Contains(errb, "Stop its work") {
+		t.Errorf("the state for a controller that a later start replaced = %d, stdout %q, stderr %q; want 1, the daemon's 403 and what to do", code, out, errb)
 	}
 }
 
@@ -233,6 +233,50 @@ func TestACompactionIsAwaitedLongerThanTheOtherOrders(t *testing.T) {
 	}
 }
 
+func TestAnOrderWhoseAnswerIsLostSaysThatItMayBeDone(t *testing.T) {
+	const mayBeDone = "the daemon may have done it all the same. Read `legion controller state --json` before you send it again"
+	for name, tc := range map[string]struct {
+		answer func(http.ResponseWriter)
+		said   bool
+	}{
+		"the connection breaks": {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, true},
+		"half an answer": {func(w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "400")
+			_, _ = w.Write([]byte(`{"state":`))
+		}, true},
+		"a proxy's timeout":                       {func(w http.ResponseWriter) { http.Error(w, "upstream timed out", http.StatusGatewayTimeout) }, true},
+		"a field that this command does not know": {func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"later":1}`)) }, true},
+		"the daemon's own refusal": {func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(api.Failure{Code: "NOT_READY", Error: "the daemon starts"})
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/legion/v1/grants" {
+					_ = json.NewEncoder(w).Encode(api.GrantResponse{GrantID: "grant-1"})
+					return
+				}
+				tc.answer(w)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("LEGION_DAEMON_URL", server.URL)
+			t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+
+			for _, order := range [][]string{{"pause", "--reason", "an outage"}, {"resume"}, {"stop", "--claim", string(architectClaim)}} {
+				code, out, errb := runController(t, order...)
+				if code != 1 || out != "" || errb == "" || strings.Contains(errb, mayBeDone) != tc.said {
+					t.Errorf("legion controller %s = %d, stdout %q, stderr %q; want 1, and that the daemon may have done it: %t", order[0], code, out, errb, tc.said)
+				}
+			}
+			server.Close()
+			if code, _, errb := runController(t, "resume"); code != 1 || strings.Contains(errb, "may have done it") {
+				t.Errorf("an order to a daemon that is gone = %d, stderr %q; want 1 and no word that it may be done", code, errb)
+			}
+		})
+	}
+}
+
 // The daemon answers 200 also when it stopped the agent and the new start was refused.
 func TestANewConversationThatDidNotStartIsNotCalledStarted(t *testing.T) {
 	const refused = "the agent was stopped for a fresh session, and the start of it in a new session was refused: no pod"
@@ -259,8 +303,8 @@ func TestAControllerThatWasReplacedGivesNoOrder(t *testing.T) {
 
 	code, _, errb := runController(t, "compact", "--claim", string(architectClaim))
 
-	if code != 1 || !strings.Contains(errb, "INVALID_CONTROLLER_CAPABILITY") {
-		t.Errorf("the replaced controller's order = %d, stderr %q; want 1 with INVALID_CONTROLLER_CAPABILITY", code, errb)
+	if code != 1 || !strings.Contains(errb, "INVALID_CONTROLLER_CAPABILITY") || !strings.Contains(errb, "Stop its work") || strings.Contains(errb, "may have done it") {
+		t.Errorf("the replaced controller's order = %d, stderr %q; want 1 with INVALID_CONTROLLER_CAPABILITY and what to do", code, errb)
 	}
 	if slices.ContainsFunc(d.requests(), func(seen legiontest.SeenRequest) bool { return seen.Path == "/legion/v1/claims/compact" }) {
 		t.Error("the order reached the daemon")

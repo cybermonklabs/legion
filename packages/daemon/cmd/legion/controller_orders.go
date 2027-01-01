@@ -24,6 +24,8 @@ import (
 // compactWait lets the daemon answer first: it waits for a compaction itself, for runtime.CompactTimeout.
 var compactWait = runtime.CompactTimeout + 30*time.Second
 
+const grantsRoute = "/legion/v1/grants"
+
 func init() {
 	programbound.Register(&compactWait)
 }
@@ -70,15 +72,23 @@ func (c *controllerCall) give(ctx context.Context, path string, body func(grant 
 	if !ok {
 		return 1
 	}
-	_, answer, ok := c.request(ctx, daemon, http.MethodPost, "/legion/v1/grants", map[string]string{"secret": secret})
+	status, answer, ok := c.request(ctx, daemon, http.MethodPost, grantsRoute, map[string]string{"secret": secret})
 	if !ok {
-		return 1
+		return c.notTheController(status)
 	}
 	var login api.GrantResponse
 	if err := decodeAnswer(answer, &login); err != nil {
-		return c.printAnswer(daemon, "/legion/v1/grants", answer, func(io.Writer, []byte) error { return err })
+		return c.printAnswer(daemon, grantsRoute, answer, func(io.Writer, []byte) error { return err })
 	}
 	return c.send(ctx, daemon, http.MethodPost, path, body(login.GrantID), print)
+}
+
+// notTheController adds to the refusal of a login what the session that gets it does next.
+func (c *controllerCall) notTheController(status int) int {
+	if status == http.StatusForbidden {
+		fmt.Fprintf(c.stderr, "%s: this session is not the project's controller now. Stop its work: the controller that was started last does it. Where none runs, a person starts one with `legion controller start`\n", c.name())
+	}
+	return 1
 }
 
 func controllersState(c *controllerCall) clicmd.Action {
@@ -101,9 +111,9 @@ func controllersState(c *controllerCall) clicmd.Action {
 			return 1
 		}
 		daemon.Bearer, daemon.Claim = secret, legionclaim.ControllerToken(project)
-		_, answer, ok := c.request(ctx, daemon, http.MethodGet, "/legion/v1/state", nil)
+		status, answer, ok := c.request(ctx, daemon, http.MethodGet, "/legion/v1/state", nil)
 		if !ok {
-			return 1
+			return c.notTheController(status)
 		}
 		return printState(c.name(), daemon.Base, answer, *asJSON, c.stdout, c.stderr)
 	}
