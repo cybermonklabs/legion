@@ -1,3 +1,4 @@
+import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -15,12 +16,7 @@ import type { Actor, DisplayTree } from "../../api/types";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { unreadDotBg } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { DeletedBody } from "../refs/PostMarks";
@@ -250,54 +246,54 @@ export function FootConversation({
         </div>
       ) : null}
       {decided ? (
-        // biome-ignore lint/plugin/native-control: the conversation's line, one full-width row with the newest reply's writer, age and words, the count and the chevron; the design's buttons take no className and draw a control's box, so none can draw this row
-        <button
-          aria-controls={open ? areaId : undefined}
-          aria-expanded={open}
-          className={`flex w-full min-w-0 items-center gap-2 px-4 text-left text-sm outline-none hover:bg-page-hair/40 focus-visible:ring-2 focus-visible:ring-inset max-md:px-3 ${LINE_HEIGHT} ${focusVisibleRing} ${pageInkText}`}
-          data-foot-line=""
-          data-foot-line-unread={fresh ? "" : undefined}
-          onClick={() => choose(!open)}
-          ref={line}
-          type="button"
-        >
-          {open ? (
-            <span className={`min-w-0 flex-1 truncate text-xs font-medium ${pageMutedText}`}>
-              {repliesWords(count)}
-            </span>
-          ) : (
-            <span className="min-w-0 flex-1 truncate" data-foot-line-text="">
-              <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
-              <span className={pageQuietText}>{compactAgeWords(newest.created_at)}</span>
-              {": "}
-              {newest.deleted == null ? (
-                <PlainText
-                  markdown={newest.body}
-                  max={240}
-                  taskComments={EMPTY_CUT}
-                  tree={newest.tree}
-                >
-                  {(text) => <span className={fresh ? "font-medium" : ""}>{text ?? ""}</span>}
-                </PlainText>
-              ) : (
-                <DeletedBody deleted={newest.deleted} />
-              )}
-            </span>
-          )}
-          {fresh ? <UnreadDot /> : null}
-          <span
-            className={`flex shrink-0 items-center gap-1 text-xs tabular-nums ${pageQuietText}`}
-            data-foot-line-count=""
+        <div className={`text-sm ${pageInkText}`}>
+          <DisclosureButton
+            aria-controls={open ? areaId : undefined}
+            data-foot-line=""
+            data-foot-line-unread={fresh ? "" : undefined}
+            onClick={() => choose(!open)}
+            open={open}
+            ref={line}
+            row
           >
-            {open ? null : (
-              <>
-                <span aria-hidden="true">{count}</span>
-                <span className="sr-only">, {repliesWords(count)}</span>
-              </>
+            {open ? (
+              <span className={`min-w-0 flex-1 truncate text-xs font-medium ${pageMutedText}`}>
+                {repliesWords(count)}
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 truncate" data-foot-line-text="">
+                <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
+                <span className={pageQuietText}>{compactAgeWords(newest.created_at)}</span>
+                {": "}
+                {newest.deleted == null ? (
+                  <PlainText
+                    markdown={newest.body}
+                    max={240}
+                    taskComments={EMPTY_CUT}
+                    tree={newest.tree}
+                  >
+                    {(text) => <span className={fresh ? "font-medium" : ""}>{text ?? ""}</span>}
+                  </PlainText>
+                ) : (
+                  <DeletedBody deleted={newest.deleted} />
+                )}
+              </span>
             )}
-            <Chevron up={!open} />
-          </span>
-        </button>
+            {fresh ? <UnreadDot /> : null}
+            <span
+              className={`flex shrink-0 items-center gap-1 text-xs tabular-nums ${pageQuietText}`}
+              data-foot-line-count=""
+            >
+              {open ? null : (
+                <>
+                  <span aria-hidden="true">{count}</span>
+                  <span className="sr-only">, {repliesWords(count)}</span>
+                </>
+              )}
+              <Chevron up={!open} />
+            </span>
+          </DisclosureButton>
+        </div>
       ) : (
         <FootLineRoom />
       )}
