@@ -253,7 +253,7 @@ const IssueWritesHost = memo(function IssueWritesHost({
 }: {
   readonly issue: IssueDetails;
 }): ReactNode {
-  const state = useQuery(userStateQuery()).data;
+  const state = useQuery({ ...userStateQuery(), enabled: false }).data;
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   return createElement(IssueWritesContext.Provider, { value: writes }, createElement(HeldChildren));
 });
