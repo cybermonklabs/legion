@@ -210,7 +210,7 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	counter := &storetest.StatementCounter{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 
-	if conn, err := traced.Pool.Acquire(context.Background()); err != nil {
+	if conn, err := traced.Pool.AcquireJudged(context.Background()); err != nil {
 		t.Fatalf("open the traced connection: %v", err)
 	} else {
 		conn.Release()

@@ -7673,6 +7673,7 @@ function installAgentStream(
   return {
     refreshAgentStreamBranch,
     recordStreamBranchEvents,
+    refreshAgentStreamContext,
     recordStreamDispatchFirst,
     forgetAgentStreamContext,
     publishAgentStreamTurn,
@@ -10177,7 +10178,6 @@ function installSessionLifecycle(
     tmuxPlaces,
     recordedRole,
     noteMove,
-    reconcile,
     reconcileNow,
     claimInstance,
     isSubagent,
@@ -10690,6 +10690,7 @@ function installRunHooks(
     settleWritten,
     unwritten,
     recordStreamBranchEvents,
+    refreshAgentStreamContext,
     publishAgentStreamTurn,
     settleAgentStreamTurn,
     eventSessionID,
@@ -10783,6 +10784,7 @@ function installRunHooks(
     }
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);
+    refreshAgentStreamContext(id);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);
