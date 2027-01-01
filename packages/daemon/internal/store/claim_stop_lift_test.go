@@ -122,9 +122,9 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 	wantLooks("a lift of mark -1 under a newer stop", 2)
 }
 
-// A lift of an architect's stop queues again the step that the stop cancelled, once, with the lift. A lift that lowers no
-// mark queues nothing, and nor does a lift of another role's stop: its task brings that role back.
-func TestALiftOfAnArchitectsStopQueuesItsStepAgain(t *testing.T) {
+// A lift of an agent's stop queues again what the stop kept from the agent, once, with the lift. A lift that lowers no mark
+// queues nothing.
+func TestALiftOfAnAgentsStopQueuesItsStepAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
@@ -141,17 +141,14 @@ func TestALiftOfAnArchitectsStopQueuesItsStepAgain(t *testing.T) {
 		return nil
 	})
 	const mark = 58
-	for _, tc := range []struct {
-		role  claim.Role
-		steps int
-	}{{claim.RoleArchitect, 1}, {claim.RoleImplementer, 0}} {
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
 		steps = nil
-		token, err := claim.NewToken("legion", rootIssue, tc.role)
+		token, err := claim.NewToken("legion", rootIssue, role)
 		if err != nil {
 			t.Fatal(err)
 		}
 		c, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: tc.role, State: supervise.StateQueued, Generation: 2, ServingGeneration: 2, LastStartRow: mark - 1})
+			Role: role, State: supervise.StateQueued, Generation: 2, ServingGeneration: 2, LastStartRow: mark - 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,15 +159,15 @@ func TestALiftOfAnArchitectsStopQueuesItsStepAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(steps) != 0 {
-			t.Fatalf("a lift of an older mark than the stored stop of the %s queued %+v, want nothing", tc.role, steps)
+			t.Fatalf("a lift of an older mark than the stored stop of the %s queued %+v, want nothing", role, steps)
 		}
 		for range 2 {
 			if err := st.LiftClaimStop(ctx, c.Token, mark); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if len(steps) != tc.steps || tc.steps == 1 && steps[0] != (step{rootIssue, c.Token}) {
-			t.Fatalf("the lift of the stop of the %s, and one more, queued %+v, want %d step of its claim", tc.role, steps, tc.steps)
+		if len(steps) != 1 || steps[0] != (step{rootIssue, c.Token}) {
+			t.Fatalf("the lift of the stop of the %s, and one more, queued %+v, want one step of its claim", role, steps)
 		}
 	}
 }

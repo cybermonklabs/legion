@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -238,4 +240,57 @@ func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 	}
 	applyBlockerFact(t, rig, "resumed", intake.ProjectResumed{Pause: pause})
 	oneBlockerWake(t, rig, run)
+}
+
+// The time of a wait and the end of its blockers come once. Under a stop of the claim they end nothing, and the lift of
+// the stop ends the wait then, and only then.
+func TestAWaitOfAStoppedClaimEndsWithTheLiftOfItsStop(t *testing.T) {
+	t.Parallel()
+	for name, comes := range map[string]func(t *testing.T, rig wakeRig, run record.Run){
+		"its blockers finish": func(t *testing.T, rig wakeRig, _ record.Run) {
+			blockerMoves(t, rig, firstBlocker, "done", 2)
+			blockerMoves(t, rig, secondBlocker, "done", 2)
+		},
+		"its time comes": func(t *testing.T, rig wakeRig, run record.Run) {
+			rig.clock.now = run.Wait.WakeAt
+			for range 2 {
+				_, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "outbox", "wait-due:"+run.Wait.ID,
+					intake.WaitDue{Issue: run.Ref.Issue(), ID: run.Wait.ID}, rig.engine, admissionStub{}, WaitReconciler{Engine: rig.engine})
+				if !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the time of a wait whose claim is stopped = %v, want it to wait for the lift", err)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			run := declareBlockedWait(t, rig, firstBlocker, secondBlocker)
+			stop := func(mark int64) {
+				t.Helper()
+				if made, err := rig.pool.Exec(t.Context(), `update claims set stopped_start_row = $2, last_start_row = 0 where token = $1`,
+					string(run.Claim), mark); err != nil || made.RowsAffected() != 1 {
+					t.Fatalf("set the stop mark of %s to %d: %d rows, %v", run.Claim, mark, made.RowsAffected(), err)
+				}
+			}
+			lift := func() {
+				t.Helper()
+				stop(0)
+				inFactTx(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return rig.engine.EndStoppedWait(ctx, tx, run.Ref.Issue(), run.Claim)
+				})
+			}
+			stop(1000)
+			lift()
+			waitStands(t, rig, run)
+			stop(1000)
+			comes(t, rig, run)
+			waitStands(t, rig, run)
+			lift()
+			lift()
+			if starts := superviseRowsOf(t, rig.pool, run.Ref.Issue(), "start"); len(starts) != 1 || starts[0].WaitID != run.Wait.ID {
+				t.Fatalf("start rows = %+v, want one for wait %s", starts, run.Wait.ID)
+			}
+		})
+	}
 }
