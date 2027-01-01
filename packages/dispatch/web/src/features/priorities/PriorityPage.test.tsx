@@ -13,6 +13,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerIssuePatches,
@@ -28,7 +29,7 @@ import type {
   Issue,
   IssueSummary,
   PatchPriorityInput,
-  Priorities,
+  PrioritiesV2,
   Priority,
   PriorityAct,
   PriorityRow,
@@ -128,16 +129,12 @@ const ROWS: PriorityRow[] = [
   }),
 ];
 
-const BODY: Priorities = {
-  priorities: ROWS,
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
-};
+const BODY = prioritiesAnswer(ROWS);
 
-function writtenOver(id: string, overrides: Partial<PriorityRow>): Priorities {
+function writtenOver(id: string, overrides: Partial<PriorityRow>): PrioritiesV2 {
   return {
     ...BODY,
-    priorities: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
+    items: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
   };
 }
 
@@ -188,7 +185,12 @@ function page(
     : ({ event_head: "0", kind: "token", login: "ci" } as never);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
   const patch = answerPriorityPatches().mockImplementation(async (id) => saved(id));
-  const history = spyOn(api, "getPriorityHistory").mockResolvedValue([]);
+  const history = spyOn(api, "listPriorityActs").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -222,7 +224,10 @@ function page(
       return opening;
     });
   const descriptionBuilt = async () => {
-    await (await started()).built;
+    const { built } = await started();
+    await act(async () => {
+      await built;
+    });
   };
   const description = async () => {
     const { release, result } = await started();
@@ -372,7 +377,10 @@ test("the description is the documents' editor, with no action on a selection, a
   });
   expect(screen.queryByRole("button", { name: /save/i })).toBeNull();
   await user.tab();
-  expect(document.activeElement).not.toBe(box);
+  expect(document.activeElement, "Tab alone left the text").toBe(box);
+  await user.keyboard("{Control>}m{/Control}");
+  await user.tab();
+  expect(document.activeElement, "Control+M and then Tab did not leave the text").not.toBe(box);
   expect(patch).toHaveBeenCalledTimes(1);
 });
 
@@ -953,7 +961,7 @@ test("a description a reload took up and another person's change refused is kept
 });
 
 async function refusedTitle(
-  priorities: { mockResolvedValue: (body: Priorities) => unknown },
+  priorities: { mockResolvedValue: (body: PrioritiesV2) => unknown },
   patch: { mockRejectedValueOnce: (refusal: Error) => unknown }
 ) {
   const user = userEvent.setup({ delay: null });
@@ -1093,7 +1101,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
   const { client, description, patch, priorities } = page();
   const title = await openTitle(user);
   await description();
-  priorities.mockImplementation(() => Promise.withResolvers<Priorities>().promise);
+  priorities.mockImplementation(() => Promise.withResolvers<PrioritiesV2>().promise);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   const writes = writesOf(client);
   await onFakeClock(async () => {
@@ -1283,7 +1291,7 @@ function dispatchLosing(
   attribute: "description" | "title",
   lost: string
 ): {
-  read: () => Promise<Priorities>;
+  read: () => Promise<PrioritiesV2>;
   write: (id: string, input: PatchPriorityInput) => Promise<Priority>;
   writeOver: (theirs: string) => void;
 } {

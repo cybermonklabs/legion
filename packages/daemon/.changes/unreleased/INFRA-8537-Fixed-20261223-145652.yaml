@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A role-lane exception on `notifications.envoy.exceptions.notifications.role.>` whose notice names a
-  negative count of copies sent no longer stops the daemon with a panic. The notice ends undelivered
-  with one warning, `outbox notice not re-held: it names a negative count of copies sent`, and no copy
-  is queued.
-time: 2026-12-23T14:56:52Z
-custom:
-    Issue: pr9239

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,7 +57,7 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	go func() { migrated <- database.migrate(ctx, through) }()
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "server_processes", migrated)
 
-	heartbeatPID := heartbeat.Conn().PgConn().PID()
+	heartbeatPID := BackendPID(heartbeat)
 	updated, heartbeatErr := heartbeat.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, instance)
 	if heartbeatErr == nil {
 		if updated.RowsAffected() != 1 {
@@ -77,7 +78,7 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 		{"gate retirement", migrationErr},
 	} {
 		if result.err == nil {
-			t.Logf("%s SQLSTATE=00000", result.name)
+			t.Logf("%s SQLSTATE=%s", result.name, pgerrcode.SuccessfulCompletion)
 			continue
 		}
 		var pgErr *pgconn.PgError

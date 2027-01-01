@@ -269,6 +269,22 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	}
 }
 
+func TestWhoamiNamesOnlyTheSignedInOwnersProxyLedger(t *testing.T) {
+	t.Parallel()
+	handler := whoamiRouter(t, func(options *AppContextOptions) {
+		options.ServerURL = tableCanonical
+		options.OwnerProxyLedgers = map[string]string{"alice@example.com": "dispatch://CORE"}
+	})
+	for login, want := range map[string]string{"alice@example.com": "dispatch://CORE", "bob@example.com": ""} {
+		status, body := rawWhoamiAt(t, handler, "a.example.test", login)
+		var answer whoamiAnswer
+		if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusOK ||
+			answer.Login != login || answer.OwnerProxyLedger != want {
+			t.Errorf("whoami for %q = %d %s, want ledger %q", login, status, body, want)
+		}
+	}
+}
+
 func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 	t.Parallel()
 	const agentKey = "dispatch-router-whoami-origins-fixture"

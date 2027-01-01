@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -27,9 +28,9 @@ import (
 // (TestEveryRowThatDoesNotAnswerAsOfRefusesIt), so a chain that dropped routeContext fails here.
 func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	const name = "GET /api/v1/issues/{key}"
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
 	if index < 0 {
 		t.Fatalf("the route table holds no row %s", name)
@@ -69,7 +70,7 @@ func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 // route answers that refusal 409, however the route wrapped it, with the words its caller shows:
 // a refusal of the caller's write, not a fault of the server's. A page of an earlier build is
 // answered EARLIER_PAGE_REFUSED (docs.ErrEarlierPageRefused), and any other caller whose write
-// names a count of deletes other than the document's DOCUMENT_DELETED_SINCE_READ
+// names a count of deletes below the document's DOCUMENT_DELETED_SINCE_READ
 // (docs.ErrDocumentDeletedSinceRead).
 func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 	t.Parallel()
@@ -88,5 +89,24 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 		if response.Code != http.StatusConflict || code != refusal.code || text != refusal.words {
 			t.Errorf("%v answered %d %s, want 409 %s with the words its caller shows", refusal.err, response.Code, response.Body.String(), refusal.code)
 		}
+	}
+}
+
+// A write that names a count of deletes above the document's is refused by the document service
+// (docs.DeleteCountNotReadError), and every route answers it 400 DELETE_COUNT_NOT_READ, however
+// the route wrapped it, with words that name both counts: no read printed that count, so the
+// answer is not DOCUMENT_DELETED_SINCE_READ.
+func TestAWriteNamingACountAboveTheDocumentsIsAnswered400(t *testing.T) {
+	t.Parallel()
+	refusal := &docs.DeleteCountNotReadError{Sent: 2, Document: 1}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+	response := httptest.NewRecorder()
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal))
+	code, text := testserver.RefusalOf(t, response)
+	if response.Code != http.StatusBadRequest || code != "DELETE_COUNT_NOT_READ" || text != refusal.Message() {
+		t.Errorf("%v answered %d %s, want 400 DELETE_COUNT_NOT_READ with the words %q", refusal, response.Code, response.Body.String(), refusal.Message())
+	}
+	if !strings.Contains(text, "delete_count 2") || !strings.Contains(text, "count of deletes is 1") {
+		t.Errorf("the refusal reads %q, want it to name the count sent (2) and the document's (1)", text)
 	}
 }

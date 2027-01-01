@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -42,7 +43,7 @@ func insertTextTrees(t *testing.T, store *Store, version, count int, from string
 func flushTableStats(t *testing.T, pool *Pool) {
 	t.Helper()
 	ctx := context.Background()
-	for _, conn := range pool.AcquireAllIdle(ctx) {
+	for _, conn := range pool.pool.AcquireAllIdle(ctx) {
 		_, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`)
 		conn.Release()
 		if err != nil {
@@ -123,7 +124,7 @@ func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *tes
 	// The serving build's version passes the bound; the next one does not.
 	insertTextTrees(t, store, 10, 1, "after M1")
 	if _, err := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
-		t.Errorf("an insert at version 11 after %d answered %v, want the check violation 23514", textTreesLegacyCheckVersion, err)
+		t.Errorf("an insert at version 11 after %d answered %v, want the check violation %s", textTreesLegacyCheckVersion, err, pgerrcode.CheckViolation)
 	}
 
 	// The negative control of the scan check below, inside this one run: M2's validation reads the
@@ -195,7 +196,7 @@ func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *tes
 	}
 	_, err = store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`)
 	if !isNoTextTreePartition(err) {
-		t.Errorf("a store at version 11, which no partition covers, answered %v, want 23514 no partition of relation", err)
+		t.Errorf("a store at version 11, which no partition covers, answered %v, want %s no partition of relation", err, pgerrcode.CheckViolation)
 	}
 }
 
@@ -303,7 +304,7 @@ func TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow(t *testing
 		t.Errorf("after M2's rollback M1's CHECK is %q, validated %t, held %t; want %s NOT VALID, not validated", again, validatedAgain, heldAgain, definition)
 	}
 	if _, err := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
-		t.Errorf("a store at version 11 after M2's rollback answered %v, want the NOT VALID CHECK to refuse it (23514)", err)
+		t.Errorf("a store at version 11 after M2's rollback answered %v, want the NOT VALID CHECK to refuse it (%s)", err, pgerrcode.CheckViolation)
 	}
 }
 
@@ -362,17 +363,16 @@ func textTreesLegacyCheck(t *testing.T, store *Store) (definition string, valida
 func runInOneTransaction(t *testing.T, store *Store, statements ...string) error {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			_ = tx.Rollback(ctx)
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+	return store.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			for _, statement := range statements {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
 }
 
 // runTextTreesDown runs M3's .down.sql alone on store's database in one transaction, as a revert's
@@ -719,7 +719,7 @@ func textTreesLocksHeldAfter(t *testing.T, store *Store, statements ...string) [
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+		if _, err := pgxConnOf(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("run %.60q: %v", statement, err)
 		}
 	}
@@ -827,7 +827,7 @@ func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) 
 		tx, err := store.Pool.Begin(ctx)
 		if err == nil {
 			if _, err = tx.Exec(ctx, `set local lock_timeout = '3s'`); err == nil {
-				_, err = tx.Exec(ctx, down)
+				_, err = pgxConnOf(tx).Exec(ctx, down)
 			}
 			_ = tx.Rollback(context.Background())
 		}
@@ -840,7 +840,7 @@ func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) 
 		t.Errorf("a read of text_trees while the rollback waited on text_trees_legacy answered %v, want it to answer: the rollback held text_trees", readErr)
 	}
 	if !ReadSQLState(rollbackErr).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the rollback beside a holder of text_trees_legacy answered %v, want its lock timeout 55P03", rollbackErr)
+		t.Errorf("the rollback beside a holder of text_trees_legacy answered %v, want its lock timeout %s", rollbackErr, pgerrcode.LockNotAvailable)
 	}
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -927,7 +927,7 @@ func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	}
 	const atEleven = `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`
 	if _, err := store.Pool.Exec(ctx, atEleven); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
-		t.Fatalf("control: a store at version 11 after %d answered %v, want M1's CHECK to refuse it (23514)", textTreesLegacyCheckVersion, err)
+		t.Fatalf("control: a store at version 11 after %d answered %v, want M1's CHECK to refuse it (%s)", textTreesLegacyCheckVersion, err, pgerrcode.CheckViolation)
 	}
 	var before uint32
 	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&before); err != nil {

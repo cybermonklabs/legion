@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Starts NATS, provisions the buckets a listener copies, then starts a development OIDC issuer
+# Starts NATS, provisions the operator-managed buckets, then starts a development OIDC issuer
 # and the listener. --binaries must hold executable listener, natsd, fixturebuckets and
 # dev-oidc-issuer binaries.
 set -euo pipefail
@@ -82,7 +82,7 @@ nats_address=$(await "$nats_pid" "$work/nats.log" 'the NATS client address' repo
   'Listening for client connections on (?<address>[^ ]+:[0-9]+)$' "$work/nats.log")
 if ! "$binaries/fixturebuckets" -url "nats://$nats_address" >"$work/fixturebuckets.log" 2>&1; then
   cat -- "$work/fixturebuckets.log" >&2
-  fail "fixturebuckets failed to provision nats://$nats_address with the buckets a listener copies"
+  fail "fixturebuckets failed to provision nats://$nats_address with the operator-managed buckets"
 fi
 
 audience=legion-envoy-listener

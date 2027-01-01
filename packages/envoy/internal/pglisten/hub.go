@@ -16,14 +16,14 @@ type Hub struct {
 	Owner string
 	Clock clock.Clock
 
-	mu           sync.Mutex
-	started      bool
-	channels     []string
-	handlers     map[string][]func(payload string)
-	wakes        map[string][]chan struct{}
-	connected    []func()
-	disconnected []func()
-	established  bool
+	mu        sync.Mutex
+	started   bool
+	channels  []string
+	signalled []string
+	handlers  map[string][]func(payload string)
+	wakes     map[string][]chan struct{}
+	connected []func()
+	testHooks hubTestHooks
 
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
@@ -51,18 +51,21 @@ func (h *Hub) Wake(channel string) <-chan struct{} {
 	return wake
 }
 
+// SignalOnly has no notification wake what is registered on channel, for a channel whose changes the
+// process finds itself: Run sends no LISTEN for it. Signal wakes it, and so does each new connection
+// of Run. Call it before Run, before or after the registrations.
+func (h *Hub) SignalOnly(channel string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refuseStarted("SignalOnly")
+	h.signalled = append(h.signalled, channel)
+}
+
 func (h *Hub) OnConnected(callback func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.refuseStarted("OnConnected")
 	h.connected = append(h.connected, callback)
-}
-
-func (h *Hub) OnDisconnected(callback func()) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.refuseStarted("OnDisconnected")
-	h.disconnected = append(h.disconnected, callback)
 }
 
 func (h *Hub) register(method, channel string) {
@@ -87,7 +90,8 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 	h.started = true
 	h.mu.Unlock()
-	if len(h.channels) == 0 {
+	channels := slices.DeleteFunc(slices.Clone(h.channels), func(channel string) bool { return slices.Contains(h.signalled, channel) })
+	if len(channels) == 0 {
 		<-ctx.Done()
 		return
 	}
@@ -95,14 +99,14 @@ func (h *Hub) Run(ctx context.Context) {
 	listener := &Listener{
 		Owner:       h.Owner,
 		Dial:        h.Dial,
-		Channels:    h.channels,
+		Channels:    channels,
 		ListenIdle:  h.listenIdle,
 		PingTimeout: h.pingTimeout,
 		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
 		Backoff: func(attempt int) time.Duration {
-			h.lost()
+			h.testHooks.lost()
 			if h.backoff != nil {
 				return h.backoff(attempt)
 			}
@@ -110,11 +114,11 @@ func (h *Hub) Run(ctx context.Context) {
 		},
 	}
 	listener.Run(ctx)
-	h.lost()
+	h.testHooks.lost()
 }
 
 func (h *Hub) onConnected() {
-	h.established = true
+	h.testHooks.connected()
 	for _, callback := range h.connected {
 		callback()
 	}
@@ -125,22 +129,20 @@ func (h *Hub) onConnected() {
 	}
 }
 
+// Signal runs every handler and signals every wake registered on channel, as a notification on it
+// with an empty payload does, whether or not the hub has a connection. It may be called at any time
+// and from any goroutine, so a handler of a channel it is called for runs beside the hub's own.
+func (h *Hub) Signal(channel string) { h.onNotify(channel, "") }
+
 func (h *Hub) onNotify(channel, payload string) {
-	for _, handler := range h.handlers[channel] {
+	h.mu.Lock()
+	handlers, wakes := h.handlers[channel], h.wakes[channel]
+	h.mu.Unlock()
+	for _, handler := range handlers {
 		handler(payload)
 	}
-	for _, wake := range h.wakes[channel] {
+	for _, wake := range wakes {
 		signal(wake)
-	}
-}
-
-func (h *Hub) lost() {
-	if !h.established {
-		return
-	}
-	h.established = false
-	for _, callback := range h.disconnected {
-		callback()
 	}
 }
 

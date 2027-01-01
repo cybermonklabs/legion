@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { recordDailyFeedback } from "../../../skills/owner-proxy/scripts/lib/daily-feedback.ts";
 import { readReviewComments } from "../../../skills/owner-proxy/scripts/lib/daily-review-comments.ts";
@@ -10,6 +11,7 @@ import { processReviewComment } from "../../../skills/owner-proxy/scripts/lib/da
 import { scheduledDailyWork } from "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { type Ledger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { runInPrivateJudgeWorker } from "./fixtures/private-judge-environment.ts";
 
 const owner = "owner@example.test";
 const asker = "asker@example.test";
@@ -485,53 +487,64 @@ async function queuedReview(f: Fixture, act = f.act) {
   return { work, comment };
 }
 
-const privateFailureTest = "a failed correction worker keeps its default failure report private";
-test(privateFailureTest, async () => {
-  const sandbox = process.env.OWNER_PROXY_FAILURE_TEST_DIR;
-  if (sandbox) {
-    await withLedger(async (f) => {
-      f.config.ledger = "dispatch://PRIVATE-9/artifact/proxy-ledger-md";
-      const { work } = await queuedReview(f);
-      expect(
-        await processReviewComment({
-          ...f,
-          id: work.id,
+test.each(["decision", "observation"] as const)(
+  "a late review %s follows a ledger row committed during interpretation",
+  (classification) =>
+    withLedger(async (f) => {
+      const { work, comment } = await queuedReview(f);
+      const competingAt = new Date(f.now.getTime() + 1).toISOString();
+      const began = Date.now();
+      const result = await processReviewComment({
+        ...f,
+        id: work.id,
+        session: worker,
+        delivery: {
           session: worker,
-          delivery: {
-            session: worker,
-            async readComments(source) {
-              expect(source).toBe(document);
-              return [];
-            },
-            async request() {
-              throw new Error("An unverified owner comment cannot authorize a repair");
-            },
+          async readComments() {
+            return [comment];
           },
-        })
-      ).toMatchObject({ state: "refused" });
-      expect(await readFile(join(sandbox, "outbound"), "utf8")).toBe("");
-      const file = join(sandbox, "legion", "owner-proxy", "reports.jsonl");
-      const key = `daily-review-repair:${work.id}`;
-      const records = (await readFile(file, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(records).toEqual([
-        expect.objectContaining({
-          type: "report",
-          owner: "example-owner",
-          failure: expect.objectContaining({ key, type: "source_unreadable", session: worker }),
-        }),
-      ]);
-      expect((await f.ledger.readDays()).find((row) => row.failure_key === key)).toMatchObject({
-        type: "report",
-        delivery_route: "local",
+          async request() {
+            return { key: "TEST-2", resolved_repo: "example/issuing-repo" };
+          },
+        },
+        async interpret() {
+          await f.append({
+            type: "review_comment_done",
+            kind: f.act.kind,
+            item: f.act.item,
+            revision: f.act.revision,
+            mode: f.act.mode,
+            at: competingAt,
+            session: "other-worker",
+            comment_entry_id: "other-work",
+            state: "final",
+          });
+          return { classification, overturn: false, cost: 0 };
+        },
       });
-    });
-    return;
-  }
+      const finished = Date.now();
+      expect(result).toEqual({ state: "labelled" });
+      const rows = await f.ledger.readDays();
+      const labels = rows.filter(
+        (row) => row.item === f.act.item && row.comment_entry_id !== undefined
+      );
+      expect(labels).toMatchObject([
+        { session: "other-worker", at: competingAt },
+        {
+          session: worker,
+          type: classification === "decision" ? "owner_answer" : "review_comment_done",
+          answered_at: comment.at,
+        },
+      ]);
+      for (const recorded of rows.filter((row) => row.comment_entry_id === work.id)) {
+        expect(Date.parse(recorded.at)).toBeGreaterThanOrEqual(began);
+        expect(Date.parse(recorded.at)).toBeLessThanOrEqual(finished);
+      }
+    })
+);
 
-  const dir = await mkdtemp(join(tmpdir(), "correction-failure-"));
+test("a failed correction worker keeps its default failure report private", async () => {
+  const dir = await mkdtemp(join(memoryRoot(), "correction-failure-"));
   try {
     await writeFile(join(dir, "outbound"), "");
     for (const executable of ["cat", "flock"]) {
@@ -540,36 +553,80 @@ test(privateFailureTest, async () => {
       await symlink(path, join(dir, executable));
     }
     const dispatch = `#!/bin/sh
-{ printf 'dispatch %s\\n' "$*"; cat; printf '\\n'; } >> "$OWNER_PROXY_FAILURE_TEST_DIR/outbound"
+{ printf 'dispatch %s\\n' "$*"; cat; printf '\\n'; } >> "$XDG_STATE_HOME/outbound"
 printf '%s\\n' '{"id":"unexpected-inbox-ask"}'
 `;
     const envoy = `#!/bin/sh
-printf 'envoy %s\\n' "$*" >> "$OWNER_PROXY_FAILURE_TEST_DIR/outbound"
+printf 'envoy %s\\n' "$*" >> "$XDG_STATE_HOME/outbound"
 `;
     await writeFile(join(dir, "dispatch"), dispatch, { mode: 0o700 });
     await writeFile(join(dir, "envoy"), envoy, { mode: 0o700 });
-    const child = Bun.spawn({
-      cmd: [process.execPath, "test", import.meta.path, "-t", privateFailureTest],
-      env: {
-        PATH: dir,
-        TMPDIR: dir,
-        OMP_SESSION_ID: worker,
-        OWNER_PROXY_FAILURE_TEST_DIR: dir,
-        XDG_STATE_HOME: dir,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [exit, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
+    const ledgerPath = join(dir, "ledger.md");
+    const f = await fixture(ledgerPath);
+    f.config.ledger = "dispatch://PRIVATE-9/artifact/proxy-ledger-md";
+    const { work } = await queuedReview(f);
+    const ledgerModule = new URL(
+      "../../../skills/owner-proxy/scripts/lib/ledger.ts",
+      import.meta.url
+    ).pathname;
+    const workerModule = new URL(
+      "../../../skills/owner-proxy/scripts/lib/daily-review-worker.ts",
+      import.meta.url
+    ).pathname;
+    const { result, sources } = await runInPrivateJudgeWorker<{
+      result: unknown;
+      sources: string[];
+    }>(
+      `import { openLedger } from ${JSON.stringify(ledgerModule)};
+import { processReviewComment } from ${JSON.stringify(workerModule)};
+
+const { ledgerPath, config, now, id, session } = workerData;
+const sources = [];
+const result = await processReviewComment({
+  ledger: openLedger(ledgerPath),
+  config,
+  now,
+  id,
+  session,
+  delivery: {
+    session,
+    async readComments(source) {
+      sources.push(source);
+      return [];
+    },
+    async request() {
+      throw new Error("An unverified owner comment cannot authorize a repair");
+    },
+  },
+});
+parentPort.postMessage({ result, sources });`,
+      { PATH: dir, TMPDIR: dir, OMP_SESSION_ID: worker, XDG_STATE_HOME: dir },
+      { ledgerPath, config: f.config, now: f.now, id: work.id, session: worker }
+    );
+    expect(sources).toEqual([document]);
+    expect(result).toMatchObject({ state: "refused" });
+    expect(await readFile(join(dir, "outbound"), "utf8")).toBe("");
+    const file = join(dir, "legion", "owner-proxy", "reports.jsonl");
+    const key = `daily-review-repair:${work.id}`;
+    const records = (await readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(records).toEqual([
+      expect.objectContaining({
+        type: "report",
+        owner: "example-owner",
+        failure: expect.objectContaining({ key, type: "source_unreadable", session: worker }),
+      }),
     ]);
-    if (exit !== 0) throw new Error(`Isolated worker test exited ${exit}\n${stdout}${stderr}`);
+    expect((await f.ledger.readDays()).find((row) => row.failure_key === key)).toMatchObject({
+      type: "report",
+      delivery_route: "local",
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 60_000);
+});
 
 const projectAsk = `dispatch://TEST/artifact/project-guide-md/ask/${askID}`;
 const pull = "https://github.com/Example/Native/pull/45";

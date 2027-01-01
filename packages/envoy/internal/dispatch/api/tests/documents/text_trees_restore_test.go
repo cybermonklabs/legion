@@ -17,7 +17,7 @@ import (
 // The display tree fill makes no tree of a document version, nor of another text past its 30 days, so
 // the database and a restore of it hold such texts without one, and the first read of each builds it.
 // The process keeps each tree it built, so a text shows this of the first database it is read from
-// alone: the database and its restore each read a version and a broadcast first.
+// alone: the database and its restore each read a version, a current text and a broadcast first.
 //
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
@@ -30,12 +30,17 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 	}
 	write := func(project string) []oldText {
 		t.Helper()
-		issue := apitest.CreateInteractionIssue(t, source, project, "An old version", apitest.UnshownText("# Head\n\nIts *own* text, of long ago."))
-		var markdown string
-		if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = 1`,
-			issue.PrimaryArtifactID).Scan(&markdown); err != nil {
-			t.Fatalf("read the document version's text: %v", err)
+		document := func(project, title, text string) (artifact, markdown string) {
+			t.Helper()
+			artifact = apitest.CreateInteractionIssue(t, source, project, title, apitest.UnshownText(text)).PrimaryArtifactID
+			if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = 1`,
+				artifact).Scan(&markdown); err != nil {
+				t.Fatalf("read the text of %s's version: %v", title, err)
+			}
+			return artifact, markdown
 		}
+		versioned, version := document(project+"V", "An old version", "# Head\n\nIts *own* text, of long ago.")
+		current, text := document(project+"C", "An old document", "# Plan\n\nThe *current* text, of long ago.")
 		body := apitest.UnshownText("The **freeze** of last month is over.")
 		sent := apitest.PostBroadcast(t, source, map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"planner"}}, "alice")
 		if sent.Code != http.StatusCreated {
@@ -44,7 +49,8 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 		testserver.AwaitBroadcastDeliveries(t, source, broadcast)
 		return []oldText{
-			{"a document version", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1", "markdown_tree", markdown, pmdoc.DisplayVersion},
+			{"a document version", "/api/v2/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
+			{"a document's current text", "/api/v2/artifacts/" + current + "?include=text", "markdown_tree", text, pmdoc.DisplayLatest},
 			{"a broadcast", "/api/v1/broadcasts/" + broadcast, "body_tree", body, pmdoc.DisplayBody},
 		}
 	}
@@ -76,7 +82,17 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 			if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 				t.Errorf("%s, read from %s, built %d display trees, want 1: neither holds one", old.name, side.first, built)
 			}
-			if tree, _ := apitest.ValueAt(t, first, old.treePath); !bytes.Equal(tree, want) {
+			tree, _ := apitest.ValueAt(t, first, old.treePath)
+			if old.mode == pmdoc.DisplayVersion {
+				version := apitest.DecodeBody[versionTreeAnswer](t, first)
+				ids := requireStableVersionIDs(t, side.firstRead, old.name, old.target)
+				if version.Tree == nil {
+					t.Fatalf("%s, read from %s, has no markdown_tree", old.name, side.first)
+				}
+				requireSameIDs(t, old.name+" on a repeated read", blockIDsByPath(version.Tree), ids)
+				tree = apitest.WithoutBlockIDs(t, tree)
+			}
+			if !bytes.Equal(tree, want) {
 				t.Errorf("%s, read from %s, has the %s\n\t%s\nwant the tree of %q\n\t%s", old.name, side.first, old.treePath, tree, old.text, want)
 			}
 			if second := apitest.TreesRequest(t, side.secondRead, old.target, true); !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) {

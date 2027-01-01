@@ -1,0 +1,19 @@
+# nats-loss-one-note-for-a-person: a yes deletes each note of the people whom the request named
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -111,11 +111,11 @@
+ 	}
+ 	sent := make([]string, len(losses))
+ 	for i, loss := range losses {
+-		sent[i] = loss.ID
++		sent[i] = loss.Person
+ 	}
+ 	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+ 	defer end()
+-	if _, err := s.pool.Exec(deleting, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
++	if _, err := s.pool.Exec(deleting, `delete from access_losses where person = any($1::text[])`, sent); err != nil {
+ 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
+ 	}
+ 	s.since.Store(&readAt)

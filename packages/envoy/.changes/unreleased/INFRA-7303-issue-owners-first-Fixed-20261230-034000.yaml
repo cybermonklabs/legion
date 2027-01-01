@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Legion's outage writes no longer deadlock with a status change of the outage's issue. The end and
+  the join took their project's owner lock before the issue's, and a status change takes the issue's
+  and then the project's, so each could wait for the other until Postgres ended one with 40P01 and
+  its request answered 500. The end and a join of an existing outage now take the issue's owner lock
+  before the project's, in the order every issue write takes them, on every call. So an end or such
+  a join whose effect is already recorded, and a join of an outage that has ended, answer as before,
+  but can now wait for a write of that issue, and an end also for a write of one of the issue's
+  ancestors, where they answered at once.
+time: 2026-12-30T03:40:00Z
+custom:
+    Issue: INFRA-7303

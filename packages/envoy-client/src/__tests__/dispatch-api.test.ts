@@ -78,6 +78,13 @@ function stubDispatch(
           return Response.json({ routes: ["GET /api/v1/whoami"] });
         case "/api/v1/whoami":
           return Response.json(WHOAMI);
+        case "/api/v2/me":
+          return Response.json(WHOAMI);
+        case "/api/v2/no-such-issue":
+          return Response.json(
+            { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
+            { status: 404, headers: { "Content-Type": "application/problem+json" } }
+          );
         case "/api/v1/signed-out":
           return Response.json(NO_IDENTITY, { status: 401 });
         case "/api/v1/no-such-route":
@@ -313,6 +320,10 @@ describe("a request", () => {
     [
       "/api/v2/asks/843b4aec-2804-42a5-9459-c60603000003/my-answers?limit=2",
       { answers: [{ event_id: 42, answer: "fixture answer" }] },
+    ],
+    [
+      "/api/v2/me/answers?session=judge-session&token_id=owner-proxy-token",
+      { items: [{ event_id: 42, kind: "answer" }], total: 1, limit: 50, offset: 0 },
     ],
   ])(
     "a guarded GET checks the selected owner's identity before reading %s",
@@ -650,9 +661,10 @@ describe("a request", () => {
             scenario === "in-flight" ||
             (scenario === "in-flight-then-replay" && seen.length === 1)
           ) {
+            const retryAfter = seen.length < 3 ? "1" : "60";
             return Response.json(
               { code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "The first request is still running." },
-              { status: 409, headers: { ...headers, "Retry-After": "1" } }
+              { status: 409, headers: { ...headers, "Retry-After": retryAfter } }
             );
           }
           if (scenario === "committed") {
@@ -731,15 +743,14 @@ describe("a request", () => {
           expect(echoedCredential).toBeTruthy();
           expect(`${answer.stdout}${answer.stderr}`).not.toContain(echoedCredential ?? "");
         }
-        expect(seen.length).toBeGreaterThanOrEqual(scenario.startsWith("in-flight") ? 2 : 1);
         for (const request of seen) expect(request).toEqual({ key, path, body });
-        if (scenario !== "in-flight")
-          expect(seen).toHaveLength(scenario === "in-flight-then-replay" ? 2 : 1);
+        const attempts =
+          scenario === "in-flight" ? 3 : scenario === "in-flight-then-replay" ? 2 : 1;
+        expect(seen).toHaveLength(attempts);
       } finally {
         server.stop(true);
       }
-    },
-    25_000
+    }
   );
 
   test.each([
@@ -922,6 +933,30 @@ describe("a request", () => {
     );
     expect(ran.code, ran.stdout).toBe(0);
     expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v1"]);
+  });
+
+  test("a route of /api/v2 is sent, its answer printed, and its problem document's code and words told", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = jobEnvironment(broker.url, server.url, tempDir());
+
+    const read = await dispatch(["api", "--path", "/api/v2/me"], env);
+    expect(read.code, read.stdout).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(WHOAMI);
+
+    const refused = await dispatch(["api", "--path", "/api/v2/no-such-issue"], env);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toContain("issue not found");
+    expect(refused.stdout).toContain("ISSUE_NOT_FOUND");
+
+    const write = ["api", "--method", "PATCH", "--path", "/api/v2/me", "--body-file", "-"];
+    const written = await dispatch(write, env, COMMENT);
+    expect(written.code, written.stdout).toBe(0);
+    expect(server.sent.map(({ method, url, body }) => [method, url.pathname, body])).toEqual([
+      ["GET", "/api/v2/me", ""],
+      ["GET", "/api/v2/no-such-issue", ""],
+      ["PATCH", "/api/v2/me", COMMENT],
+    ]);
   });
 
   test("a redirect is not followed", async () => {
@@ -1188,11 +1223,12 @@ describe("the calls it refuses", () => {
   test.each([
     ["an absolute URL", ["--path", "https://other.example/api/v1/whoami"]],
     ["a URL with no scheme", ["--path", "//other.example/api/v1/whoami"]],
-    ["a path outside /api/v1", ["--path", "/healthz"]],
+    ["a path outside /api/v1 and /api/v2", ["--path", "/healthz"]],
     ["a dot segment", ["--path", "/api/v1/../healthz"]],
     ["an encoded dot segment", ["--path", "/api/v1/%2e%2e/healthz"]],
     ["a path that only begins as /api/v1 does", ["--path", "/api/v1x"]],
-    ["another version's path", ["--path", "/api/v2/whoami"]],
+    ["another version's path", ["--path", "/api/v3/me"]],
+    ["a session-move request that only a pod sends", ["--path", "/api/v2/%73ession-moves/consume"]],
     ["a path in backslashes", ["--path", "\\\\other.example/api/v1/whoami"]],
     ["no path", ["--method", "POST"]],
     ["an unknown method", ["--method", "FETCH", "--path", "/api/v1/whoami"]],
@@ -1568,7 +1604,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

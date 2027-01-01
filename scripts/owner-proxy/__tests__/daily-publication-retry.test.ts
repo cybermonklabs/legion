@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { readDailyAskReceiptId } from "../../../skills/owner-proxy/scripts/lib/daily-review-dispatch.ts";
+import type {
+  PublicationAction,
+  PublicationWorkerData,
+  PublicationWorkerReply,
+} from "./fixtures/daily-publication-worker.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const issue = "FIXTURE-7";
@@ -15,14 +22,6 @@ const reviewName = `owner-proxy-review-${day}.md`;
 const reviewSlug = `owner-proxy-review-${day}-md`;
 const api = `/api/v1/issues/${issue}`;
 const documentId = "review-document";
-const client = new URL(
-  "../../../skills/owner-proxy/scripts/lib/daily-review-dispatch.ts",
-  import.meta.url
-).pathname;
-const reportBudget = new URL(
-  "../../../skills/owner-proxy/scripts/lib/report-post-budget.ts",
-  import.meta.url
-).pathname;
 const fixtureTime = Date.parse("2026-11-06T12:01:00Z");
 
 type Interruption =
@@ -36,13 +35,13 @@ const operations = {
   "daily review ask": {
     path: `${api}/asks`,
     lookup: `${api}/asks`,
-    source: `delivery.openAsk({key:"daily-review-${day}",question:"Read the isolated review."})`,
+    action: { ask: { key: `daily-review-${day}`, question: "Read the isolated review." } },
     result: { id: "item-1", link: `dispatch://${issue}/ask/item-1` },
   },
   "review document": {
     path: `${api}/artifacts`,
     lookup: `${api}/artifacts/${reviewSlug}`,
-    source: `delivery.publishReview(${JSON.stringify(day)},${JSON.stringify(markdown)})`,
+    action: { review: { day, markdown } },
     result: {
       document: `dispatch://${issue}/artifact/${reviewSlug}`,
       sections: { section: entryId },
@@ -51,23 +50,37 @@ const operations = {
   "daily report": {
     path: `${api}/comments`,
     lookup: `${api}/comments`,
-    source: `delivery.postReport("daily-report-${day}", "The isolated report.")`,
+    action: { report: { key: `daily-report-${day}`, body: "The isolated report." } },
     result: { link: `dispatch://${issue}/comment/item-1` },
   },
   "mode hold ask": {
     path: `${api}/asks`,
     lookup: `${api}/asks`,
-    source:
-      'delivery.openAsk({key:"mode-hold-fixture",question:"Resume decide?",options:["Resume decide","Keep shadow"]})',
+    action: {
+      ask: {
+        key: "mode-hold-fixture",
+        question: "Resume decide?",
+        options: ["Resume decide", "Keep shadow"],
+        recoverUnknown: true,
+      },
+    },
     result: { id: "item-1", link: `dispatch://${issue}/ask/item-1` },
   },
   "mode hold notice": {
     path: `${api}/comments`,
     lookup: `${api}/comments`,
-    source: `delivery.postReport("mode-hold-fixture", "Answer the mode hold ask at dispatch://${issue}/ask/hold")`,
+    action: {
+      report: {
+        key: "mode-hold-fixture",
+        body: `Answer the mode hold ask at dispatch://${issue}/ask/hold`,
+      },
+    },
     result: { link: `dispatch://${issue}/comment/item-1` },
   },
-} satisfies Record<string, { path: string; lookup: string; source: string; result: object }>;
+} satisfies Record<
+  string,
+  { path: string; lookup: string; action: PublicationAction; result: object }
+>;
 type Operation = keyof typeof operations;
 
 interface Attempt {
@@ -78,10 +91,10 @@ interface Attempt {
 async function fixture(
   operation: Operation,
   interruption: Interruption,
-  missingReceiptField?: "author" | "id"
+  receiptOverride?: Record<string, unknown>
 ) {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-publication-"));
-  const { path, lookup, source } = operations[operation];
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-publication-"));
+  const { path, lookup, action } = operations[operation];
   const attempts: Attempt[] = [];
   const rows: Record<string, unknown>[] = [];
   let pending: Attempt | undefined;
@@ -91,7 +104,7 @@ async function fixture(
   const write = (attempt: Attempt) => {
     const input = JSON.parse(attempt.body);
     const id = operation === "review document" ? documentId : `item-${rows.length + 1}`;
-    const row = { ...input, id, author: { kind: "session", id: session } };
+    const row = { ...input, id, issue_key: issue, author: { kind: "session", id: session } };
     rows.push(row);
     return row;
   };
@@ -106,9 +119,7 @@ async function fixture(
         hideRead = false;
         if (operation !== "review document") {
           return Response.json(
-            missingReceiptField
-              ? visible.map((row) => ({ ...row, [missingReceiptField]: undefined }))
-              : visible
+            receiptOverride ? visible.map((row) => ({ ...row, ...receiptOverride })) : visible
           );
         }
         const artifact = visible[0];
@@ -140,7 +151,7 @@ async function fixture(
         }
         if (interruption === "write accepted but response lost") {
           write(attempted);
-          hideRead = missingReceiptField === undefined;
+          hideRead = receiptOverride === undefined;
           return unavailable();
         }
         pending = attempted;
@@ -163,67 +174,6 @@ async function fixture(
     },
   });
   const environment = attestDispatchFixture(directory, server.url.origin);
-  const entry = join(directory, "publication.ts");
-  await writeFile(
-    join(directory, "dispatch"),
-    `#!${process.execPath}
-const [command, ...args] = process.argv.slice(2);
-const flag = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
-const method = command === 'artifact' ? 'POST' : flag('--method') ?? 'GET';
-const path = command === 'artifact' ? ${JSON.stringify(`${api}/artifacts`)} : flag('--path');
-const body = method !== 'POST' ? undefined : command === 'artifact' ?
-  JSON.stringify({name: flag('--name'), content: await Bun.stdin.text()}) : await Bun.stdin.text();
-const key = flag('--idempotency-key');
-const answer = await fetch(process.env.DISPATCH_URL + path, {
-  method, body, headers: key ? {'Idempotency-Key': key} : {},
-});
-if (answer.headers.has('x-fixture-in-flight')) {
-  await answer.body.cancel();
-  process.exit(1);
-}
-const text = await answer.text();
-if (args.includes('--keyed-outcome')) {
-  if (answer.ok) {
-    const status = answer.headers.has('x-fixture-replayed') ? 'replayed' : 'created';
-    console.log(JSON.stringify({status,receipt:JSON.parse(text)}));
-    process.exit(0);
-  }
-  const code = JSON.parse(text).code;
-  if (code === 'KEY_COMMITTED_NO_RECEIPT' || code === 'KEY_IN_FLIGHT') {
-    const status = code === 'KEY_IN_FLIGHT' ? 'in_flight' : 'committed_no_receipt';
-    console.log(JSON.stringify({status}));
-    process.exit(0);
-  }
-  if (code === 'FORBIDDEN') {
-    console.log(JSON.stringify({status:'refused',code}));
-    process.exit(1);
-  }
-}
-if (answer.ok || text.startsWith('ARTIFACT_NOT_FOUND:')) console.log(text);
-else console.error('dispatch: status: ' + answer.status);
-process.exitCode = answer.ok ? 0 : 1;
-`,
-    { mode: 0o700 }
-  );
-  await writeFile(
-    entry,
-    `import { dailyReviewDispatch } from ${JSON.stringify(client)};
-import { claimReportPost } from ${JSON.stringify(reportBudget)};
-Date.now = () => Number(process.env.OWNER_PROXY_FIXTURE_TIME);
-const delivery = dailyReviewDispatch({report_to:${JSON.stringify(`dispatch://${issue}`)},owner:{email:${JSON.stringify(recipient)}}}, process.env.OMP_SESSION_ID);
-const publish = () => ${source};
-try {
-  if (process.env.OWNER_PROXY_FIXTURE_OMIT === '1') {
-    for (let i = 0; i < 3; i++) {
-      await claimReportPost({destination:${JSON.stringify(`dispatch://${issue}`)}});
-    }
-  }
-  const result = await publish();
-  console.log(JSON.stringify(result));
-}
-catch (error) { console.log(JSON.stringify({error:error.message})); }
-`
-  );
   return {
     attempts,
     rows,
@@ -238,28 +188,28 @@ catch (error) { console.log(JSON.stringify({error:error.message})); }
       write(pending);
       pending = undefined;
     },
-    async publish(publisher = session, omit = false, at = fixtureTime) {
-      const child = Bun.spawn([process.execPath, entry], {
+    async publish(publisher = session, exhaustBudget = false, at = fixtureTime) {
+      const child = new Worker(new URL("./fixtures/daily-publication-worker.ts", import.meta.url), {
         env: {
           ...process.env,
           ...environment,
-          PATH: `${directory}:/usr/bin:/bin`,
           XDG_STATE_HOME: directory,
           OMP_SESSION_ID: publisher,
-          OWNER_PROXY_FIXTURE_OMIT: omit ? "1" : undefined,
-          OWNER_PROXY_FIXTURE_TIME: String(at),
         },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 90_000,
+        workerData: { issue, recipient, action, exhaustBudget, at } satisfies PublicationWorkerData,
       });
-      const [code, out, err] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      if (code !== 0) throw new Error(`Publisher exited ${code}: ${err}`);
-      return JSON.parse(out);
+      const reply = Promise.withResolvers<PublicationWorkerReply>();
+      child.once("message", reply.resolve);
+      child.once("error", reply.reject);
+      child.once("exit", (code) =>
+        reply.reject(new Error(`Publisher worker exited ${code} before replying`))
+      );
+      child.unref();
+      try {
+        return await reply.promise;
+      } finally {
+        await child.terminate();
+      }
     },
     async close() {
       await server.stop(true);
@@ -277,7 +227,7 @@ const cases = (Object.keys(operations) as Operation[]).flatMap((operation) =>
   interruptions.map((interruption) => [operation, interruption] as const)
 );
 
-test.each(cases)(
+test.concurrent.each(cases)(
   "%s recovers exactly one write after %s",
   async (operation, interruption) => {
     const f = await fixture(operation, interruption);
@@ -307,18 +257,20 @@ test.each(cases)(
     } finally {
       await f.close();
     }
-  },
-  120_000
+  }
 );
 
-test.each([
-  ["daily review ask", "author"],
-  ["mode hold ask", "id"],
-  ["mode hold notice", "author"],
+test.concurrent.each([
+  ["daily review ask", "missing author", { author: undefined }],
+  ["mode hold ask", "missing ID", { id: undefined }],
+  ["mode hold notice", "missing author", { author: undefined }],
+  ["mode hold ask", "wrong recipient", { asked_of: "someone-else@example.test" }],
+  ["mode hold notice", "wrong issue", { issue_key: "OTHER-7" }],
+  ["daily report", "wrong writer", { author: { kind: "session", id: "other-session" } }],
 ] as const)(
-  "%s does not resend when a matching row lacks its %s",
-  async (operation, field) => {
-    const f = await fixture(operation, "write accepted but response lost", field);
+  "%s does not resend when readback has a %s",
+  async (operation, _fault, receiptOverride) => {
+    const f = await fixture(operation, "write accepted but response lost", receiptOverride);
     try {
       expect(await f.publish()).toMatchObject({ error: expect.any(String) });
       expect(f.rows).toHaveLength(1);
@@ -328,25 +280,62 @@ test.each([
     } finally {
       await f.close();
     }
-  },
-  120_000
+  }
 );
 
-test("a verified review ask receipt wins over an incomplete matching row", async () => {
+test.concurrent("a pending Inbox ask requires its exact issue, ID, recipient and writer", () => {
+  const key = `daily-review-${day}`;
+  const path = "/api/v1/asks/expected-ask";
+  const row = {
+    id: "expected-ask",
+    issue_key: issue,
+    author: { kind: "session", id: session },
+    asked_of: recipient,
+    question: `Please review.\n\n<!-- owner-proxy:${key} -->`,
+  };
+  const read = (...rows: unknown[]) =>
+    readDailyAskReceiptId(rows, key, recipient, new Set([session]), path, {
+      id: row.id,
+      issue,
+    });
+
+  expect(read(row)).toBe(row.id);
+  expect(
+    read({ ...row, question: `An ordinary request mentions <!-- owner-proxy:${key} -->` })
+  ).toBeUndefined();
+  for (const fault of [
+    { author: undefined },
+    { author: { kind: "session", id: "different-session" } },
+    { id: "different-ask" },
+    { issue_key: "OTHER-7" },
+    { issue_key: undefined },
+    { artifact_id: "different-scope" },
+    { asked_of: "someone-else@example.test" },
+    { question: undefined },
+  ]) {
+    expect(() => read({ ...row, ...fault })).toThrow("incomplete publication receipt");
+    expect(read({ ...row, ...fault }, row)).toBe(row.id);
+  }
+});
+
+test.concurrent("a verified review ask receipt wins over an incomplete matching row", async () => {
   const operation = "daily review ask";
   const f = await fixture(operation, "write accepted but response lost");
   try {
     expect(await f.publish()).toMatchObject({ error: expect.any(String) });
     expect(f.rows).toHaveLength(1);
-    f.rows.unshift({ ...f.rows[0], id: "incomplete", author: undefined });
+    f.rows.unshift(
+      { ...f.rows[0], id: "incomplete", author: undefined },
+      { ...f.rows[0], id: "wrong-writer", author: { kind: "session", id: "other-session" } }
+    );
     expect(await f.publish("replacement-publisher")).toEqual(operations[operation].result);
     expect(f.attempts).toHaveLength(1);
   } finally {
     await f.close();
   }
-}, 30_000);
+});
 
-test.each(Object.keys(operations) as Operation[])(
+test.concurrent.each(Object.keys(operations) as Operation[])(
   "%s reads back a committed write with no receipt without sending another POST",
   async (operation) => {
     const f = await fixture(operation, "committed without a receipt");
@@ -362,11 +351,10 @@ test.each(Object.keys(operations) as Operation[])(
     } finally {
       await f.close();
     }
-  },
-  120_000
+  }
 );
 
-test.each(Object.keys(operations) as Operation[])(
+test.concurrent.each(Object.keys(operations) as Operation[])(
   "%s keeps a typed native refusal terminal across publishers",
   async (operation) => {
     const f = await fixture(operation, "native refusal");
@@ -384,7 +372,7 @@ test.each(Object.keys(operations) as Operation[])(
   }
 );
 
-test("a daily review ask is delivered while the R13 notice budget is exhausted", async () => {
+test.concurrent("a daily review ask is delivered while the R13 notice budget is exhausted", async () => {
   const f = await fixture("daily review ask", "503 before any write");
   try {
     expect(await f.publish(session, true)).toMatchObject({ error: expect.any(String) });
@@ -397,4 +385,4 @@ test("a daily review ask is delivered while the R13 notice budget is exhausted",
   } finally {
     await f.close();
   }
-}, 120_000);
+});

@@ -79,7 +79,7 @@ describe.skipIf(!dispatchStackEnabled)(
     const read = (issue: string) => asPerson<Linked>("GET", `/api/v1/issues/${issue}`);
 
     async function rowIssues(project: string, held: readonly Linkable[]): Promise<RowIssues> {
-      await asPerson("POST", "/api/v1/projects", { key: project, name: `${project} project` });
+      await asPerson("POST", "/api/v2/projects", { key: project, name: `${project} project` });
       const issue = (await createIssue(project, "The issue whose links change")).key;
       const a = (await createIssue(project, "Blocker A")).key;
       const b = (await createIssue(project, "Blocker B")).key;

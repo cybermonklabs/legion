@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Mark the caller's agreement with the current answer, or remove the mark with agreed false. Use the event_id from GET /api/v1/me/answers as answer_event_id. Consecutive writes of the same answer share the first event's mark. The response gives that original answer_event_id. An event outside the ask's answers yields 409 ANSWER_NOT_FOUND. A superseded answer yields 409 ANSWER_NOT_CURRENT. If an agent made the mark, through_token names its session and, for a personal token, its token_name. Only the person can remove a browser mark. A browser mark replaces an agent's mark and its agreed_at. A repeated mark by the same kind of maker keeps its first agreed_at. Each person reads and writes their own marks. {ask_id, answer_event_id, agreed, agreed_at, through_token}.",
+    "description": "Mark the caller's agreement with the current answer, or remove the mark with agreed false. Use the event_id from GET /api/v1/me/answers as answer_event_id. Consecutive writes of the same answer share the first event's mark, and the response gives that original answer_event_id. An event outside the ask's answers yields 409 ANSWER_NOT_FOUND. A superseded answer yields 409 ANSWER_NOT_CURRENT. The through_token field shows the agent's session and, for a personal token, its stable token ID and name. An agent cannot change or remove a browser mark. A browser mark replaces an agent's mark and its agreed_at. A repeated mark by the same kind of maker keeps its first agreed_at. Each person reads and writes their own marks. Returns {ask_id, answer_event_id, agreed, agreed_at, through_token}.",
     "operationId": "putApiV1AsksByIdAgreement",
     "parameters": [
       {
@@ -33,6 +33,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -43,6 +52,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -53,6 +71,15 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {

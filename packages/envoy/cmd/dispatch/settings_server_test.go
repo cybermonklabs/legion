@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +19,7 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_INVOCATIONS": invocationDeclarationReachesTheDocument,
 	"DISPATCH_ROLES": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
 			t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
@@ -97,12 +102,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
-	"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
-		documentCapReachesTheService(t, "DISPATCH_MAX_LIVE_ROOMS", func(rooms, _ int) int { return rooms })
-	},
-	"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
-		documentCapReachesTheService(t, "DISPATCH_MAX_DOC_CONNECTIONS", func(_, connections int) int { return connections })
-	},
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
@@ -114,9 +113,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("set but empty: err = %v, want a refusal naming DISPATCH_SERVER_URL", err)
 		}
 	},
-	"DISPATCH_SERVED_ORIGINS":             servedOriginsReachTheirReaders,
-	"DISPATCH_FORMER_ORIGINS":             formerOriginsReachTheirReaders,
-	"DISPATCH_CONVERSATION_FRAME_ORIGINS": conversationFrameOriginsReachTheRouter,
+	"DISPATCH_SERVED_ORIGINS": func(t *testing.T) {
+		t.Parallel()
+		servedOriginsReachTheirReaders(t)
+	},
+	"DISPATCH_FORMER_ORIGINS": func(t *testing.T) {
+		t.Parallel()
+		formerOriginsReachTheirReaders(t)
+	},
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS": func(t *testing.T) {
+		t.Parallel()
+		conversationFrameOriginsReachTheRouter(t)
+	},
 	"DISPATCH_TRUSTED_PROXY_RANGES": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": " 192.0.2.0/24 , 2001:db8:100::/48 "})
 		const want = "[192.0.2.0/24 2001:db8:100::/48]"
@@ -130,6 +138,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("a value of whitespace: TrustedProxyRanges = %s, want none", unset.TrustedProxyRanges)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "192.0.2.0/24,example.com"}, "DISPATCH_TRUSTED_PROXY_RANGES entry 2 of 2 must be a CIDR")
+	},
+	"DISPATCH_OWNER_PROXY_LEDGERS": func(t *testing.T) {
+		const name = "DISPATCH_OWNER_PROXY_LEDGERS"
+		boot := resolveWith(t, map[string]string{name: "ALICE=dispatch://TEST bob=dispatch://TEST-1/artifact/proxy-ledger"})
+		want := map[string]string{"alice": "dispatch://TEST", "bob": "dispatch://TEST-1/artifact/proxy-ledger"}
+		if !maps.Equal(boot.OwnerProxyLedgers, want) {
+			t.Errorf("boot ledgers = %v, want %v", boot.OwnerProxyLedgers, want)
+		}
+		if got := appContextOptions(boot, routes.AppContextOptions{}).OwnerProxyLedgers; !maps.Equal(got, want) {
+			t.Errorf("app context ledgers = %v, want %v", got, want)
+		}
+		unset := resolveWith(t, nil)
+		if len(unset.OwnerProxyLedgers) != 0 {
+			t.Errorf("unset boot ledgers = %v, want none", unset.OwnerProxyLedgers)
+		}
+		if got := appContextOptions(unset, routes.AppContextOptions{}).OwnerProxyLedgers; len(got) != 0 {
+			t.Errorf("unset app context ledgers = %v, want none", got)
+		}
+		for _, value := range []string{"alice=https://example.com/ledger", "Alice=dispatch://TEST alice=dispatch://OTHER"} {
+			refusedWith(t, map[string]string{name: value}, name)
+		}
 	},
 	"XDG_CONFIG_HOME": func(t *testing.T) {
 		configHome := filepath.Dir(filepath.Dir(writeFile(t, filepath.Join("legion", "envoy.json"),
@@ -147,6 +176,38 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+func invocationDeclarationReachesTheDocument(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		overrides map[string]string
+		want      bool
+	}{
+		{name: "unset"},
+		{name: "empty", overrides: map[string]string{"DISPATCH_INVOCATIONS": ""}},
+		{name: "off", overrides: map[string]string{"DISPATCH_INVOCATIONS": "off"}},
+		{name: "on", overrides: map[string]string{"DISPATCH_INVOCATIONS": "on"}, want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			boot := resolveWith(t, row.overrides)
+			response := httptest.NewRecorder()
+			routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/openapi", nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET /api/v2/openapi = %d: %s, want 200", response.Code, response.Body.String())
+			}
+			var document map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
+				t.Fatal(err)
+			}
+			if declared, ok := document["x-dispatch-invocations"].(bool); !ok || declared != row.want {
+				t.Errorf("x-dispatch-invocations = %v, want %t", document["x-dispatch-invocations"], row.want)
+			}
+		})
+	}
+	for _, invalid := range []string{"yes", "true", "1", "ON", " on ", " "} {
+		refusedWith(t, map[string]string{"DISPATCH_INVOCATIONS": invalid}, "DISPATCH_INVOCATIONS")
+	}
+}
 
 var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
 	cases := map[string]func(t *testing.T){}
@@ -219,4 +280,17 @@ func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"},
 		"DISPATCH_POOL_SIZE_OUTBOX: pool is outside the process's roles: pool outbox is not open for roles api")
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_LEASES": "3"},
+		"DISPATCH_POOL_SIZE_LEASES: pool is outside the process's roles: pool lease has no caller for roles api")
+
+	for _, env := range []map[string]string{
+		{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "8"},
+		{"DISPATCH_POOL_SIZE_SHARED": "8"},
+	} {
+		for _, words := range []string{"DISPATCH_POOL_SIZE_SHARED: pool shared size 8 is below its floor of 9", "background index builds", "9 or more", "unset it"} {
+			refusedWith(t, env, words)
+		}
+	}
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "9"})
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms", "DISPATCH_POOL_SIZE_SHARED": "3"})
 }

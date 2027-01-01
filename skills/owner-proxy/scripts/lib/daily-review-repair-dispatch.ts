@@ -23,11 +23,10 @@ import {
 } from "./daily-review-repair-contract.ts";
 import { dispatchRepairReceipt } from "./daily-review-repair-dispatch-receipt.ts";
 import {
-  DispatchAskMismatch,
   type DispatchAskTarget,
   dispatchAskTarget,
-  dispatchItemRoot,
   readAsk,
+  UnreadableDispatchFact,
 } from "./dispatch-ask.ts";
 import { asObject, field } from "./json.ts";
 
@@ -93,15 +92,18 @@ export async function dispatchRepair(
     const response = await delivery.request({ source: "dispatch", path: requested });
     return requested === path && !asObject(field(response, "ask")) ? { ask: response } : response;
   }).catch((error: unknown) => {
-    if (error instanceof DispatchAskMismatch)
+    if (error instanceof UnreadableDispatchFact)
       throw new RepairRefused("The settled Dispatch ask does not match the confirmed act");
     throw error;
   });
   if (ask.kind !== replacement.kind || ask.state !== "answered") {
     throw new RepairRefused("The settled Dispatch ask does not match the confirmed act");
   }
-  const root = dispatchItemRoot(target);
   const artifactId = document && text(document.id) ? document.id : undefined;
+  const root = {
+    link: original.item.slice(0, -`/ask/${target.id}`.length),
+    path: target.issue ? `/api/v1/issues/${target.issue}` : `/api/v1/artifacts/${artifactId}`,
+  };
   const source = { ...ctx, ask, path, notice: askerNotice(ask, root, artifactId) };
   if (replacement.kind === "question")
     return prepareRepair(questionRepair(source, replacement), ask);

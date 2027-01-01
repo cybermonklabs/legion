@@ -16,7 +16,8 @@ import {
 } from "./daily-review-comments.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { type Ledger, sameItem } from "./ledger.ts";
+import type { Ledger } from "./ledger.ts";
+import { matchesLifecycleItem as sameItem } from "./ledger-order.ts";
 
 export interface FeedbackInput {
   config: ProxyConfig;

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var errEndedHandlerWait = errors.New("waiting for the ended term's handler to finish")
@@ -133,6 +135,9 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.lease.Unsettle(t.leaseTerm)
 	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
+	writesCtx, cancel := context.WithTimeout(budget, handBackRelayWritesWait)
+	r.relays.waitCleanStopWrites(writesCtx)
+	cancel()
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()
@@ -141,11 +146,11 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	}
 	drained := r.drainComplete(t)
 	if drained {
-		readCtx, cancel := context.WithTimeout(budget, handBackReadWait)
-		info, readErr := listenerDurable(readCtx, r.client, r.consumer)
+		readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
+		unbound := r.readsUnbound(readCtx, r.lease.releasedWithStaleBinding())
 		cancel()
 		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
-		if err := r.lease.Drained(clearCtx, readErr == nil && (info == nil || !info.PushBound)); err != nil {
+		if err := r.lease.Drained(clearCtx, unbound); err != nil {
 			r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
 		}
 		cancel()
@@ -159,6 +164,21 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 		slog.Int("dropped_repeats", dropped),
 	}
 	r.logger.Info("handed the durable's messages back to the next holder", fields...)
+}
+
+func (r *durableReceiver) readsUnbound(ctx context.Context, again bool) bool {
+	for {
+		info, err := listenerDurable(ctx, r.client, r.consumer)
+		if err != nil {
+			return false
+		}
+		if info == nil || !info.PushBound {
+			return true
+		}
+		if !again || clock.Real().Sleep(ctx, handBackReadEvery) != nil {
+			return false
+		}
+	}
 }
 
 type handBackCancel struct {

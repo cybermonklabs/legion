@@ -4,6 +4,7 @@ go_library(
     name = "config",
     srcs = [
         "config.go",
+        "owner_proxy_ledgers.go",
         "shellquote.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/config",

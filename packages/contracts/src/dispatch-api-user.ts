@@ -4,9 +4,11 @@ import { lazySchema } from "./lazy-schema";
 
 export interface AuthenticatedUser {
   readonly kind: "user";
+  readonly conversation_tree_off?: true;
   readonly former?: true;
   readonly login: string;
   readonly origins?: readonly string[];
+  readonly owner_proxy_ledger?: string;
   readonly principal_key?: string;
   readonly event_head: string;
 }

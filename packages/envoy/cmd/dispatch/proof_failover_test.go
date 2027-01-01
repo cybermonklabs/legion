@@ -24,9 +24,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -420,6 +422,7 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	primary, standby := startFailoverPair(t)
 	rig := startFailoverBroker(t)
 	options := failoverDispatchOptions(t, rig)
+	options.Env["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	before := startDispatchProcessWith(t, primary.url(), options)
 	before.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -556,12 +559,12 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 		Active:       true,
 		Session:      "ses_failover_control",
 		Person:       "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{"EXAMPLE"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
 	signed := caller.Signed(t, http.MethodGet, revokeOrigin+failoverRoute, presented)

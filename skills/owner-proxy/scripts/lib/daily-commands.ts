@@ -1,10 +1,11 @@
 import { registerCommand } from "./cli.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
-import { queueDailyFailure } from "./daily-failure-queue.ts";
+import { pendingDailyAskRefs } from "./daily-ask-wake.ts";
+import { recordCoverActCommand } from "./daily-cover-record.ts";
 import { type FeedbackInput, recordDailyFeedback } from "./daily-feedback.ts";
 import { type DailyFeedbackCounts, dailyFeedbackCounts } from "./daily-inbox-feedback.ts";
 import { reconcileModeHolds } from "./daily-mode-holds.ts";
-import { DAILY_REQUEST_KEY_TTL_MS } from "./daily-publication.ts";
+import { DAILY_REQUEST_KEY_TTL_MS, DispatchPublicationUnconfirmed } from "./daily-publication.ts";
 import { costByKind, renderDailyReport } from "./daily-report.ts";
 import { deliverDailyReport } from "./daily-report-delivery.ts";
 import { dailyReportKey, dailyReviewDispatch } from "./daily-review-dispatch.ts";
@@ -28,23 +29,28 @@ import {
   dailyWindow,
   dueDailyReportWindows,
   dueDailyReviewWindows,
+  scheduledDailyWakeWork,
   unfinishedDailyReviews,
 } from "./daily-schedule.ts";
-import { DispatchPublicationUnconfirmed } from "./dispatch-create-outcome.ts";
 import { newEntry } from "./entry.ts";
-import { reportUsingLedger } from "./failure-report.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
-import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
+import {
+  assertReportDestination,
+  isolatedReportOrigin,
+  reportFilePath,
+} from "./report-destination.ts";
+import { queueFailureForWake } from "./report-wake-queue.ts";
 import { appendRunReport, runReportPath } from "./run-report-file.ts";
+import { registerWakeHooks } from "./wake-hooks.ts";
 
 const REVIEW_ASK_UNATTRIBUTED =
   "Dispatch accepted the review ask, but its receipt could not be confirmed.";
 const REVIEW_ASK_UNKNOWN = "Delivery of the review ask is unknown.";
 
 async function dailyDestination(destination: string | undefined) {
-  if (!destination) return;
+  if (!destination || reportFilePath(destination)) return;
   try {
     assertReportDestination({ report_to: destination });
     return destination;
@@ -62,15 +68,15 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
   const initial = await input.ledger.readDays();
   if (stopIsCurrent(initial)) return;
   const delivery = dailyReviewDispatch(input.config, input.session);
-  const localOnly = !input.config.report_to || !isolatedReportOrigin();
+  const localOnly =
+    !input.config.report_to ||
+    Boolean(reportFilePath(input.config.report_to)) ||
+    !isolatedReportOrigin();
   const reportFailure = async (key: string, type: string, message: string) => {
     const history = await input.ledger.readDays();
     if (history.some((entry) => entry.type === "report" && entry.failure_key === key)) return;
-    if (!localOnly) {
-      await queueDailyFailure(input.ledger, input.session, input.now, { key, type, message });
-      return;
-    }
     const failure = { key, type, message, at: input.now.toISOString(), session: input.session };
+    if (await queueFailureForWake(input.config, failure)) return;
     await appendRunReport(failure);
     await input.ledger.append(
       newEntry({
@@ -98,7 +104,16 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
     delivery,
     localOnly,
     deliveryAt: (report_to) => dailyReviewDispatch({ ...input.config, report_to }, input.session),
-    reportFailure: (failure) => queueDailyFailure(input.ledger, input.session, input.now, failure),
+    async reportFailure({ key, type, message, item }) {
+      await queueFailureForWake(input.config, {
+        key,
+        type,
+        message,
+        item,
+        session: input.session,
+        at: input.now.toISOString(),
+      });
+    },
   });
 }
 
@@ -210,13 +225,12 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
             ? "dispatch_publication_unknown"
             : "dispatch_committed_unattributed";
         const reason = `Delivery of the review document for ${day} could not be confirmed.`;
-        await queueDailyFailure(ledger, session, now, {
+        await queueFailureForWake(config, {
           key: `owner-proxy:review-document:${error.requestKey}`,
           type,
-          state: error.state,
-          day,
+          session,
+          at: now.toISOString(),
           item: destination,
-          operation: "daily_review_document",
           message: reason,
         });
         await ledger.append(newEntry({ ...common, state: error.state, reason }), {
@@ -253,27 +267,25 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
     const ask = await delivery.openReviewAsk({
       key: `daily-review-${day}`,
       question: `Read the [daily review](${published.document}). Comment on the sections that need a correction, then close this ask.`,
-      onCommittedUnattributed(requestKey) {
+      async onCommittedUnattributed(requestKey) {
         unconfirmed = "committed_unattributed";
-        return queueDailyFailure(ledger, session, now, {
+        await queueFailureForWake(config, {
           key: `owner-proxy:dispatch-committed-unattributed:daily-review-ask:${requestKey}`,
           type: "dispatch_committed_unattributed",
-          state: "committed_unattributed",
-          day,
+          session,
+          at: now.toISOString(),
           item: published.document,
-          operation: "daily_review_ask",
           message: `${REVIEW_ASK_UNATTRIBUTED} Review day ${day}.`,
         });
       },
-      onUnknown(requestKey) {
+      async onUnknown(requestKey) {
         unconfirmed = "unknown";
-        return queueDailyFailure(ledger, session, now, {
+        await queueFailureForWake(config, {
           key: `owner-proxy:dispatch-unknown:daily-review-ask:${requestKey}`,
           type: "dispatch_publication_unknown",
-          state: "unknown",
-          day,
+          session,
+          at: now.toISOString(),
           item: published.document,
-          operation: "daily_review_ask",
           message: `${REVIEW_ASK_UNKNOWN} Review day ${day}.`,
         });
       },
@@ -418,8 +430,7 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
           at: now.toISOString(),
           session,
         };
-        if (destination) await reportUsingLedger(config, failure, session, ledger);
-        else await appendRunReport(failure);
+        if (!(await queueFailureForWake(config, failure))) await appendRunReport(failure);
       }
     }
     const { body, acts, actKeys, correctionEntryIds } = await renderDailyReport({
@@ -486,7 +497,17 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
   return todayResult ?? { due: false };
 }
 
-export function registerDailyCommands() {
+export function registerDailyCommands(): void {
+  registerCommand("record-cover-act", recordCoverActCommand);
   registerCommand("report", dailyReportCommand);
   registerCommand("review", dailyReviewCommand);
+  registerWakeHooks({
+    async beforeWork(input, state) {
+      await reconcileDailyFeedback(input);
+      return state ? pendingDailyAskRefs(state) : [];
+    },
+    async learningWork(config, ledger, now) {
+      return scheduledDailyWakeWork({ config, records: await ledger.readDays(), now });
+    },
+  });
 }

@@ -139,7 +139,7 @@ test.each(["sent", "document_sent"] as const)(
     if (!pending) throw new Error("The wake did not queue the owner comment");
     expect(
       scheduledDailyWork({
-        config: { review_at: "23:00Z" },
+        config: { review_at: "23:00Z", report_to: "dispatch://TEST-7" },
         records: await f.ledger.readDays(),
         now,
       })
@@ -267,8 +267,10 @@ test.each([
       return { classification: example.classification, overturn: false, cost: 0.02 } as const;
     },
   };
+  const workStarted = new Date();
   expect(await processReviewComment(args)).toEqual({ state: "labelled" });
   expect(await processReviewComment(args)).toEqual({ state: "settled" });
+  const workFinished = new Date(Date.now() + 1);
   const history = await f.ledger.readDays();
   expect(history.filter((row) => row.type === "review_unreviewed")).toEqual([]);
   expect(history.filter((row) => row.type === "review_withdrawn")).toEqual([]);
@@ -313,8 +315,8 @@ test.each([
   const report = await renderDailyReport({
     records: history,
     config: f.config,
-    from: new Date("2026-11-06T03:00:00Z"),
-    to: new Date("2026-11-07T03:00:00Z"),
+    from: workStarted,
+    to: workFinished,
     reviewWritten: true,
   });
   expect(report.body).toContain("Model cost: $0.0200.");

@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -23,15 +24,17 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	rig.MakePrivate(t)
-	type place struct{ issue, document, documentShort, comment, ask, message string }
+	type place struct{ issue, document, documentShort, issueDocument, issueDocumentShort, comment, ask, message string }
 	seed := func(project, thing string) place {
 		t.Helper()
 		issue := rig.Issue(t, project, "Rotate the "+thing+" credentials", nil)
 		document := apitest.CorrectedTitle(t, rig.Handler, testserver.CreateProjectDocument(t, rig.Handler, project, "handbook.md", "# Handbook\n").ID, "The "+thing+" runbook")
+		issueDocument := apitest.CorrectedTitle(t, rig.Handler, testserver.CreateIssueDocument(t, rig.Handler, issue, "steps.md", "# Steps\n").ID, "The "+thing+" checklist")
 		comment := apitest.CreateThreadComment(t, rig.Handler, issue, map[string]any{"body": "The " + thing + " key sits under the mat."}, apitest.BrokerTestPerson)
 		message := apitest.CreateIssueMessage(t, rig.Handler, issue, map[string]any{"body": "The " + thing + " opens at noon."}, apitest.BrokerTestPerson)
 		return place{
 			issue: issue, document: "dispatch://" + project + "/artifact/" + document.Slug, documentShort: project + "/" + document.Slug,
+			issueDocument: "dispatch://" + issue + "/artifact/" + issueDocument.Slug, issueDocumentShort: issue + " " + issueDocument.Slug,
 			comment: "dispatch://" + issue + "/comment/" + comment.ID,
 			ask:     "dispatch://" + issue + "/ask/" + apitest.CreateReferenceAPIAsk(t, rig.Handler, issue, "Which "+thing+" holds the spare key?").ID,
 			message: "dispatch://" + issue + "/message/" + message.ID,
@@ -51,6 +54,10 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 		{"a private issue's title", link("Rotate the vault credentials", "dispatch://"+hidden.issue),
 			beside("Rotate the vault credentials", hidden.issue, "dispatch://"+hidden.issue)},
 		{"a private document's name", link("The vault runbook", hidden.document), beside("The vault runbook", hidden.documentShort, hidden.document)},
+		{"the name of a private issue's document", link("The vault checklist", hidden.issueDocument),
+			beside("The vault checklist", hidden.issueDocumentShort, hidden.issueDocument)},
+		{"words a private issue does not hold", link("Paint the harbour wall", "dispatch://"+hidden.issue),
+			beside("Paint the harbour wall", hidden.issue, "dispatch://"+hidden.issue)},
 		{"a private comment", link("The vault key sits under the mat", hidden.comment),
 			beside("The vault key sits under the mat", hidden.issue+" comment", hidden.comment)},
 		{"a private ask", link("Which vault holds the spare key", hidden.ask), beside("Which vault holds the spare key", hidden.issue+" ask", hidden.ask)},
@@ -61,7 +68,10 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 		{"a public ask", link("Which door holds the spare key", shown.ask), link("Which door holds the spare key", shown.ask)},
 		{"a public message", link("The door opens at noon", shown.message), link("The door opens at noon", shown.message)},
 	}
-	onProject := map[string]string{"the words the status comment shows its reader": beside("Dispatch changed this issue", shown.issue+" comment", status)}
+	onProject := map[string]string{
+		"the words the status comment shows its reader": beside("Dispatch changed this issue", shown.issue+" comment", status),
+		"words a private issue does not hold":           beside("Paint the harbour wall", hidden.issue, "dispatch://"+hidden.issue),
+	}
 	sent := make([]string, len(cases))
 	for i, c := range cases {
 		sent[i] = c.sent
@@ -82,13 +92,13 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 		}
 		reply, _ := json.Marshal(map[string]string{"text": strings.Join(sent, "\n\n")})
 		step := agentwire.StepRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Kind: agentwire.StepModel,
-			Body: json.RawMessage(`{}`), Frames: []agentwire.Frame{{Name: core.GoingReplyFrameForTest, Data: reply}}}
+			Body: json.RawMessage(`{}`), Frames: []agentwire.Frame{{Name: going.GoingReplyFrameForTest, Data: reply}}}
 		if _, err := client.Step(ctx, step); err != nil {
 			t.Fatal(err)
 		}
 		var stored string
 		if err := rig.Database.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = $2`,
-			id, core.GoingReplyFrameForTest).Scan(&stored); err != nil {
+			id, going.GoingReplyFrameForTest).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Split(stored, "\n\n")

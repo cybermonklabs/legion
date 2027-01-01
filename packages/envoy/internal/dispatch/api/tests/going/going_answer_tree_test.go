@@ -10,15 +10,19 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveGraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,14 +56,13 @@ func requireAnswerTree(t *testing.T, read string, plain, frames []model.GraphFra
 	}
 	if want == nil {
 		if held {
-			t.Errorf("%s ends with the tree %v, want none", read, got)
+			t.Errorf("%s ends with the tree %s, want none", read, got)
 		}
 		return
 	}
-	gotJSON, _ := json.Marshal(got)
 	wantJSON, _ := json.Marshal(want)
-	if string(gotJSON) != string(wantJSON) {
-		t.Errorf("%s ends with the tree\n%s\nwant\n%s", read, gotJSON, wantJSON)
+	if !held || !apitest.JsonEqual(t, got, string(wantJSON)) {
+		t.Errorf("%s ends with the tree\n%s\nwant\n%s", read, got, wantJSON)
 	}
 }
 
@@ -95,6 +98,7 @@ func TestTheFrameThatEndsAnAnswerCarriesTheTreeOfTheWholeAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			contract := testserver.NewTourContract(t)
 			id := rig.RecordAnswer(t, row.frames...)
 			stored := rig.StoredFrames(t, id)
 			stream := "/api/v2/going-requests/" + id + "/stream"
@@ -103,17 +107,83 @@ func TestTheFrameThatEndsAnAnswerCarriesTheTreeOfTheWholeAnswer(t *testing.T) {
 				reads = append(reads, "/api/"+version+"/references?"+url.Values{"to": {"dispatch://interaction/" + id}}.Encode())
 			}
 			for _, read := range reads {
-				plain := rig.AnswerFrames(t, read, "", false)
+				plain := rig.AnswerFrames(t, contract, read, "", false)
 				if !reflect.DeepEqual(plain, stored) {
 					t.Errorf("%s without trees gives\n%+v\nwant the stored frames\n%+v", read, plain, stored)
 				}
-				requireAnswerTree(t, read, plain, rig.AnswerFrames(t, read, "", true), row.tree)
+				requireAnswerTree(t, read, plain, rig.AnswerFrames(t, contract, read, "", true), row.tree)
 			}
 			beforeTheEnding := strconv.Itoa(stored[len(stored)-2].Sequence)
 			requireAnswerTree(t, "the stream resumed before its ending",
-				rig.AnswerFrames(t, stream, beforeTheEnding, false), rig.AnswerFrames(t, stream, beforeTheEnding, true), row.tree)
+				rig.AnswerFrames(t, contract, stream, beforeTheEnding, false), rig.AnswerFrames(t, contract, stream, beforeTheEnding, true), row.tree)
 			if again := rig.StoredFrames(t, id); !reflect.DeepEqual(again, stored) {
 				t.Errorf("after the reads the run stores\n%+v\nwant\n%+v", again, stored)
+			}
+		})
+	}
+}
+
+func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
+	t.Parallel()
+	rig := newGoingRoutesRig(t, nil)
+	key := apitest.CreateInteractionIssue(t, rig.Handler, "BYTE", "Fish & chips", "# The issue\n").Key
+	hit := going.Hit{Kind: "issue", ID: key, Title: "Fish & chips", Href: "/issues/" + key}
+	const ending = `{"items":1,"text_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Fish \u0026 chips."}]}]},"words":3}`
+	const withdrawn = `{"code":"ANSWER_WITHDRAWN"}`
+	for _, row := range []struct {
+		name          string
+		frames        []going.Event
+		stream, graph []string
+	}{
+		{"an answer that ended", []going.Event{going.Text("Fish & chips."), going.Item(hit), going.End(3, 1)},
+			[]string{
+				"id: 2\nevent: item\ndata: " + `{"id":"` + key + `","href":"/issues/` + key + `","kind":"issue","title":"Fish \u0026 chips"}` + "\n\n",
+				"id: 3\nevent: end\ndata: " + ending + "\n\n",
+			},
+			[]string{
+				`{"sequence":2,"name":"item","data":{"href":"/issues/` + key + `","id":"` + key + `","kind":"issue","title":"Fish \u0026 chips"}}`,
+				`{"sequence":3,"name":"end","data":` + ending + `}`,
+			}},
+		{"an answer that a last frame withdraws", []going.Event{going.Text("Fish & chips."), graphstore.RunWithdrawal},
+			[]string{"id: 2\nevent: error\ndata: " + withdrawn + "\n\n"},
+			[]string{`{"sequence":2,"name":"error","data":` + withdrawn + `}`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			id := rig.RecordAnswer(t, row.frames...)
+			stored := rig.StoredFrames(t, id)
+			references := "/references?" + url.Values{"to": {"dispatch://interaction/" + id}}.Encode()
+			contract := testserver.NewTourContract(t)
+			for _, read := range []struct {
+				target, route string
+				want          []string
+			}{
+				{"/api/v2/going-requests/" + id + "/stream", "GET /api/v2/going-requests/{id}/stream", row.stream},
+				{"/api/v1" + references, "", row.graph},
+				{"/api/v2" + references, "GET /api/v2/references", row.graph},
+			} {
+				answer := rig.Answer(t, read.target, "", true)
+				if read.route != "" {
+					contract.Hold(t, testserver.TableRoute(t, read.route), answer)
+				}
+				body := answer.Body.String()
+				for _, want := range read.want {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s with trees answers\n%s\nwant it to hold\n%s", read.target, body, want)
+					}
+				}
+				var frames []model.GraphFrame
+				switch read.route {
+				case "":
+					frames = apitest.DecodeBody[apiMoveGraph.GraphReferencesReadForTest](t, answer).Node.Frames
+				case "GET /api/v2/references":
+					frames = apitest.DecodeBody[apiMoveGraph.ReferencesV2ForTest](t, answer).Node.Frames
+				default:
+					continue
+				}
+				if last := len(stored) - 1; len(frames) != len(stored) || frames[last].Sequence != stored[last].Sequence || frames[last].Name != stored[last].Name {
+					t.Errorf("%s with trees reads as the frames\n%+v\nwant the run's stored frames\n%+v", read.target, frames, stored)
+				}
 			}
 		})
 	}
@@ -126,7 +196,7 @@ func TestAReaderThatConnectsBeforeTheFirstPieceGetsTheTreeOfTheWholeAnswer(t *te
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	id := rig.RecordAnswer(t)
 
-	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 8)}
+	sink := &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 8)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set("Dispatch-Trees", "1")
@@ -136,20 +206,20 @@ func TestAReaderThatConnectsBeforeTheFirstPieceGetsTheTreeOfTheWholeAnswer(t *te
 		handler.ServeHTTP(sink, request)
 	}()
 	for _, frame := range []going.Event{going.Text("Three "), going.Text("open "), going.Text("children")} {
-		polls.AwaitArmedAt(t, "the stream's wait after a poll that read nothing new", polls.Now().Add(api.GoingStreamPollForTest))
-		if _, err := api.AppendGoingEventForTest(context.Background(), database.Pool, id, frame); err != nil {
+		polls.AwaitArmedAt(t, "the stream's wait after a poll that read nothing new", polls.Now().Add(apiMoveGoing.GoingStreamPollForTest))
+		if _, err := apiMoveGoing.AppendGoingEventForTest(context.Background(), database.Pool, id, frame); err != nil {
 			t.Fatal(err)
 		}
-		polls.Advance(api.GoingStreamPollForTest)
+		polls.Advance(apiMoveGoing.GoingStreamPollForTest)
 	}
-	polls.AwaitArmedAt(t, "the stream's wait after the last piece", polls.Now().Add(api.GoingStreamPollForTest))
-	if _, err := api.EndGoingRunForTest(context.Background(), database.Pool, id, going.End(3, 0)); err != nil {
+	polls.AwaitArmedAt(t, "the stream's wait after the last piece", polls.Now().Add(apiMoveGoing.GoingStreamPollForTest))
+	if _, err := apiMoveGoing.EndGoingRunForTest(context.Background(), database.Pool, id, going.End(3, 0)); err != nil {
 		t.Fatal(err)
 	}
-	polls.Advance(api.GoingStreamPollForTest)
+	polls.Advance(apiMoveGoing.GoingStreamPollForTest)
 	testwait.Receive(t, "the stream's end after the answer's ending", served)
 
-	frames := apitest.StreamedFrames(t, sink.text())
+	frames := apitest.StreamedFrames(t, sink.Text())
 	requireAnswerTree(t, "the stream of a reader that came first", rig.StoredFrames(t, id), frames,
 		answerTreeOf([]string{"Three open children"}))
 }

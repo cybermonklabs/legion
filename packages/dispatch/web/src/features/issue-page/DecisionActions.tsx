@@ -14,18 +14,10 @@ import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import {
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageWordsText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { pageFailedText, pageWordsText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  pageInkText,
   pageLineBorder,
   pageMutedText,
   textSecondaryOnCanvas,
@@ -42,14 +34,16 @@ import {
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
+  type ChangeCancel,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   useChangeSend,
   writeKeptWords,
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { usePlainHeadline } from "../refs/plain-text";
+import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
@@ -79,14 +73,12 @@ const DECISION_BUTTON =
 const TONES = {
   main: {
     failed: dangerText,
-    field: undefined,
     muted: textMutedOnCanvas,
     rule: borderDefault,
     words: textSecondaryOnCanvas,
   },
   page: {
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     muted: pageMutedText,
     rule: pageLineBorder,
     words: pageWordsText,
@@ -204,6 +196,7 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
+  const { cancel, formLeft, opener } = useChangeCancel(() => change(false));
   const lineButton = lineButtonOf(tones);
   return (
     <>
@@ -230,6 +223,7 @@ function DecisionControls({
             aria-expanded={changing}
             className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
             onClick={() => change(!changing)}
+            ref={opener}
             tabIndex={tabStops ? undefined : -1}
             type="button"
             {...ROW_ACTION_MARKS.change}
@@ -316,13 +310,14 @@ function DecisionControls({
             field.write(words);
             drafts?.set(decision.ref, words);
           }}
-          onDone={() => change(false)}
+          onDone={cancel}
           onSend={() => {
             drafts?.delete(decision.ref);
             sendChange(field.words, () => change(false));
           }}
           pending={pending}
           quote={quote}
+          ref={formLeft}
           source={source}
         />
       ) : null}
@@ -342,6 +337,7 @@ function ChangeComposer({
   onSend,
   pending,
   quote,
+  ref,
   source,
 }: {
   block: DisplayTree | undefined;
@@ -355,6 +351,7 @@ function ChangeComposer({
   onSend: () => void;
   pending: boolean;
   quote: string;
+  ref: ChangeCancel["formLeft"];
   source: TextSource | undefined;
 }): ReactNode {
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
@@ -377,6 +374,7 @@ function ChangeComposer({
         keepFocusOnRow(event.currentTarget);
         onSend();
       }}
+      ref={ref}
     >
       <blockquote
         className={`border-l-2 pl-2 text-xs break-words ${tones.rule} ${tones.words}`}
@@ -384,19 +382,17 @@ function ChangeComposer({
         {...authorText}
       >
         {quoteReads}
-        {quoted?.text ?? quote}
+        {renderPlainHeadline(quoted?.text ?? quote, quoted)}
       </blockquote>
       <MentionField
         body={body}
-        className="text-sm"
-        fieldClassName={tones.field}
         fieldRef={field}
         issueKey={issueKey}
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}
         onChange={(change) => onBody(change.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {error === null ? null : (

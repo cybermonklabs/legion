@@ -1,14 +1,19 @@
 package delivery
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 type windowGitHubReads struct{ lists, queues, direct int }
@@ -38,17 +43,17 @@ func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	r.WithEventFeed(caughtUpFeed())
 	run := startWindowRun(t, r, nil)
 	hour := windowTestStart.Add(time.Hour)
-	passes := 1
+	attempts := 1
 	for {
-		at := run.next(t, "the loop's wait for its next period")
+		at := run.next(t, "the loop's wait for its next attempt")
 		if at.After(hour) {
 			break
 		}
 		run.clock.Set(at)
-		passes++
+		attempts++
 	}
-	if passes != 13 {
-		t.Fatalf("control: Run made %d attempts in the hour, want its first and one each of the twelve periods", passes)
+	if attempts != 24 {
+		t.Fatalf("Run made %d attempts in the hour, want 13 scheduled passes and 11 refreshes", attempts)
 	}
 	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 2, queues: 13}); got != want {
 		t.Errorf("over the hour the window read %+v of GitHub, want %+v: the cold start's complete read and the slow reconcile's an hour later, one queue read a period, and no named read since nothing owes one", got, want)
@@ -122,7 +127,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			before := windowGitHubReadsOf(fake)
 
 			run.clock.Set(second)
-			third := run.next(t, "the loop's wait after the repair pass")
+			refresh := run.next(t, "the loop's wait after the repair pass")
 			if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct + 1}); got != want {
 				t.Errorf("the repair pass read %+v of GitHub in all, want %+v: its one read of the merge queue, one direct read of #7 and no list", got, want)
 			}
@@ -131,6 +136,11 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			}
 
 			repaired := windowGitHubReadsOf(fake)
+			run.clock.Set(refresh)
+			third := run.next(t, "the loop's wait after the refresh")
+			if got := windowGitHubReadsOf(fake); got != repaired {
+				t.Fatalf("the refresh after the repair changed GitHub reads from %+v to %+v with nothing owed", repaired, got)
+			}
 			run.clock.Set(third)
 			run.next(t, "the loop's wait after the period after the repair")
 			if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: repaired.lists, queues: repaired.queues + 1, direct: repaired.direct}); got != want {
@@ -217,6 +227,125 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 		t.Errorf("#7's mergeable answer after the repair read = %s, want head-7b", got)
 	}
 	pass("the pass after the answer", 0)
+}
+
+func TestAnOverdueHeadCannotEraseAnUnansweredMergeabilityRepair(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the repository before the overlapping events: %v", err)
+	}
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMergeable); err != nil {
+		t.Fatal(err)
+	}
+	var originalGeneration, generation time.Time
+	readGeneration := func(out *time.Time) {
+		t.Helper()
+		if err := r.pool.QueryRow(ctx, `
+			select owed_at from merge_window_repairs where repo = 'acme/widgets' and number = 7`).Scan(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readGeneration(&originalGeneration)
+	event := &contracts.Envelope{
+		EventID: "settlement-7b", Source: "github", SourceEventID: "settlement-7b",
+		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
+		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7b","failed":{"checks":["ci-ok"]}}`,
+	}
+	if _, err := in.route(ctx, nil, event); err != nil {
+		t.Fatalf("route checks at the new head before its synchronize: %v", err)
+	}
+	readGeneration(&generation)
+	if !generation.After(originalGeneration) {
+		t.Fatalf("the check at the new head did not renew the debt: before %s, after %s", originalGeneration, generation)
+	}
+	var oldHead, oldFacts string
+	if err := r.pool.QueryRow(ctx, `
+		select h.head_sha, f.head_sha
+		from pull_request_heads h join pull_request_window_facts f using (repo, number)
+		where h.repo = 'acme/widgets' and h.number = 7`).Scan(&oldHead, &oldFacts); err != nil || oldHead != "head-7" || oldFacts != "head-7" {
+		t.Fatalf("the new-head check changed the stored heads before the direct read: head=%q facts=%q err=%v", oldHead, oldFacts, err)
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7b")
+	fake.direct[7]["mergeable"] = "UNKNOWN"
+	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+	fake.mu.Unlock()
+	before := windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded read of the new head: %v", err)
+	}
+	if reads := windowGitHubReadsOf(fake); reads.direct != before.direct+1 || reads.lists != before.lists {
+		t.Fatalf("the UNKNOWN answer did not come from a bounded read: before %+v, after %+v", before, reads)
+	}
+	if head := windowHeadAndDraft(t, ctx, r.pool, 7); head != "head=head-7b draft=false" {
+		t.Fatalf("the bounded read did not record the new head: %s", head)
+	}
+	var factsHead, stackHead, base string
+	var unreadStackOrReviews bool
+	var readAt time.Time
+	if err := r.pool.QueryRow(ctx, `
+		select head_sha, stack_head, stack_base, unread && $1::text[], mergeable_read_at
+		from pull_request_window_facts where repo = 'acme/widgets' and number = 7`,
+		[]string{mergewindow.UnreadStack, mergewindow.UnreadReviews}).
+		Scan(&factsHead, &stackHead, &base, &unreadStackOrReviews, &readAt); err != nil ||
+		factsHead != "head-7b" || stackHead != "head-7b" || base != "main" || unreadStackOrReviews || !readAt.After(generation) {
+		t.Fatalf("the direct read did not store all facts around the UNKNOWN answer: head=%q stack=%q base=%q unread=%t at=%v err=%v",
+			factsHead, stackHead, base, unreadStackOrReviews, readAt, err)
+	}
+	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{7}) {
+		t.Fatalf("after the UNKNOWN answer the owed repairs = %v, want #7's mergeability still owed", got)
+	}
+	var afterUnknown time.Time
+	readGeneration(&afterUnknown)
+	if !afterUnknown.Equal(generation) || windowMergeableOf(t, r, 7) == "head-7b" {
+		t.Fatalf("the incomplete answer changed the repair generation or supplied mergeability: want %s and no answer for head-7b", generation)
+	}
+	fake.mu.Lock()
+	fake.direct[7]["mergeable"] = "MERGEABLE"
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !strings.Contains(query, "pullRequest(number:$n0)") {
+			return false
+		}
+		mustEncode(t, w, map[string]any{
+			"data": map[string]any{
+				"repository": map[string]any{"nameWithOwner": "acme/widgets", "p0": fake.direct[7]},
+				"rateLimit":  map[string]any{"cost": 1},
+			},
+			"errors": []any{fake.refusal("repository", "p0", "stack")},
+		})
+		return true
+	}
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded read with a definite mergeability answer and a refused stack: %v", err)
+	}
+	if err := r.pool.QueryRow(ctx, `
+		select $1 = any(unread) from pull_request_window_facts where repo = 'acme/widgets' and number = 7`,
+		mergewindow.UnreadStack).Scan(&unreadStackOrReviews); err != nil || !unreadStackOrReviews || windowMergeableOf(t, r, 7) != "head-7b" {
+		t.Fatalf("the direct read did not record both mergeability and the stack refusal: stack unread=%t err=%v", unreadStackOrReviews, err)
+	}
+	var afterRefusal time.Time
+	readGeneration(&afterRefusal)
+	if !afterRefusal.Equal(generation) {
+		t.Fatalf("the refused stack changed the mixed repair generation: got %s, want %s", afterRefusal, generation)
+	}
+	fake.mu.Lock()
+	fake.reply = nil
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded read with a definite answer: %v", err)
+	}
+	if reads := windowGitHubReadsOf(fake); reads.direct != before.direct+2 || reads.lists != before.lists {
+		t.Fatalf("the definite answer did not come from the next bounded read: before both passes %+v, after %+v", before, reads)
+	}
+	if got := windowMergeableOf(t, r, 7); got != "head-7b" {
+		t.Fatalf("the definite read stored mergeability for %q, want head-7b", got)
+	}
+	if got := windowRepairNumbers(t, r); len(got) != 0 {
+		t.Fatalf("after the definite answer the owed repairs = %v, want none", got)
+	}
 }
 
 // A push to the base has every open pull request's mergeable read at the new base by the next
@@ -524,6 +653,162 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A push whose body was too large for one message reaches the window as a marker, and the
+// marker's envelope still holds the listener's fields of that push, its force flag among them. The
+// window moves the base by that flag, as it does for a push with its body: an ordinary push keeps
+// every file list of the base, and a force push drops them as a confirmed rewrite. Only a marker
+// whose envelope names no force flag counts as a move the window cannot judge.
+//
+// Fails where the marker's force flag is dropped: an ordinary push drops both lists as an uncertain
+// move, which the catch-up allowance of 360 requests an hour then reads again.
+func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, forced string
+		reads        []int
+		records      int
+		uncertain    bool
+	}{
+		{name: "an ordinary push", forced: "false", reads: []int{1, 1}},
+		{name: "a force push", forced: "true", reads: []int{2, 2}, records: 1},
+		{name: "a marker that names no force flag", reads: []int{2, 2}, records: 1, uncertain: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			g.mu.Lock()
+			g.base = "base-2"
+			g.mu.Unlock()
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			marker := windowTestPushMarker(t, "main", "base", "base-2", row.forced)
+			if _, err := in.route(ctx, nil, &marker); err != nil {
+				t.Fatalf("route the marker: %v", err)
+			}
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+				t.Fatalf("the repair pass after the marker: %v", err)
+			}
+			var base string
+			var records int
+			var uncertain bool
+			if err := r.pool.QueryRow(ctx, `select base_sha,
+					(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets'),
+					(select coalesce(bool_or(uncertain), false) from merge_window_base_force_pushes where repo = 'acme/widgets')
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records, &uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || uncertain != row.uncertain || base != "base-2" {
+				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded (uncertain %t) and the stored base is %q; want %v, %d (uncertain %t) and base-2",
+					got, records, uncertain, base, row.reads, row.records, row.uncertain)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if len(g.comparisons) != 0 {
+				t.Errorf("GitHub was asked to compare %q, want no comparison: the marker moved the stored base", g.comparisons)
+			}
+		})
+	}
+}
+
+// A push marker takes the force flag, the push time and a deleted branch's zero tip from its
+// envelope's fields only where those fields are the same push's: the same repository, branch, and
+// old and new tips. The listener's marker keeps no zero tip of either object format, so a deletion
+// matches a zero tip of its fields as wide as its old tip, and its force flag counts only as true or
+// false. A marker that names no new tip and takes no fields stays a move the window cannot judge.
+//
+// Fails where the window takes the flag from the fields of another push, or drops a deletion's zero
+// tip, of either object format, and so records the deletion as a move it cannot judge.
+func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
+	t.Parallel()
+	zero := strings.Repeat("0", 40)
+	zero256 := strings.Repeat("0", 64)
+	for _, row := range []struct {
+		name, before, after, forced, wantAfter, wantForced, wantPushedAt string
+		edit                                                             func(map[string]string)
+		wantMoved                                                        bool
+	}{
+		{name: "an ordinary push", before: "base", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: windowTestPushedAt},
+		{name: "a branch deletion", before: strings.Repeat("b", 40), after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
+		{name: "a SHA-256 branch deletion", before: strings.Repeat("a", 64), after: zero256, forced: "false",
+			wantAfter: zero256, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
+		{name: "neither marker nor payload names the old tip", after: "base-2", forced: "true", wantAfter: "base-2"},
+		{name: "neither marker nor payload names the new tip", before: "base", forced: "true", wantMoved: true},
+		{name: "the marker omits the new tip and the payload names a nonzero tip", before: strings.Repeat("b", 40), forced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = strings.Repeat("c", 40) }},
+		{name: "the payload names a zero tip of the other object format", before: strings.Repeat("b", 40), forced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = zero256 }},
+		{name: "the fields of a push to another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = "base-3" }},
+		{name: "the fields of another repository", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["repo"] = "acme/gadgets" }},
+		{name: "the fields of a push to another branch", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["ref"] = "refs/heads/main" }},
+		{name: "the fields of a push from another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["before"] = "base-1" }},
+		{name: "the fields of another event", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["kind"] = "pr" }},
+		{name: "a zero timestamp", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantForced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["pushed_at"] = "1970-01-01T00:00:00Z" }},
+		{name: "a force flag that is neither true nor false", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: windowTestPushedAt, wantMoved: true,
+			edit: func(p map[string]string) { p[contracts.GithubPushForcedField] = "yes" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			marker := windowTestPushMarker(t, "release", row.before, row.after, row.forced)
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(marker.Payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if row.edit != nil {
+				row.edit(payload)
+			}
+			source, err := windowSourceOf([]string{"acme/widgets", "acme/gadgets"}, &marker, payload, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, moved := windowPushMovesBase(source.p)
+			if source.p["after"] != row.wantAfter || source.p[contracts.GithubPushForcedField] != row.wantForced ||
+				source.p["pushed_at"] != row.wantPushedAt || moved != row.wantMoved {
+				t.Errorf("the marker's push has new tip %q, force flag %q and push time %q, and moves the base %t; want %q, %q, %q, and %t",
+					source.p["after"], source.p[contracts.GithubPushForcedField], source.p["pushed_at"], moved, row.wantAfter, row.wantForced, row.wantPushedAt, row.wantMoved)
+			}
+		})
+	}
+}
+
+const windowTestPushedAt = "2026-12-30T12:00:00Z"
+
+func windowTestPushMarker(t *testing.T, branch, before, after, forced string) contracts.Envelope {
+	t.Helper()
+	raw, err := os.ReadFile(pushFixture)
+	if err != nil {
+		t.Fatalf("read the push fixture: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode the push fixture: %v", err)
+	}
+	body["ref"], body["before"], body["after"] = "refs/heads/"+branch, before, after
+	delete(body, contracts.GithubPushForcedField)
+	if forced != "" {
+		body[contracts.GithubPushForcedField] = forced == "true"
+	}
+	body["repository"] = map[string]any{
+		"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": float64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix()),
+	}
+	delivery := testID(t)
+	input := contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
+	items := contracts.GithubEnvelopes(input, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("a push to %s makes %d envelopes, want 1", branch, len(items))
+	}
+	marker := contracts.GithubBodyMarker(items[0], input, 2<<20, "past max_payload")
+	if err := marker.Validate(); err != nil {
+		t.Fatalf("the marker of a push to %s: %v", branch, err)
+	}
+	return marker
 }
 
 func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head string) {

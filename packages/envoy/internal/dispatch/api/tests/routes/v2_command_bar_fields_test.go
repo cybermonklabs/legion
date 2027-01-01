@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -115,7 +116,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 			t.Fatalf("search %q: status=%d body=%s", row.query, response.Code, response.Body.String())
 		}
 		var hit *displaymodel.SearchResult
-		for _, result := range apitest.DecodeBody[api.SearchResultsV2ForTest](t, response).Items {
+		for _, result := range apitest.DecodeBody[search.SearchResultsV2ForTest](t, response).Items {
 			if result.Kind == row.kind && result.ID == row.id {
 				hit = &result
 			}
@@ -142,14 +143,15 @@ func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 		}
 		return fields[at]
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, core.GoingActionsPathForTest, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/going-actions", nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", core.GoingActionsPathForTest, response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/going-actions: status=%d body=%s", response.Code, response.Body.String())
 	}
+	testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodGet, Pattern: "/api/v2/going-actions"}}, response)
 	actions := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response).Items
 	at := slices.IndexFunc(actions, func(action core.GoingActionV2ForTest) bool { return action.Action == "dispatch_issue_update" })
 	if at < 0 {
-		t.Fatalf("GET %s holds no dispatch_issue_update: %s", core.GoingActionsPathForTest, response.Body.String())
+		t.Fatalf("GET /api/v2/going-actions holds no dispatch_issue_update: %s", response.Body.String())
 	}
 	request := actions[at].Request
 	bound := func(value *float64) float64 {

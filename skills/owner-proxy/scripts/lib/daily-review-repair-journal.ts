@@ -7,11 +7,13 @@ import {
   text,
   time,
 } from "./daily-review-repair-contract.ts";
-import { appendRunReportOnce, withDailyReportDelivery } from "./daily-run-report-file.ts";
+import { withDailyReportDelivery } from "./daily-run-report-file.ts";
 import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
-import { type Ledger, LedgerConflictError, sameItem } from "./ledger.ts";
+import { type Ledger, LedgerConflictError } from "./ledger.ts";
+import { matchesLifecycleItem as sameItem } from "./ledger-order.ts";
+import { appendRunReportOnce } from "./run-report-file.ts";
 
 const journalType = "review_repair_attempt";
 

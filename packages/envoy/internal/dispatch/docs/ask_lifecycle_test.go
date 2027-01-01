@@ -70,7 +70,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	copiedBefore := documentText(t, service, copied)
 	versionsBefore := documentVersions(t, service, original, copied)
 	closer := model.Actor{Kind: "user", ID: "carol"}
-	withdrawn := []model.Ask{withdrawnAsk(region, closer), withdrawnAsk(transport, closer)}
+	withdrawn := []asks.Ask{withdrawnAsk(region, closer), withdrawnAsk(transport, closer)}
 
 	writeIssueAskStates(t, service, withdrawn, closer, false)
 	originalWant := strings.NewReplacer(
@@ -121,7 +121,7 @@ func TestWritingIssueAskStatesWritesTheFirstOfTwoBlocksUnderAnAsksID(t *testing.
 		t.Fatalf("the document holds %d blocks under region, want the ask's and its pasted copy:\n%s", count, pastedBefore)
 	}
 	closer := model.Actor{Kind: "user", ID: "carol"}
-	withdrawn := []model.Ask{withdrawnAsk(region, closer)}
+	withdrawn := []asks.Ask{withdrawnAsk(region, closer)}
 	resolved := `:::ask{#region urgency="med" multiple="false" state="resolved"}`
 
 	writeIssueAskStates(t, service, withdrawn, closer, false)
@@ -197,7 +197,7 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 						return fmt.Errorf("apply the edit: %w", err)
 					}
 				}
-				return service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(region, closer)}, closer, true)
+				return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, true)
 			})
 			if err != nil {
 				t.Fatalf("write the close's ask states: %v", err)
@@ -236,7 +236,7 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 			writeThroughLedger(t, service, artifactID, session, freshBlock, withSnapshotVersion)
 			closeTestIssue(t, service)
 			closer := model.Actor{Kind: "user", ID: "carol"}
-			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
+			writeIssueAskStates(t, service, []asks.Ask{withdrawnAsk(region, closer)}, closer, true)
 			load := func(what string) {
 				t.Helper()
 				if err := service.srv.Apply(withOwnerVerified(ctx), artifactID, func(*crdt.Doc, func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
@@ -293,7 +293,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			}
 
 			closer := model.Actor{Kind: "user", ID: "carol"}
-			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
+			writeIssueAskStates(t, service, []asks.Ask{withdrawnAsk(region, closer)}, closer, true)
 			closeTestIssue(t, service)
 			waitFor(t, 30*time.Second, "the closed issue's room state to be released", func() bool {
 				state := service.lockExistingState(artifactID)
@@ -306,7 +306,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 
 			reopenTestIssue(t, service)
 			reopener := model.Actor{Kind: "user", ID: "dave"}
-			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
+			writeIssueAskStates(t, service, []asks.Ask{region}, reopener, false)
 			versionsBefore := len(documentVersions(t, service, artifactID))
 			if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
@@ -392,7 +392,7 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 			}
 
 			closer := model.Actor{Kind: "user", ID: "carol"}
-			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
+			writeIssueAskStates(t, service, []asks.Ask{withdrawnAsk(region, closer)}, closer, false)
 			want := strings.Replace(before,
 				`:::ask{#region urgency="med" multiple="false"}`, `:::ask{#region urgency="med" multiple="false" state="resolved"}`, 1)
 			if want == before {
@@ -424,9 +424,9 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 
 	closer := model.Actor{Kind: "user", ID: "carol"}
 	withdrawn := withdrawnAsk(region, closer)
-	writeIssueAskStates(t, service, []model.Ask{withdrawn}, closer, false)
+	writeIssueAskStates(t, service, []asks.Ask{withdrawn}, closer, false)
 	resolution, _ := json.Marshal(withdrawn.Resolution)
-	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'resolved', resolution = $2 where id = $1`, region.ID, resolution); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `select by_hand.settle($1, 'resolved', null, $2)`, region.ID, resolution); err != nil {
 		t.Fatalf("withdraw the region ask: %v", err)
 	}
 	closeTestIssue(t, service)
@@ -437,11 +437,11 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	}
 
 	reopenTestIssue(t, service)
-	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = $1`, region.ID); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `select by_hand.settle($1, 'open')`, region.ID); err != nil {
 		t.Fatalf("restore the region ask: %v", err)
 	}
 	reopener := model.Actor{Kind: "user", ID: "dave"}
-	writeIssueAskStates(t, service, []model.Ask{blockAskOn(t, service, original, "region")}, reopener, false)
+	writeIssueAskStates(t, service, []asks.Ask{blockAskOn(t, service, original, "region")}, reopener, false)
 	for _, document := range documents {
 		if text, latest := documentText(t, service, document), latestVersionMarkdown(t, service, document); text != latest {
 			t.Fatalf("the reopened document renders\n%s\nwant its latest version\n%s", text, latest)
@@ -524,14 +524,14 @@ func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	}
 }
 
-func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
+func withdrawnAsk(ask asks.Ask, closer model.Actor) asks.Ask {
 	ask.State = "resolved"
 	ask.Answer = nil
 	ask.Resolution = &model.AskResolution{Kind: "withdrawn", Actor: closer, Reason: "Withdrawn by the close of DOC-1.", At: time.Now().UTC()}
 	return ask
 }
 
-func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor model.Actor, stripUnindexed bool) {
+func writeIssueAskStates(t *testing.T, service *Service, asks []asks.Ask, actor model.Actor, stripUnindexed bool) {
 	t.Helper()
 	err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
@@ -601,7 +601,7 @@ func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID st
 	}
 }
 
-func setEarlierReleasesAskAttributes(node *pmdoc.Node, ask model.Ask) {
+func setEarlierReleasesAskAttributes(node *pmdoc.Node, ask asks.Ask) {
 	view := pmdoc.AskOf(node)
 	view.SetState(pmdoc.AskState(ask.State))
 	if ask.State != asks.StateAnswered || ask.Answer == nil {

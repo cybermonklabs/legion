@@ -77,9 +77,9 @@ each issue's pod (every role of it alike) and the image probe's.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
   A kept pod uses its recorded overlays, subject to the mount checks below.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
-  A spend row names an arm (`legion.arms`, below), an issue or a role where the collector keeps it.
+  A spend row names an arm (`legion.arms`, below), an issue, a role or a repository where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
-  The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which the runtime writes itself — naming that one member by its place among the value's comma-separated members (`its member 2 …`) and what is wrong with it, never a member as written: the member refused fits no grammar of the variable and can be a credential pasted there, and the rest of the value is nobody's business.
+  The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role`, `legion.repository` or `legion.arms`, which the runtime writes itself — naming that one member by its place among the value's comma-separated members (`its member 2 …`) and what is wrong with it, never a member as written: the member refused fits no grammar of the variable and can be a credential pasted there, and the rest of the value is nobody's business.
   One such member costs the launch every attribute of the variable, the operator's own project attribute among them, because the detector's caller catches the throw with an empty hand, and `legion config check` gives boot's verdict before a restart.
   Like every `pod.env` variable, the attributes reach a role with the start command of its next generation, in no pod specification, so no pod is replaced.
   [`deploy/kubernetes/operator-route/`](../../deploy/kubernetes/operator-route/README.md) is an example of one, the one the Go live harnesses run on:
@@ -118,7 +118,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Percent-encode such a credential's `/`, `?` and `#`, or give the dashboard address with no credential.
   A refused value with an `@`, a `?` or a `#` is named without its userinfo, query and fragment.
   A query or a fragment loads: an agent's links then fall back to `dispatch://` references.
-  Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the token files](../../packages/envoy-client/README.md#the-dispatch-commands-token-files)).
+  Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the `dispatch` command](../../packages/envoy-client/README.md#the-dispatch-command)).
   An agent's `slack_post` refuses a post linking an address inside the cluster.
   Like every `pod.env` variable, it reaches an agent with the start command of its next generation, so set it in the same restart that installs this release, which relaunches the controller once.
   To hand a later change to a running agent, start its next generation with `legion claims stop` and then `legion claims retry`, which resumes its session; the stop cuts off a turn that runs, so stop the agent between turns.
@@ -128,15 +128,18 @@ each issue's pod (every role of it alike) and the image probe's.
   an issue still waiting for a slot leaves the waiting line, because the next admission pass ends the start it was owed, unless a relaunch of that worker queued before the stop is still waiting to run.
   A stop is no claim failure, so the stop writes no workflow fact and the issue's architect is not told.
   What starts a stopped phase worker again is the workflow's own next start of its role:
-  a backward move into its phase, the admission pass's return of a parent from `awaiting_children` into its phase once no Dispatch child under it is open, the first run of a re-admitted tree (the root's promotion, or the admission pass that finds the tree running when its design gate opened first), or a production check's look after the issue's merge;
-  the retry of a held issue is a fifth, and it starts the worker only after something else has held the issue, since the stop holds nothing.
+  a backward move into its phase, the admission pass's return of a parent from `awaiting_children` into its phase once no Dispatch child under it is open, or the first run of a re-admitted tree (the root's promotion, or the admission pass that finds the tree running when its design gate opened first);
+  the retry of a held issue is a fourth, and it starts the worker only after something else has held the issue, since the stop holds nothing.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
-  `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
-  The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
+  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name, `projects/<project>/topics/<topic>`, or `LEGION_ALERT_SNS_TOPIC_ARN` to the Amazon Resource Name (ARN) of a standard Amazon Simple Notification Service topic.
+  On Google Kubernetes Engine, the daemon publishes through Application Default Credentials as the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+  Grant that principal `roles/pubsub.publisher` on the Google topic.
+  For Amazon Simple Notification Service, grant the daemon's AWS identity `sns:Publish` on the named topic.
+  [Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) describes the message and how the daemon handles publish errors.
   The daemon never tells the controller an alert.
-  With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
+  With both variables unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`).
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.
@@ -185,7 +188,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
   `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
   A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
-  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
+  The task stops where it stands and its running step's worker stops.
+  The issue is held `task-stopped`, and the owner receives one `task-stopped` notice with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
   A root that waits on a person before its first step is stopped when it moves into a step of such a role.
   A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
   A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
@@ -251,7 +255,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
     A supervisor release also names `joinedAt`, the original join time.
-    A restored launch also names `keptPlace`.
+    A restored launch also names `KeptPlace`.
 
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.
@@ -346,15 +350,14 @@ each issue's pod (every role of it alike) and the image probe's.
   It uses the recorded entries in order, followed by the unit's arm files the pod holds, subject to the mount checks below.
   The current configuration may name files under mounts that the pod was created too early to have.
   Passing those paths would prevent Oh My Pi from starting because it refuses a missing overlay.
-  The daemon then sends the worker settings file with each Oh My Pi issue role's launch, including a relaunch in a kept pod whose image predates the setting.
+  The daemon also sends its own settings file with each launch on Oh My Pi, including a relaunch in a kept pod, and lists it first.
   The launcher stages the file in the role's private generation directory.
-  When no configured entry survives filtering, the worker settings file is the only entry.
-  The controller can still receive an empty list.
+  When no configured entry survives filtering, that file is the only entry.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
   A recorded entry under a mount whose files the template does not show is told even after its key left the ConfigMap or Secret, and Oh My Pi then refuses to start, as it did before the record existed.
-  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which replaces it only over a clean read of its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which asks the pod's roles to push first and does not read its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   The controller's own pod, which no round covers, keeps the entries until a launch replaces it, which its next launch that installs nothing does once the operator's volumes or mounts change ("Turning it on" below).
 
 - **Which files a kept pod holds.**
@@ -437,7 +440,6 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a memory-group role is given.**
   Memory overlays follow the operator and role files.
   In a kept pod, the launcher includes only the configured overlays the pod has.
-  The runtime's worker settings file follows the memory overlays.
   The system prompt, the file `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
   The controller is in no memory group whatever the mode says, since a memory group is a tree's and the controller runs in none;
   a role of a tree drawn `none` is told exactly what it was told before the block existed; and a block with no `instructions` appends nothing.
@@ -525,17 +527,24 @@ each issue's pod (every role of it alike) and the image probe's.
   Remove the hash declarations and the dated shipment declaration before rolling back the daemon image.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
-  `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.
-  The owner of a `default` issue can edit only the text of a running task; other `register_plan` calls and `stop_task` are answered `409 PLAN_NOT_TAKEN`.
+  `owner`'s issues take the plan their owner gives with `register_plan`, `default`'s issues normally run the project's `default_steps`, and an `owner-alone` issue is done by its owner alone, as both its implementer and its acceptance.
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
-  the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, a word other than those two, and `owner-alone`, the owner doing the whole issue itself in one step, which this release does not carry out.
+  the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, and a word other than those three.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
 
+- **Which repository each model call worked in.**
+  A launch of an issue's role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES` after its role: the repository of the launch's task, or the issue's for a launch without a task, as `owner/name` (`legion.repository=acme/widgets` once decoded).
+  The value is in lower case, whatever case GitHub gives the name: an issue's record holds GitHub's spelling and a task's placement Dispatch's lower case, and one repository is one value.
+  After a configured rename (`repository_renames`), the rename pass leaves an issue's record on the old name while the runtime keeps its pod or volume, and the launch still works the checkout under that name; a task's placement names the old name for as long as Dispatch does.
+  The value names the new one once the rename pass's own reading confirms that GitHub serves the repository under it; until then it names the old one.
+
 - **Which arm each model call ran in.**
-  A launch in an arm of a declared experiment carries `legion.arms` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.issue` and `legion.role`: one `<experiment>:<variant>` for each arm whose every overlay it runs with, comma-joined in the order the project's file declares the experiments (`legion.arms=memory:memory,plan-length:long` once decoded).
+  A launch in an arm of a declared experiment carries `legion.arms` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.issue`, `legion.role` and `legion.repository`: one `<experiment>:<variant>` for each arm whose every overlay it runs with, comma-joined in the order the project's file declares the experiments (`legion.arms=memory:memory,plan-length:long` once decoded).
   A launch that keeps a pod and is not told every file of an arm names that arm nowhere: it starts with the arm's files that pod holds, some or none, and its one line for what it leaves out names the arm in `notCarried` ("The line a kept launch writes for what it leaves out" above).
   The arm's instructions still end that launch's prompt, since the daemon writes them, so such a launch runs with part of its arm and is named in none.
   A role an experiment's `roles` leaves out names none of its arms, and a launch in no arm carries no such pair.
@@ -561,7 +570,6 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a role of a drawn unit is given.**
   An arm's `config_files` follow the operator and role files in the order the project declares its experiments.
   A kept pod receives the configured overlays it has.
-  The runtime lists the worker settings file last.
   Its system prompt, the file its one `--append-system-prompt` names, ends with each such arm's `instructions`, in that same order, after the deployment's own.
   The daemon reads every declared arm's `instructions` at boot, refuses a file it cannot read or that holds nothing, and keeps its own copy under the state directory, so no pod reads the operator's file;
   it reads each file into that copy again before every launch, so an edit reaches the next launch with no restart and replaces no pod, where the file is in a directory mount rather than a `subPath` one.
@@ -901,12 +909,14 @@ If the volume fills, a new key write can fail for any slot without deleting the 
 - **Settings order.**
   Oh My Pi reads `PI_CONFIG_FILES` in order.
   Later files take precedence over earlier files and all overlay files take precedence over a repository's `.omp/config.yml`.
-  The list starts with the operator's files, then the role's own files, then the unit's experiment or memory overlays.
-  For Oh My Pi issue roles, the runtime stages a worker settings file and lists it last, even on a launch in a kept pod.
-  The file sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding any earlier values.
+  The list starts with the daemon's own settings file, then the operator's files, then the role's own files, then the unit's experiment or memory overlays.
+  The daemon stages its file for every launch on Oh My Pi, the controller's and one in a kept pod included, so the list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
+  The file sets `tools.intentTracing` to `true`, so that Dispatch's live view titles a tool call with the agent's own words, `task.crossInstance` to `false`, so that no agent reads another's output or starts a turn in it past the daemon, and `tools.textToolCalls` to `false`.
+  An operator's file that names one of these keys wins.
+  For a kept pod that still runs Oh My Pi 18, it also sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`; Oh My Pi 19.9 has no such settings.
   The shim passes the list through.
-  The controller and Claude Code launches receive no worker settings file.
-  Oh My Pi's defaults still govern other unset keys, including `async.enabled`.
+  A launch on another program receives no such file.
+  Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:
   an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).

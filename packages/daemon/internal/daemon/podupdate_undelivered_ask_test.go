@@ -46,7 +46,7 @@ func TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCuto
 	}
 	if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 		Role: claim.RoleImplementer, Round: podUpdateRound, Pod: podUpdatePod,
-		Text: supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound),
+		Text: supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound, false),
 	}); err != nil || !written {
 		t.Fatalf("queue the earlier release's ask = %t, %v; want it written", written, err)
 	}
@@ -221,7 +221,7 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
+			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound, false)
 			for range 2 {
 				if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 					Role: claim.RoleImplementer, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
@@ -282,7 +282,7 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
-			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
+			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound, false)
 			if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 				Role: tc.role, Claim: tc.queued, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
 			}); err != nil || !written {

@@ -7,6 +7,7 @@ owner:
   email: <owner-email>
   github: <owner-login>
 ledger: dispatch://<PROJECT>
+report_to: dispatch://<ISSUE>
 model: <model-id>
 kinds:
   approvals: shadow
@@ -22,7 +23,8 @@ kinds:
 | `model` | Required model identifier for judging. |
 | `kinds` | Set each of `approvals`, `questions`, `code_owner_reviews` and `deployments` to `off`, `shadow` or `decide`. These four keys have no default. |
 | `instructions` | Optional prose for the judge to apply to the item. |
-| `principles` | Optional mapping with exactly one nonempty `path`, `document` or `text`. Use a file path, a Dispatch document reference or inline prose, respectively. |
+| `specs` | Maps project keys to lists of Dispatch document references. A list may name a document from another project. The judge uses the last approved version of each listed document. |
+| `principles` | Optional mapping with exactly one nonempty `path`, `document` or `text`. The judge reads it when the project has no approved Spec document. |
 | `projects.<PROJECT>` | Optional overrides for `kinds`, `instructions` and `principles`. Missing fields inherit from the owner. A GitHub item uses the project whose Dispatch `default_repo` matches its repository. |
 | `github.orgs`, `github.teams` | Organizations and `organization/team` slugs that identify the review scope. Both default to an empty list. |
 | `github.deploy_repositories` | Repository names in `organization/repository` form. To name a custom preview artifact, use an entry with `repository` and `preview_artifact`. The list defaults to empty, and the artifact name defaults to `preview`. |
@@ -33,15 +35,22 @@ kinds:
 | `sample` | Fraction of eligible items sent to the owner for an independent answer, from zero to one. Defaults to `0.10`. |
 | `shadow_minimum_answers` | Minimum answers by the owner for each kind's measurement. Defaults to 20 for `approvals` and `questions`, and 10 for `code_owner_reviews` and `deployments`. |
 | `review_at` | Daily review time in UTC in `HH:MMZ` form, `"03:00Z"` by default. |
-| `report_to` | Optional Dispatch issue for an isolated sink test. The launcher records the exact bound `http://127.0.0.1:<port>` origin in a private `0600` file and sets `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION` to its absolute path. The subprocess uses that same origin for `DISPATCH_URL`. Leave this setting unset on deployed runs. |
-| `report_project` | Legacy Dispatch project for report asks. Leave this unset on deployed runs. |
+| `report_to` | Required destination for failure notices. Use `dispatch://<ISSUE>` or `file:<path>`. Relative file paths resolve from the config directory. |
+| `report_ceiling` | Positive integer. Defaults to 3. The last notice covers all remaining new causes from the wake. |
+| `learning` | `off` or `propose`. Defaults to `off`. |
+| `learning_to` | The Dispatch learning issue. Required when `learning` is `propose`. |
 | `due` | Follow-through durations, by key. Defaults to `approval: 4h`, `answer: 4h`, `code_owner_review: 6h` and `deployment: 2h`. |
 
-Daily reports and run failures are recorded in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`.
-The isolated sink test records each failure there before attempting its optional comment.
-In an isolated Dispatch test, a reader can respond to the daily report with a direct reply that starts with the correction prefix beside an act.
+Each wake groups failures by type and by the source, item, or grant that failed.
+Further occurrences of an open cause add details to the ledger.
+A source recovery notice lists the items found after the outage.
+A cause can send another notice after a complete wake observes that it has cleared.
+A notice that would exceed 50 items or 32,000 JavaScript string code units gives the counts and the first items.
+The full list is a linked document on the configured issue or stays in the configured report file.
+File destinations receive JSON lines. Dispatch destinations require the bound `http://127.0.0.1:<port>` origin in `DISPATCH_URL` and a matching private `0600` attestation file named by `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION`.
+The proxy keeps its delivery journal in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`.
 
-After an act succeeds, the manual cover runs `owner-proxy record --cover-act-json - --config <path>` from its own session.
+After an act succeeds, the manual cover runs `owner-proxy record-cover-act --entry-json - --config <path>` from its own session.
 The JSON input contains `kind`, `item`, `revision`, `acted_at`, `answer`, and the source receipt `link`, with `project` when known.
 The report compares the recorded act with the proxy verdict for the same item and revision.
 

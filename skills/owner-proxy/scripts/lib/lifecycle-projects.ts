@@ -2,19 +2,13 @@ import { captureCommand } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { field } from "./json.ts";
 
-async function readProjectRows(path: string): Promise<unknown> {
-  const result = await captureCommand(["dispatch", "api", "--path", path], {
+export async function readProjectRepositories(): Promise<Record<string, string>> {
+  const result = await captureCommand(["dispatch", "api", "--path", "/api/v1/projects"], {
     timeoutMs: 30_000,
   });
   if (result.code !== 0)
     throw new Error(`Could not read project repositories: ${result.stderr.trim()}`);
-  return JSON.parse(result.stdout);
-}
-
-export async function readProjectRepositories(
-  read: (path: string) => Promise<unknown> = readProjectRows
-): Promise<Record<string, string>> {
-  const rows = await read("/api/v1/projects");
+  const rows: unknown = JSON.parse(result.stdout);
   if (!Array.isArray(rows))
     throw new Error("Dispatch answered without a list of project repositories");
   return Object.fromEntries(

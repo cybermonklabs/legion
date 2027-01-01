@@ -1,5 +1,5 @@
-import type { CommandResult } from "./commands.ts";
-import { asObject, stringField } from "./json.ts";
+import type { CommandResult } from "./command-process.ts";
+import { asObject, field, stringField } from "./json.ts";
 
 export class DispatchCreateRefused extends Error {
   override name = "DispatchCreateRefused";
@@ -9,15 +9,15 @@ export class DispatchCreateRefused extends Error {
   }
 }
 
-export class DispatchPublicationUnconfirmed extends Error {
-  override name = "DispatchPublicationUnconfirmed";
-
-  constructor(
-    readonly state: "committed_unattributed" | "unknown",
-    readonly requestKey: string
-  ) {
-    super("Dispatch could not confirm a publication receipt");
-  }
+export function matchesDispatchCreateActor(author: unknown, session: string): boolean {
+  const act = field(author, "act");
+  const token = field(act, "token_id");
+  return (
+    field(author, "kind") === "session" &&
+    field(author, "id") === session &&
+    field(author, "proven") === true &&
+    (act == null || (asObject(act) !== null && (token === undefined || token === "")))
+  );
 }
 
 export type DispatchCreateOutcome =

@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "excerpt": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GraphExcerpt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "node": {
+      "$ref": "#/components/schemas/GraphNode"
+    }
+  },
+  "required": [
+    "node",
+    "excerpt"
+  ],
+  "type": "object"
+}

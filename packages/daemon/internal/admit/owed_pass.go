@@ -74,13 +74,30 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
 
-func (a *operation) beginPass() *passRun {
+func (a *Admission) keepUnadopted(ctx context.Context, roots []string) {
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.leftQueued = roots
+	})
+	if len(roots) != 0 {
+		a.oweOnce(ctx, false, false)
+	}
+}
+
+func (a *Admission) leftUnadopted() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.leftQueued
+}
+
+func (a *operation) beginPass(settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 {
+	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 {
 		seen = a.paid
 	}
 	a.mu.Unlock()
@@ -89,7 +106,7 @@ func (a *operation) beginPass() *passRun {
 	return a.fact.pass
 }
 
-func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
+func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
 	a.mu.Lock()
 	unsettled := a.unsettled
 	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
@@ -97,54 +114,12 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
-		return nil, nil
-	}
-	if stale || !owes {
-		return nil, nil
-	}
-	_, released, err := a.promote(ctx, tx)
-	return released, err
-}
-
-func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice)
-	if err != nil || pending {
-		return err
-	}
-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt)
-	if err != nil {
-		return err
-	}
-	row.CreatedAt = now
-	return a.store.Enqueue(ctx, tx, row)
-}
-
-func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
-	if a.fact.pass == nil {
 		return nil
 	}
-	held, covered, err := record.HeldTodoWake(ctx, tx, a.project)
-	if err != nil || held.ID == 0 {
-		return err
+	if stale || !owes {
+		return nil
 	}
-	var session string
-	if !covered {
-		session, err = a.store.ControllerSession(ctx, tx, a.project)
-		if err != nil {
-			return err
-		}
-	}
-	if session != "" {
-		judged, err := final()
-		if err != nil {
-			return err
-		}
-		if a.slotFree(judged) {
-			_, err = a.store.ExpediteOutbox(ctx, tx, held, held.CreatedAt.Add(todoWakeDelay))
-			return err
-		}
-	}
-	_, err = a.store.DropOutboxRow(ctx, tx, held)
+	_, _, err := a.promote(ctx, tx)
 	return err
 }
 
@@ -184,6 +159,14 @@ func (a *Admission) oweOnce(ctx context.Context, wrote, repairs bool) {
 	if !a.addDebt(ctx, wrote, repairs) {
 		afterCommitBeforeNextFact(ctx, func() { a.oweDebt(wrote, repairs) })
 	}
+}
+
+func (a *Admission) lockOrOwePass(ctx context.Context, tx pgx.Tx, copied record.Issue) (bool, error) {
+	stands, err := a.store.LockCurrentIssue(ctx, tx, copied)
+	if err == nil && !stands {
+		a.oweOnce(ctx, false, false)
+	}
+	return stands, err
 }
 
 func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {

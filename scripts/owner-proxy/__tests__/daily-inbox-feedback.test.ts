@@ -21,6 +21,7 @@ writeFileSync(
   configPath,
   `owner: {email: owner@example.test, github: example-owner}
 ledger: ${join(directory, "ledger.md")}
+report_to: file:owner-notices.jsonl
 model: example-model
 kinds: {questions: shadow, approvals: off, code_owner_reviews: off, deployments: off}
 projects:

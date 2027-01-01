@@ -1,0 +1,16 @@
+# nats-session-list-look-moves-its-find: each refused try of the other list starts its look again, so a program that tries often enough never gets in.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherTryKeepsTheOpenLook
+# package: ./cmd/cipherd/
+# must fail: TestRestartedProgramChangesListAfterAbsentLook/on/tcp
+# must fail: TestRestartedProgramChangesListAfterAbsentLook/on/websocket
+--- a/packages/envoy/internal/cipher/sessionlist/looks.go
++++ b/packages/envoy/internal/cipher/sessionlist/looks.go
+@@ -68,7 +68,6 @@
+ 			insert into ` + s.looks() + ` as look (session) select $1::text from held where held.projects or held.access or held.identity
+ 			on conflict (session) do update set
+ 				generation = excluded.generation, found_at = null, stamp = null, first_absent = '{}', second_absent = '{}', finished_at = null
+-			where look.stamp <> (select held.stamp from held)
+ 		)
+ 		select held.projects, held.access, held.identity from held`
+ }

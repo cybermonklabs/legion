@@ -14,6 +14,13 @@ export function secondTimeNote(made: string): string {
   return `With a Retry, it can be ${made} twice.`;
 }
 
+export const SAME_KEY_CHANGE_NOTE = `Retry sends it again. If you retry within ${KEY_HOURS} hours of the first try, Dispatch makes this change only once. After ${KEY_HOURS} hours, a Retry is a new write, so check first that nobody has made a newer change.`;
+
+export const EXPIRED_CHANGE_NOTE = `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. Check first that nobody has made a newer change.`;
+
+export const SECOND_CHANGE_NOTE =
+  "A Retry can make this change a second time, so check first that nobody has made a newer change.";
+
 export const UNKEYED_RETRY_NOTE =
   "A Retry sends the same change again, which is the same however often it is made.";
 

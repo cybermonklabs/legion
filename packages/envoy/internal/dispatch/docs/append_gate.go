@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ type documentCursor interface {
 	resolved(ctx context.Context) error
 	droppedRefusal() bool
 	outlivedDelete(deletes int64) bool
+	tookOthersAfter(version int64) bool
 }
 
 var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durable head", ErrServiceUnavailable)
@@ -112,7 +114,11 @@ type appendGate struct {
 	read appendGateRead
 }
 
-func queueAppendGate(b *pgx.Batch, room string, ceiling *int64) *appendGate {
+type statementQueue interface {
+	Queue(sql string, args ...any) *pgx.QueuedQuery
+}
+
+func queueAppendGate(b statementQueue, room string, ceiling *int64) *appendGate {
 	gate := &appendGate{room: room}
 	b.Queue(appendGateStatement, room, ceiling).QueryRow(gate.scan)
 	return gate
@@ -148,7 +154,7 @@ func updateAge(observed time.Time) time.Duration {
 	return time.Since(observed)
 }
 
-func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -181,9 +187,9 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
-			if holdsErr != nil {
-				return 0, 0, false, holdsErr
+			holds, err := replacedHistoryHolds(ctx, logger, tx, room, latest, updates, maxPending)
+			if err != nil {
+				return 0, 0, false, err
 			}
 			if holds {
 				return latest, admitted, true, nil
@@ -198,34 +204,93 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	return latest, admitted, false, nil
 }
 
+func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64) []BrowserUpdate {
+	behind := head > standOf(cursor).through
+	counted := slices.Clone(updates)
+	for index := range counted {
+		update := &counted[index]
+		if !update.ContentChanged && (behind || cursor.tookOthersAfter(update.othersMeasured)) {
+			update.ContentChanged = true
+			update.Credit = update.unmeasuredCredit
+		}
+	}
+	return counted
+}
+
+func putsIn(update []byte, content ...crdt.ContentKind) bool {
+	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind { return content }))
+	return errors.Is(crdt.ApplyUpdateV1(probe, update, nil), crdt.ErrContentNotAllowed)
+}
+
+func wroteTextOrBlock(update []byte) bool {
+	return putsIn(update, crdt.ContentKindString, crdt.ContentKindType)
+}
+
+func wroteWhileWaiting(parts ...[]byte) bool {
+	var inserted, deleted uint64
+	for _, part := range parts {
+		if len(part) == 0 {
+			continue
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(part)
+		if err != nil || putsIn(part, crdt.ContentKindString, crdt.ContentKindType, crdt.ContentKindFormat) {
+			return true
+		}
+		inserted += unitsOf(ids.Inserts)
+		deleted += unitsOf(ids.Deletes)
+	}
+	return deleted > inserted
+}
+
+func unitsOf(ids *crdt.IDSet) (units uint64) {
+	for _, client := range ids.Clients() {
+		for _, span := range ids.Ranges(client) {
+			units += span.Len
+		}
+	}
+	return units
+}
+
+func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
+	err = idleWhileLoading(ctx, tx, func() error {
+		return loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
+			holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending)
+			return err
+		}))
+	})
+	return holds && err == nil, err
+}
+
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
 	cuts, err := readGuardedCuts(ctx, q, room, head)
 	if err != nil {
 		return false, err
 	}
-	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
+	doc, err := documentThrough(ctx, logger, room, version, storedUpdates(q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
 	defer doc.Destroy()
-	guarded, err := cuts.guarded()
-	if err != nil {
-		return false, err
-	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := cuts.restore(ctx, doc); err != nil {
 		return false, err
 	}
 	if parksOrGuards(doc) {
 		return false, nil
 	}
 	for _, update := range updates {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
 		if parksOrGuards(doc) {
 			return false, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	return true, nil
 }

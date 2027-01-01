@@ -3,266 +3,342 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/sjawhar/envoy/infra/barrierread"
+	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/routes"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
-var roleLeaseKeys = []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
+var readFloor = strings.Repeat("a", 40)
+var readCommit = strings.Repeat("e", 40)
 
 func noStack(t *testing.T) barrierread.Opener {
-	return func(context.Context, routes.Target) (barrierread.Source, barrierread.Release, error) {
+	return func(string) (barrierread.Stack, error) {
 		t.Helper()
 		t.Fatal("the command opened a stack")
-		return nil, nil, nil
+		return barrierread.Stack{}, nil
 	}
 }
-
-var (
-	readFloor    = strings.Repeat("a", 40)
-	readRevision = strings.Repeat("b", 40)
-	readCommit   = strings.Repeat("e", 40)
-)
-
-const readImage = "registry.example/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
 type fakeStack struct {
-	authConf []byte
-	reads    []string
+	authConf  []byte
+	readUntil time.Time
 }
 
-func (f *fakeStack) read(what, namespace, name string) {
-	f.reads = append(f.reads, what+" "+namespace+"/"+name)
+func (f *fakeStack) StatefulSet(ctx context.Context, ns, name string) (barrierread.StatefulSet, error) {
+	f.readUntil, _ = ctx.Deadline()
+	return barrierread.StatefulSet{UID: "hub-uid", Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update", File: hubfile.File{ConfigMap: "hub-config", AuthConf: string(f.authConf)}}, nil
 }
-
-func (f *fakeStack) AuthConf(_ context.Context, namespace, configMap string) ([]byte, error) {
-	f.read("configmap", namespace, configMap)
-	return f.authConf, nil
+func (f *fakeStack) ControllerRevision(_ context.Context, _, _ string) (barrierread.ControllerRevision, error) {
+	d, err := core.DenyRenderDigestOf(f.authConf)
+	return barrierread.ControllerRevision{TemplateAnnotations: map[string]string{core.DenyRenderAnnotation: d}}, err
 }
-
-func (f *fakeStack) StatefulSet(_ context.Context, namespace, name string) (barrierread.StatefulSet, error) {
-	f.read("statefulset", namespace, name)
-	return barrierread.StatefulSet{Generation: 1, ObservedGeneration: 1, Replicas: 1, UpdateRevision: "example-nats-1"}, nil
-}
-
-func (f *fakeStack) ControllerRevision(_ context.Context, namespace, name string) (barrierread.ControllerRevision, error) {
-	f.read("controllerrevision", namespace, name)
-	digest, err := core.DenyRenderDigestOf(f.authConf)
-	if err != nil {
-		return barrierread.ControllerRevision{}, err
-	}
-	return barrierread.ControllerRevision{TemplateAnnotations: map[string]string{core.DenyRenderAnnotation: digest}}, nil
-}
-
-func (f *fakeStack) Pod(_ context.Context, namespace, name string) (barrierread.Pod, error) {
-	f.read("pod", namespace, name)
-	if name != "example-nats-0" {
+func (f *fakeStack) Pod(_ context.Context, _, name string) (barrierread.Pod, error) {
+	if name != "hub-2" {
 		return barrierread.Pod{}, barrierread.ErrNotFound
 	}
-	return barrierread.Pod{Name: name, Labels: map[string]string{"controller-revision-hash": "example-nats-1"}, Phase: "Running",
-		StartTime: time.Date(2026, 11, 2, 10, 5, 0, 0, time.UTC)}, nil
+	return barrierread.Pod{Phase: "Running", Labels: map[string]string{"controller-revision-hash": "hub-update"}}, nil
 }
 
-func (f *fakeStack) Deployment(_ context.Context, namespace, name string) (barrierread.Deployment, error) {
-	f.read("deployment", namespace, name)
-	return barrierread.Deployment{Generation: 1, ObservedGeneration: 1, Revision: "1", Selector: map[string]string{"app": "example-auth"}, GracePeriod: 30 * time.Second,
-		Progressing: barrierread.Condition{Status: "True", Reason: "NewReplicaSetAvailable", LastUpdateTime: time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)}}, nil
-}
+type fakeReleases struct{ status barrierread.CompareStatus }
 
-func (f *fakeStack) ReplicaSets(_ context.Context, namespace string, _ map[string]string) ([]barrierread.ReplicaSet, error) {
-	f.read("replicasets", namespace, "")
-	return []barrierread.ReplicaSet{{Name: "example-auth-1", Revision: "1", Controller: barrierread.Owner{Kind: "Deployment", Name: "example-auth"}}}, nil
+func (f fakeReleases) Compare(context.Context, string, string) (barrierread.CompareStatus, error) {
+	return f.status, nil
 }
+func (fakeReleases) TagCommit(context.Context, string) (string, error) { return readCommit, nil }
 
-func (f *fakeStack) Pods(_ context.Context, namespace string, _ map[string]string) ([]barrierread.Pod, error) {
-	f.read("pods", namespace, "")
-	return []barrierread.Pod{{Name: "example-auth-1-a", Controller: barrierread.Owner{Kind: "ReplicaSet", Name: "example-auth-1"}, Phase: "Running",
-		ImageIDs: []string{readImage}}}, nil
-}
-
-type fakeReleases struct {
-	compares map[string]barrierread.CompareStatus
-}
-
-func (fakeReleases) Revisions(_ context.Context, imageID string) ([]string, error) {
-	if imageID != readImage {
-		return nil, errors.New("no such image")
-	}
-	return []string{readRevision}, nil
-}
-
-func (f fakeReleases) Compare(_ context.Context, base, head string) (barrierread.CompareStatus, error) {
-	status, ok := f.compares[base+"..."+head]
-	if !ok {
-		return "", errors.New("gh: Not Found (HTTP 404)")
-	}
-	return status, nil
-}
-
-func (fakeReleases) TagCommit(_ context.Context, tag string) (string, error) {
-	if tag != "envoy-infra-v9.9.9" {
-		return "", errors.New("gh: No commit found (HTTP 422)")
-	}
-	return readCommit, nil
-}
-
-func passingReleases() fakeReleases {
-	return fakeReleases{compares: map[string]barrierread.CompareStatus{
-		readFloor + "...main": barrierread.Ahead, readFloor + "..." + readRevision: barrierread.Ahead, readFloor + "..." + readCommit: barrierread.Ahead,
-	}}
-}
+var readLevel, _ = natslevel.FirstDeny(bus.MailboxHoldBarrier)
 
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()
 	listener := core.ListenerPermissions("example-listener")
-	a := core.Authorization{
-		Users: append([]core.User{
-			{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
-			{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true,
-				Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
-		}, users...),
-		Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
-			XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"},
-		Layout: step,
-	}
+	a := core.Authorization{Users: append([]core.User{
+		{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
+		{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
+	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step, LoginLevel: new(readLevel)}
 	text, err := a.Render(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return text
 }
 
-var writer = core.User{Name: "example-writer", NKey: "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", HasSeed: true, Kind: core.KindPermissions,
-	Publish: &core.Rules{Allow: []string{"notifications.>"}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
-
-func readCommand(t *testing.T, args []string, stack *fakeStack, releases fakeReleases) (int, string, string, routes.Target) {
+func readArgs(t *testing.T, name string, fixture *censusfixturetest.Fixture) []string {
 	t.Helper()
-	var opened routes.Target
-	open := func(_ context.Context, target routes.Target) (barrierread.Source, barrierread.Release, error) {
-		opened = target
-		return stack, releases, nil
+	args := []string{name, "--namespace", "hub", "--statefulset", "hub", "--kubeconfig", fixture.KubeconfigFile, "--census-namespace", "census", "--broker-url", fixture.BrokerURL, "--credentials-file", fixture.CredentialsFile, "--reader-service-account", fixture.ReaderServiceAccount, "--broker-audience", fixture.BrokerAudience}
+	if name == "step-read" {
+		path := filepath.Join(t.TempDir(), "auth.conf")
+		require.NoError(t, os.WriteFile(path, []byte(readsAuthorization(t, natslayout.StepFirstHold)), 0600))
+		args = append(args, "--render-release", "9.9.9", "--render-floor", readFloor, "--expected-render", path)
 	}
+	return args
+}
+
+func readingForCommand() census.Reading {
+	return census.Reading{Hub: census.Hub{Namespace: "hub", StatefulSet: "hub", UID: "hub-uid", Generation: 1}, Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: readLevel}}}}
+}
+
+func TestTheReadsNameAMissingKubeconfigFile(t *testing.T) {
+	fixture, err := censusfixturetest.New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(fixture.Close)
+	missing := filepath.Join(t.TempDir(), "missing-kubeconfig")
+	for _, name := range []string{"barrier-read", "step-read"} {
+		args := append(readArgs(t, name, fixture), "--kubeconfig", missing)
+		var stderr bytes.Buffer
+		require.Equal(t, 1, run(t.Context(), args, &bytes.Buffer{}, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)))
+		require.Contains(t, stderr.String(), missing, name)
+		require.Contains(t, stderr.String(), "no such file", name)
+	}
+}
+
+func TestTheBarrierReadCommandRunsTheRead(t *testing.T) { testReadCommand(t, "barrier-read") }
+func TestTheStepReadCommandRunsTheRead(t *testing.T)    { testReadCommand(t, "step-read") }
+
+func testReadCommand(t *testing.T, name string) {
+	fixture, err := censusfixturetest.New(t.TempDir())
+	require.NoError(t, err)
+	defer fixture.Close()
+	args := readArgs(t, name, fixture)
+	src := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone))}
+	calls := 0
+	var counted time.Time
+	open := func(kubeconfig string) (barrierread.Stack, error) {
+		require.Equal(t, fixture.Kubeconfig, kubeconfig)
+		return barrierread.Stack{Source: src, Release: fakeReleases{barrierread.Ahead}, Census: func(ctx context.Context, request census.Request) (census.Result, error) {
+			calls++
+			_, limited := ctx.Deadline()
+			require.False(t, limited, "a second limit ends the census before its own, which names what it waited for")
+			counted = time.Now()
+			require.Equal(t, fixture.Kubeconfig, request.Kubeconfig)
+			require.Equal(t, "hub", request.HubNamespace)
+			require.Equal(t, "census", request.CensusNamespace)
+			require.Equal(t, "hub", request.StatefulSetName)
+			return census.Success(readingForCommand()), nil
+		}}, nil
+	}
+	var out, diagnostic bytes.Buffer
+	require.Zero(t, run(t.Context(), args, &out, &diagnostic, noStore(t), noHub(t), open, noCluster(t)), diagnostic.String())
+	require.Equal(t, 1, calls)
+	require.WithinDuration(t, counted.Add(5*time.Minute), src.readUntil, time.Minute, "the reads after the census have five minutes of their own")
+	require.Contains(t, out.String(), "Prerequisites passed")
+	require.Empty(t, diagnostic.String())
+	if name == "barrier-read" {
+		for _, keys := range []bool{false, true} {
+			out.Reset()
+			var extra []string
+			if keys {
+				extra = []string{"--role-lease-keys"}
+			}
+			require.Zero(t, run(t.Context(), append(slices.Clone(args), extra...), &out, &diagnostic, noStore(t), noHub(t), open, noCluster(t)), diagnostic.String())
+			for _, key := range []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"} {
+				require.Equal(t, keys, strings.Contains(out.String(), key), key)
+			}
+		}
+		for _, row := range []struct {
+			user, allow, subject string
+			extra                []string
+		}{
+			{"example-writer", "notifications.>", "notifications.envoy.hold.barrier", nil},
+			{"example-lease-writer", "$KV.envoy_role_leases.hold.*", "$KV.envoy_role_leases.hold.barrier", []string{"--role-lease-keys"}},
+		} {
+			src.authConf = []byte(readsAuthorization(t, natslayout.StepNone, core.User{Name: row.user, NKey: "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", HasSeed: true, Kind: core.KindPermissions,
+				Publish: &core.Rules{Allow: []string{row.allow}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}))
+			out.Reset()
+			diagnostic.Reset()
+			require.Equal(t, 1, run(t.Context(), append(slices.Clone(args), row.extra...), &out, &diagnostic, noStore(t), noHub(t), open, noCluster(t)))
+			require.Empty(t, out.String())
+			require.Contains(t, diagnostic.String(), row.user)
+			require.Contains(t, diagnostic.String(), row.subject)
+		}
+	}
+	required := []string{"--namespace", "--statefulset", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"}
+	if name == "step-read" {
+		required = append(required, "--render-release", "--render-floor", "--expected-render")
+	}
+	out.Reset()
+	for _, flag := range required {
+		without := slices.Clone(args)
+		i := slices.Index(without, flag)
+		without = slices.Delete(without, i, i+2)
+		require.Equal(t, 2, run(t.Context(), without, &out, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t), noCluster(t)), flag)
+		require.Empty(t, out.String(), flag)
+	}
+	for _, bad := range [][]string{{"--configmap", "canary"}, {"--auth-floor", "canary"}, {"--auth-deployment", "canary"}, {"--context", "canary"}, {"--kubectl", "canary"}, {"--reading", "canary"}, {"--rule", ""}} {
+		var stderr bytes.Buffer
+		require.Equal(t, 2, run(t.Context(), append(slices.Clone(args), bad...), &out, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)), bad[0])
+		require.Empty(t, out.String(), bad[0])
+		require.NotContains(t, stderr.String(), "canary", bad[0])
+	}
+	if name == "step-read" {
+		require.Equal(t, 2, run(t.Context(), append(slices.Clone(args), "--role-lease-keys"), &bytes.Buffer{}, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t), noCluster(t)))
+	}
+	refused := func(string) (barrierread.Stack, error) {
+		return barrierread.Stack{Census: func(context.Context, census.Request) (census.Result, error) {
+			return census.Refused(census.ReasonJobFailed, "fixture Job failed"), nil
+		}}, nil
+	}
+	diagnostic.Reset()
+	out.Reset()
+	require.Equal(t, 1, run(t.Context(), args, &out, &diagnostic, noStore(t), noHub(t), refused, noCluster(t)))
+	require.Empty(t, out.String())
+	require.Contains(t, diagnostic.String(), "job_failed")
+}
+
+func runBinary(t *testing.T, binary string, env []string, args ...string) (string, string, int) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), open)
-	return code, stdout.String(), stderr.String(), opened
-}
-
-func withoutFlag(args []string, flag string) []string {
-	i := slices.Index(args, flag)
-	return slices.Delete(slices.Clone(args), i, i+2)
-}
-
-func barrierReadArgs() []string {
-	return []string{"--namespace", "example-hub", "--statefulset", "example-nats", "--configmap", "example-nats-config",
-		"--auth-deployment", "example-auth/example-auth", "--auth-floor", readFloor, "--context", "example-context", "--kubectl", "/example/kubectl"}
-}
-
-func commandPass(t *testing.T, args []string, stack *fakeStack, releases fakeReleases, keys ...string) routes.Target {
-	t.Helper()
-	code, stdout, stderr, opened := readCommand(t, args, stack, releases)
-	if code != 0 || stdout == "" || stderr != "" {
-		t.Errorf("exit %d, stdout %q, stderr %q; want 0, a pass on stdout and no stderr", code, stdout, stderr)
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Env = env
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s %s: %v", binary, strings.Join(args, " "), err)
 	}
-	for _, key := range keys {
-		if !strings.Contains(stdout, key) {
-			t.Errorf("stdout %q names no %s", stdout, key)
+	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
+}
+
+func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
+	binary := buildCLI(t, "envoy-infra")
+	for _, name := range []string{"barrier-read", "step-read"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture, err := censusfixturetest.New(t.TempDir())
+			require.NoError(t, err)
+			defer fixture.Close()
+			auth := readsAuthorization(t, natslayout.StepNone)
+			digest, err := core.DenyRenderDigestOf([]byte(auth))
+			require.NoError(t, err)
+			var forbidden []string
+			api := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				var answer any
+				switch r.URL.Path {
+				case "/api/v1/namespaces/hub/configmaps/hub-config":
+					answer = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "hub-config"}, "data": map[string]string{"auth.conf": auth, "nats.conf": "include ./auth.conf\n"}}
+				case "/apis/apps/v1/namespaces/hub/controllerrevisions/hub-update":
+					answer = map[string]any{"apiVersion": "apps/v1", "kind": "ControllerRevision", "metadata": map[string]string{"name": "hub-update"}, "data": map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{core.DenyRenderAnnotation: digest}}}}}}
+				case "/api/v1/namespaces/hub/pods/hub-2":
+					answer = map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "hub-2", "labels": map[string]string{"controller-revision-hash": "hub-update"}}, "status": map[string]string{"phase": "Running"}}
+				case "/apis/apps/v1/namespaces/hub/statefulsets/hub":
+					answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2},"template":{"spec":{"volumes":[{"name":"config","configMap":{"name":"hub-config"}}]}}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
+				default:
+					if strings.Contains(r.URL.Path, "deployments") || strings.Contains(r.URL.Path, "replicasets") {
+						forbidden = append(forbidden, r.URL.Path)
+					}
+					fixture.ServeHTTP(out, r)
+					return
+				}
+				require.Equal(t, http.MethodGet, r.Method)
+				out.Header().Set("Content-Type", "application/json")
+				require.NoError(t, json.NewEncoder(out).Encode(answer))
+			}))
+			defer api.Close()
+			kubeconfig := strings.Replace(fixture.Kubeconfig, fixture.BrokerURL, api.URL, 1)
+			require.NoError(t, os.WriteFile(fixture.KubeconfigFile, []byte(kubeconfig), 0600))
+			gh := filepath.Join(t.TempDir(), "gh")
+			require.NoError(t, os.WriteFile(gh, []byte("#!/bin/sh\ncase \"$*\" in\n*commits/refs/tags/*) printf '%s\\n' "+readCommit+" ;;\n*compare/*) printf '%s\\n' '{\"status\":\"ahead\",\"behind_by\":0}' ;;\n*) exit 3 ;;\nesac\n"), 0700))
+			env := censusProcessEnv(fixture.Env(), []string{"PATH=" + filepath.Dir(gh) + ":" + os.Getenv("PATH")})
+			args := readArgs(t, name, fixture)
+			for _, row := range []struct {
+				name    string
+				level   int
+				client  *census.Connection
+				refuses bool
+			}{
+				{"each server at the level", readLevel, nil, false},
+				{"a server below the level", readLevel - 1, nil, true},
+				{"an open old client", readLevel, &census.Connection{State: "open"}, name == "barrier-read"},
+				{"an old client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, name == "barrier-read"},
+				{"a lower-tagged client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(readLevel - 1)}, name == "barrier-read"},
+				{"a client at the level that signed in before the raise", readLevel, &census.Connection{State: "open", LoginLevel: new(readLevel)}, false},
+				{"a client at the level that ended ten seconds before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(readLevel)}, false},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					var clients []census.Connection
+					if row.client != nil {
+						client := *row.client
+						client.CID, client.AuthorizedUser, client.Class, client.Kind = "1", "session/example", census.ClassAuthService, "session"
+						client.Start, client.Named = "2026-12-23T10:10:00Z", true
+						clients = append(clients, client)
+					}
+					fixture.SetLog(commandCensusLog(row.level, clients...))
+					stdout, stderr, code := runBinary(t, binary, env, args...)
+					t.Logf("stdout=%q stderr=%q exit=%d", stdout, stderr, code)
+					if row.refuses {
+						require.Equal(t, 1, code, stderr)
+						require.Empty(t, stdout)
+						require.Contains(t, stderr, fmt.Sprintf("login level %d", readLevel))
+						if row.client != nil {
+							require.Contains(t, stderr, "hub-2")
+							require.Contains(t, stderr, "session")
+						}
+					} else {
+						require.Zero(t, code, stderr)
+						require.Contains(t, stdout, "Prerequisites passed")
+						require.Empty(t, stderr)
+					}
+				})
+			}
+			fixture.SetLog(commandCensusLog(readLevel))
+			for _, extra := range [][]string{{"--deny", "example.unknown"}, {"--rule", "example unknown rule"}, {"--hold-id", "example-never-held"}} {
+				stdout, _, code := runBinary(t, binary, env, append(slices.Clone(args), extra...)...)
+				require.Equal(t, 1, code)
+				require.Empty(t, stdout)
+			}
+			require.Equal(t, 9, fixture.Effects().Jobs)
+			require.Equal(t, 9, fixture.Effects().Deletes)
+			fixture.SetKubernetesReadStatus("cronjob", http.StatusNotFound)
+			stdout, stderr, code := runBinary(t, binary, env, args...)
+			require.Equal(t, 1, code, "a stack without a census")
+			require.Empty(t, stdout)
+			require.Contains(t, stderr, "nats-census")
+			require.Equal(t, 9, fixture.Effects().Jobs)
+			require.Empty(t, forbidden)
+		})
+	}
+}
+
+func commandCensusLog(level int, clients ...census.Connection) string {
+	body := fmt.Sprintf(`reading start=2026-12-23T11:59:58Z hub=hub/hub
+census-json-v1 {"schemaVersion":1,"startedAt":"2026-12-23T11:59:58Z","finishedAt":"2026-12-23T12:00:00Z","servers":[{"name":"hub-2","id":"SERVER2","varzBefore":{"version":"2.15.4","gitCommit":"","now":"2026-12-23T11:59:58Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:example"},"varzAfter":{"version":"2.15.4","gitCommit":"","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:example"},"healthz":{"ok":true,"message":"ok"},"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"},"connections":[]}],"unknown":[]}
+census-files-v1 {"servers":[{"name":"hub-2","level":%d,"loaded":"2026-12-23T10:00:00Z","auth":[],"authEnded":[],"tags":{},"named":[]}]}
+`, level)
+	if clients != nil {
+		machine := slices.Clone(clients)
+		tags := map[string][]string{}
+		named := []string{}
+		for i, client := range clients {
+			if client.LoginLevel != nil {
+				tags[client.CID] = []string{fmt.Sprintf("envoy-login-level:%d", *client.LoginLevel)}
+			}
+			if client.Named && client.State == "closed" {
+				named = append(named, client.CID)
+			}
+			machine[i].LoginLevel, machine[i].Named = nil, false
 		}
+		rows, _ := json.Marshal(machine)
+		tagJSON, _ := json.Marshal(tags)
+		namedJSON, _ := json.Marshal(named)
+		body = strings.NewReplacer(`"connections":[]`, `"connections":`+string(rows), `"tags":{}`, `"tags":`+string(tagJSON), `"named":[]`, `"named":`+string(namedJSON)).Replace(body)
 	}
-	if len(keys) == 0 && strings.Contains(stdout, "$KV.") {
-		t.Errorf("stdout %q names a $KV. subject from a read that covered no role-lease key", stdout)
-	}
-	return opened
-}
-
-func commandRefusal(t *testing.T, args []string, stack *fakeStack, releases fakeReleases, facts ...string) {
-	t.Helper()
-	code, stdout, stderr, _ := readCommand(t, args, stack, releases)
-	if code != 1 || stdout != "" {
-		t.Errorf("exit %d, stdout %q, stderr %q; want 1 and no stdout", code, stdout, stderr)
-	}
-	for _, fact := range facts {
-		if !strings.Contains(stderr, fact) {
-			t.Errorf("stderr %q names no %s", stderr, fact)
-		}
-	}
-}
-
-// barrier-read runs the barrier deny's read on the stack its flags name, through the kubectl and
-// context they give, the hub in its namespace and the auth service in its own: exit 0 when the read
-// passes, 1 when it refuses, naming the cause, and 2, opening nothing, on a usage error.
-func TestTheBarrierReadCommandRunsTheRead(t *testing.T) {
-	stack := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone))}
-	opened := commandPass(t, append([]string{"barrier-read"}, barrierReadArgs()...), stack, passingReleases())
-	if want := (routes.Target{Namespace: "example-hub", StatefulSet: "example-nats", Context: "example-context", Kubectl: "/example/kubectl"}); opened != want {
-		t.Errorf("opened %+v, want %+v", opened, want)
-	}
-	for _, read := range []string{"configmap example-hub/example-nats-config", "statefulset example-hub/example-nats", "deployment example-auth/example-auth", "pods example-auth/"} {
-		if !slices.Contains(stack.reads, read) {
-			t.Errorf("the read made no %s read: %q", read, stack.reads)
-		}
-	}
-
-	refusing := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone, writer))}
-	commandRefusal(t, append([]string{"barrier-read"}, barrierReadArgs()...), refusing, passingReleases(),
-		"example-writer", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier")
-
-	leaseWriter := core.User{Name: "example-lease-writer", NKey: writer.NKey, HasSeed: true, Kind: core.KindPermissions,
-		Publish: &core.Rules{Allow: []string{"$KV.envoy_role_leases.accounts.>"}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
-	leasing := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone, leaseWriter))}
-	withKeys := append([]string{"barrier-read", "--role-lease-keys"}, barrierReadArgs()...)
-	commandRefusal(t, withKeys, leasing, passingReleases(), "example-lease-writer", "$KV.envoy_role_leases.accounts.moved")
-	commandPass(t, append([]string{"barrier-read"}, barrierReadArgs()...), leasing, passingReleases())
-	commandPass(t, withKeys, stack, passingReleases(), roleLeaseKeys...)
-
-	for _, flag := range []string{"--namespace", "--statefulset", "--configmap", "--auth-deployment", "--auth-floor"} {
-		var stdout, stderr bytes.Buffer
-		if code := run(context.Background(), append([]string{"barrier-read"}, withoutFlag(barrierReadArgs(), flag)...), &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 2 {
-			t.Errorf("without %s: exit %d, want 2; stderr %q", flag, code, stderr.String())
-		}
-	}
-}
-
-// step-read runs the step's read with the barrier read's flags, the render release and the
-// expected render: exit 0 when the read passes, 1 when it refuses, naming the cause, and 2,
-// opening nothing, on a usage error, such as no --expected-render.
-func TestTheStepReadCommandRunsTheRead(t *testing.T) {
-	expected := filepath.Join(t.TempDir(), "auth.conf")
-	if err := os.WriteFile(expected, []byte(readsAuthorization(t, natslayout.StepFirstHold)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	args := append([]string{"step-read"}, append(barrierReadArgs(), "--render-release", "9.9.9", "--expected-render", expected)...)
-	stack := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone))}
-	opened := commandPass(t, args, stack, passingReleases())
-	if opened.Namespace != "example-hub" || opened.Context != "example-context" || opened.Kubectl != "/example/kubectl" {
-		t.Errorf("opened %+v", opened)
-	}
-
-	behind := passingReleases()
-	behind.compares[readFloor+"..."+readCommit] = barrierread.Behind
-	commandRefusal(t, args, stack, behind, "envoy-infra-v9.9.9", readCommit, readFloor, "behind")
-
-	for _, flag := range []string{"--expected-render", "--render-release", "--auth-floor", "--auth-deployment"} {
-		var stdout, stderr bytes.Buffer
-		if code := run(context.Background(), withoutFlag(args, flag), &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 2 {
-			t.Errorf("without %s: exit %d, want 2; stderr %q", flag, code, stderr.String())
-		}
-	}
-	var stderrBuf bytes.Buffer
-	bad := slices.Clone(args)
-	bad[slices.Index(bad, "--auth-deployment")+1] = "example-auth"
-	if code := run(context.Background(), bad, &bytes.Buffer{}, &stderrBuf, noStore(t), noHub(t), noStack(t)); code != 2 {
-		t.Errorf("an --auth-deployment that is not <namespace>/<name>: exit %d, want 2; stderr %q", code, stderrBuf.String())
-	}
-	if code := run(context.Background(), append(slices.Clone(args), "--role-lease-keys"), &bytes.Buffer{}, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t)); code != 2 {
-		t.Errorf("step-read takes no --role-lease-keys: exit %d, want 2", code)
-	}
+	return censusfixturetest.FramedLog(body, "PASS")
 }

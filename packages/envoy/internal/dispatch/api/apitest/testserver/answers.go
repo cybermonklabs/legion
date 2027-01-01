@@ -7,23 +7,23 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type MyAnswerRowRead struct {
-	Kind     string                   `json:"kind"`
-	At       string                   `json:"at"`
-	AskID    string                   `json:"ask_id"`
-	Ref      string                   `json:"ref"`
-	Question string                   `json:"question"`
-	AskKind  string                   `json:"ask_kind"`
-	AskState string                   `json:"ask_state"`
-	EditedAt *string                  `json:"edited_at"`
-	Owner    core.OpenAskOwnerForTest `json:"owner"`
-	Answer   *model.AskAnswer         `json:"answer"`
-	EventID  int64                    `json:"event_id"`
-	Current  bool                     `json:"current"`
+	Kind     string                 `json:"kind"`
+	At       string                 `json:"at"`
+	AskID    string                 `json:"ask_id"`
+	Ref      string                 `json:"ref"`
+	Question string                 `json:"question"`
+	AskKind  string                 `json:"ask_kind"`
+	AskState string                 `json:"ask_state"`
+	EditedAt *string                `json:"edited_at"`
+	Owner    askroutes.OpenAskOwner `json:"owner"`
+	Answer   *model.AskAnswer       `json:"answer"`
+	EventID  int64                  `json:"event_id"`
+	Current  bool                   `json:"current"`
 	Reply    *struct {
 		ID   string `json:"id"`
 		Body string `json:"body"`

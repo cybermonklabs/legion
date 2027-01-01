@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,7 +33,7 @@ func (m whoMaker) shown(state string, version, latest int) map[string]any {
 }
 
 func (m whoMaker) listed(state string, version int, at time.Time) map[string]any {
-	review := map[string]any{"version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
+	review := map[string]any{"id": docID(fmt.Sprint(state, version, m.actor, at)), "version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
 		"created_at": at.Format(time.RFC3339Nano), "reason": nil, "carries_version": nil}
 	if m.kind != nil {
 		review["kind"] = *m.kind
@@ -47,7 +48,7 @@ func (m whoMaker) listed(state string, version int, at time.Time) map[string]any
 }
 
 func reviewList(reviews ...map[string]any) string {
-	raw, err := json.Marshal(append([]map[string]any{}, reviews...))
+	raw, err := json.Marshal(dispatchtest.Page(nil, reviews))
 	if err != nil {
 		panic(err)
 	}
@@ -99,11 +100,13 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 	verification := docID("verification")
 	r.board.documentBlocks = map[string][]dispatch.DocumentBlock{verification: {{ID: "k1", Type: record.CheckBlockType,
 		Attributes: map[string]string{"serves": specBlock(ancestor, "r1"), "surface": "api"}, Text: "The check k1."}}}
-	r.board.documents = fmt.Sprintf(`[{"id":%q,"slug":"verification-md","kind":"doc","primary":false,"role":"verification","versions":[{"number":1}]}]`, verification)
+	r.board.documents = string(dispatchtest.RawPage(fmt.Appendf(nil, `[{"id":%q,"slug":"verification-md","kind":"doc","primary":false,"role":"verification","latest_version":1,"version_count":1}]`, verification)))
 	r.board.placeParked(sibling, "in_progress", docID("spec-sibling"))
 	var roots []string
 	root := func(key, parent string) string {
 		r.seedRoot(r.rootAt(key, phase.Admitted))
+		// The first architect of an admitted issue starts only while the issue holds its slot.
+		holdSlot(r.t, r.st.Pool(), key)
 		r.board.place(key, "in_progress", parent, true)
 		r.architectClaim(key)
 		roots = append(roots, key)
@@ -147,7 +150,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		r.board.place(nearer, "in_progress", ancestor, true)
 		throughNearer := root(r.key(100+10*i+5), nearer)
 		actor := m.actor.Name()
-		show("own-"+n, refused, draftShown(1), "[]")
+		show("own-"+n, refused, draftShown(1), reviewList())
 		show("other-"+n, sibling, m.shown("approved", 1, 1), "")
 		scenarios[0].cells = append(scenarios[0].cells, registerCell{root: refused, body: registerBody("other-"+n, 1, "", 0), docs: []string{"other-" + n},
 			want: "ARTIFACT_NOT_ON_ISSUE", lines: lines(m, "approval"), actor: actor})
@@ -182,7 +185,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		show("root-awaiting-"+n, awaiting, awaitingShown(2, "ask-root-awaiting-"+n), reviewList(m.listed("approved", 1, at(5))))
 		scenarios[9].cells = append(scenarios[9].cells, registerCell{root: awaiting, body: registerBody("root-awaiting-"+n, 2, "spec-ok", 1),
 			docs: []string{"root-awaiting-" + n}, want: "200", lines: lines(m, "reviews"), actor: actor})
-		show("own-named-"+n, named, draftShown(1), "[]")
+		show("own-named-"+n, named, draftShown(1), reviewList())
 		show("named-"+n, ancestor, m.shown("approved", 1, 1), "")
 		namedWant := "BASIS_NOT_BY_PERSON"
 		if m.person {
@@ -190,7 +193,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		}
 		scenarios[10].cells = append(scenarios[10].cells, registerCell{root: named, body: registerBody("own-named-"+n, 1, "named-"+n, 1),
 			docs: []string{"own-named-" + n, "named-" + n}, want: namedWant, lines: lines(m, "ancestor"), actor: actor})
-		show("own-nearer-"+n, throughNearer, draftShown(1), "[]")
+		show("own-nearer-"+n, throughNearer, draftShown(1), reviewList())
 		show("near-"+n, nearer, m.shown("approved", 1, 1), "")
 		scenarios[11].cells = append(scenarios[11].cells, registerCell{root: throughNearer, body: registerBody("own-nearer-"+n, 1, "spec-ok", 1),
 			docs: []string{"own-nearer-" + n, "near-" + n}, want: "BASIS_NOT_NEAREST", lines: lines(m, "nearer"), actor: actor})
@@ -216,7 +219,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		d23Cells = append(d23Cells, registerCell{root: key, body: registerBody(doc, 4, "spec-ok", 1), docs: []string{doc}, want: "200", lines: row.lines})
 	}
 	two := root(r.key(60), ancestor)
-	show("own-two", two, draftShown(1), "[]")
+	show("own-two", two, draftShown(1), reviewList())
 	show("two-refused", ancestor, awaitingShown(5, "ask-two-refused"), reviewList(session.listed("approved", 4, basisAt(6)), app.listed("approved", 3, basisAt(5))))
 	show("two-persons", ancestor, awaitingShown(5, "ask-two-persons"), reviewList(person.listed("approved", 4, basisAt(6)), person.listed("approved", 3, basisAt(5))))
 	twoCells := []registerCell{

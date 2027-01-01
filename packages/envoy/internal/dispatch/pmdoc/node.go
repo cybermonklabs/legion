@@ -140,6 +140,7 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	countTreeWork(1)
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
@@ -703,19 +704,24 @@ func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool)
 }
 
 func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
-	if n == nil || o == nil {
+	return equalNodeMarks(n, o, attrs, sameMark)
+}
+
+func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n == nil || o == nil || n == o {
 		return n == o
 	}
+	countTreeWork(1)
 	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false
 	}
 	for i := range n.Marks {
-		if !sameMark(n.Marks[i], o.Marks[i]) {
+		if !marks(n.Marks[i], o.Marks[i]) {
 			return false
 		}
 	}
 	for i := range n.Children {
-		if !equalNode(n.Children[i], o.Children[i], attrs) {
+		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
 			return false
 		}
 	}

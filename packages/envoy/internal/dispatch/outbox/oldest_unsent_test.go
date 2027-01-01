@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +54,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "owed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "owed"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
@@ -92,7 +92,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 
 	registry := metrics.New()
 	_, url := testnats.Start(t)
-	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *bus.Client, deps *Deps) {
+	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *envoybustest.Client, deps *Deps) {
 		deps.Metrics, deps.UnsentReads = registry, database.Pool
 	}, nil)
 	waitFor(t, "the outbox taking the publisher hold", process.outbox.Publishing)
@@ -136,7 +136,7 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"}},
 	})
 	waitFor(t, "the event's send made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	var created time.Time
@@ -210,7 +210,7 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
@@ -278,7 +278,7 @@ func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
 		requireOldestUnsent(t, unsent, want, true, state)
 	}
 
-	laterExec(t, rig.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, rig.database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	direct := seedLaterDirectPost(t, rig.database)
 	carried := seedLaterCarriedPost(t, rig.database)
 	paired, _ := seedLaterMirroredPair(t, rig.database, rig, carried, laterRaced)
@@ -309,7 +309,7 @@ func TestTheOldestUnsentAgeCountsAnExpiredRoleCopyStillOwed(t *testing.T) {
 	const role = "oldest-unsent-expired"
 	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
 	deps := rig.deps()
-	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: bus.ErrUnavailable}
+	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrUnavailable}
 	holding(t, deps).passKeptExpiries(ctx, unfenced{})
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the event is not published, want its first keep to have published it")

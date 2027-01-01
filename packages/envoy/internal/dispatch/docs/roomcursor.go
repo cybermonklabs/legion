@@ -10,24 +10,28 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"golang.org/x/sync/semaphore"
 )
 
 type roomInstance struct {
 	hold      roomHold
 	cursor    roomCursor
 	committed roomHeadWatermark
-	catchUp   sync.Mutex
+	catchUp   *semaphore.Weighted
 	resident  *residentLoad
-	retired   map[crdt.ClientID]struct{}
-	refusedMu sync.Mutex
-	refused   map[crdt.ClientID]uint64
+	clients   weak.Pointer[roomClients]
 
 	refusedAppendClose atomic.Uint32
+
+	catchUpTurn *semaphore.Weighted
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
 	delivery   roomDelivery
 	resyncs    parkedResyncs
+
+	placing sync.Mutex
+	placed  atomic.Bool
 }
 
 type roomLoad struct {
@@ -39,7 +43,9 @@ type roomLoad struct {
 	reservations []*loadReservation
 	instance     *roomInstance
 	size         int
+	stored       storedLog
 	rendered     admissionRendering
+	refused      []crdt.ID
 }
 
 type loadReservation struct {
@@ -68,8 +74,14 @@ func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.head, load.generation = int64(loaded.Version), loaded.Generation
-	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
-	load.guarded = loaded.guarded
+	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update)+len(loaded.guarded), rendered
+	load.guarded, load.stored = loaded.guarded, loaded.log
+}
+
+func (load *roomLoad) storedLog() storedLog {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	return load.stored
 }
 
 func (load *roomLoad) takeState() []byte {
@@ -97,8 +109,8 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 }
 
 func (s *Service) takeLoadedState(room string) []byte {
-	if loading, ok := s.roomLoads.Load(room); ok {
-		return loading.(*roomLoad).takeState()
+	if load := s.currentLoad(room); load != nil {
+		return load.takeState()
 	}
 	return nil
 }
@@ -108,7 +120,7 @@ func (load *roomLoad) took(runs []inFlightRun, generation int64, versions []pers
 	defer load.mu.Unlock()
 	if load.instance != nil {
 		if load.instance.cursor.historyGeneration() == generation {
-			return recordInFlightRun(runs, &load.instance.cursor, versions)
+			return recordInFlightRun(runs, &load.instance.cursor, versions, inFlightUnpublished)
 		}
 		return runs
 	}
@@ -121,16 +133,30 @@ func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	reservation.resolved, reservation.stored = true, stored
-	resolveInFlight(reservation.cursor, reservation.versions, stored)
+	resolveInFlight(reservation.cursor, reservation.versions, inFlightUnpublished.ifStored(stored))
 }
 
-func (load *roomLoad) start(deletes int64) *roomInstance {
+func (load *roomLoad) refuse(items []crdt.ID) *roomInstance {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance == nil {
+		load.refused = append(load.refused, items...)
+	}
+	return load.instance
+}
+
+func (load *roomLoad) start(counted *residentLoad, clients *roomClients, deletes int64) (instance *roomInstance, refused []crdt.ID) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{
+		resident:  counted,
+		clients:   weak.Make(clients),
 		hold:      roomHold{loaded: load.head},
 		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
+		catchUp:   semaphore.NewWeighted(1),
+
+		catchUpTurn: semaphore.NewWeighted(1),
 	}
 	for _, reservation := range load.reservations {
 		if reservation.generation != load.generation {
@@ -141,12 +167,13 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 			recordInFlight(reservation.cursor, reservation.versions)
 		} else if reservation.stored {
 			for _, version := range reservation.versions {
-				advanceRoomCursor(&load.instance.cursor, version)
+				takeUnpublishedVersion(&load.instance.cursor, version)
 			}
 		}
 	}
-	load.reservations = nil
-	return load.instance
+	refused = load.refused
+	load.reservations, load.refused = nil, nil
+	return load.instance, refused
 }
 
 func (s *Service) tookResidentVersions(room string, generation int64, versions []persistence.Version) []inFlightRun {
@@ -154,26 +181,27 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 		return nil
 	}
 	var runs []inFlightRun
-	if loading, ok := s.roomLoads.Load(room); ok {
-		load := loading.(*roomLoad)
+	if load := s.currentLoad(room); load != nil {
 		runs = load.took(runs, generation, versions)
 	}
 	if live := s.srv.GetDoc(room); live != nil && s.roomAtGeneration(room, live, generation) {
-		runs = recordInFlightRun(runs, s.cursorOf(live), versions)
+		runs = recordInFlightRun(runs, s.cursorOf(live), versions, inFlightUnpublished)
 	}
 	return runs
 }
 
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
-	value, ok := s.roomLoads.Load(room)
-	if !ok {
-		value = s.beginRoomLoad(room)
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, clients *roomClients, deletes int64) *roomInstance {
+	load := s.currentLoad(room)
+	if load == nil {
+		load = s.beginRoomLoad(room)
 	}
-	load := value.(*roomLoad)
-	instance := load.start(deletes)
-	instance.resident, instance.retired, instance.refused = counted, retired, refused
+	instance, refused := load.start(counted, clients, deletes)
 	instance.resyncs.resync = s.srv.ResyncPeer
+	listResident(&s.clients, live, clients)
 	listResident(&s.instances, live, instance)
+	for _, id := range refused {
+		s.refuseSuffix(instance, id.Client, id.Clock)
+	}
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {
 		if s, l := owner.Value(), record.Value(); s != nil && l != nil {
@@ -187,6 +215,13 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 func (s *Service) instanceOf(live *crdt.Doc) *roomInstance {
 	if listed, ok := s.instances.Load(weak.Make(live)); ok {
 		return listed.(*roomInstance)
+	}
+	return nil
+}
+
+func (s *Service) clientsOf(live *crdt.Doc) *roomClients {
+	if listed, ok := s.clients.Load(weak.Make(live)); ok {
+		return listed.(*roomClients)
 	}
 	return nil
 }
@@ -212,16 +247,23 @@ type roomCursor struct {
 	mu                   sync.Mutex
 	through              int64
 	above                []int64
+	unpublished          []int64
 	inFlight             []int64
-	waiting              int
+	resolutionWaits      resolutionWaits
 	settled              wakeSignal
 	replaced, closeTaken bool
 	refusalDropped       atomic.Bool
 	deletes              int64
+	othersTaken          atomic.Int64
+	othersMeasured       atomic.Int64
 }
 
 func (cursor *roomCursor) outlivedDelete(deletes int64) bool {
 	return cursor != nil && cursor.deletes < deletes
+}
+
+func (cursor *roomCursor) tookOthersAfter(version int64) bool {
+	return cursor.othersTaken.Load() > version
 }
 
 func (cursor *roomCursor) dropRefused() {
@@ -243,20 +285,46 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	cursor.advanceLocked(int64(version))
 }
 
-func (cursor *roomCursor) advanceLocked(at int64) {
-	if at <= cursor.through {
+func takeUnpublishedVersion(cursor *roomCursor, version persistence.Version) {
+	if cursor == nil {
 		return
 	}
-	index, found := slices.BinarySearch(cursor.above, at)
-	if !found {
-		cursor.above = slices.Insert(cursor.above, index, at)
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	cursor.takeUnpublishedLocked(int64(version))
+}
+
+func (cursor *roomCursor) takeUnpublishedLocked(at int64) {
+	if cursor.advanceLocked(at) {
+		index, _ := slices.BinarySearch(cursor.unpublished, at)
+		cursor.unpublished = slices.Insert(cursor.unpublished, index, at)
 	}
+}
+
+func (cursor *roomCursor) publishedVersion(version persistence.Version) {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if index, marked := slices.BinarySearch(cursor.unpublished, int64(version)); marked {
+		cursor.unpublished = slices.Delete(cursor.unpublished, index, index+1)
+	}
+}
+
+func (cursor *roomCursor) advanceLocked(at int64) (added bool) {
+	if at <= cursor.through {
+		return false
+	}
+	index, found := slices.BinarySearch(cursor.above, at)
+	if found {
+		return false
+	}
+	cursor.above = slices.Insert(cursor.above, index, at)
 	folded := 0
 	for folded < len(cursor.above) && cursor.above[folded] == cursor.through+1 {
 		cursor.through++
 		folded++
 	}
 	cursor.above = slices.Delete(cursor.above, 0, folded)
+	return true
 }
 
 func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
@@ -272,23 +340,38 @@ func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
 	}
 }
 
-func recordInFlightRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version) []inFlightRun {
+type inFlightOutcome int
+
+const (
+	inFlightDropped inFlightOutcome = iota
+	inFlightHeld
+	inFlightUnpublished
+)
+
+func (landing inFlightOutcome) ifStored(stored bool) inFlightOutcome {
+	if stored {
+		return landing
+	}
+	return inFlightDropped
+}
+
+func recordInFlightRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version, landing inFlightOutcome) []inFlightRun {
 	if cursor == nil || len(versions) == 0 {
 		return runs
 	}
 	recordInFlight(cursor, versions)
-	return append(runs, inFlightRun{cursor: cursor, versions: versions})
+	return append(runs, inFlightRun{cursor: cursor, versions: versions, landing: landing})
 }
 
 func landInFlight(cursor *roomCursor, versions []persistence.Version) {
-	resolveInFlight(cursor, versions, true)
+	resolveInFlight(cursor, versions, inFlightHeld)
 }
 
 func dropInFlight(cursor *roomCursor, versions []persistence.Version) {
-	resolveInFlight(cursor, versions, false)
+	resolveInFlight(cursor, versions, inFlightDropped)
 }
 
-func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored bool) {
+func resolveInFlight(cursor *roomCursor, versions []persistence.Version, outcome inFlightOutcome) {
 	if cursor == nil || len(versions) == 0 {
 		return
 	}
@@ -299,9 +382,12 @@ func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored 
 			cursor.inFlight = slices.Delete(cursor.inFlight, index, index+1)
 		}
 	}
-	if stored {
-		for _, version := range versions {
+	for _, version := range versions {
+		switch outcome {
+		case inFlightHeld:
 			cursor.advanceLocked(int64(version))
+		case inFlightUnpublished:
+			cursor.takeUnpublishedLocked(int64(version))
 		}
 	}
 	if len(cursor.inFlight) == 0 {
@@ -314,6 +400,7 @@ type inFlightRun struct {
 	load        *roomLoad
 	reservation *loadReservation
 	versions    []persistence.Version
+	landing     inFlightOutcome
 }
 
 func resolveInFlightRuns(runs []inFlightRun, stored bool) {
@@ -322,7 +409,7 @@ func resolveInFlightRuns(runs []inFlightRun, stored bool) {
 			run.load.resolve(run.reservation, stored)
 			continue
 		}
-		resolveInFlight(run.cursor, run.versions, stored)
+		resolveInFlight(run.cursor, run.versions, run.landing.ifStored(stored))
 	}
 }
 
@@ -337,37 +424,37 @@ func (cursor *roomCursor) resolved(ctx context.Context) error {
 			return nil
 		}
 		settled := cursor.settled.wait()
-		cursor.waiting++
+		cursor.resolutionWaits.begin()
 		cursor.mu.Unlock()
 		select {
 		case <-settled:
 		case <-ctx.Done():
-			cursor.endWait()
+			cursor.resolutionWaits.end()
 			return ctx.Err()
 		}
-		cursor.endWait()
+		cursor.resolutionWaits.end()
 	}
-}
-
-func (cursor *roomCursor) endWait() {
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	cursor.waiting--
-}
-
-func (cursor *roomCursor) resolutionWaiters() int {
-	if cursor == nil {
-		return 0
-	}
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	return cursor.waiting
 }
 
 func (cursor *roomCursor) heldThrough() int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through
+}
+
+func (cursor *roomCursor) heldInDocument() int64 {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if len(cursor.unpublished) > 0 {
+		return min(cursor.through, cursor.unpublished[0]-1)
+	}
+	return cursor.through
+}
+
+func (cursor *roomCursor) countsBelow(version int64) bool {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	return (cursor.through > 0 && version > 1) || (len(cursor.above) > 0 && cursor.above[0] < version)
 }
 
 func (cursor *roomCursor) held() (through int64, above []int64) {

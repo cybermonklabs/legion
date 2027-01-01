@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -100,6 +101,7 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	clock := &gateClock{}
 	access := projectaccess.New(dispatch.URL, account, nil)
 	access.UseClock(clock.now)
+	access.RequireDeadline = requireDeadline
 	tr := &batchStatementTracer{}
 	var traced *store.Store
 	var gate *hold.Gate
@@ -114,7 +116,7 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 		t.Cleanup(traced.Close)
 		d.MachineLogin.Store = traced
 		access.Keep(traced, nil, nil)
-		gate = hold.New(hold.Config{Access: access, Now: clock.now, RequireDeadline: requireDeadline})
+		gate = hold.New(hold.Config{Access: access, Now: clock.now})
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Hold = gate })(d)
 		d.MachineLogin.OAuth = d.OAuth
@@ -124,7 +126,7 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
 	return &batchBroker{
-		holdBroker: &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
+		holdBroker: &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
 		traced:     traced, trace: tr,
 	}
 }
@@ -140,7 +142,7 @@ func (b *batchBroker) mint(t *testing.T, session, person string, change func(*oa
 	if change != nil {
 		change(&grant)
 	}
-	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), grant, "batch-test-key")
+	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, b.sessions, grant), "batch-test-key")
 	if err != nil {
 		t.Fatalf("mint fixture token: %v", err)
 	}

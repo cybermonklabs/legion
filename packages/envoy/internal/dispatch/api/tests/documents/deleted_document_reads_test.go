@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,10 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -30,8 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const deletedSearchWord = "quollsurvey"
 
 const deletedDecisionsHeading = "## Keep the store"
 
@@ -65,12 +68,6 @@ type deletedFixture struct {
 	issueDoc  deletedSubject
 	projDoc   deletedSubject
 	decisions deletedSubject
-}
-
-func deletedDocumentText(title, block string) string {
-	return "# " + title + "\n\nThe second version of the design, which the review reads: the marbled " + deletedSearchWord +
-		" counts.\n\n:::ask{#" + block + " urgency=\"med\" multiple=\"false\"}\nWhich store keeps the records of " + title +
-		"?\n\n- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
 }
 
 func askOfBlock(t *testing.T, handler http.Handler, asks, document, block string) string {
@@ -118,14 +115,14 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	t.Helper()
 	stand := modeltest.New(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, key, "Documents a delete takes", "The spec.\n")
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
 	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/"+key
 	build := func(kind deletedSubjectKind, owner, refOwner, name, block string) deletedSubject {
 		apitest.UploadDocument(t, handler, owner, name, "# "+name+"\n\nThe first version of the design.\n")
-		artifact := apitest.UploadDocument(t, handler, owner, name, deletedDocumentText(name, block)).Artifact
+		artifact := apitest.UploadDocument(t, handler, owner, name, apitest.DeletedDocumentText(name, block)).Artifact
 		return deletedSubject{
 			kind: kind, name: name, artifact: artifact, block: block,
 			ref: "dispatch://" + refOwner + "/artifact/" + artifact.Slug, latest: 2,
@@ -160,14 +157,14 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	if lens.Code != http.StatusCreated {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
 	}
-	f.issueDoc.lens = apitest.DecodeBody[api.LensInvokedForTest](t, lens).Address
-	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/comments",
+	f.issueDoc.lens = apitest.DecodeBody[issues.LensInvokedForTest](t, lens).Address
+	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.projDoc.artifact.ID+"/comments",
 		map[string]any{"body": "The notes read well."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("comment on notes.md: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	for _, subject := range []*deletedSubject{&f.issueDoc, &f.projDoc} {
 		id := subject.artifact.ID
-		if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews",
+		if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/reviews",
 			map[string]any{"state": "approved", "reason": "It reads well."}, "alice"); review.Code != http.StatusCreated {
 			t.Fatalf("review %s: status=%d body=%s", subject.name, review.Code, review.Body.String())
 		}
@@ -214,7 +211,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 	}
 	for _, tt := range subjects {
 		t.Run(tt.name, func(t *testing.T) {
-			const definitions = "/api/v1/definitions"
+			const definitions = "/api/v2/definitions"
 			id := rig.Define("alice", tt.input).ID
 			path := definitions + "/" + id + "/stream"
 			writeDraft := func(meaning string) {
@@ -240,7 +237,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 				t.Errorf("the open stream must stop showing drafts after soft deletion, got %q", body)
 			}
 			apitest.RequireDeletedAnswer(t, "the text route refuses the document",
-				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+tt.document+"/text", nil, "alice"))
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+tt.document+"?include=text", nil, "alice"))
 			fresh := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
 			apitest.WantStatus(t, "a new stream refuses the deleted document", fresh, http.StatusNotFound)
 		})
@@ -330,7 +327,7 @@ func fixedTarget(target string) func(*deletedFixture, deletedSubject) string {
 	return func(*deletedFixture, deletedSubject) string { return target }
 }
 
-var relatedText = map[string]any{"title": "The marbled " + deletedSearchWord, "text": "The marbled " + deletedSearchWord + " counts."}
+var relatedText = map[string]any{"title": "The marbled " + apitest.DeletedSearchWord, "text": "The marbled " + apitest.DeletedSearchWord + " counts."}
 
 var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}":                             byID("v1", "", nil),
@@ -353,7 +350,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/artifacts/{id}/reviews":                    byID("v1", "/reviews", fixed(walkReview)),
 	"GET /api/v1/artifacts/{id}/spec-form":                   byID("v1", "/spec-form", nil),
 	"GET /api/v1/artifacts/{id}/subscribers":                 byID("v1", "/subscribers", nil),
-	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": byID("v1", "/subscribers/ses-walk-0123456789", nil),
 	"GET /api/v1/artifacts/{id}/text":                        byID("v1", "/text", nil),
 	"POST /api/v1/artifacts/{id}/versions":                   byID("v1", "/versions", fixed(walkVersion)),
 	"GET /api/v1/artifacts/{id}/versions/{number}":           byID("v1", "/versions/1", nil),
@@ -375,6 +371,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/artifacts/{id}/rebuilds":                   byID("v2", "/rebuilds", fixed(map[string]any{})),
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":           byID("v2", "/blocks/{block_id}", nil),
 	"GET /api/v2/artifacts/{id}/changes":                     byID("v2", "/changes?version_from=1&version_to=2", nil),
+	"GET /api/v2/artifacts/{id}/spec-form":                   byID("v2", "/spec-form", nil),
 	"GET /api/v2/artifacts/{id}/versions":                    byID("v2", "/versions", nil),
 	"GET /api/v2/artifacts/{id}/versions/{number}":           byID("v2", "/versions/1", nil),
 	"GET /api/v2/artifacts/{id}/subscribers":                 byID("v2", "/subscribers", nil),
@@ -447,8 +444,9 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/references": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/references?to=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v1/issues/{key}/references": sentAt(issueDocument, issueTarget("v1", "/references"), nil),
-	"GET /api/v2/issues/{key}/references": sentAt(issueDocument, issueTarget("v2", "/references"), nil),
+	"GET /api/v1/issues/{key}/references":        sentAt(issueDocument, issueTarget("v1", "/references"), nil),
+	"GET /api/v2/issues/{key}/references":        sentAt(issueDocument, issueTarget("v2", "/references"), nil),
+	"GET /api/v2/issues/{key}/reference-summary": sentAt(issueDocument, issueTarget("v2", "/reference-summary"), nil),
 	"GET /api/v1/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
 	}, nil),
@@ -461,19 +459,21 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v2/nodes":                 sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
-	"GET /api/v1/people/{login}/nodes":  sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
-	"GET /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
-	"GET /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
-	"GET /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
-	"GET /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), nil),
-	"GET /api/v1/issues/{key}/results":  sentAt(issueDocument, issueTarget("v1", "/results"), nil),
-	"GET /api/v2/issues/{key}/checks":   sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
-	"GET /api/v1/search":                sentAt(bothDocuments, nil, nil),
-	"GET /api/v1/search/results":        sentAt(bothDocuments, nil, nil),
-	"GET /api/v2/search-results":        sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/nodes":                        sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
+	"GET /api/v1/people/{login}/nodes":         sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
+	"GET /api/v1/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
+	"GET /api/v2/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
+	"GET /api/v2/issues/{key}/comment-threads": sentAt(issueDocument, issueTarget("v2", "/comment-threads"), nil),
+	"GET /api/v1/issues/{key}/asks":            sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
+	"GET /api/v2/issues/{key}/asks":            sentAt(issueDocument, issueTarget("v2", "/asks"), nil),
+	"GET /api/v2/issues/{key}/ask-threads":     sentAt(issueDocument, issueTarget("v2", "/ask-threads"), nil),
+	"GET /api/v1/issues/{key}/results":         sentAt(issueDocument, issueTarget("v1", "/results"), nil),
+	"GET /api/v2/issues/{key}/checks":          sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
+	"GET /api/v1/search":                       sentAt(bothDocuments, nil, nil),
+	"GET /api/v1/search/results":               sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/search-results":               sentAt(bothDocuments, nil, nil),
 	"GET /api/v1/projects/{key}/related": sentAt(bothDocuments,
-		projectTarget("v1", "/related?title=The+marbled+"+deletedSearchWord+"&text=The+marbled+"+deletedSearchWord+"+counts."), nil),
+		projectTarget("v1", "/related?title=The+marbled+"+apitest.DeletedSearchWord+"&text=The+marbled+"+apitest.DeletedSearchWord+"+counts."), nil),
 	"POST /api/v1/projects/{key}/related":          sentAt(bothDocuments, projectTarget("v1", "/related"), fixed(relatedText)),
 	"POST /api/v2/projects/{key}/related-searches": sentAt(bothDocuments, projectTarget("v2", "/related-searches"), fixed(relatedText)),
 
@@ -481,7 +481,6 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
-	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
@@ -491,9 +490,6 @@ var deletedRoutes = map[string]deletedRoute{
 		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
 	},
 		fixed(map[string]any{"instructions": "Make it shorter."})),
-	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
-	}),
 	"POST /api/v2/definitions": sentAt(bothDocuments, fixedTarget("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"ask_id": s.ask, "words": []string{"store"}}
 	}),
@@ -512,7 +508,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
 	}, nil),
-	// invoked on it before its delete (refuseDeletedDocumentParents).
 	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),
@@ -522,25 +517,36 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
 	}, fixed(map[string]any{"text": "A finding the walk adds."})),
+	"POST /api/v2/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
+	}, fixed(map[string]any{"text": "A finding the walk adds."})),
 	"POST /api/v1/issues/{key}/risks": sentAt(issueDocument, issueTarget("v1", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
 	}),
-	// pre-mortem alice invoked on it before its delete (refuseDeletedStandingDocument): the settle
+	"POST /api/v2/issues/{key}/risks": sentAt(issueDocument, issueTarget("v2", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
+	}),
 	"POST /api/v1/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "state")
 	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v1/issues/{key}/nodes/{id}/settle": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "settle")
 	}, fixed(map[string]any{})),
+	"PUT /api/v2/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.ref, "state")
+	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
-	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 }
 
 var deletedSearchTargets = map[string]string{
-	"GET /api/v1/search":         "/api/v1/search?q=" + deletedSearchWord + "&project=",
-	"GET /api/v1/search/results": "/api/v1/search/results?q=" + deletedSearchWord + "&keywords_only=true&project=",
-	"GET /api/v2/search-results": "/api/v2/search-results?q=" + deletedSearchWord + "&project=",
+	"GET /api/v1/search":         "/api/v1/search?q=" + apitest.DeletedSearchWord + "&project=",
+	"GET /api/v1/search/results": "/api/v1/search/results?q=" + apitest.DeletedSearchWord + "&keywords_only=true&project=",
+	"GET /api/v2/search-results": "/api/v2/search-results?q=" + apitest.DeletedSearchWord + "&project=",
 }
 
 func (route deletedRoute) TargetOf(name string, f *deletedFixture, s deletedSubject) string {
@@ -672,7 +678,7 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 				response := walk.Send(t, route, f, subject)
 				before[route+" "+subject.name] = deletedAnswerOf(response)
 				if route == "GET /api/v2/lenses" {
-					answer := apitest.DecodeBody[api.NodeLensesForTest](t, response)
+					answer := apitest.DecodeBody[graph.NodeLensesForTest](t, response)
 					if response.Code != http.StatusOK || answer.On.Address != subject.ref ||
 						len(answer.Lenses) != 1 || answer.Lenses[0].Address != subject.lens {
 						t.Fatalf("%s before the delete: status=%d body=%s, want 200 listing the pre-delete lens %s on %s",
@@ -744,6 +750,36 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 					apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"))
 			}
 		}
+	}
+}
+
+func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
+	t.Parallel()
+	f := newDeletedFixture(t, "DELH")
+	f.deleteSubjects(t)
+	contracts := map[core.ApiVersionForTest]*testserver.TourContract{}
+	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
+		contracts[version] = testserver.NewTourContractOf(t, version)
+	}
+	held := map[core.ApiVersionForTest]int{}
+	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
+		if deletedDocumentAnswers[route] != answer410 {
+			continue
+		}
+		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
+		for _, subject := range f.subjects(walk.kinds) {
+			response := walk.Send(t, route, f, subject)
+			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
+			if row.Version == core.ApiV2ForTest {
+				contracts[row.Version].Hold(t, row, response)
+			} else {
+				contracts[row.Version].HoldStatusOrDefault(t, row, response)
+			}
+			held[row.Version]++
+		}
+	}
+	if held[core.ApiV1ForTest] == 0 || held[core.ApiV2ForTest] == 0 {
+		t.Fatalf("the walk held %v 410 answers by API version, want some of each", held)
 	}
 }
 
@@ -857,14 +893,14 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	issue := apitest.CreateInteractionIssue(t, handler, "DELS", "Searches of a deleted document", "The spec.\n")
 	document := testserver.UploadSearchDocument(t, handler, issue.Key, "field-notes.md",
-		"# Field notes\n\nThe "+deletedSearchWord+" counted the burrows.\n")
+		"# Field notes\n\nThe "+apitest.DeletedSearchWord+" counted the burrows.\n")
 
 	atACut := func(when string, kinds ...string) displaymodel.SearchResponse {
 		t.Helper()
 		testserver.SettleServed(t, served)
 		cut := apitest.DatabaseCut(t, database)
 		apitest.FillTextVersionsPast(t, database, cut)
-		answer := apitest.SearchResponse(t, handler, url.Values{"q": {deletedSearchWord}, "kind": kinds, core.AsOfParameterForTest: {cut.String()}}.Encode())
+		answer := apitest.SearchResponse(t, handler, url.Values{"q": {apitest.DeletedSearchWord}, "kind": kinds, core.AsOfParameterForTest: {cut.String()}}.Encode())
 		if answer.Degraded != "" {
 			t.Fatalf("%s the search of %v at the cut %s answered degraded %q", when, kinds, cut, answer.Degraded)
 		}
@@ -872,7 +908,7 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	}
 	find := func(when string, want bool) {
 		t.Helper()
-		keyword := apitest.SearchResponse(t, handler, "q="+deletedSearchWord+"&keywords_only=true")
+		keyword := apitest.SearchResponse(t, handler, "q="+apitest.DeletedSearchWord+"&keywords_only=true")
 		if hasDocumentHit(keyword, document.ID) != want {
 			t.Errorf("%s the keyword arm finds the document %t, want %t: %+v", when, !want, want, keyword.Results)
 		}
@@ -881,7 +917,7 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 				t.Errorf("%s the search of %v at a cut after it finds the document %t, want %t: %+v", when, kinds, !want, want, answer.Results)
 			}
 		}
-		v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q="+deletedSearchWord, nil, "alice")
+		v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q="+apitest.DeletedSearchWord, nil, "alice")
 		if v2.Code != http.StatusOK || documentHit(v2.Body.Bytes(), deletedSubject{artifact: document}) != want {
 			t.Errorf("%s GET /api/v2/search-results: status=%d, finds the document %t, want %t: %s", when, v2.Code, !want, want, v2.Body.String())
 		}
@@ -896,7 +932,7 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELF", "References of a deleted document", "The spec.\n")
 	owner := "/api/v1/issues/" + issue.Key
-	design := apitest.UploadDocument(t, handler, owner, "design.md", deletedDocumentText("design.md", "design_ask")).Artifact
+	design := apitest.UploadDocument(t, handler, owner, "design.md", apitest.DeletedDocumentText("design.md", "design_ask")).Artifact
 	testserver.AwaitSettled(t, database, design.ID)
 	ref := "dispatch://" + issue.Key + "/artifact/" + design.Slug
 	blockRef := refs.BlockRef(ref, "design_ask")
@@ -984,9 +1020,14 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	cut := func() asof.Cut {
 		testserver.SettleServed(t, served)
 		at := apitest.DatabaseCut(t, database)
-		time.Sleep(5 * time.Millisecond)
+		apitest.AwaitDatabasePast(t, database, at.Time())
 		return at
 	}
+	var written time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from artifact_versions where artifact_id = $1 and number = 1`, design.ID).Scan(&written); err != nil {
+		t.Fatal(err)
+	}
+	first := asof.CutAt(written)
 	live := cut()
 	apitest.MarkDeleted(t, database, design.ID, 1)
 	deleted := cut()
@@ -995,7 +1036,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		name    string
 		at      asof.Cut
 		deleted bool
-	}{{"before the mark", live, false}, {"after the mark", deleted, true}} {
+	}{{"at its first version", first, false}, {"before the mark", live, false}, {"after the mark", deleted, true}} {
 		for _, target := range []string{"/api/v1/artifacts/" + design.ID, "/api/v1/artifacts/" + design.ID + "/text", owner + "/artifacts/" + design.Slug} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, step.at), nil, "alice")
 			if step.deleted {
@@ -1061,7 +1102,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.RefKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link model.DecisionLink) bool {
+	into := func(link displaymodel.DecisionLink) bool {
 		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
 	}
 	var rows []string
@@ -1155,7 +1196,7 @@ func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
 	apitest.UploadAs(t, handler, issue.Key, "copy.md", deletedCopiedAsk, "alice")
 	copied := apitest.ReadDecisionDocument(t, database, issue.Key, "copy-md")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, copied, "dispatch://"+issue.Key+"/artifact/copy-md", func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry api.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == ask }) {
 			t.Errorf("while copy.md is deleted the Decisions read holds no entry of the ask %s, whose own document stands: %#v", ask, view.Entries)
 		}
 	}, "v1 reading "+refs.BlockAddress(copied.RefKey, "g1")+" of "+ask)
@@ -1175,7 +1216,7 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 	decision, shaped := refs.BlockAddress(deciding.RefKey, "d1"), refs.BlockAddress(targeted.RefKey, "t1")
 	address := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+choices.Slug, "d1")
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, targeted, targetRef, func() {
-		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry api.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
+		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry issues.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
@@ -1188,11 +1229,11 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	issue := apitest.CreateSpecIssue(t, handler, "DELK", "A spec to decide about.\n")
 	upload := func(name, words string) model.Artifact {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name": name, "actor": apitest.SessionActor(), "content": ":::decision{#d1}\n" + words + "\n:::\n",
 		})
 		apitest.RequireAgentWrite(t, "the agent's "+name, uploaded, http.StatusCreated)
-		return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
+		return apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, uploaded).Artifact
 	}
 	older := upload("a.md", "We keep one database.")
 	newer := upload("b.md", "We keep two databases.")

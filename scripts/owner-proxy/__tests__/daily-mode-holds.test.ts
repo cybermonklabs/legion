@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   effectiveMode,
   loadConfig,
   type ProxyConfig,
 } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { queueDailyFailure } from "../../../skills/owner-proxy/scripts/lib/daily-failure-queue.ts";
 import {
   type ModeHoldAnswer,
   type ModeHoldInput,
@@ -16,14 +16,18 @@ import {
 import "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
 import { DispatchCreateRefused } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { recoverReportJournal } from "../../../skills/owner-proxy/scripts/lib/failure-report-recovery.ts";
+import { asObject } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { queueFailureForWake } from "../../../skills/owner-proxy/scripts/lib/report-wake-queue.ts";
 
 const owner = "owner@example.test";
 const now = new Date("2026-11-09T03:05:00Z");
 const tomorrow = new Date("2026-11-10T03:05:00Z");
+const fixtureRoot = temporaryDirectory("owner-proxy-mode-holds", { root: memoryRoot() });
 
 async function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), "proxy-mode-hold-"));
+  const directory = mkdtempSync(join(fixtureRoot, "case-"));
   const configPath = join(directory, "owner-proxy.yaml");
   writeFileSync(
     configPath,
@@ -202,6 +206,32 @@ credentials: {dispatch: {read: TEST_READ, write: TEST_WRITE}}
   };
 }
 
+async function withReportState<T>(config: ProxyConfig, run: () => Promise<T>): Promise<T> {
+  const previousStateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = dirname(config.ledger);
+  try {
+    return await run();
+  } finally {
+    if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousStateHome;
+  }
+}
+
+async function pendingFailureReports(config: ProxyConfig, history: readonly ProxyEntry[]) {
+  return withReportState(config, async () => (await recoverReportJournal(config, history)).reports);
+}
+
+async function failureCheckpoints(config: ProxyConfig) {
+  const reportFile = Bun.file(
+    join(dirname(config.ledger), "legion", "owner-proxy", "reports.jsonl")
+  );
+  return (await reportFile.text())
+    .trimEnd()
+    .split("\n")
+    .map((line) => asObject(JSON.parse(line)))
+    .filter((row) => row?.type === "report");
+}
+
 function holdWake(
   config: ProxyConfig,
   delivery: ModeHoldInput["delivery"],
@@ -230,15 +260,16 @@ function holdWake(
         deliveryAt,
         async reportFailure(failure: (typeof failures)[number]) {
           beforeReport?.();
-          const previousStateHome = process.env.XDG_STATE_HOME;
-          process.env.XDG_STATE_HOME = dirname(config.ledger);
-          try {
-            await queueDailyFailure(ledger, "example-proxy", at, failure);
+          await withReportState(currentConfig, async () => {
+            expect(
+              await queueFailureForWake(currentConfig, {
+                ...failure,
+                at: at.toISOString(),
+                session: "example-proxy",
+              })
+            ).toBe(true);
             failures.push(failure);
-          } finally {
-            if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
-            else process.env.XDG_STATE_HOME = previousStateHome;
-          }
+          });
         },
       };
       return reconcileModeHolds(input);
@@ -275,8 +306,12 @@ test("a refused owner hold ask keeps both holds and the project notice", async (
   expect(f.notices).toHaveLength(1);
   expect(ownerAttempts).toBe(1);
   expect(failures).toMatchObject([{ operation: "mode_hold_ask", type: "write_refused" }]);
-  expect(history.filter((row) => row.type === "report")).toMatchObject([
-    { failure_type: "write_refused", delivery_pending: ["owner"] },
+  expect(await failureCheckpoints(f.config)).toMatchObject([
+    {
+      destination: "dispatch://TEST-7",
+      delivery_queued_at: now.toISOString(),
+      failure: { type: "write_refused" },
+    },
   ]);
 });
 
@@ -284,7 +319,8 @@ test("a refused hold can resume after report_to moves to a destination that acce
   const f = await fixture();
   await f.qualifyHold("owner", "TEST", 1);
   const attempts: { destination: string; key: string }[] = [];
-  const recoveredKeys: string[] = [];
+  let attemptedFinalKey: string | undefined;
+  const readbacks: { key: string; readOnly?: boolean; recoverUnknown?: boolean }[] = [];
   const refusals = (destination: string) => ({
     ...f.delivery,
     async openAsk(input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0]) {
@@ -299,14 +335,17 @@ test("a refused hold can resume after report_to moves to a destination that acce
     deliveryAt(destination) {
       if (destination === middle) return refusals(destination);
       return {
-        async openAsk(
-          input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0] & { readOnly?: boolean }
-        ) {
-          if (input.readOnly) {
-            recoveredKeys.push(input.key);
-            return ask;
+        async openAsk(input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0]) {
+          if (input.readOnly || (input.recoverUnknown && input.key === attemptedFinalKey)) {
+            readbacks.push({
+              key: input.key,
+              readOnly: input.readOnly,
+              recoverUnknown: input.recoverUnknown,
+            });
+            return input.key === attemptedFinalKey ? ask : undefined;
           }
           attempts.push({ destination, key: input.key });
+          attemptedFinalKey = input.key;
           await input.onUnknown?.("moved-request");
         },
         async postReport() {
@@ -341,7 +380,7 @@ test("a refused hold can resume after report_to moves to a destination that acce
     final,
   ]);
   expect(new Set(attempts.map(({ key }) => key)).size).toBe(4);
-  expect(recoveredKeys).toEqual([attempts[3]?.key]);
+  expect(readbacks).toEqual([{ key: attempts[3]?.key, readOnly: false, recoverUnknown: true }]);
   expect(history.filter((row) => row.type === "mode_hold_ask" && row.ask_id)).toMatchObject([
     { ask_id: ask.id, publication_key: attempts[3]?.key },
   ]);
@@ -349,23 +388,21 @@ test("a refused hold can resume after report_to moves to a destination that acce
   expect(history.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([
     { ask_id: ask.id, answer_id: "moved-answer" },
   ]);
-  const failureReports = history.filter(
-    (row) => row.type === "report" && row.failure_type === "write_refused"
-  );
+  const failureReports = (
+    await pendingFailureReports({ ...f.config, report_to: final }, history)
+  ).filter(({ failure }) => failure.type === "write_refused");
   expect(failureReports).toMatchObject([
     {
-      failure_type: "write_refused",
-      failure_item: "dispatch://TEST-7",
-      delivery_pending: ["owner"],
+      failure: { type: "write_refused", item: "dispatch://TEST-7" },
+      previous: { pending: ["owner"] },
     },
-    { failure_type: "write_refused", failure_item: middle, delivery_pending: ["owner"] },
+    { failure: { type: "write_refused", item: middle }, previous: { pending: ["owner"] } },
     {
-      failure_type: "write_refused",
-      failure_item: "dispatch://TEST-7",
-      delivery_pending: ["owner"],
+      failure: { type: "write_refused", item: "dispatch://TEST-7" },
+      previous: { pending: ["owner"] },
     },
   ]);
-  expect(new Set(failureReports.map((row) => row.failure_key)).size).toBe(3);
+  expect(new Set(failureReports.map(({ failure }) => failure.key)).size).toBe(3);
 });
 
 test("a refused hold report leaves the saved ask available to clear that hold", async () => {
@@ -474,12 +511,12 @@ test("a missing hold failure reporter leaves a real refusal pending for the next
   const { wake } = holdWake(f.config, delivery);
   await wake(tomorrow);
   await wake(tomorrow);
-  const reports = (await f.ledger.readDays()).filter((row) => row.type === "report");
-  expect(reports).toMatchObject([
+  const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "report")).toEqual([]);
+  expect(await pendingFailureReports(f.config, history)).toMatchObject([
     {
-      failure_key: refused?.failure_key,
-      failure_type: "write_refused",
-      delivery_pending: ["owner"],
+      failure: { key: refused?.failure_key, type: "write_refused" },
+      previous: { pending: ["owner"] },
     },
   ]);
   expect(attempts).toBe(1);
@@ -522,8 +559,11 @@ test("a transient hold ask error lets the project notice through and the owner a
   expect(f.notices).toHaveLength(2);
   expect(f.notices[0]).not.toBe(f.notices[1]);
   const history = await f.ledger.readDays();
-  expect(history.filter((row) => row.type === "report")).toMatchObject([
-    { write_operation: "mode_hold_ask", delivery_pending: ["owner"] },
+  expect(await pendingFailureReports(moved, history)).toMatchObject([
+    { previous: { pending: ["owner"] } },
+  ]);
+  expect(await failureCheckpoints(f.config)).toMatchObject([
+    { failure: { operation: "mode_hold_ask" } },
   ]);
 });
 
@@ -558,8 +598,9 @@ test("a hold notice is pinned before delivery and recovered at the original dest
           },
   });
   await wake();
-  await wake(tomorrow, { ...f.config, report_to: "dispatch://TEST-8" });
-  await wake(tomorrow, { ...f.config, report_to: "dispatch://TEST-8" });
+  const moved = { ...f.config, report_to: "dispatch://TEST-8" };
+  await wake(tomorrow, moved);
+  await wake(tomorrow, moved);
 
   expect(called).toEqual([originalDestination, originalDestination]);
   expect(pinAtFirstCall).toMatchObject({ request_key: expect.any(String) });
@@ -567,8 +608,11 @@ test("a hold notice is pinned before delivery and recovered at the original dest
   expect(history.filter((row) => row.type === "mode_hold_notice" && row.link)).toMatchObject([
     { link: notice },
   ]);
-  expect(history.filter((row) => row.type === "report")).toMatchObject([
-    { write_operation: "mode_hold_notice", delivery_pending: ["owner"] },
+  expect(await pendingFailureReports(moved, history)).toMatchObject([
+    { previous: { pending: ["owner"] } },
+  ]);
+  expect(await failureCheckpoints(f.config)).toMatchObject([
+    { failure: { operation: "mode_hold_notice" } },
   ]);
 });
 
@@ -585,8 +629,9 @@ test("failure to read a hold answer queues one owner notice and keeps polling th
   });
   await wake();
   await wake(tomorrow);
-  expect((await f.ledger.readDays()).filter((row) => row.type === "report")).toMatchObject([
-    { failure_type: "source_unreadable", delivery_pending: ["owner"] },
+  const beforeRecovery = await pendingFailureReports(f.config, await f.ledger.readDays());
+  expect(beforeRecovery).toMatchObject([
+    { failure: { type: "source_unreadable" }, previous: { pending: ["owner"] } },
   ]);
 
   f.answer({
@@ -598,7 +643,9 @@ test("failure to read a hold answer queues one owner notice and keeps polling th
   });
   answerReadable = true;
   await wake(tomorrow);
-  expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("decide");
+  const history = await f.ledger.readDays();
+  expect(await pendingFailureReports(f.config, history)).toEqual(beforeRecovery);
+  expect(effectiveMode(f.config, history, "questions", "TEST")).toBe("decide");
 });
 
 test("two distinct confirmed acts overturned by the owner cap all decide projects at shadow until the exact ask is answered", async () => {
@@ -686,16 +733,20 @@ test.each([{ state: "committed_unattributed" }, { state: "unknown" }] as const)(
     const f = await fixture();
     await f.qualifyHold("owner", "TEST", 1);
     let receiptAvailable = false;
+    let attemptedKey: string | undefined;
     let attemptedWrites = 0;
-    let recoveryReads = 0;
+    const recoveryReads: { key: string; readOnly?: boolean }[] = [];
     const original = {
       ...f.delivery,
-      async openAsk(
-        input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0] & { readOnly?: boolean }
-      ) {
-        if (input.readOnly) recoveryReads++;
-        else attemptedWrites++;
-        if (receiptAvailable) return f.delivery.openAsk(input);
+      async openAsk(input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0]) {
+        if (input.readOnly || (input.recoverUnknown && input.key === attemptedKey)) {
+          recoveryReads.push({ key: input.key, readOnly: input.readOnly });
+          if (input.key !== attemptedKey) return;
+          if (receiptAvailable) return f.delivery.openAsk(input);
+        } else {
+          attemptedWrites++;
+          attemptedKey = input.key;
+        }
         const onMissingReceipt =
           state === "unknown" ? input.onUnknown : input.onCommittedUnattributed;
         if (!onMissingReceipt) throw new Error("The hold ask receipt is unavailable");
@@ -724,8 +775,11 @@ test.each([{ state: "committed_unattributed" }, { state: "unknown" }] as const)(
     expect(hold?.at).toBe(now.toISOString());
     expect(effectiveMode(f.config, first, "questions", "TEST")).toBe("shadow");
     expect(f.notices).toHaveLength(0);
-    expect(first.filter((row) => row.type === "report")).toMatchObject([
-      { state, write_operation: "mode_hold_ask", delivery_pending: ["owner"] },
+    expect(await pendingFailureReports(f.config, first)).toMatchObject([
+      { previous: { pending: ["owner"] } },
+    ]);
+    expect(await failureCheckpoints(f.config)).toMatchObject([
+      { failure: { state, operation: "mode_hold_ask" } },
     ]);
 
     const reply = {
@@ -740,7 +794,11 @@ test.each([{ state: "committed_unattributed" }, { state: "unknown" }] as const)(
     f.answer({ ...reply, answeredAt: "2026-11-09T03:04:00Z" });
     await wake(tomorrow, moved);
     expect(attemptedWrites).toBe(1);
-    expect(recoveryReads).toBe(2);
+    if (!attemptedKey) throw new Error("Expected a saved key for the hold ask");
+    expect(recoveryReads).toEqual([
+      { key: attemptedKey, readOnly: state === "committed_unattributed" },
+      { key: attemptedKey, readOnly: state === "committed_unattributed" },
+    ]);
     expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("shadow");
     f.answer(reply);
     await wake(tomorrow, moved);

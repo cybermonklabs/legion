@@ -1,11 +1,17 @@
 import { constants } from "node:fs";
-import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
+import { type FileHandle, lstat, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { acquireExclusiveFlock } from "./file-flock.ts";
 import { asObject } from "./json.ts";
-import { runReportPath } from "./run-report-file.ts";
+import {
+  readReportRows,
+  readRunReportRows,
+  runReportPath,
+  withRunReport,
+} from "./run-report-file.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 export interface DailyRunReport {
   type: "daily_report";
@@ -29,79 +35,9 @@ export function dailyReportStream(config: Pick<ProxyConfig, "path" | "owner">) {
   return JSON.stringify([config.path, config.owner.email.toLowerCase()]);
 }
 
-async function withRunReport<T>(
-  readable: boolean,
-  use: (file: FileHandle) => Promise<T>,
-  path = runReportPath(),
-  lockWaitSeconds: number | null = 5
-) {
-  const directory = dirname(path);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const parent = await lstat(directory);
-  if (!parent.isDirectory() || parent.uid !== process.getuid?.() || parent.mode & 0o022) {
-    throw new Error(`Unsafe owner proxy report directory: ${directory}`);
-  }
-  const file = await open(
-    path,
-    (readable ? constants.O_RDWR : constants.O_WRONLY) |
-      constants.O_APPEND |
-      constants.O_CREAT |
-      constants.O_NOFOLLOW |
-      constants.O_NONBLOCK,
-    0o600
-  );
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.uid !== parent.uid || stat.nlink !== 1) {
-      throw new Error(`Unsafe owner proxy report file: ${path}`);
-    }
-    if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    if (
-      lockWaitSeconds !== null &&
-      !(await acquireExclusiveFlock(file.fd, lockWaitSeconds * 1_000))
-    ) {
-      throw new Error(`Cannot lock owner proxy report file: ${path}`);
-    }
-    return await use(file);
-  } finally {
-    await file.close();
-  }
-}
-
-async function readReportText(file: FileHandle): Promise<string> {
-  const contents = await file.readFile();
-  const end = contents.lastIndexOf(10) + 1;
-  if (end === contents.length) return contents.toString("utf8");
-  try {
-    JSON.parse(contents.subarray(end).toString("utf8"));
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    await file.truncate(end);
-    await file.writeFile(
-      `${JSON.stringify({
-        type: "report_tail_recovered",
-        at: new Date().toISOString(),
-        discarded_bytes: contents.length - end,
-      })}\n`
-    );
-    await file.sync();
-    return contents.subarray(0, end).toString("utf8");
-  }
-  await file.writeFile("\n");
-  await file.sync();
-  return contents.toString("utf8");
-}
-
-async function readReportRows(file: FileHandle) {
-  return (await readReportText(file))
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => asObject(JSON.parse(line)));
-}
-
 async function readDailyReports(file: FileHandle, stream: string) {
   const reports: DailyRunReport[] = [];
-  for (const row of await readReportRows(file)) {
+  for (const row of await readRunReportRows(file)) {
     if (row?.type !== "daily_report" || row.stream !== stream) continue;
     const correctionEntryIds = row.correction_entry_ids ?? [];
     const feedbackEventIds = row.feedback_event_ids ?? [];
@@ -148,8 +84,36 @@ async function readDailyReports(file: FileHandle, stream: string) {
   return reports;
 }
 
+async function readExistingDailyJournal<T>(read: (file: FileHandle) => Promise<T[]>): Promise<T[]> {
+  checkWakeDeadline();
+  const path = runReportPath();
+  const directory = dirname(path);
+  let file: FileHandle | undefined;
+  try {
+    const parent = await lstat(directory);
+    if (!parent.isDirectory() || parent.uid !== process.getuid?.() || parent.mode & 0o022)
+      throw new Error(`Unsafe owner proxy report directory: ${directory}`);
+    file = await open(
+      path,
+      constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    );
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== parent.uid || stat.nlink !== 1)
+      throw new Error(`Unsafe owner proxy report file: ${path}`);
+    if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
+    if (!(await acquireExclusiveFlock(file.fd, 5_000)))
+      throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    return await read(file);
+  } catch (error) {
+    if (!file && (error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  } finally {
+    await file?.close();
+  }
+}
+
 export function readDailyRunReports(stream: string): Promise<DailyRunReport[]> {
-  return withRunReport(true, (file) => readDailyReports(file, stream));
+  return readExistingDailyJournal((file) => readDailyReports(file, stream));
 }
 
 export function dailyFeedbackRetryStarts(reports: readonly DailyRunReport[]) {
@@ -226,10 +190,10 @@ export function readDailyRunReviews(
   entryIds?: ReadonlySet<string>,
   owner?: string
 ): Promise<DailyRunReview[]> {
-  return withRunReport(true, async (file) => {
+  return readExistingDailyJournal(async (file) => {
     const byDay = new Map<string, DailyRunReview>();
     const legacyByDay = new Map<string, DailyRunReview | null>();
-    for (const row of await readReportRows(file)) {
+    for (const row of await readRunReportRows(file)) {
       if (row?.type !== "daily_review") continue;
       if (row.stream === stream) {
         const review = dailyRunReview(row);
@@ -252,7 +216,7 @@ export function saveDailyRunReview(
   render: () => string | undefined
 ): Promise<string | undefined> {
   return withRunReport(true, async (file) => {
-    const reviews = (await readReportRows(file)).filter(
+    const reviews = (await readRunReportRows(file)).filter(
       (row) => row?.type === "daily_review" && row.day === identity.day
     );
     const previous = reviews.find((row) => row?.stream === identity.stream);
@@ -278,49 +242,58 @@ export function withDailyReviewDelivery<T>(deliver: () => Promise<T>): Promise<T
   return withRunReport(false, deliver, `${runReportPath()}.review-delivery.lock`);
 }
 
-export function readDailyAskAttempts(origin: string, owner: string) {
-  return withRunReport(
-    true,
-    async (file) => {
-      const destinations = new Map<string, Map<string, Set<string>>>();
-      const contents = await file.readFile();
-      const complete = contents.subarray(0, contents.lastIndexOf(10) + 1).toString("utf8");
-      for (const line of complete.split("\n").filter(Boolean)) {
-        let row: Record<string, unknown> | null;
-        let identity: unknown;
-        try {
-          row = asObject(JSON.parse(line));
-          if (typeof row?.identity !== "string" || typeof row.sender !== "string") continue;
-          identity = JSON.parse(row.identity);
-        } catch {
-          continue;
-        }
-        if (
-          !Array.isArray(identity) ||
-          identity.length !== 4 ||
-          identity[0] !== origin ||
-          identity[2] !== owner
-        )
-          continue;
-        const [, destination, , key] = identity;
-        if (typeof destination !== "string" || typeof key !== "string") continue;
-        const attempts = destinations.get(destination) ?? new Map<string, Set<string>>();
-        const senders = attempts.get(key) ?? new Set<string>();
-        if (row.type === "daily_ask_attempt") senders.add(row.sender);
-        else if (
-          row.type === "daily_publication_unsent" ||
-          row.type === "daily_publication_refused"
-        )
-          senders.delete(row.sender);
-        else continue;
-        attempts.set(key, senders);
-        destinations.set(destination, attempts);
-      }
-      return destinations;
-    },
-    `${runReportPath()}.ask-delivery.jsonl`,
-    null
-  );
+async function readAskAttemptSnapshot(path: string): Promise<Buffer> {
+  const file = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!file) return Buffer.alloc(0);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || stat.mode & 0o077)
+      throw new Error(`Unsafe owner proxy ask attempt file: ${path}`);
+    return await file.readFile();
+  } finally {
+    await file.close();
+  }
+}
+
+export async function readDailyAskAttempts(origin: string, owner: string) {
+  const contents = await readAskAttemptSnapshot(`${runReportPath()}.ask-delivery.jsonl`);
+  const destinations = new Map<string, Map<string, Set<string>>>();
+  const complete = contents.subarray(0, contents.lastIndexOf(10) + 1).toString("utf8");
+  for (const line of complete.split("\n").filter(Boolean)) {
+    let row: Record<string, unknown> | null;
+    let identity: unknown;
+    try {
+      row = asObject(JSON.parse(line));
+      if (typeof row?.identity !== "string" || typeof row.sender !== "string") continue;
+      identity = JSON.parse(row.identity);
+    } catch {
+      continue;
+    }
+    if (
+      !Array.isArray(identity) ||
+      identity.length !== 4 ||
+      identity[0] !== origin ||
+      identity[2] !== owner
+    )
+      continue;
+    const [, destination, , key] = identity;
+    if (typeof destination !== "string" || typeof key !== "string") continue;
+    const attempts = destinations.get(destination) ?? new Map<string, Set<string>>();
+    const senders = attempts.get(key) ?? new Set<string>();
+    if (row.type === "daily_ask_attempt") senders.add(row.sender);
+    else if (row.type === "daily_publication_unsent" || row.type === "daily_publication_refused")
+      senders.delete(row.sender);
+    else continue;
+    attempts.set(key, senders);
+    destinations.set(destination, attempts);
+  }
+  return destinations;
 }
 
 export interface DailyPublicationJournal {
@@ -437,29 +410,4 @@ export function withDailyPublicationDelivery<T>(
     `${runReportPath()}.ask-delivery.jsonl`,
     95
   );
-}
-
-function runFailureType(record: Record<string, unknown>) {
-  if (
-    record.type === "report" &&
-    record.kind === "proxy" &&
-    record.state === "committed_unattributed" &&
-    record.failure_type === "dispatch_committed_unattributed"
-  ) {
-    return record.failure_type;
-  }
-  return record.type;
-}
-
-export function appendRunReportOnce(
-  record: { type: string; failure_key: string } & Record<string, unknown>
-): Promise<void> {
-  return withRunReport(true, async (file) => {
-    const type = runFailureType(record);
-    const rows = await readReportRows(file);
-    if (rows.some((row) => row?.failure_key === record.failure_key && runFailureType(row) === type))
-      return;
-    await file.writeFile(`${JSON.stringify(record)}\n`);
-    await file.sync();
-  });
 }

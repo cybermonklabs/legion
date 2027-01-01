@@ -55,6 +55,8 @@ func (h *fakeHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: name, Server: server}, nil
 }
 
+func (h *fakeHub) Volumes(context.Context) ([]string, error) { return []string{"config"}, nil }
+
 func (h *fakeHub) Pods(context.Context) ([]routes.Pod, error) {
 	if h.podsErr != nil {
 		return nil, h.podsErr

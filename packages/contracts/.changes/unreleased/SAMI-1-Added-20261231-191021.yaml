@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon API contract entry 20261231190926 unmerged-head-withdraw and its fixture: the owning
+  architect may withdraw an `unmerged_head` reason whose pull requests Dispatch shows closed
+  without a merge. No route, request field or answer key moves.
+time: 2026-12-31T19:10:21Z
+custom:
+  Issue: SAMI-1

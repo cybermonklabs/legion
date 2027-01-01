@@ -713,8 +713,7 @@ test.describe("page names its build", () => {
 
     const currentEntry = entryChunkOf(webDistOf("a"));
     const builds = await getDashboardBuilds();
-    expect(builds.serving).toBe(currentEntry);
-    expect(builds.live).toContain(currentEntry);
+    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
 
     const alice = await asUser(browser, "alice");
     try {
@@ -767,8 +766,7 @@ test.describe("page names its build", () => {
 
     const currentEntry = entryChunkOf(webDistOf("a"));
     const builds = await getDashboardBuilds();
-    expect(builds.serving).toBe(currentEntry);
-    expect(builds.live).toContain(currentEntry);
+    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
 
     const alice = await asUser(browser, "alice");
     try {

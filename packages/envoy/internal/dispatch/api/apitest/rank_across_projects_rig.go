@@ -125,6 +125,52 @@ func (r *CrossRankTrace) Of(name string) []CrossRankStatement {
 	return out
 }
 
+type StatementHook struct {
+	Request, SQL  string
+	Before, After func()
+}
+
+type statementHooked struct{}
+
+func (h *StatementHook) names(ctx context.Context, sql string) bool {
+	request, _ := ctx.Value(crossRankRequest{}).(string)
+	return request == h.Request && strings.Contains(sql, h.SQL)
+}
+
+func (h *StatementHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.names(ctx, data.SQL) {
+		return ctx
+	}
+	if h.Before != nil {
+		h.Before()
+	}
+	return context.WithValue(ctx, statementHooked{}, true)
+}
+
+func (h *StatementHook) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(statementHooked{}) != nil && h.After != nil {
+		h.After()
+	}
+}
+
+func (h *StatementHook) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	named := slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return h.names(ctx, queued.SQL) })
+	if named && h.Before != nil {
+		h.Before()
+	}
+	return ctx
+}
+
+func (*StatementHook) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*StatementHook) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (h *StatementHook) On(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(crossRankMark(r.Context(), h.Request)))
+	})
+}
+
 type CrossRankRig struct {
 	T        *testing.T
 	H        http.Handler
@@ -263,7 +309,7 @@ func (r *CrossRankRig) Send(ctx context.Context, name, method, target string, bo
 
 func (r *CrossRankRig) Move(moved, after, before string) *httptest.ResponseRecorder {
 	r.T.Helper()
-	response := DispatchRequest(r.T, r.H, http.MethodPatch, "/api/v1/issues/"+moved, CrossRankPlace(after, before), "alice")
+	response := DispatchRequest(r.T, r.H, http.MethodPatch, "/api/v2/issues/"+moved, CrossRankPlace(after, before), "alice")
 	if response.Code != http.StatusOK {
 		r.T.Fatalf("move %s after %q before %q: %d %s", moved, after, before, response.Code, response.Body)
 	}

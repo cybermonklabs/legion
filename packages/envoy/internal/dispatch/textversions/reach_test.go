@@ -31,7 +31,7 @@ func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	pastTheMargin(t, database, begun.startedAt)
 	aEvent := appendCommentEvent(t, a, broker, "comment.created", uuid.NewString(), "The audit starts on Tuesday.", aStart)
 	b := begun.commit(t, broker, otherIssue)
-	if _, err := fill.pass(ctx); err != nil {
+	if _, err := fill.Pass(ctx); err != nil {
 		t.Fatalf("a pass of the fill while A is open: %v", err)
 	}
 	if rows := textversionstest.RowsOf(t, database, aEvent, b.id); rows != 0 {
@@ -91,6 +91,7 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	if safe != b.id {
 		t.Fatalf("the horizon is %d; want B's event %d, the newest", safe, b.id)
 	}
+	_, log := fill.horizon.ProvenLog()
 	aEvent := appendCommentEvent(t, a, broker, "comment.created", uuid.NewString(), "The audit starts on Tuesday.", aStart)
 	if err := a.Commit(ctx); err != nil {
 		t.Fatalf("commit A: %v", err)
@@ -98,7 +99,7 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	if aEvent <= b.id {
 		t.Fatalf("A's event %d does not come after B's %d", aEvent, b.id)
 	}
-	if _, err := fill.batch(ctx, safe); err != nil {
+	if _, err := fill.batch(ctx, safe, log); err != nil {
 		t.Fatalf("a batch up to the horizon read before A committed: %v", err)
 	}
 	textversionstest.RequireRowsOf(t, database, textversionstest.OneEach(b.id))
@@ -231,7 +232,8 @@ func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 		t.Fatalf("catch the fill up: %v", err)
 	}
 	pastTheMargin(t, database, committed.startedAt)
-	if _, err := fill.batch(t.Context(), committed.id); err != nil {
+	_, log := fill.horizon.ProvenLog()
+	if _, err := fill.batch(t.Context(), committed.id, log); err != nil {
 		t.Fatalf("a batch of the caught-up fill: %v", err)
 	}
 	stored := readCursorRow(t, database).reach

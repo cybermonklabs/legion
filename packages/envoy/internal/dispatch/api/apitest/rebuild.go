@@ -4,9 +4,11 @@ package apitest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -32,9 +34,10 @@ func (s *InvalidLoadOnceStore) takeInvalid(room string) bool {
 	return invalid
 }
 
-// LoadRoom is where the injection sits: the rebuild route and every reader that builds a room
-// loads through it (docs.StoredLoad), and the stored history's own head and generation come back
-// with the undecodable bytes, so the rebuild that follows judges the history that stands.
+// LoadRoom returns undecodable bytes where the injection is armed: the rebuild route and every reader
+// that builds a room load through it (docs.StoredLoad), and the stored history's own head and generation
+// come back with the bytes, so the rebuild that follows judges the history that stands. LoadDocument and
+// LoadForEdit decode for their callers, so there the injection is the refusal itself.
 func (s *InvalidLoadOnceStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
 	invalid := s.takeInvalid(room)
 	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
@@ -58,4 +61,15 @@ func (s *InvalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s *InvalidLoadOnceStore) RebuildSource(context.Context, string) (docs.RebuildSource, error) {
+	return docs.RebuildSource{Refused: errors.New("the history this test stored does not decode")}, nil
+}
+
+func (s *InvalidLoadOnceStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {
+	if s.takeInvalid(room) {
+		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
 }

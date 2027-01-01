@@ -12,7 +12,7 @@ metadata:
 ## 1. Find the existing record
 
 1. **Search first.**
-   Run `dispatch search` and read relevant matches, their parent issues, current status and recent events.
+   Run `dispatch search --query '<issue key, or words for the subject>'` and read relevant matches, their parent issues, current status and recent events.
    Open an issue with `dispatch read --issue KEY`.
    If Dispatch cannot complete your search, treat the result as unknown.
    Continue without a result. Do not retry or reword the failed search before continuing.

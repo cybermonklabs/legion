@@ -123,11 +123,10 @@ queue. No setting names the file.
 - Without a repository file for a built-in role, its launch uses Legion's text alone. A custom task role takes its
   block from the selected plan version. When the plan gives no block for that role, the daemon
   resolves the role file from the default branch at launch.
-- The daemon reads the file from GitHub at each launch until it has heard a push to the default
-  branch since a launch first read the branch, then again only after a push moves the default
-  branch, and an hour after it last learned the branch's commit. So a change to the file applies
-  from the first launch after its push reaches the daemon and GitHub serves the pushed commit,
-  which takes GitHub a few seconds, and within an hour if that push never reaches the daemon.
+- The daemon keeps the commit each repository branch points to and reuses role files it already read at that commit.
+  Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to the branch makes the next launch check the head again.
+  If a lookup starts within 30 seconds of a push and GitHub may still be behind, the daemon can check again after three seconds.
+  If no push reaches the daemon, the next launch after 30 minutes checks the head.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
   fails and the daemon retries it.
@@ -161,10 +160,10 @@ reads those two directories of the project's default repository at the commit it
 controller the daemon launches gets them at its registration; `legion controller start` writes them
 into the controller's own directory before its Oh My Pi starts.
 
-A change to a role file or a skill reaches each role launched after the change merges into the
-default branch. A role that is already running keeps the text it was launched with. A role on
-Claude Code that resumes its session keeps the prompt of the launch that began that session, so
-it takes a changed role file only at its next fresh session.
+A launch uses a changed role file or skill once the daemon reads the branch's new commit.
+A role that is already running keeps the text it was launched with.
+A role on Claude Code that resumes its session keeps the prompt of the launch that began that session.
+It takes a changed role file at its next fresh session.
 
 ## A file that defines a role of its own
 
@@ -188,4 +187,5 @@ Fuzz each parser the change touches for ten minutes, and fail with the inputs th
 
 To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
 Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
+By default, this release of Dispatch refuses the first `role` or `attests` of a plan document; it takes them where its servers run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, and a later release takes them by default.
 See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.

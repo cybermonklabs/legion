@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -98,8 +100,8 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v2/going-requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
-		Text: "lighthouse keeper", Project: "CALLERS", Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
+	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
+		Text: "lighthouse keeper", Project: "CALLERS", Limit: searchkit.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
 		Viewer: apitest.EveryProjectViewer,
 	})); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
@@ -110,7 +112,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	to := from.Add(api.SearchRecordsWindowMaxForTest)
+	to := from.Add(search.SearchRecordsWindowMaxForTest)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
 		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
@@ -143,7 +145,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
-			if wait := slices.IndexFunc(stored.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepEmbedWaitForTest }); wait >= 0 {
+			if wait := slices.IndexFunc(stored.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepEmbedWaitForTest }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US
 			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS

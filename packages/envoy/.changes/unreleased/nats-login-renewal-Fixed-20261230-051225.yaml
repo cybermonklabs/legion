@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A service that connects to NATS with a platform token, as Dispatch and the listener do, logs in
+  again before the hub ends its login. Since the hub began to end each login at most 15 minutes
+  after it began (`natsgrant.CalloutUserLife`), the keeper still waited until 10 minutes before the
+  token expired, so the hub closed each such connection with `authentication expired` every 15 to
+  19 minutes. The keeper now counts each login from the moment its connection reads itself
+  connected, and 2 minutes before the shortest login the hub can give ends
+  (`natscred.ServiceLoginRenewBefore`) it probes the token the file holds and reconnects on it once
+  the hub admits the probe. That shortest login is seven tenths of the 15 minutes, or of the rest of
+  the token when less is left (`natscred.ShortestCalloutLife`), so that a hub that draws the length
+  of each login ends none first: the keeper logs in again 8 minutes 30 seconds after each login, or
+  10 minutes before the token expires if that is sooner. It logs in again on the same token only
+  until that token is due for its own renewal. It waits for that reconnect on the connection's
+  status event, not by reading the token once a second.
+time: 2026-12-30T05:12:25Z
+custom:
+    Issue: nats-login-renewal

@@ -4,15 +4,16 @@ package testserver
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-type agentsTestOptions struct {
+type AgentsTestOptions struct {
 	AgentStream agentstream.Source
 	PodView     core.PodReader
 }
 
-func agentsTestInput(options agentsTestOptions) api.AgentsDepsInput {
-	return api.AgentsDepsInput{AgentStream: options.AgentStream, PodView: options.PodView}
+func agentsTestInput(options AgentsTestOptions) access.AgentsDepsInput {
+	return access.AgentsDepsInput{AgentStream: options.AgentStream, PodView: options.PodView}
 }

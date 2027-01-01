@@ -1,12 +1,20 @@
-import {
-  captureCommand,
-  captureDispatchLedgerCommand,
-  type DispatchGet,
-  dispatchApiAnswer,
-} from "./commands.ts";
+import { mkdir, open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { captureDispatchLedgerCommand, type DispatchGet } from "./commands.ts";
 import { datedDays } from "./entry-format.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { field, stringField } from "./json.ts";
 import type { InsertResult, LedgerBackend, LedgerInsert, LedgerSnapshot } from "./ledger.ts";
+import {
+  createProjectDay,
+  type DayCreateResult,
+  dayHeading,
+  dayOfDocument,
+  dispatchLedgerGet,
+  ledgerCommandTimeoutMs,
+  readCanonicalProjectDay,
+} from "./ledger-day-create.ts";
 import {
   type CommandText,
   type RecordDocument,
@@ -16,8 +24,10 @@ import {
   recordSectionPlacement,
   recordSlug,
 } from "./record-doc.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 type Scope = "issue" | "project";
+
 interface Edit {
   scope: Scope;
   key: string;
@@ -31,12 +41,10 @@ type BatchEdit = Omit<Edit, keyof Placement> & { inserts: readonly Placement[] }
 
 export interface DispatchLedgerDeps {
   get: DispatchGet;
-  create(project: string, name: string, content: string): Promise<CommandText>;
+  create(project: string, name: string, content: string): Promise<DayCreateResult>;
   insert(edit: Edit): Promise<CommandText>;
   insertBatch?(edit: BatchEdit): Promise<CommandText>;
 }
-
-const timeoutMs = 30_000;
 
 async function sendEdit(edit: BatchEdit): Promise<CommandText> {
   const result = await captureDispatchLedgerCommand(
@@ -53,7 +61,7 @@ async function sendEdit(edit: BatchEdit): Promise<CommandText> {
       "-",
     ],
     {
-      timeoutMs,
+      timeoutMs: ledgerCommandTimeoutMs,
       stdin: JSON.stringify(edit.inserts.map((placement) => ({ op: "insert", ...placement }))),
     }
   );
@@ -61,17 +69,8 @@ async function sendEdit(edit: BatchEdit): Promise<CommandText> {
 }
 
 const dispatch: DispatchLedgerDeps = {
-  async get(path) {
-    const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs });
-    return dispatchApiAnswer(result.code, result.stdout, result.stderr);
-  },
-  async create(project, name, content) {
-    const result = await captureDispatchLedgerCommand(
-      ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
-      { timeoutMs }
-    );
-    return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
-  },
+  get: dispatchLedgerGet,
+  create: createProjectDay,
   insert(edit) {
     const { after, markdown, ...target } = edit;
     return sendEdit({ ...target, inserts: [{ after, markdown }] });
@@ -148,7 +147,11 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   const dated = slug !== undefined;
 
   async function readExisting(day: string): Promise<RecordDocument | null> {
-    if (scope === "project") return readRecordDocument(deps.get, key, slug ?? recordSlug(day), ref);
+    if (scope === "project") {
+      return slug
+        ? readRecordDocument(deps.get, key, slug, ref)
+        : readCanonicalProjectDay(deps.get, key, day, ref);
+    }
     const response = await deps.get(`/api/v1/issues/${key}/artifacts/${slug}`);
     const id = stringField(response.body, "id");
     if (response.status !== 200 || !id || field(response.body, "kind") !== "doc") {
@@ -158,7 +161,12 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   }
 
   async function createDay(day: string): Promise<InsertResult> {
-    const created = await deps.create(key, recordName(day), `# Owner proxy record ${day}\n`);
+    const created = await deps.create(key, recordName(day), dayHeading(day));
+    if ("status" in created) {
+      return created.status === "confirmed"
+        ? { status: "stale" }
+        : { status: "ambiguous", reason: created.detail };
+    }
     return (await readExisting(day))
       ? { status: "stale" }
       : { status: "ambiguous", reason: created.text || "New day did not read back" };
@@ -188,7 +196,24 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
     });
   return {
     dated,
+    reuseWriteSnapshot: true,
     insertBatch,
+    ...(!dated && {
+      async serializeControl<T>(action: () => Promise<T>, waitForRelease: boolean): Promise<T> {
+        checkWakeDeadline();
+        const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+        const directory = join(state, "owner-proxy", "ledger-locks");
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        const lock = await open(join(directory, `${key}.lock`), "a", 0o600);
+        try {
+          if (!(await acquireExclusiveFlock(lock.fd, waitForRelease ? Infinity : 30_000)))
+            throw new Error("The Dispatch ledger control lock stayed busy");
+          return await action();
+        } finally {
+          await lock.close();
+        }
+      },
+    }),
     async days() {
       if (dated) {
         const doc = await readExisting("");
@@ -200,9 +225,8 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         throw new Error(`Could not list ledger documents of ${ref}`);
       return response.body.flatMap((artifact) => {
         const day =
-          field(artifact, "kind") === "doc" &&
-          /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(stringField(artifact, "name"));
-        return day ? [day[1] as string] : [];
+          field(artifact, "kind") === "doc" && dayOfDocument(stringField(artifact, "name"));
+        return day ? [day] : [];
       });
     },
     async read(day) {

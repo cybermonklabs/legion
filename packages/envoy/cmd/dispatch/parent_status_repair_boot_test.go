@@ -9,12 +9,11 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +45,7 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 			t.Fatalf("GET %s answered %d before the repair acquired ACME-1's owner lock; ACME-1 is %s, want in_progress before serving",
 				answers[0].path, answers[0].status, status)
 		}
-		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, core.IssuePatchApplicationName, store.OwnerLockStatement)
+		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, issuekit.IssuePatchApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,9 +73,7 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	}
 	requireRepairBootIssues(t, database, repairBootRepaired())
 	requireRepairBootComments(t, database, "ACME-1")
-	if !strings.Contains(process.Output.String(), "reopened=1") {
-		t.Errorf("the boot logged no count of one reopened issue:\n%s", process.Output.String())
-	}
+	process.awaitLoggedLine(t, parentStatusRepairFinished.with("reopened", "1"))
 	requireRepairRule(t, process, true)
 	stopRepairBoot(t, process)
 
@@ -96,7 +93,7 @@ func TestAStopDuringParentStatusRepairExitsCleanly(t *testing.T) {
 	process := startRepairBoot(t, database, repairBootListed)
 	testwait.Eventually(t, "the boot repair to wait for ACME-1's owner lock", func() bool {
 		requireRepairBootRunning(t, process)
-		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, core.IssuePatchApplicationName, store.OwnerLockStatement)
+		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, issuekit.IssuePatchApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}

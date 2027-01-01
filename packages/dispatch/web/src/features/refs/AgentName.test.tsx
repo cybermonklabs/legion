@@ -9,6 +9,8 @@ import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
+import { AskAvatar } from "../ask-body/ask-agent";
+import { Avatar } from "../conversation/Avatar";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
   agentNode,
@@ -78,14 +80,18 @@ test("a bare session id is named by its live title over the stored one", async (
   }
 });
 
-function spokenText(node: Node): string {
+function spokenParts(node: Node): string {
   if (node.nodeType === node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== node.ELEMENT_NODE) return "";
   const element = node as Element;
   if (element.getAttribute("aria-hidden") === "true") return "";
   const label = element.getAttribute("aria-label");
   if (label !== null) return ` ${label} `;
-  return Array.from(element.childNodes, spokenText).join("").replace(/\s+/g, " ").trim();
+  return Array.from(element.childNodes, spokenParts).join("");
+}
+
+function spokenText(node: Node): string {
+  return spokenParts(node).replace(/\s+/g, " ").trim();
 }
 
 test("the owner and service attribution follow the name, outside its link, read once", async () => {
@@ -181,13 +187,16 @@ test("the control variant keeps the host control around a user or system actor's
   );
   const { view } = renderWith(
     <>
-      <AgentName actor={{ id: "alice", kind: "user" }} control={control} kind="control" />
+      <AgentName actor={{ id: "alice", kind: "user" }} kind="control">
+        {control}
+      </AgentName>
       <AgentName
         actor={{ id: "architecture-importer", kind: "system" }}
         className="host-class"
-        control={control}
         kind="control"
-      />
+      >
+        {control}
+      </AgentName>
     </>
   );
   try {
@@ -354,15 +363,13 @@ test("the control variant keeps the host control and puts the live link beside i
     statesOf([listed(LISTED_ID, "Planner")])
   );
   const { view } = renderWith(
-    <AgentName
-      actor={{ id: LISTED_ID, kind: "session", owner: "alice" }}
-      control={(name) => (
+    <AgentName actor={{ id: LISTED_ID, kind: "session", owner: "alice" }} kind="control">
+      {(name) => (
         <button aria-expanded={false} type="button">
           {name}
         </button>
       )}
-      kind="control"
-    />
+    </AgentName>
   );
   try {
     const live = await screen.findByRole("link", {
@@ -373,7 +380,8 @@ test("the control variant keeps the host control and puts the live link beside i
     expect(live.parentElement).toBe(host.parentElement);
     expect(live.getAttribute("href")).toBe(`/agents/${LISTED_ID}/live`);
     expect(live.classList.contains("dispatch-inline-link")).toBe(false);
-    expect(live.textContent?.trim()).not.toBe("");
+    expect(live.textContent).toBe("");
+    expect(live.querySelector('svg[data-icon="arrow-up-right"]')).not.toBeNull();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(agentNode(view.container, LISTED_ID).textContent).toContain("Planner (for alice)");
   } finally {
@@ -547,12 +555,69 @@ test("the text API names agents by the titles the client holds and fetches nothi
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Planner Bot (for alice)",
       "PB",
-      "🚀R",
-      "🇫🇷P",
-      "👍🏽G",
+      "🚀",
+      "🇫🇷",
+      "👍🏽",
       "session:01234567…",
       "Planner Bot",
     ]);
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+const INITIALS: readonly (readonly [title: string, initials: string])[] = [
+  ["Planner Bot", "PB"],
+  ["mirror watcher", "MW"],
+  ["Release", "R"],
+  ["🚦 SIGNAL: relay watcher", "🚦"],
+  ["🚦SIGNAL relay", "🚦"],
+  ["👩‍💻 Pair coder", "👩‍💻"],
+  ["🇫🇷 Paris ops", "🇫🇷"],
+  ["👍🏽 Go team", "👍🏽"],
+  ["1️⃣ First responder", "1️⃣"],
+  ["❤️ Care desk", "❤️"],
+  ["☎ Switchboard", "☎"],
+  ["[bot] Planner", "BP"],
+  ["(SIGNAL) relay", "SR"],
+  ["— draft writer", "DW"],
+  ["#ops pager", "OP"],
+  ["ops 🚦 pager", "OP"],
+  ["山田 太郎", "山太"],
+  ["ßeta tester", "ßT"],
+  ["?!", "?"],
+];
+
+test("initials are the icon alone when a name starts with one, else the first letters of its first two words, in the 20 px and the 32 px badge", async () => {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const client = newClient();
+  const ids = INITIALS.map((_, index) => `${index}`.padStart(16, "0"));
+  seedChunk(
+    client,
+    namesValues({ sessions: ids }),
+    INITIALS.map(([title], index) => listed(ids[index] ?? "", title))
+  );
+  function Initials(): ReactNode {
+    const text = useAgentText(ids);
+    return (
+      <ul>
+        {ids.map((id) => (
+          <li key={id}>
+            {text.initials({ id, kind: "session" })}|<AskAvatar actor={{ id, kind: "session" }} />|
+            <Avatar actor={{ id, kind: "session" }} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  const { view } = renderWith(<Initials />, client);
+  try {
+    await act(async () => {});
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
+      INITIALS.map(([, initials]) => `${initials}|${initials}|${initials}`)
+    );
     expect(agents).not.toHaveBeenCalled();
   } finally {
     view.unmount();

@@ -1,0 +1,16 @@
+{"Time":"2026-12-31T02:09:22.42486967Z","Action":"start","Package":"example.test/actualframes"}
+{"Time":"2026-12-31T02:09:22.44439413Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor"}
+{"Time":"2026-12-31T02:09:22.444468678Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor","Output":"=== RUN   TestSuccessor\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.44450233Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor/group"}
+{"Time":"2026-12-31T02:09:22.444504437Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group","Output":"=== RUN   TestSuccessor/group\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.444520166Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor/group/two"}
+{"Time":"2026-12-31T02:09:22.444522493Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group/two","Output":"=== RUN   TestSuccessor/group/two\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.444570209Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group/two","Output":"--- PASS: TestSuccessor/group/two (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.444574879Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor/group/two","Elapsed":0}
+{"Time":"2026-12-31T02:09:22.444583519Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group","Output":"--- PASS: TestSuccessor/group (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.444585836Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor/group","Elapsed":0}
+{"Time":"2026-12-31T02:09:22.444587854Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor","Output":"--- PASS: TestSuccessor (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.444591958Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor","Elapsed":0}
+{"Time":"2026-12-31T02:09:22.444597484Z","Action":"output","Package":"example.test/actualframes","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:22.447993842Z","Action":"output","Package":"example.test/actualframes","Output":"ok  \texample.test/actualframes\t0.023s\n"}
+{"Time":"2026-12-31T02:09:22.448023235Z","Action":"pass","Package":"example.test/actualframes","Elapsed":0.023}

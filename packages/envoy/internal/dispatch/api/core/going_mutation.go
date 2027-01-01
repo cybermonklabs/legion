@@ -7,31 +7,34 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-type goingMutationKey struct{}
+type GoingMutationKey struct{}
 
 type GoingRouteMutation struct {
-	Item          string   `json:"-" dispatch:"private"`
-	Fields        []string `json:"-" dispatch:"private"`
-	Sequence      *int     `json:"-" dispatch:"private"`
-	session       string
-	following     *bool
+	Item          string                                                      `json:"-" dispatch:"private"`
+	Fields        []string                                                    `json:"-" dispatch:"private"`
+	Sequence      *int                                                        `json:"-" dispatch:"private"`
+	Session       string                                                      `json:"-" dispatch:"private"`
+	Following     *bool                                                       `json:"-" dispatch:"private"`
 	Rank          *string                                                     `json:"-" dispatch:"private"`
 	BeforeIssue   func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
 	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
-	document      *goingDocumentBase
-	documentIssue string
-	Reject        *goingplan.Effect `json:"-" dispatch:"private"`
-	KeptRejection func()            `json:"-" dispatch:"private"`
-	answerBody    json.RawMessage
+	Document      *GoingDocumentBase                                          `json:"-" dispatch:"private"`
+	DocumentIssue string                                                      `json:"-" dispatch:"private"`
+	Reject        *goingplan.Effect                                           `json:"-" dispatch:"private"`
+	MarkRejection func(kept bool)                                             `json:"-" dispatch:"private"`
+	AnswerBody    json.RawMessage                                             `json:"-" dispatch:"private"`
+	Made          []string                                                    `json:"-" dispatch:"private"`
 }
 
 func GoingMutation(ctx context.Context) *GoingRouteMutation {
-	m, _ := ctx.Value(goingMutationKey{}).(*GoingRouteMutation)
+	m, _ := ctx.Value(GoingMutationKey{}).(*GoingRouteMutation)
 	return m
 }
 
@@ -55,28 +58,14 @@ func (m *GoingRouteMutation) CheckIssue(issue model.Issue) error {
 	return nil
 }
 
-func (m *GoingRouteMutation) guardDocument(ctx context.Context, artifact model.Artifact) (context.Context, error) {
+func (m *GoingRouteMutation) GuardDocument(ctx context.Context, artifact model.Artifact) (context.Context, error) {
 	if m == nil {
 		return ctx, nil
 	}
-	if m.document == nil || m.Item != artifact.ID || m.documentIssue != artifactIssueKey(artifact) {
+	if m.Document == nil || m.Item != artifact.ID || m.DocumentIssue != ArtifactIssueKey(artifact) {
 		return ctx, ErrGoingMutation
 	}
-	return docs.WithReviewedDocument(ctx, m.document.Token), nil
-}
-
-func (s *Server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
-	m := GoingMutation(ctx)
-	if m == nil {
-		return nil
-	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		after, err := s.LoadIssue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		return m.KeepIssue(ctx, tx, kind, before, after, status)
-	}
+	return docs.WithReviewedDocument(ctx, m.Document.Token), nil
 }
 
 func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind string, before, after model.Issue, status int) error {
@@ -177,33 +166,24 @@ func GoingValue(value any) json.RawMessage {
 	return encoded
 }
 
-func (m *GoingRouteMutation) CheckFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string) error {
-	if m == nil {
-		return nil
+func (m *GoingRouteMutation) UndoFollower() asking.Undo {
+	return asking.Undo{
+		Check: func(ctx context.Context, tx pgx.Tx, follow asking.Follow) error {
+			if follow.AskID != m.Item || follow.Session != m.Session || m.Following == nil {
+				return ErrGoingMutation
+			}
+			now, err := asks.FollowsUnchecked(ctx, tx, follow.AskID, follow.Session)
+			if err == nil && now != *m.Following {
+				err = ErrIssueChanged()
+			}
+			return err
+		},
+		Keep: func(ctx context.Context, tx pgx.Tx, follow asking.Follow) error {
+			status := http.StatusNoContent
+			if follow.Follows {
+				status = http.StatusOK
+			}
+			return m.Keep(ctx, tx, nil, status)
+		},
 	}
-	if askID != m.Item || sessionID != m.session {
-		return ErrGoingMutation
-	}
-	if m.following == nil {
-		return ErrGoingMutation
-	}
-	var now bool
-	if err := tx.QueryRow(ctx, `select exists(select from ask_followers where ask_id = $1::uuid and session_id = $2)`, askID, sessionID).Scan(&now); err != nil {
-		return err
-	}
-	if now != *m.following {
-		return ErrIssueChanged()
-	}
-	return nil
-}
-
-func (m *GoingRouteMutation) KeepFollower(ctx context.Context, tx pgx.Tx, follow bool) error {
-	if m == nil {
-		return nil
-	}
-	status := http.StatusNoContent
-	if follow {
-		status = http.StatusOK
-	}
-	return m.Keep(ctx, tx, nil, status)
 }

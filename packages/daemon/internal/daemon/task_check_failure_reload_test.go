@@ -93,7 +93,7 @@ func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testin
 func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	r := newBusRig(t)
 	issue := r.key(3)
-	r.seedRoot(r.rootAt(issue, phase.Implementing))
+	seedReloadRoot(r, issue)
 	recordOutboxWrites(t, r.st.Pool())
 	var mu sync.Mutex
 	launch := func(agent claim.Agent) claim.Token {
@@ -134,7 +134,7 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 		mu.Lock()
 		reads++
-		snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed)
+		snapshot := reloadFailureSnapshot(r, issue, c, failed)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(snapshot); err != nil {
@@ -167,15 +167,14 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 		return messages
 	}
-	seq := int64(10)
 	publishFailure := func() busEvent {
-		seq++
-		event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
-			"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": c.result[0],
-			"reason": c.result[1], "ci_case": c.result[2], "checks": []string{reloadFailureCheck}, "roles": []string{},
-			"pull_requests": []int{reloadFailurePull},
+		event := r.storeNext(issue, func(seq int64) busEvent {
+			return r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+				"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": c.result[0],
+				"reason": c.result[1], "ci_case": c.result[2], "checks": []string{reloadFailureCheck}, "roles": []string{},
+				"pull_requests": []int{reloadFailurePull},
+			})
 		})
-		r.store(event)
 		r.publish(event)
 		return event
 	}
@@ -294,7 +293,7 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 		c.alsoRepos, c.alsoPassed = []string{reloadFailureOtherRepo}, otherPassed
 	}
 	for _, issue := range issues {
-		r.seedRoot(r.rootAt(issue, phase.Implementing))
+		seedReloadRoot(r, issue)
 	}
 	recordOutboxWrites(t, r.st.Pool())
 	var mu sync.Mutex
@@ -305,7 +304,7 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 				continue
 			}
 			mu.Lock()
-			snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed[issue])
+			snapshot := reloadFailureSnapshot(r, issue, c, failed[issue])
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
@@ -339,7 +338,6 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	r.boot()
 	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
 	var want []string
-	seq := int64(10)
 	for _, issue := range issues {
 		mu.Lock()
 		failed[issue] = true
@@ -351,14 +349,13 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 			} else {
 				want = append(want, fmt.Sprintf("%s: The CI job for check %q failed for %s#%d at %s.", issue, reloadFailureCheck, repo, reloadFailurePull+i, reloadFailureHead))
 			}
-			seq++
-			event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
-				"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": state,
-				"reason": reason, "ci_case": ciCase, "checks": []string{reloadFailureCheck}, "roles": []string{},
-				"pull_requests": []int{reloadFailurePull + i},
-			})
-			r.store(event)
-			r.publish(event)
+			r.publish(r.storeNext(issue, func(seq int64) busEvent {
+				return r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+					"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": state,
+					"reason": reason, "ci_case": ciCase, "checks": []string{reloadFailureCheck}, "roles": []string{},
+					"pull_requests": []int{reloadFailurePull + i},
+				})
+			}))
 		}
 	}
 	slices.Sort(want)
@@ -383,10 +380,20 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	}
 }
 
-func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bool) map[string]any {
-	revision, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
+func seedReloadRoot(r *busRig, issue string) {
+	root := r.rootAt(issue, phase.Implementing)
+	r.seedRoot(root)
+	r.board.feed(issue, root.LastDispatchSeq)
+}
+
+func reloadFailureSnapshot(r *busRig, issue string, c reloadFailureCase, failed bool) map[string]any {
+	project := r.cfg.Project
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(issue)
+	r.board.mu.Unlock()
+	cursor, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
 	if failed {
-		revision, state, reason, ciCase = 1000, c.result[0], c.result[1], c.result[2]
+		cursor, state, reason, ciCase = 1000, c.result[0], c.result[1], c.result[2]
 	}
 	if c.elsewhere {
 		head = reloadFailureOtherHead
@@ -398,16 +405,20 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		definition := map[string]any{"id": id, "block_id": key, "role": role, "needs": []string{}, "attests": []string{}, "merges": role == "merger"}
 		definitions = append(definitions, definition)
 		slot := map[string]any{"id": id, "key": key, "role": role, "serves": nil, "merge_occurrence": nil, "child": nil,
-			"readiness_revision": revision, "ready": false, "launch_ready": false, "cancelled": false}
+			"readiness_revision": cursor, "ready": false, "launch_ready": false, "cancelled": false}
 		if role == c.running {
 			attempt := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
 			slot["attempt"] = attempt
 			if c.team != "" {
 				slot["team_run"] = c.team
 			}
+			launch := map[string]any{"number": 1, "retired": false}
+			if role == "merger" {
+				launch["session"] = "session-" + id
+			}
 			run := map[string]any{"id": attempt, "task": id, "task_key": key, "team_run": cmp.Or(c.team, reloadFailureTeam),
 				"team_project": project, "plan_id": reloadFailurePlan, "current": true, "definition": definition, "inputs": []any{},
-				"launches": []any{map[string]any{"number": 1, "retired": false}}, "findings": []any{}, "independent_for": []any{}}
+				"launches": []any{launch}, "findings": []any{}, "independent_for": []any{}}
 			if c.finished {
 				run["report"] = map[string]any{"id": "merged-" + attempt, "issue": issue, "run": attempt, "launch": 1, "session": "",
 					"status": "applied", "summary": "Merged the work", "verdict": "pass", "commit": reloadFailureHead}
@@ -423,15 +434,15 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		if i > 0 && c.alsoPassed && failed {
 			st, re, ca = "yes", "pass", "job_recorded"
 		}
-		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": revision, "current": !c.elsewhere,
-			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": revision}}})
+		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": cursor, "current": !c.elsewhere,
+			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": cursor}}})
 		pulls = append(pulls, map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
 			"state": "open", "base": "main", "protected": false})
 	}
 	return map[string]any{
 		"issue": issue, "project": project, "revision": revision, "repository": liveRepo, "open": true,
 		"status": "in_progress", "labeled": true,
-		"approval":  map[string]any{"required": false, "approved": true, "revision": revision, "cited": []any{}},
+		"approval":  map[string]any{"required": false, "approved": true, "revision": cursor, "cited": []any{}},
 		"admission": map[string]any{"eligible": true, "rank": nil, "blocked_by": []any{}},
 		"parent":    nil, "children": []any{}, "asks": []any{},
 		"plan":  map[string]any{"id": reloadFailurePlan, "issue": issue, "source": "default", "generation": 1, "tasks": definitions},

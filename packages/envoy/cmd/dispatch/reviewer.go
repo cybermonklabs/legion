@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -25,8 +25,8 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*core.Rewrit
 		return nil, fmt.Errorf("Rewrite and Define's model: %w", err)
 	}
 	slog.Info("dispatch: Rewrite and Define are on", "kind", group.Kind, "deployment", group.Deployment,
-		"stand_in", group.StandIn, "rules", cfg.ReviewerRules)
-	return api.NewRewriteDefine(core.RewriteDefineConfig{
+		"stand_in", group.standInToken() != nil, "rules", cfg.ReviewerRules)
+	return requestkit.NewRewriteDefine(core.RewriteDefineConfig{
 		Model: reviewer.Model{Model: model, Pace: pace},
 		Rules: cfg.ReviewerRules,
 	}), nil

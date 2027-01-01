@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -38,12 +39,61 @@ const (
 )
 
 type holdOptions struct {
-	session holdSession
-	item    *contracts.Envelope
-	header  natsgo.Header
-	preload int
-	front   func(ctx context.Context, msg *natsgo.Msg, handler durableHandler)
-	grant   *consumerGrantAnswer
+	session    holdSession
+	item       *contracts.Envelope
+	header     natsgo.Header
+	preload    int
+	front      func(ctx context.Context, msg *natsgo.Msg, handler durableHandler)
+	grant      *consumerGrantAnswer
+	unanswered *unansweredConsumer
+	youngTerm  bool
+	subject    string
+}
+
+type unansweredConsumer struct {
+	proxy *testnats.Proxy
+	clock *clocktest.Fake
+}
+
+func startUnansweredConsumer(t *testing.T) *unansweredConsumer {
+	t.Helper()
+	return &unansweredConsumer{proxy: testnats.StartProxy(t, testnats.URL(t)), clock: heldToTheGiveUp(t)}
+}
+
+func (u *unansweredConsumer) withhold(t *testing.T, consumer string) *testnats.Withheld {
+	t.Helper()
+	read := u.proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
+	t.Cleanup(read.Release)
+	return read
+}
+
+func (u *unansweredConsumer) expire(t *testing.T, read *testnats.Withheld) {
+	t.Helper()
+	testwait.Receive(t, "the handler's read of the session's consumer", read.Held())
+	endUnansweredReads(t, u.clock, 1)
+}
+
+func onceReady(t *testing.T, ready <-chan struct{}) func(context.Context, *natsgo.Msg, durableHandler) {
+	return func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+		select {
+		case <-ready:
+			handler(ctx, msg)
+		case <-t.Context().Done():
+		}
+	}
+}
+
+func lastOnceReady(t *testing.T, ready <-chan struct{}) func(context.Context, *natsgo.Msg, durableHandler) {
+	last := onceReady(t, ready)
+	return func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+		if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
+			if err := msg.Nak(); err != nil {
+				t.Errorf("NAK delivery %d of the copy on %s: %v", meta.NumDelivered, msg.Subject, err)
+			}
+			return
+		}
+		last(ctx, msg, handler)
+	}
 }
 
 func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
@@ -66,6 +116,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			sessions = registrar
 		}
 		if err := sessions.Put(target, entry); err != nil {
@@ -85,6 +136,13 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.grant != nil {
 		cfg.consumerGrant = opts.grant
 	}
+	if opts.unanswered != nil {
+		cfg.client = setupPublishTestClientOn(t, opts.unanswered.proxy.URL())
+		cfg.clock = opts.unanswered.clock
+	}
+	if opts.youngTerm {
+		cfg.undecided.begin(0, 0, cfg.now())
+	}
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {
 		listener := handler
@@ -94,7 +152,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 
@@ -103,6 +165,15 @@ func (r *holdRig) requireHeld(t *testing.T, delivered uint64) ackRecord {
 	answer := r.acks.answer(t, r.consumer, r.seq, delivered)
 	if !answer.waited(capWait) {
 		t.Fatalf("the handler sent %s to delivery %d of the copy for %s, want a NAK holding it %s for the session's consumer", answer, delivered, r.target, capWait)
+	}
+	return answer
+}
+
+func (r *holdRig) requireSentBack(t *testing.T, consumer string, delivered uint64) ackRecord {
+	t.Helper()
+	answer := r.acks.answer(t, consumer, r.seq, delivered)
+	if !answer.waited(capWait) {
+		t.Fatalf("the handler sent %s to delivery %d of the copy for %s, which has no record, want a NAK asking the server to wait the agent wait, %s", answer, delivered, r.target, capWait)
 	}
 	return answer
 }
@@ -149,6 +220,30 @@ func (r *holdRig) end(t *testing.T, taken bool) {
 	}
 }
 
+func (r *holdRig) stop(t *testing.T, taken bool) {
+	t.Helper()
+	if taken {
+		r.take(t)
+	}
+	r.end(t, taken)
+	testwait.Until(t, "the listener's cache to hold no record of "+r.target, func() (session.State, bool) {
+		_, state := r.harness.sessions.Lookup(r.target)
+		return state, !notGone(state)
+	})
+}
+
+func (r *holdRig) startBeside(t *testing.T) string {
+	t.Helper()
+	harness := unplaceableHarness(t)
+	cfg := harness.config
+	cfg.unplaceableRetryWindow = capWait
+	cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+	cfg.now = func() time.Time { return time.Now().Add(capWait) }
+	durable := r.consumer + "-beside"
+	startDurable(t, harness, jetStreamDeliveryHandler(cfg), durable, contracts.LegacyAgentSubject(r.target))
+	return durable
+}
+
 func (r *holdRig) requireWake(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -174,7 +269,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].Level != "INFO" || reports[0].SessionID != r.target || reports[0].EventID != r.item.EventID {
 		t.Fatalf("want one INFO wake line naming %s and event %s, got %+v", r.target, r.item.EventID, reports)
 	}
-	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
+	requireNoWake(t, newTestWakeReporter(t, r.harness.client), r.wakes, wakeKindAgent, r.target)
 }
 
 func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
@@ -239,14 +334,14 @@ func (r *holdRig) requireNoConsumerRead(t *testing.T) {
 			t.Errorf("the server refused a read of %s's consumer by the listener beside envoy-dispatch: %s", r.target, line)
 		}
 	}
-	if logs := r.harness.logs.String(); strings.Contains(logs, "listener could not read how far the session's consumer has read") {
+	if logs := r.harness.logs.String(); strings.Contains(logs, `"consumer_unread"`) {
 		t.Errorf("the listener beside envoy-dispatch logged a consumer read that did not answer:\n%s", logs)
 	}
 }
 
 func (r *holdRig) requireNoWake(t *testing.T) {
 	t.Helper()
-	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
+	requireNoWake(t, newTestWakeReporter(t, r.harness.client), r.wakes, wakeKindAgent, r.target)
 	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
 		t.Fatalf("want no wake line for %s, got %+v", r.target, reports)
 	}
@@ -370,19 +465,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		t.Parallel()
 		last := func(t *testing.T, target string, taken bool) *holdRig {
 			ready := make(chan struct{})
-			rig := startHold(t, target, holdOptions{front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
-				if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
-					if err := msg.Nak(); err != nil {
-						t.Errorf("NAK delivery %d of the copy for %s: %v", meta.NumDelivered, target, err)
-					}
-					return
-				}
-				select {
-				case <-ready:
-					handler(ctx, msg)
-				case <-t.Context().Done():
-				}
-			}})
+			rig := startHold(t, target, holdOptions{front: lastOnceReady(t, ready)})
 			if taken {
 				rig.take(t)
 			}
@@ -406,21 +489,35 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		})
 	})
 
-	t.Run("a copy that finds the cap reached reports its wake at once", func(t *testing.T) {
+	t.Run("a copy that finds the cap reached is decided at once", func(t *testing.T) {
 		t.Parallel()
-		target := "ses_hold_cap_" + id.New()
-		rig := startHold(t, target, holdOptions{preload: unplaceableDeferralCap})
-		rig.requireAcknowledged(t, 1)
-		rig.requireWake(t)
-		if lines := linesIn(rig.harness.logs.String(), consumerCopyUnheldLine, map[string]any{"session_id": target, "reason": "deferral_cap", "level": "WARN"}); len(lines) != 1 {
-			t.Errorf("want one WARN %q naming %s and the cap, got %v", consumerCopyUnheldLine, target, lines)
+		full := func(t *testing.T, target string, taken bool) *holdRig {
+			ready := make(chan struct{})
+			rig := startHold(t, target, holdOptions{preload: unplaceableDeferralCap, front: onceReady(t, ready)})
+			if taken {
+				rig.take(t)
+			}
+			close(ready)
+			rig.requireAcknowledged(t, 1)
+			if lines := linesIn(rig.harness.logs.String(), consumerCopyUnheldLine, map[string]any{"session_id": target, "reason": "deferral_cap", "level": "WARN"}); len(lines) != 1 {
+				t.Errorf("want one WARN %q naming %s and the cap, got %v", consumerCopyUnheldLine, target, lines)
+			}
+			if got := rig.held.size(); got != unplaceableDeferralCap {
+				t.Errorf("the set holds %d slots after the copy, want the %d it started with", got, unplaceableDeferralCap)
+			}
+			if got := counterValue(t, metricsBody(t, rig.harness), nakedCounter); got != -1 {
+				t.Errorf("%s = %d, want no series: a copy decided at once is never NAKed", nakedCounter, got)
+			}
+			return rig
 		}
-		if got := rig.held.size(); got != unplaceableDeferralCap {
-			t.Errorf("the set holds %d slots after the copy, want the %d it started with", got, unplaceableDeferralCap)
-		}
-		if got := counterValue(t, metricsBody(t, rig.harness), nakedCounter); got != -1 {
-			t.Errorf("%s = %d, want no series: a copy decided at once is never NAKed", nakedCounter, got)
-		}
+		t.Run("not consumed: one wake", func(t *testing.T) {
+			t.Parallel()
+			full(t, "ses_hold_cap_untaken_"+id.New(), false).requireWake(t)
+		})
+		t.Run("consumed: no wake", func(t *testing.T) {
+			t.Parallel()
+			full(t, "ses_hold_cap_taken_"+id.New(), true).requireNoWake(t)
+		})
 	})
 
 	t.Run("the grant gate", func(t *testing.T) {
@@ -555,30 +652,17 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 
 func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T) {
 	t.Parallel()
-	gone := func(t *testing.T, target string, taken bool) *holdRig {
+	waiting := func(t *testing.T, target string, taken bool, unanswered *unansweredConsumer) (*holdRig, ackRecord) {
 		t.Helper()
 		ready := make(chan struct{})
-		var rig *holdRig
-		rig = startHold(t, target, holdOptions{front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
-			select {
-			case <-ready:
-				handler(ctx, msg)
-			case <-t.Context().Done():
-			}
-		}})
-		if taken {
-			rig.take(t)
-		}
-		rig.end(t, taken)
-		testwait.Until(t, "the listener's cache to hold no record of "+target, func() (session.State, bool) {
-			_, state := rig.harness.sessions.Lookup(target)
-			return state, !notGone(state)
-		})
+		rig := startHold(t, target, holdOptions{front: onceReady(t, ready), unanswered: unanswered})
+		rig.stop(t, taken)
 		close(ready)
-		first := rig.acks.answer(t, rig.consumer, rig.seq, 1)
-		if !first.waited(capWait) {
-			t.Fatalf("the handler sent %s to the first delivery of a copy whose session has no record, want a NAK asking the server to wait the agent wait, %s", first, capWait)
-		}
+		return rig, rig.requireSentBack(t, rig.consumer, 1)
+	}
+	gone := func(t *testing.T, target string, taken bool) *holdRig {
+		t.Helper()
+		rig, first := waiting(t, target, taken, nil)
 		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, 2)
 		return rig
@@ -591,6 +675,83 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 		t.Parallel()
 		gone(t, "ses_gone_untaken_"+id.New(), false).requireWake(t)
 	})
+	t.Run("the consumer took the copy, and one of two listeners gets no answer to its read of it: no wake", func(t *testing.T) {
+		t.Parallel()
+		target := "ses_gone_unread_" + id.New()
+		unanswered := startUnansweredConsumer(t)
+		rig, first := waiting(t, target, true, unanswered)
+		beside := rig.startBeside(t)
+		besideFirst := rig.requireSentBack(t, beside, 1)
+
+		read := unanswered.withhold(t, rig.name)
+		rig.acks.redeliverNow(t, first)
+		unanswered.expire(t, read)
+		second := rig.acks.answer(t, rig.consumer, rig.seq, 2)
+		rig.requireNoWake(t)
+		if !second.waited(capWait) {
+			t.Fatalf("the handler sent %s to the delivery whose read of %s's consumer got no answer, want a NAK asking the server to wait the agent wait, %s", second, target, capWait)
+		}
+		if lines := linesIn(rig.harness.logs.String(), consumerUnreadLine, map[string]any{"session_id": target, "level": "WARN"}); len(lines) != 1 {
+			t.Errorf("want one WARN %q naming %s, got %v", consumerUnreadLine, target, lines)
+		}
+
+		read.Release()
+		rig.acks.redeliverNow(t, besideFirst)
+		if answer := rig.acks.answer(t, beside, rig.seq, 2); !answer.acknowledged() {
+			t.Fatalf("the listener that read %s's consumer sent %s, want its acknowledgement", target, answer)
+		}
+		rig.acks.redeliverNow(t, second)
+		rig.requireAcknowledged(t, 3)
+		rig.requireNoWake(t)
+	})
+	t.Run("the read of the consumer gets no answer on the handlers last try either: one wake", func(t *testing.T) {
+		t.Parallel()
+		unanswered := startUnansweredConsumer(t)
+		ready := make(chan struct{})
+		rig := startHold(t, "ses_gone_unread_last_"+id.New(), holdOptions{front: lastOnceReady(t, ready), unanswered: unanswered})
+		rig.stop(t, true)
+		read := unanswered.withhold(t, rig.name)
+		close(ready)
+		unanswered.expire(t, read)
+		rig.requireAcknowledged(t, consumerMaxDeliver)
+		rig.requireWake(t)
+	})
+	for _, cancelled := range []bool{false, true} {
+		name := "a young term retries an unanswered consumer read after delivery 20"
+		if cancelled {
+			name = "a cancelled handling retries an unanswered consumer read after delivery 20"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			unanswered := startUnansweredConsumer(t)
+			ready := make(chan struct{})
+			front := lastOnceReady(t, ready)
+			if cancelled {
+				last := front
+				front = func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+					last(ctx, msg, func(ctx context.Context, msg *natsgo.Msg) {
+						ctx, cancel := context.WithCancelCause(ctx)
+						cancel(handBackCancel{delay: handBackDelay})
+						handler(ctx, msg)
+					})
+				}
+			}
+			rig := startHold(t, "ses_gone_unread_retry_"+id.New(), holdOptions{front: front, unanswered: unanswered, youngTerm: !cancelled})
+			rig.stop(t, true)
+			read := unanswered.withhold(t, rig.name)
+			close(ready)
+			unanswered.expire(t, read)
+			answer := rig.acks.answer(t, rig.consumer, rig.seq, consumerMaxDeliver)
+			want := durableRetryDelay
+			if cancelled {
+				want = handBackDelay
+			}
+			if !answer.waited(want) {
+				t.Fatalf("the unanswered consumer read was answered %s, want a retry after %s", answer, want)
+			}
+			rig.requireNoWake(t)
+		})
+	}
 }
 
 func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
@@ -652,7 +813,7 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
 		later := store(t, target)
-		pull, err := consumers.Pull(ctx, target, first.Name)
+		pull, err := consumers.Pull(ctx, target, first.Name, bus.PullRequeued(2))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", target, err)
 		}

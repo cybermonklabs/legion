@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A returned implementer's brief names, for a tester's failure, the checks that did not pass, and the commit Dispatch tested when the report named none.
+time: 2026-12-31T05:28:28Z
+custom:
+  Issue: INFRA-3570

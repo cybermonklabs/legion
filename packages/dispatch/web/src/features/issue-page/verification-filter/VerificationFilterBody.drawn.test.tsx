@@ -848,6 +848,32 @@ test("a check draws its newest result, folds the rest behind their count, and ma
   }
 });
 
+test("a check that an earlier fail decides draws that fail beside its newest result and folds the rest", () => {
+  const failed = check({
+    block_id: "c-one",
+    pass_stands: { answer: "no" },
+    results: [
+      result({ created_at: "2026-11-12T09:00:00Z", id: "oldest" }),
+      result({ created_at: "2026-11-13T09:00:00Z", failed: 1, id: "fail", verdict: "fail" }),
+      result({ commit_sha: OTHER_COMMIT, created_at: "2026-11-14T09:00:00Z", id: "newest" }),
+    ],
+  });
+  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(failed)])], [failed]);
+  try {
+    expect(
+      [...view.container.querySelectorAll("[data-verification-result]")].map((one) => [
+        one.getAttribute("data-node-id"),
+        one.hasAttribute("data-result-stands"),
+      ])
+    ).toEqual([
+      ["newest", false],
+      ["fail", true],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a check under a statement keeps the reader's focus and its open earlier results when its newest result changes", async () => {
   const user = userEvent.setup();
   const earlier = result({ created_at: "2026-11-13T09:00:00Z", id: "earlier" });
@@ -945,6 +971,12 @@ test("a chip draws the statements in one state alone, and pressing it again draw
       `${VERIFICATION_WORDS.states.not_met} 1`,
       `${VERIFICATION_WORDS.states.unknown} 0`,
     ]);
+    for (const chip of view.container.querySelectorAll("[data-verification-chip]")) {
+      expect(chip).toHaveAttribute("data-design-focus");
+      expect(chip).toHaveAttribute("data-palette", "page");
+      expect(chip).toHaveAttribute("data-page-chrome");
+      expect(chip.querySelector("[data-author-text]")?.textContent).toMatch(/^\d$/);
+    }
     const metChip = view.container.querySelector('[data-verification-chip="met"]');
     await user.click(metChip as Element);
     expect(

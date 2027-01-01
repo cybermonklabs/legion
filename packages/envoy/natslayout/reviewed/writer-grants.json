@@ -8,25 +8,11 @@
       "notifications.envoy.authority.>",
       "notifications.envoy.retire.>",
       "notifications.legion.*.wake",
-      "private.*.notifications.legion.*.wake",
+      "private.*.notifications.legion.wake",
       "$JS.API.DIRECT.GET.KV_envoy_fanout",
-      "$JS.API.STREAM.INFO.KV_envoy_presence",
-      "$JS.API.STREAM.INFO.KV_envoy_session_positions"
+      "$JS.API.STREAM.INFO.KV_envoy_presence"
     ],
     "subscribe": ["_INBOX_envoy._fanout_fixture.>"],
-    "publish_deny": [],
-    "subscribe_deny": []
-  },
-  {
-    "identity": "role-storage",
-    "publish": [
-      "notifications.envoy.mailbox.role.>",
-      "notifications.envoy.kept.session.>",
-      "notifications.envoy.kept.daemon.>",
-      "notifications.envoy.kept.expired.>",
-      "notifications.envoy.deadletter.r.*.*"
-    ],
-    "subscribe": ["_INBOX_envoy._role_storage_fixture.>"],
     "publish_deny": [],
     "subscribe_deny": []
   },
@@ -42,7 +28,11 @@
     "publish": [
       "notifications.envoy.deadletter.*.*",
       "notifications.envoy.catchup.visibility",
-      "notifications.envoy.catchup.witness"
+      "notifications.envoy.catchup.witness",
+      "notifications.envoy.list.*",
+      "notifications.envoy.notice.>",
+      "$KV.envoy_presence.>",
+      "$KV.envoy_session_records.>"
     ],
     "subscribe": ["_INBOX_envoy._catchup_store_fixture.>"],
     "publish_deny": [],

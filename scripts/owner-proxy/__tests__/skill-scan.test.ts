@@ -3,6 +3,7 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const skillDirectory = fileURLToPath(new URL("../../../skills/owner-proxy/", import.meta.url));
 
@@ -57,8 +58,10 @@ test("C1 finds the four plants in one copy and scans both clean packages", async
   }
 });
 
+const makeTimestampScratch = temporaryDirectories("owner-proxy-c1-timestamp");
+
 test("C1 allows the audit-log property in TypeScript and still finds logins", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "owner-proxy-c1-timestamp-"));
+  const scratch = makeTimestampScratch();
   const file = "audit.ts";
   const check = async (source: string, login?: string) => {
     await writeFile(join(scratch, file), source);

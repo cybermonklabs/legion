@@ -29,7 +29,7 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "ASKB", "Ask wording bounds", "A spec")
 
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": strings.Repeat("a", 1000),
 		"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}},
 		"actor":    apitest.SessionActor(),
@@ -43,7 +43,7 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	}](t, created)
 
 	room := contracts.DispatchEventBodyMax + 1 - text.Units16(ask.Question)
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+ask.ID, map[string]any{
 		"options": []map[string]string{{"label": "Ship", "description": strings.Repeat("c", room-len("Ship"))}},
 		"actor":   apitest.SessionActor(),
 	})
@@ -84,7 +84,7 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "EVT", "Event bounds", "A spec")
 	over := strings.Repeat("a", contracts.DispatchEventBodyMax+1)
 	openAsk := func(question string) string {
-		created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": question, "actor": apitest.SessionActor(),
 		})
 		if created.Code != http.StatusCreated {
@@ -95,14 +95,14 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 		}](t, created).ID
 	}
 
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+openAsk("Answer?")+"/answer", map[string]any{
-		"text": over, "expected_edited_at": nil,
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+openAsk("Answer?")+"/state", map[string]any{
+		"state": "answered", "text": over, "expected_edited_at": nil,
 	}, "alice")
 	testserver.AssertCapExceeded(t, "an answer's text", answered, "text",
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+openAsk("Resolve?")+"/resolve", map[string]any{
-		"kind": "resolved", "reason": over, "actor": apitest.SessionActor(),
+	resolved := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+openAsk("Resolve?")+"/state", map[string]any{
+		"state": "resolved", "reason": over, "actor": apitest.SessionActor(),
 	})
 	testserver.AssertCapExceeded(t, "a resolution's reason", resolved, "reason",
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")

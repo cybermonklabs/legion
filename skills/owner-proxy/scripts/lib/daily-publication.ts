@@ -22,6 +22,19 @@ export function dailyKeyExpired(firstAttemptAt: number | null | undefined, now: 
 type PublicationState = "absent" | "unknown" | "committed_unattributed";
 export type PublicationRead<T> = { state: "sent"; receipt: T } | { state: PublicationState };
 
+export class DailyPublicationReceiptError extends Error {}
+
+export class DispatchPublicationUnconfirmed extends Error {
+  override name = "DispatchPublicationUnconfirmed";
+
+  constructor(
+    readonly state: "committed_unattributed" | "unknown",
+    readonly requestKey: string
+  ) {
+    super("Dispatch could not confirm a publication receipt");
+  }
+}
+
 export async function readDailyPublication<T>(
   read: () => Promise<T | undefined>,
   {
@@ -41,6 +54,7 @@ export async function readDailyPublication<T>(
     if (receipt !== undefined) return { state: "sent", receipt };
   } catch (error) {
     onReadFailure?.(error);
+    if (error instanceof DailyPublicationReceiptError) return { state: "unknown" };
     absenceProven = false;
   }
   if (committed) return { state: "committed_unattributed" };
@@ -55,11 +69,9 @@ export async function readDailyCreate(
     committed(receipt: unknown): Promise<void>;
   }
 ): Promise<unknown> {
-  if (result.dispatchRefusal || result.dispatchPostOmitted) {
+  if (result.dispatchRefusal) {
     await record.unsent();
-    throw new Error(
-      result.dispatchRefusal?.reason ?? "Dispatch publication omitted by the wake limit"
-    );
+    throw new Error(result.dispatchRefusal.reason);
   }
   const outcome = decodeDispatchCreateOutcome(result);
   if (outcome.status === "refused") {

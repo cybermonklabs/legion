@@ -1,0 +1,2 @@
+v2 problem v2 RUM_INTAKE_UNAVAILABLE 502, v1 none	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_intake_unavailable","title":"Bad Gateway","status":502,"detail":"m","code":"RUM_INTAKE_UNAVAILABLE","error":"m"}
+v2 v2 RUM_INTAKE_UNAVAILABLE 502, v1 none	502	application/json	{}	{"code":"RUM_INTAKE_UNAVAILABLE","error":"m"}

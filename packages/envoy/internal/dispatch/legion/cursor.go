@@ -25,10 +25,6 @@ type owedRead struct {
 	store   string
 }
 
-func readOf(setting Settings, reason string) owedRead {
-	return owedRead{setting: setting, reason: reason, joined: []string{reason}}
-}
-
 func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq int64) error {
 	if answer.owe == "" && answer.back == 0 && !answer.release {
 		return nil

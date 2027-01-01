@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -465,12 +464,6 @@ func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDe
 	return kept
 }
 
-func parkedDecisionRefs(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	return outboxStrings(t, pool, "select (payload->>'decision') || ' ' || (payload->>'ref') from outbox where kind = 'controller_notice' and payload->>'kind' = $1 order by id",
-		string(record.ParkedDecisionNotice))
-}
-
 func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	at := func(seq int64) record.EventMark {
@@ -478,16 +471,13 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 	const ref = "dispatch://LEGION-208/ask/ask-q"
 	for _, tc := range []struct {
-		name    string
-		late    intake.Fact
-		relayed []string
+		name string
+		late intake.Fact
 	}{
 		{name: "an earlier close of the question",
-			late:    intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)},
-			relayed: []string{"ask-resolved " + ref}},
+			late: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)}},
 		{name: "an earlier reply naming no comment",
-			late:    intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)},
-			relayed: []string{"ask-resolved " + ref, "ask-reply " + ref}},
+			late: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -496,7 +486,9 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
 			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
-			if _, err := pool.Exec(context.Background(), `update parked_decisions set claimed_by = (select max(id) from outbox) where issue = 'LEGION-208'`); err != nil {
+			if _, err := pool.Exec(context.Background(), `with start as (insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"architect"}', 0, now(), '') returning id)
+				update parked_decisions set claimed_by = (select id from start) where issue = 'LEGION-208'`); err != nil {
 				t.Fatalf("claim the kept resolution: %v", err)
 			}
 			newer := keptDecision(t, pool, ref)
@@ -509,8 +501,8 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			if got := keptDecision(t, pool, ref); got == nil || got.Decision != newer.Decision || !got.At.Equal(newer.At) || got.ClaimedBy != newer.ClaimedBy {
 				t.Fatalf("the kept decision after the late %T = %+v, want the newer %+v as it stood, claimed", tc.late, got, *newer)
 			}
-			if got := parkedDecisionRefs(t, pool); !slices.Equal(got, tc.relayed) {
-				t.Fatalf("the parked-decision notices = %q, want %q", got, tc.relayed)
+			if got := outboxStrings(t, pool, "select payload->>'kind' from outbox where kind = 'controller_notice' and issue like $1 || '%' order by id", "LEGION"); len(got) != 0 {
+				t.Fatalf("the controller notices = %q, want none: a kept decision waits for its tree", got)
 			}
 		})
 	}

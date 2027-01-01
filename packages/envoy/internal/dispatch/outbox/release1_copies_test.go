@@ -7,14 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type laterRolePublisher struct {
@@ -22,16 +20,16 @@ type laterRolePublisher struct {
 	kept []keptPublish
 }
 
-func (p *laterRolePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *laterRolePublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
-func (p *laterRolePublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *laterRolePublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	item.Topic = subject
 	return p.PublishAsync(item)
 }
 
-func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	p.mu.Lock()
 	p.kept = append(p.kept, keptPublish{subject: subject, item: item, msgID: msgID})
 	p.mu.Unlock()
@@ -62,9 +60,9 @@ func (p *laterRolePublisher) copyKeys(topic string, event int64) []string {
 
 type laterRoleLookup struct{ standInRoles }
 
-func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
 	if role == laterHeldRole {
-		return envoystore.RoleClaim{}, errors.New("the role claim store is unavailable")
+		return roleresolution.RoleClaim{}, errors.New("the role claim store is unavailable")
 	}
 	return r.standInRoles.RoleClaim(ctx, role)
 }
@@ -76,7 +74,7 @@ func TestAnEditOfACarriedMessageReachesTheMessagesSession(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterCarried: answersStored}, nil))
 	db := rig.database
-	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	laterExec(t, db, "T-1's route to s-carried", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterCarried)
 	post := seedLaterCarriedRows(t, db, "s-carried, the text before the edit.", laterCarried)
 	laterExec(t, db, "the message's delivery to s-carried", `
@@ -126,7 +124,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 		{name: "a mirror's session attempt, its session holding the route role", pinned: true, forwards: 1},
 		{name: "a mirror's role attempt, its role held", forwards: 1},
 		{name: "a mirror's role attempt, its role unclaimed", unclaimed: true, keeps: 1},
-		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * session.GoneHorizon, keeps: 1},
+		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * roleresolution.GoneHorizon, keeps: 1},
 		{name: "a mirror's role attempt whose role lookup fails, another route role unclaimed",
 			unclaimed: true, otherRoute: true, lookupFailing: true, keeps: 1},
 	} {
@@ -139,7 +137,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			}
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, holders))
 			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 			routeRole := laterHeldRole
 			if row.otherRoute {
 				routeRole = otherRole
@@ -166,7 +164,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			if row.seenAgo != 0 {
-				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roles.Windows{Now: roleRigNow}}
+				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roleresolution.Windows{Now: roleRigNow}}
 				deps.RoleClaims, deps.Sessions = holder, holder
 			}
 			if row.lookupFailing {
@@ -186,7 +184,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 					t.Errorf("%s, the route role's lane holds %d copies, want %d", when, len(kept), row.keeps)
 				}
 				for _, copy := range kept {
-					if copy.subject != bus.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
+					if copy.subject != envoybustest.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
 						t.Errorf("%s, the outbox kept %+v, want event %d for %s", when, copy, event, routeRole)
 					}
 				}
@@ -217,7 +215,7 @@ func TestTheOutboxSendsNoMentionOfALaterReleasesAnswer(t *testing.T) {
 	answerer := model.Actor{Kind: "session", ID: laterReplied}
 	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterHeld: answersStored}, map[string]string{laterHeldRole: laterHeld}))
 	db := rig.database
-	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
 	answer := seedComment(t, db, relayIssue, answerer, "An answer of the later release.", &thread)
 	laterExec(t, db, "the answer's message", `
@@ -264,7 +262,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			ctx := testwait.Context(t)
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
 			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 			post := seedLaterCarriedMessageOwed(t, db)
 			target := "session:" + laterMoved
 			laterExec(t, db, "the competing mention's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
@@ -292,7 +290,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			if laterOnly {
 				t.Error("the carried mirror is marked later-release-only although this build owns its message attempt")
 			}
-			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}, nil); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
 			}
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
@@ -338,7 +336,7 @@ func laterFailedAttemptRow(t *testing.T) {
 		t.Parallel()
 		rig := newRelayRig(t, newStandInListener(t, nil, nil))
 		db := rig.database
-		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 		laterExec(t, db, "the addressee's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
 		claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterHeld})
 		thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
@@ -373,7 +371,7 @@ func laterHistoricalMentionKeys(t *testing.T) {
 		t.Parallel()
 		rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{laterHeldRole: laterPaired}))
 		db := rig.database
-		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 		post := seedLaterCarriedRows(t, db, "a carried post with genuine historical mention outcomes", laterCarried)
 		for _, attempt := range []struct {
 			target, session, state string
@@ -395,7 +393,7 @@ func laterHistoricalMentionKeys(t *testing.T) {
 		skip, keptKeys, err := decideRoleIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", "", []string{
 			"role:a-later-only", "role:b-later-only", "role:c-later-only", "role:" + laterHeldRole,
 			"role:z-sent", "role:y-failed", "role:z-failed",
-		})
+		}, nil)
 		if err != nil || skip || !maps.Equal(keptKeys, wantSettled) {
 			t.Errorf("unrelated kept intent copy skip=%v keys=%v err=%v, want skip=false keys=%v", skip, keptKeys, err, wantSettled)
 		}

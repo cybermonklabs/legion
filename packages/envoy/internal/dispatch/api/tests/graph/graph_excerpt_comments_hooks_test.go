@@ -13,21 +13,22 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
-	markedTask  = "\ufeff" + taskFormTask
-	markedLater = "\ufeffWords.\n\n" + taskFormTask
+	markedTask  = "\ufeff" + apitest.TaskFormTask
+	markedLater = "\ufeffWords.\n\n" + apitest.TaskFormTask
 )
 
-func requireExcerptDrawing(t *testing.T, name string, excerpt core.GraphExcerptReadForTest, text string, piece bool, hidden []int, blocks int) {
+func requireExcerptDrawing(t *testing.T, name string, excerpt graphkit.GraphExcerptReadForTest, text string, piece bool, hidden []int, blocks int) {
 	t.Helper()
 	if excerpt.Text != text {
 		t.Fatalf("%s: the excerpt is %q, want the stored cut %q byte for byte", name, excerpt.Text, text)
@@ -40,11 +41,11 @@ func requireExcerptDrawing(t *testing.T, name string, excerpt core.GraphExcerptR
 	if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 		t.Fatalf("%s: the excerpt's tree is\n\t%s\nwant\n\t%s", name, got, want)
 	}
-	var tree drawnNode
+	var tree apitest.SnippetNode
 	if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
 		t.Fatalf("%s: decode the excerpt's tree: %v", name, err)
 	}
-	task, html := drawnTask(tree)
+	task, html := apitest.DrawnTask(tree)
 	switch {
 	case len(hidden) == 0 && !html:
 		t.Fatalf("%s: the excerpt's tree %s holds no html node, want the comment drawn as the cut alone draws it", name, excerpt.TextTree)
@@ -60,7 +61,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, GraphExcerptLogs: slog.New(records)})
 	apitest.CreateReferenceAPIProject(t, handler, "CUTS")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CUTS")
-	weighed := taskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)
+	weighed := apitest.TaskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)
 	text := func(text string) *string { return &text }
 	rows := []struct {
 		name, excerpt string
@@ -73,14 +74,14 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		{name: "an unchecked task before a quote, on its cut", excerpt: "- [ ] <!-- -->\n  > KEEP\n", text: text("- [ ] <!-- -->\n  > KEEP\n"), onCut: true, hidden: []int{6}, blocks: 1},
 		{name: "a piece's byte order mark before the task, on its cut", excerpt: markedTask, text: text(markedTask), onCut: true},
 		{name: "a later task after a piece's byte order mark, on its cut", excerpt: markedLater, text: text(markedLater), onCut: true, hidden: []int{len("\n\ufeffWords.\n\n- [x] ")}, blocks: 1},
-		{name: "a table row wider than its header, on its cut", excerpt: taskFormTask, text: text(taskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"), onCut: true, hidden: []int{6}, blocks: 1},
-		{name: "the weighed element limit, on its cut", excerpt: taskFormTask, text: text(weighed), onCut: true, hidden: []int{6}, blocks: 1},
-		{name: "on its proven whole text", excerpt: "- [x] <!-- -->", text: text(taskFormTask), hidden: []int{6}},
+		{name: "a table row wider than its header, on its cut", excerpt: apitest.TaskFormTask, text: text(apitest.TaskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"), onCut: true, hidden: []int{6}, blocks: 1},
+		{name: "the weighed element limit, on its cut", excerpt: apitest.TaskFormTask, text: text(weighed), onCut: true, hidden: []int{6}, blocks: 1},
+		{name: "on its proven whole text", excerpt: "- [x] <!-- -->", text: text(apitest.TaskFormTask), hidden: []int{6}},
 		{name: "the weighed element limit, on its proven whole text", excerpt: "- [x] <!-- -->", text: text(weighed), hidden: []int{6}},
 		{name: "words after the comment in its whole text", excerpt: "- [x] <!-- -->", text: text("- [x] <!-- --> words\n  # KEEP\n")},
-		{name: "a gone source", excerpt: "- [x] <!-- -->", gone: true, misses: map[string][]int64{api.GraphExcerptMissGoneForTest: {1}}},
-		{name: "a text that no longer holds its two tasks", excerpt: "- [x] <!-- -->\n- [ ] <!-- -->", misses: map[string][]int64{api.GraphExcerptMissNoProofForTest: {2}}},
-		{name: "a whole text the guard stopped", excerpt: "- [x] <!-- -->", text: text(taskFormHead + strings.Repeat("a\n", 70_000)), misses: map[string][]int64{api.GraphExcerptMissGuardForTest: {1}}},
+		{name: "a gone source", excerpt: "- [x] <!-- -->", gone: true, misses: map[string][]int64{graph.GraphExcerptMissGoneForTest: {1}}},
+		{name: "a text that no longer holds its two tasks", excerpt: "- [x] <!-- -->\n- [ ] <!-- -->", misses: map[string][]int64{graph.GraphExcerptMissNoProofForTest: {2}}},
+		{name: "a whole text the guard stopped", excerpt: "- [x] <!-- -->", text: text(apitest.TaskFormHead + strings.Repeat("a\n", 70_000)), misses: map[string][]int64{graph.GraphExcerptMissGuardForTest: {1}}},
 	}
 	var markdown strings.Builder
 	for index := range rows {
@@ -116,7 +117,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		hidden        []int
 		blocks        int
 	}{
-		{"an ask's head before a heading", padding + "\n\n- [x] <!-- -->", apitest.CreateReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n"+taskFormTask), []int{len(padding + "\n\n- [x] ")}, 0},
+		{"an ask's head before a heading", padding + "\n\n- [x] <!-- -->", apitest.CreateReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n"+apitest.TaskFormTask), []int{len(padding + "\n\n- [x] ")}, 0},
 		{"an ask's head before words", padding + "\n\n- [x] <!-- -->", apitest.CreateReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n- [x] <!-- --> words\n"), nil, 0},
 		{"an ask's byte order mark before the task", markedTask, apitest.CreateReferenceAPIAsk(t, handler, issue.Key, markedTask), []int{len("- [x] ")}, 1},
 		{"a later task after an ask's byte order mark", markedLater, apitest.CreateReferenceAPIAsk(t, handler, issue.Key, markedLater), []int{len("Words.\n\n- [x] ")}, 1},
@@ -126,20 +127,20 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		every, onCut = append(every, cited), append(onCut, cited)
 	}
 
-	read := func(t *testing.T, comment model.Comment) (map[string]core.GraphExcerptReadForTest, []slog.Record) {
+	read := func(t *testing.T, comment model.Comment) (map[string]graphkit.GraphExcerptReadForTest, []slog.Record) {
 		t.Helper()
 		logged := len(records.Records())
 		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
 		var answer struct {
 			Edges []struct {
-				Node    model.GraphNode               `json:"node"`
-				Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+				Node    model.GraphNode                   `json:"node"`
+				Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 			} `json:"edges"`
 		}
 		if err := json.Unmarshal(apitest.TreesRequest(t, handler, target, true).Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
 		}
-		excerpts := map[string]core.GraphExcerptReadForTest{}
+		excerpts := map[string]graphkit.GraphExcerptReadForTest{}
 		for _, edge := range answer.Edges {
 			if edge.Excerpt != nil {
 				excerpts[edge.Node.ID] = *edge.Excerpt
@@ -147,7 +148,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		}
 		return excerpts, records.Records()[logged:]
 	}
-	requireAsks := func(t *testing.T, excerpts map[string]core.GraphExcerptReadForTest, logged []slog.Record) {
+	requireAsks := func(t *testing.T, excerpts map[string]graphkit.GraphExcerptReadForTest, logged []slog.Record) {
 		t.Helper()
 		for _, ask := range asks {
 			excerpt, found := excerpts[ask.ask.ID]

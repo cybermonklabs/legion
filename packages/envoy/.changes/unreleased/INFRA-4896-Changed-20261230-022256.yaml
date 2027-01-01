@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `scripts/corpus-copy.sh`, which restored the nightly evaluation export of Dispatch's search
+  tables, is removed with its table list `scripts/corpus-copy-tables.txt`, its test and its
+  test data, because that export has ended. `cmd/dispatch-migrate` and `dispatch-seed --plan`,
+  whose last callers were the copy tools, are removed too. `scripts/search-reads-compare.sh`
+  still compares two checkouts on the corpus database that `DISPATCH_BENCH_DATABASE_URL`
+  names, which can be a seeded one (`cmd/dispatch-seed`). `scripts/search-latency-compare.sh`
+  needs a database restored from production data, since its benchmark searches fixed terms
+  chosen for that data.
+time: 2026-12-30T02:22:56Z
+custom:
+  Issue: INFRA-4896

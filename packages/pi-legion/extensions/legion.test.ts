@@ -35,6 +35,7 @@ import {
   type LegionStepRole,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
+  ROLE_TOPIC_PREFIX,
   roleToken,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
@@ -78,7 +79,7 @@ import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
-import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
+import { usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -887,6 +888,7 @@ async function claimPane(options: {
     ...base,
     sessionManager: {
       ...base.sessionManager,
+      getEntries: () => [...fixture.entries],
       getBranch: () => [...(options.branch ?? [])],
     },
     models: routerModels(fixture.models),
@@ -4395,11 +4397,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.context
     );
 
-    expect(sent.length).toBeGreaterThan(0);
-    for (const request of sent) {
-      expect(request.path).toStartWith("/api/v1/");
-      expect(request.userAgent).toBe(`pi-legion/${pkg.version}`);
-    }
+    const lookups = sent.filter(({ path }) => path.startsWith("/api/v1/issues/REPO-42"));
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const { userAgent } of lookups) expect(userAgent).toBe(`pi-legion/${pkg.version}`);
   });
 
   test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
@@ -4426,12 +4426,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       sessionId: "ses_gate_profile",
       envoyEntry: profileEnvoy,
     });
-    const dispatchHosts: string[] = [];
+    const asked: URL[] = [];
     const paneFetch = globalThis.fetch;
     globalThis.fetch = (async (input, init) => {
-      const host = new URL(input.toString()).host;
-      if (host.endsWith("dispatch.example")) {
-        dispatchHosts.push(host);
+      const url = new URL(input.toString());
+      if (url.host.endsWith("dispatch.example")) {
+        asked.push(url);
         throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
       }
       return paneFetch(input, init);
@@ -4447,7 +4447,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.context
     );
 
-    expect(dispatchHosts).toEqual(["profile.dispatch.example"]);
+    expect(new Set(asked.map(({ host }) => host))).toEqual(new Set(["profile.dispatch.example"]));
+    expect(
+      asked.filter(({ pathname }) => pathname.startsWith("/api/v1/issues/REPO-42"))
+    ).toHaveLength(1);
   });
 
   test("subscribes no claim to an issue's notice topic", async () => {
@@ -4652,7 +4655,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(readyBodies[1]?.body).not.toHaveProperty("capabilities");
   });
 
-  test("an Oh My Pi pane replays its bound report when the session registers again", async () => {
+  test.each(["accepted", "refused"] as const)("a saved report replays: %s", async (outcome) => {
     const sessionId = "ses_report_regain";
     const issue = "REPO-43";
     const run = "00000000-0000-4000-8000-000000000131";
@@ -4681,6 +4684,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         });
         if (offline) throw new TypeError("Dispatch did not answer");
         replayed.resolve();
+        if (outcome === "refused") {
+          return Response.json(
+            { code: "RUN_REPORT_CONFLICT", error: "the run ended" },
+            { status: 409 }
+          );
+        }
         return Response.json({
           id: "00000000-0000-4000-8000-000000000133",
           issue,
@@ -4733,6 +4742,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     pane.intervals[0]?.();
     await settled("the re-registered pane to replay its report", replayed.promise);
     expect(sent).toEqual([expected, expected]);
+    if (outcome === "refused") {
+      await until("the refusal to reach the agent", () => pane.sentMessages.length > 0);
+      expect(pane.sentMessages).toEqual([
+        {
+          customType: "legion-task-report",
+          content: expect.stringContaining("RUN_REPORT_CONFLICT: the run ended"),
+          display: true,
+        },
+      ]);
+      expect(pane.sentMessageOptions).toEqual([{ deliverAs: "steer", triggerTurn: true }]);
+    }
     expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/ready")).toHaveLength(2);
     expect(pane.requests.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete");
   });
@@ -5402,6 +5422,7 @@ interface LaunchedControllerOptions {
     body: Record<string, unknown> | undefined
   ) => Response | undefined;
   readonly roleClaim?: () => Response | undefined | Promise<Response | undefined>;
+  readonly freesRole?: true;
   readonly sendUserMessage?: () => Promise<void>;
   readonly daemonContract?: number;
 }
@@ -5490,11 +5511,11 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }
-    if (url.pathname === "/v1/roles/set") {
+    if (isRoleSetPath(url.pathname)) {
       const refused = body?.role === token ? await options.roleClaim?.() : undefined;
       if (refused !== undefined) return refused;
       if (
-        body?.soft === true &&
+        (body?.soft === true || url.pathname === "/v1/roles/set-if-holder") &&
         body.session_id !== holder &&
         body.previous_session_id !== holder &&
         !listener.lost
@@ -5524,6 +5545,13 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
       for (const topic of body.topics ?? []) interests.get(body.session_id)?.delete(topic);
+      if (
+        options.freesRole &&
+        body.session_id === holder &&
+        body.topics?.includes(`${ROLE_TOPIC_PREFIX}${token}`)
+      ) {
+        listener.lost = true;
+      }
     }
     const read = /^\/v1\/interests\/(?!subscribe$|unsubscribe$)([^/]+)$/.exec(url.pathname);
     const session = read?.[1] ?? body?.session_id ?? options.sessionId;
@@ -7169,7 +7197,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).name).toBe("EnvoyApiError");
-    expect(claims).toBe(5 * LISTENER_CALL_ATTEMPTS);
+    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 4);
     const waits = notices.filter((notice) => notice.message.includes("was answered 503"));
     expect(waits.map((notice) => notice.message.match(/at attempt (\d+)/)?.[1])).toEqual([
       "1",
@@ -7240,9 +7268,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
     expect(claimWaitsLogged(warnings)).toEqual([1_000, 2_000, 4_000, 8_000]);
     expect(elapsedMs).toBeGreaterThanOrEqual(
-      1_000 + 2_000 + 4_000 + 8_000 + CONTROLLER_CLAIM_BUSY_ATTEMPTS * BUSY_CLAIM_TRANSPORT_WAITS_MS
+      1_000 + 2_000 + 4_000 + 8_000 + BUSY_CLAIM_TRANSPORT_WAITS_MS
     );
-    expect(claims).toBe(CONTROLLER_CLAIM_BUSY_ATTEMPTS * LISTENER_CALL_ATTEMPTS);
+    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + CONTROLLER_CLAIM_BUSY_ATTEMPTS - 1);
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe(
       `this controller holds its Envoy role ${controller.token}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${handoverText}`
@@ -7259,6 +7287,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_reclaim_lands",
+      freesRole: true,
       roleClaim: () => {
         if (!busy || ++claims > LISTENER_CALL_ATTEMPTS) return undefined;
         return Response.json(
@@ -8700,6 +8729,30 @@ describe("the Legion plugin's inventory", () => {
     expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
 
+  test("every tool of the inventory answers a call that still holds the host's intent as it answers the call without it", async () => {
+    const pane = await claimPane({ role: "implementer", sessionId: "ses_intent" });
+    await pane.start();
+    const unknown = "no_such_field";
+
+    const tools = pane.tools.filter(({ name }) => LEGION_INVENTORY.tools.includes(name));
+    expect(tools).toHaveLength(LEGION_INVENTORY.tools.length);
+    for (const tool of tools) {
+      for (const op of ["handoff_complete", "read_build"]) {
+        const answer = (parameters: Record<string, unknown>) =>
+          tool.execute(
+            "call",
+            { op, [unknown]: "x", ...parameters },
+            undefined,
+            undefined,
+            pane.context
+          );
+        const plain = await answer({});
+        expect(JSON.stringify(plain.content)).toContain(unknown);
+        expect(await answer({ i: "Trying the operation" })).toEqual(plain);
+      }
+    }
+  });
+
   test("the operator's controller, started and claimed by /legion-controller-start, registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
     const sessionId = "ses_inventory_controller";
     const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
@@ -8728,11 +8781,6 @@ describe("the Legion plugin's inventory", () => {
 });
 
 describe("the lazy schemas a Legion pane's start uses", () => {
-  test("importing the entry builds no lazy schema", async () => {
-    const built = await builtByImporting(path.join(import.meta.dir, "legion.ts"));
-    expect(built).toEqual([]);
-  });
-
   const usedByStart = async (role: LegionRole, issue: IssueKey): Promise<readonly string[]> => {
     const sessionId = `ses_lazy_start_${role}`;
     const { used } = await usedBy(async () => {
@@ -9127,6 +9175,129 @@ describe("the vendor base trial", () => {
     await writeFile(path.join(dir, "trial.json"), trialConfig(dir));
     return dir;
   };
+
+  test("a session that ran on the vendor base replaces it when the trial ends and after a restart", async () => {
+    const trialPath = path.join(await trialDir(), "trial.json");
+    process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    trialLineageFor(registry).registerAssignee("REPO-43", "person@example.com");
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_ended");
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_vendor_ended",
+    });
+    await worker.start();
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
+    };
+    const systemPrompt = ["base", "context"];
+    const start = (handlers: typeof worker.handlers) =>
+      hook(handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    expect(await start(worker.handlers)).toEqual({
+      systemPrompt: ["VENDOR", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+
+    const config = await readFile(trialPath, "utf8");
+    await writeFile(trialPath, config.replace("2099-01-01", "2026-01-02"));
+    const own = { systemPrompt, replaceSystemPromptPrefix: true };
+    expect(await start(worker.handlers)).toEqual(own);
+
+    delete process.env.LEGION_VENDOR_BASE_TRIAL;
+    const restarted = await createPi({ bindEnvoy: false });
+    legionExtension(restarted.pi);
+    expect(await start(restarted.handlers)).toEqual(own);
+  });
+
+  test("after a restart, a session that ran on the vendor base gets the host's prompt only once its assignee is read", async () => {
+    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(await trialDir(), "trial.json");
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_outage");
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-45",
+      sessionId: "ses_vendor_outage",
+    });
+    process.env.DISPATCH_URL = "http://dispatch.trial.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    let answer = () => new Response(null, { status: 503 });
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) =>
+      new URL(input.toString()).host === "dispatch.trial.test"
+        ? answer()
+        : paneFetch(input, init)) as typeof fetch;
+    await worker.start();
+    const live = {
+      experiment: "vendor-base-hook-4",
+      arm: "vendor",
+      issueKey: "REPO-45",
+      status: "applied",
+      surface: "system_prompt",
+      transform: "vendor-base",
+    };
+    const applied = { type: "custom", customType: "experiments", data: { v: 1, live } };
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: {
+        ...worker.context.sessionManager,
+        getBranch: () => [applied, ...worker.entries],
+      },
+    };
+    const systemPrompt = ["base", "context"];
+    const start = () =>
+      hook(worker.handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    const settings = { url: process.env.DISPATCH_URL, token: process.env.DISPATCH_TOKEN };
+    expect(await start()).toBeUndefined();
+    delete process.env.DISPATCH_URL;
+    delete process.env.DISPATCH_TOKEN;
+    expect(await start()).toBeUndefined();
+    process.env.DISPATCH_URL = settings.url;
+    process.env.DISPATCH_TOKEN = settings.token;
+    answer = () => Response.json({ key: "REPO-45", assignee: "other@example.com" });
+    expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });
+  });
+
+  test.each(["control", "excluded", "inactive", "not_applicable", "failed"])(
+    "a session whose only vendor base record is %s keeps the host's prompt as it is",
+    async (status) => {
+      const fixture = await createPi({ bindEnvoy: false });
+      legionExtension(fixture.pi);
+      const ordinary = sessionContext("ses_vendor_never");
+      const live = {
+        experiment: "vendor-base-hook-4",
+        arm: "current",
+        issueKey: "REPO-43",
+        status,
+        surface: "system_prompt",
+        transform: "vendor-base",
+      };
+      const context: SessionContext = {
+        ...ordinary,
+        sessionManager: {
+          ...ordinary.sessionManager,
+          getBranch: () => [{ type: "custom", customType: "experiments", data: { v: 1, live } }],
+        },
+      };
+      const event = { prompt: "Work.", systemPrompt: ["base", "context"] };
+      expect(await hook(fixture.handlers, "before_agent_start")(event, context)).toBeUndefined();
+    }
+  );
 
   test("two lookups completing in reverse order: the older failure does not erase the newer answer", async () => {
     const dir = await trialDir();

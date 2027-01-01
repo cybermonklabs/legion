@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -10,7 +10,7 @@ import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 
 test("manual cover records an observed act once and the daily report compares its verdict", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-cover-record-"));
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-cover-record-"));
   try {
     const path = join(directory, "ledger.md");
     const ledger = openLedger(path);
@@ -34,7 +34,7 @@ test("manual cover records an observed act once and the daily report compares it
     const recorded = [];
     for (let index = 0; index < 2; index++) {
       const child = Bun.spawn(
-        [process.execPath, cli, "record", "--cover-act-json", "-", "--ledger", path],
+        [process.execPath, cli, "record-cover-act", "--entry-json", "-", "--ledger", path],
         {
           env: { ...process.env, OMP_SESSION_ID: "fixture-manual-cover" },
           stdin: new Blob([
@@ -56,7 +56,7 @@ test("manual cover records an observed act once and the daily report compares it
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
-      expect(code, stderr).toBe(0);
+      expect(code, stdout || stderr).toBe(0);
       recorded.push(JSON.parse(stdout).entry);
     }
     expect(recorded[0]).toMatchObject({
@@ -85,4 +85,4 @@ test("manual cover records an observed act once and the daily report compares it
   } finally {
     await rm(directory, { recursive: true });
   }
-}, 30_000);
+});

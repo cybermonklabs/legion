@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,7 +48,7 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	}
 	original := seed("old report digest", 48*time.Hour)
 	deleted, err := database.Pool.Exec(ctx, `
-		delete from request_keys where login = $1 and idempotency_key = $2 and `+api.RequestKeyExpiredForTest("$3")+`
+		delete from request_keys where login = $1 and idempotency_key = $2 and `+platform.RequestKeyExpiredForTest("$3")+`
 	`, core.RequestKeyClaimLoginForTest(&original), key, (24 * time.Hour).Seconds())
 	if err != nil || deleted.RowsAffected() != 1 {
 		t.Fatalf("expire the original claim: %v (%v)", deleted, err)
@@ -72,6 +76,60 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	api.ServerReleaseRequestKeyForTest(served, ctx, original)
 	if !api.ServerRenewRequestKeyForTest(served, replacement) {
 		t.Fatal("the current claim could not renew after the expired claim released")
+	}
+}
+
+func TestAKeyedRequestsEndWaitsForItsLeaseRenewal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	fake := clocktest.New(apitest.FakeClockEpoch)
+	served := testserver.DirectServer(core.Deps{Store: database, Clock: fake})
+	claim := core.RequestKeyClaimFieldsForTest{Login: "alice", Key: keyedBookkeepingKey, Attempt: 1}
+	var leased time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		insert into request_keys (login, idempotency_key, request_digest, method, path, attempt, leased_at)
+		values ('alice', $1, 'digest', 'POST', '/test/a/writes', 1, now() - interval '1 minute')
+		returning created_at, leased_at`, keyedBookkeepingKey).Scan(&claim.CreatedAt, &leased); err != nil {
+		t.Fatalf("seed the key: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `select 1 from request_keys where login = 'alice' and idempotency_key = $1 for update`, keyedBookkeepingKey); err != nil {
+		t.Fatalf("lock the key: %v", err)
+	}
+
+	stop := api.ServerRenewRequestKeyLeaseForTest(served, ctx, *core.NewRequestKeyClaimForTest(claim))
+	fake.AwaitArmed(t, "the renewal's ticker", 1)
+	fake.Advance(requestkit.KeyedLeaseRenewalForTest)
+	storetest.WaitForLockWaiters(t, holder, 1)
+	stopping, stopped := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stopping <- goroutinetest.ID()
+		stop()
+	}()
+	id := testwait.Receive(t, "the request to end its renewals", stopping)
+	testwait.Until(t, "the request's end to wait for the renewal in flight", func() (string, bool) {
+		trace, live := goroutinetest.Trace(id)
+		if !live {
+			t.Fatal("the request ended while a renewal of its key's lease still waited to write")
+		}
+		return trace, strings.Contains(trace, "duty.(*Work).Wait")
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the key: %v", err)
+	}
+	testwait.Receive(t, "the request to end once its renewal had", stopped)
+	var renewed time.Time
+	if err := database.Pool.QueryRow(ctx, `select leased_at from request_keys where login = 'alice' and idempotency_key = $1`, keyedBookkeepingKey).Scan(&renewed); err != nil {
+		t.Fatalf("read the key's lease: %v", err)
+	}
+	if !renewed.After(leased) {
+		t.Fatalf("the key's lease is of %v once the request ended, want a renewal after %v", renewed, leased)
 	}
 }
 
@@ -201,7 +259,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			call: func(served *api.ServerForTest, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
-				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.KeyedRouteForTest{})
+				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.ApiRouteForTest{Sight: core.SightPathForTest}, core.KeyedRouteForTest{})
 				return keyedBookkeepingEnd{claim: claim, answered: answered}
 			},
 			freed: func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
@@ -242,7 +300,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))
-				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, true, false)
+				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, core.KeySettlementForTest{KeepsAnswer: true})
 				return keyedBookkeepingEnd{}
 			},
 			freed: func(t *testing.T, database *store.Store, _ keyedBookkeepingEnd, _ *httptest.ResponseRecorder) {

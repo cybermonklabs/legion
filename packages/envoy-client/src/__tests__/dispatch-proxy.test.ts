@@ -11,7 +11,6 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
 } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
@@ -66,7 +65,8 @@ const BROKER_REFUSAL = "no entry lists the account this token names";
 
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
 
-const COMMENTS = "/api/v1/issues/DSP-1/comments";
+const COMMENTS = "/api/v2/issues/DSP-1/comments";
+const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
@@ -575,7 +575,7 @@ function standInDispatch() {
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (method === "POST" && path === COMMENTS) {
+    if (method === "POST" && (path === COMMENTS || path === COMMENTS_V1)) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
       });
@@ -763,7 +763,6 @@ function leftBehindSocket(path: string): void {
 }
 
 test("makes its socket at the path it is given, with mode 0600", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -775,10 +774,9 @@ test("makes its socket at the path it is given, with mode 0600", async () => {
   const { code } = await finish(run);
   expect(code).toBe(0);
   expect(existsSync(run.socket)).toBe(false);
-}, 15_000);
+});
 
 test("refuses a socket path that exists, a regular file and a socket a killed proxy left, with exit 2, and runs no command", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
@@ -803,10 +801,9 @@ test("refuses a socket path that exists, a regular file and a socket a killed pr
   expect(readFileSync(file, "utf-8")).toBe("kept\n");
   expect(lstatSync(left).isSocket()).toBe(true);
   expect(dispatch.received).toEqual([]);
-}, 15_000);
+});
 
 test("exits 2, runs no command and names the cause", async () => {
-  useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const refusing = standInBroker({ kind: "refused" });
   const dispatch = standInDispatch();
@@ -854,7 +851,7 @@ test("exits 2, runs no command and names the cause", async () => {
   expect(broker.trades).toEqual([]);
   expect(refusing.trades.length).toBeGreaterThan(0);
   expect(dispatch.received).toEqual([]);
-}, 20_000);
+});
 
 test("checkout warnings stay on stderr before a proxy configuration refusal", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -892,7 +889,6 @@ test("checkout warnings stay on stderr before a proxy configuration refusal", as
 });
 
 test("trades once for 500 requests under a token that lives an hour, for the session DISPATCH_SESSION_ID names, and counts them in its exit line", async () => {
-  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -921,10 +917,9 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(500, 1, 0));
-}, 30_000);
+});
 
 test("sends a GET under /api/ with its method, path, query and end-to-end headers, the broker token and a new proof in place of the tool's, no Host or hop-by-hop header, and Accept-Encoding: identity", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1000,7 +995,7 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect(broker.trades[0]?.form.get("session")).toBe(SESSION);
 
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("sends GET /metrics, with and without a query, with the broker token and a new proof for /metrics, and gives back Dispatch's answer unchanged", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -1035,7 +1030,6 @@ test("sends GET /metrics, with and without a query, with the broker token and a 
 });
 
 test("names the command in the User-Agent of a request whose tool names none, and sends a tool's own on", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(
@@ -1068,23 +1062,23 @@ test("names the command in the User-Agent of a request whose tool names none, an
     "work-cost/1",
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("sends a comment POST that carries an Idempotency-Key, with its body and that header", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   const keys = [randomUUID(), randomUUID()];
+  const paths = [COMMENTS, COMMENTS_V1];
   const body = JSON.stringify({
     body: "Shipped, café 😀.",
     actor: { kind: "session", id: SESSION },
   });
 
   const answers: Answer[] = [];
-  for (const key of keys) {
+  for (const [index, key] of keys.entries()) {
     answers.push(
-      await viaSocket(run.socket, COMMENTS, {
+      await viaSocket(run.socket, paths[index] ?? "", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1104,7 +1098,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const token = broker.tokens()[0] ?? "no trade";
   expect(dispatch.received.map((asked) => [asked.method, asked.path])).toEqual([
     ["POST", COMMENTS],
-    ["POST", COMMENTS],
+    ["POST", COMMENTS_V1],
   ]);
   for (const [index, asked] of dispatch.received.entries()) {
     expect(asked.body.equals(Buffer.from(body))).toBe(true);
@@ -1113,17 +1107,16 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
     expect(asked.headers.authorization).toBe(`DPoP ${token}`);
     const claims = jwtPart(asked.headers.dpop ?? "", 1);
     expect(claims.htm).toBe("POST");
-    expect(claims.htu).toBe(`${dispatch.url}${COMMENTS}`);
+    expect(claims.htu).toBe(`${dispatch.url}${paths[index]}`);
     expect(claims.ath).toBe(accessTokenHash(token));
   }
   const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
   expect(new Set(jtis).size).toBe(2);
 
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("refuses a target in absolute form and one that starts with // with 400 PROXY_TARGET_REFUSED, and sends nothing", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const elsewhere = standInDispatch();
@@ -1170,14 +1163,13 @@ test("refuses a target in absolute form and one that starts with // with 400 PRO
   expect(dispatch.received).toEqual([]);
   expect(elsewhere.received).toEqual([]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 function routedPath(path: string): string {
   return posix.normalize(decodeURIComponent(path));
 }
 
 test("sends no request whose target names a route its raw form does not: a # and a percent-encoded slash, in each case", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1207,16 +1199,15 @@ test("sends no request whose target names a route its raw form does not: a # and
   const outside = dispatch.received
     .filter((asked) =>
       asked.method === "POST"
-        ? !/^\/api\/v1\/issues\/[^/]+\/comments$/.test(asked.path)
+        ? !/^\/api\/v[12]\/issues\/[^/]+\/comments$/.test(asked.path)
         : !routedPath(asked.path).startsWith("/api/")
     )
     .map((asked) => `${asked.method} ${asked.path} (served at ${routedPath(asked.path)})`);
   expect(outside).toEqual([]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("sends each target under the path of the Dispatch URL to that server, an @ and a // as data, and refuses a #, a percent-encoded / or \\ and a control character with 405 PROXY_METHOD_REFUSED", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, `${dispatch.url}/dispatch`));
@@ -1239,6 +1230,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
     keyedComment(COMMENTS),
+    keyedComment(COMMENTS_V1),
   ];
   for (const request of sent) {
     expect(refusalOf(await rawRequest(run.socket, request)).code).toBe("NOT_FOUND");
@@ -1248,6 +1240,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
+    ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
   for (const asked of dispatch.received) {
     expect(asked.headers.host).toBe(`127.0.0.1:${dispatch.port}`);
@@ -1260,6 +1253,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues%5CDSP-1"),
     rawGet("/api/v1/issues%5cDSP-1"),
     keyedComment("/api/v1/issues/DSP-1%2Fx/comments"),
+    keyedComment("/api/v2/issues/DSP-1%2Fx/comments"),
     rawGet("/api/v1/is\tsues"),
     rawGet("/api/v1/issues\x7f"),
     rawGet("/api/v1/issues?project=DSP\x7f"),
@@ -1275,10 +1269,9 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
   }
   expect(dispatch.received).toHaveLength(sent.length);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("gives back a 302 as it is and follows no redirect", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1295,10 +1288,9 @@ test("gives back a 302 as it is and follows no redirect", async () => {
     "/api/v1/moved-here",
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("gives back the status, the end-to-end headers and a binary body of 1 MiB and more with the same bytes", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1325,10 +1317,9 @@ test("gives back the status, the end-to-end headers and a binary body of 1 MiB a
     "/api/v1/issues/DSP-404",
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("gives back Dispatch's Content-Length with a binary body and with its 403 and 404 refusals, unchunked", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1354,7 +1345,7 @@ test("gives back Dispatch's Content-Length with a binary body and with its 403 a
     NOT_FOUND
   );
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 interface Expected {
   readonly status: number;
@@ -1823,7 +1814,6 @@ function readRule(expected?: Expected): {
 
 for (const row of framingRows()) {
   test(`gives back each answer as Dispatch framed it, and a cut one as cut: ${row.name}`, async () => {
-    useRowGuard(15_000);
     const broker = standInBroker({ kind: "token", seconds: 3600 });
     const dispatch = await rawDispatch({ [SECOND]: SECOND_STEPS, ...row.dispatch });
     const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1859,11 +1849,10 @@ for (const row of framingRows()) {
       code: 0,
       line: exitLine(dispatch.targets.length, 1, 0),
     });
-  }, 15_000);
+  });
 }
 
 test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades once more, sends the request once more, and counts r = 1", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1881,10 +1870,9 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(2, 2, 1));
-}, 15_000);
+});
 
 test("forwards an ambiguous 401 as received without trading a fresh token", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1898,10 +1886,9 @@ test("forwards an ambiguous 401 as received without trading a fresh token", asyn
   expect(dispatch.received).toHaveLength(1);
   expect(broker.tokens()).toHaveLength(1);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const dir = makeDirectory("command");
@@ -1949,10 +1936,9 @@ test("starts its command only once the socket accepts and its first trade is mad
   expect(seen).toMatchObject({ socket, status: "200" });
   expect(broker.tokens()).toHaveLength(1);
   expect(existsSync(socket)).toBe(false);
-}, 15_000);
+});
 
 test("writes nothing to the session's records", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1973,10 +1959,9 @@ test("writes nothing to the session's records", async () => {
   const session = join(stateDir, "sessions", SESSION);
   expect(existsSync(join(session, "results.jsonl"))).toBe(false);
   expect(existsSync(join(session, "state.json"))).toBe(false);
-}, 15_000);
+});
 
 test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing when the token has ended and the broker refuses a new one", async () => {
-  useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 2 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2004,10 +1989,9 @@ test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing wh
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(0, 1, 0));
-}, 20_000);
+});
 
 test("goes on with the live token when its renewal fails", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3_600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2030,10 +2014,9 @@ test("goes on with the live token when its renewal fails", async () => {
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(5, 1, 0));
-}, 15_000);
+});
 
 test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const run = await startedProxy(podProxyEnvironment(broker.url, unreachableUrl()));
 
@@ -2055,10 +2038,9 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
     });
   }
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kept connection to Dispatch breaks", async () => {
-  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = await spendsEachProof(2, ISSUES);
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2075,13 +2057,14 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kep
     { request: "GET /api/v1/issues?page=2", outcome: "cut" },
   ]);
   expect((await finish(run)).code).toBe(0);
-}, 15_000);
+});
 
 interface RefusedRequest {
   readonly what: string;
   readonly send: (socket: string) => Promise<Answer>;
   readonly names?: string;
   readonly bodiless?: boolean;
+  readonly says?: string;
 }
 
 function refusedRequests(): readonly RefusedRequest[] {
@@ -2099,8 +2082,13 @@ function refusedRequests(): readonly RefusedRequest[] {
   const written = (request: string) => (socket: string) => rawRequest(socket, request);
   return [
     {
-      what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
+      what: "POST /api/v2/issues/DSP-1/comments with no Idempotency-Key",
       send: sent("POST", COMMENTS, json, body),
+      names: "comment",
+    },
+    {
+      what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
+      send: sent("POST", COMMENTS_V1, json, body),
       names: "comment",
     },
     {
@@ -2110,8 +2098,17 @@ function refusedRequests(): readonly RefusedRequest[] {
     },
     {
       what: "POST /api/v1/issues/DSP-1/comments/x with an Idempotency-Key",
+      send: sent("POST", `${COMMENTS_V1}/x`, keyed(), body),
+      names: "api",
+    },
+    {
+      what: "POST /api/v2/issues/DSP-1/comments/x with an Idempotency-Key",
       send: sent("POST", `${COMMENTS}/x`, keyed(), body),
       names: "api",
+    },
+    {
+      what: "POST /api/v3/issues/DSP-1/comments with an Idempotency-Key",
+      send: sent("POST", "/api/v3/issues/DSP-1/comments", keyed(), body),
     },
     {
       what: "POST /api/v1/issues/DSP-1/artifacts/spec/edits with an Idempotency-Key",
@@ -2161,6 +2158,17 @@ function refusedRequests(): readonly RefusedRequest[] {
       what: "DELETE /api/v1/messages/m-1",
       send: sent("DELETE", "/api/v1/messages/m-1"),
       names: "delete-message",
+    },
+    {
+      what: "PUT /api/v1/projects/CORE/default-assignee",
+      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      names: "config",
+    },
+    {
+      what: "PATCH /api/v2/projects/CORE",
+      send: sent("PATCH", "/api/v2/projects/CORE", json, body),
+      names: "config",
+      says: "does not write gated_steps",
     },
     {
       what: "OPTIONS /api/v1/issues",
@@ -2232,12 +2240,11 @@ function refusedRequests(): readonly RefusedRequest[] {
 }
 
 test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names the dispatch command to use where one exists, and sends nothing", async () => {
-  useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-  for (const { what, send, names, bodiless } of refusedRequests()) {
+  for (const { what, send, names, bodiless, says } of refusedRequests()) {
     const answer = await send(run.socket);
     expect({ what, status: answer.status }).toEqual({ what, status: 405 });
     if (bodiless === true) continue;
@@ -2246,6 +2253,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
@@ -2255,7 +2263,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
 
   expect(dispatch.received).toEqual([]);
   expect((await finish(run)).code).toBe(0);
-}, 20_000);
+});
 
 interface ClientWrite {
   readonly call: ClientMethod;
@@ -2300,7 +2308,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2310,8 +2318,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
-  resolveAsk: "resolve-ask",
-  answerAsk: "answer",
+  resolveAsk: ["answer", "resolve-ask"],
+  answerAsk: ["answer", "resolve-ask"],
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2356,6 +2364,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
+  applyConversationNodes: ["requirement", "check"],
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2365,28 +2374,26 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
   sendKeyedCreate: "ask",
   acceptMessageDelivery: "api",
-  acceptCommentDelivery: null,
-  nameArtifactVersion: "api",
-  reportWorkflowRun: null,
-  writePersonWait: null,
+  acceptCommentDelivery: "api",
+  reportWorkflowRun: "api",
+  reportUnsubscribeRequest: "api",
+  writePersonWait: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
-  useRowGuard(20_000);
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   const shapes = writes.map(({ method, target }) => `${method} ${target}`);
-  expect(shapes).toContain("POST /api/v1/projects/DSP/architecture-source/sync");
+  expect(shapes).toContain("POST /api/v2/projects/DSP/architecture-syncs");
 
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -2406,7 +2413,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command ?? ""],
+      commands: [command].flat(),
       methodNamed: true,
     });
   }
@@ -2415,7 +2422,21 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const exit = await finish(run);
   expect(exit.code).toBe(0);
   expect(lastLine(exit.stderr)).toBe(exitLine(0, 1, 0));
-}, 20_000);
+});
+
+test("the refusal of a write at an old address of a dispatch command sends the reader to the commands first", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/issues/DSP-1/results", { method: "POST" });
+
+  const { code, error } = refusalOf(answer);
+  expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+  expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
 
 test("dispatch --help lists proxy, and the refusal of an unknown command names it", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });

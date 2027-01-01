@@ -1,5 +1,4 @@
 import type { ProxyConfig } from "./config.ts";
-import { type DailyFailure, queueDailyFailure } from "./daily-failure-queue.ts";
 import {
   DAILY_ISSUE_DESTINATION,
   dailyKeyExpired,
@@ -12,6 +11,7 @@ import type { DailyRunReport } from "./daily-run-report-file.ts";
 import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import type { Ledger } from "./ledger.ts";
+import { queueFailureForWake } from "./report-wake-queue.ts";
 import { runReportPath } from "./run-report-file.ts";
 
 interface DeliveryContext {
@@ -121,16 +121,14 @@ export async function deliverDailyReport(
   if (legacy && saved.session) senders.add(saved.session);
   const expired = [...attempt.times.values()].some((at) => dailyKeyExpired(at, now.getTime()));
   const moved = destination !== config.report_to;
-  const queue = (failure: DailyFailure) => queueDailyFailure(ledger, session, now, failure);
+  const failureContext = { at: now.toISOString(), session, item: destination };
   const unconfirmed = async (state: "unknown" | "committed_unattributed") => {
     const key = `daily-report-${state}:${destination}:${day}`;
-    await queue({
+    await queueFailureForWake(config, {
       key,
       type:
         state === "unknown" ? "dispatch_publication_unknown" : "dispatch_committed_unattributed",
-      state,
-      operation: "daily_report",
-      day,
+      ...failureContext,
       message:
         state === "unknown"
           ? `Delivery of the daily report for ${day} to ${destination} is unknown.`
@@ -140,10 +138,10 @@ export async function deliverDailyReport(
   };
   const undeliverable = async () => {
     const key = `daily-report-destination:${destination}:${day}`;
-    await queue({
+    await queueFailureForWake(config, {
       key,
       type: "destination_unavailable",
-      operation: "daily_report",
+      ...failureContext,
       message: `The daily report for ${day} could not be delivered to ${destination}.\n\n${saved.body}`,
     });
     return settle("destination_notice_pending", undefined, key);
@@ -220,11 +218,10 @@ export async function deliverDailyReport(
   } catch (error) {
     if (!(error instanceof DispatchCreateRefused)) throw error;
     const key = `daily-report-refused:${destination}:${day}`;
-    await queue({
+    await queueFailureForWake(config, {
       key,
       type: "write_refused",
-      operation: "daily_report",
-      day,
+      ...failureContext,
       message: `Dispatch refused the daily report for ${day} to ${destination} (${error.code}).`,
     });
     return settle("refused", undefined, key);

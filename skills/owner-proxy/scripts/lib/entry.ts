@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
+import type { InstructionSeal } from "./instruction-seal.ts";
 import { asObject } from "./json.ts";
+import { proxyEntryTypes } from "./proxy-entry-types.ts";
 
 type Revision = string | number | null | Record<string, unknown>;
 
@@ -10,7 +12,7 @@ export function hashVerdict(verdict: object): string {
   return createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
 }
 
-export interface ProxyEntry extends Record<string, unknown> {
+export interface ProxyEntry extends Record<string, unknown>, InstructionSeal {
   type: string;
   kind: string;
   id: string;
@@ -23,13 +25,14 @@ export interface ProxyEntry extends Record<string, unknown> {
   mode?: "off" | "shadow" | "decide";
   state?: string;
   arrived?: string | null;
-  instructions_revision?: string;
   observed_at?: string;
+  source_observed_at?: string;
   observation_source?: string;
 }
 
 const itemTypes = [
   "found",
+  "sample_draw",
   "slot_free",
   "judging",
   "verdict_before",
@@ -51,49 +54,27 @@ const itemTypes = [
   "deployment_pending",
   "follow_claim",
 ];
-const proxyTypes = [
-  "start",
-  "stop",
-  "ledger_switch",
-  "cursor",
-  "wake",
-  "report",
-  "grant_status",
-  "grant_request",
-  "principle_line",
-  "principle_retired",
-  "principle_target",
-  "principle_update",
-  "learning_skipped",
-  "learning_attribution",
-  "mode_hold",
-  "mode_hold_cleared",
-  "round",
-  "shadow_report",
-  "handled",
-  "event_wait",
-  "source_read",
-  "cover_cutoff",
-  "daily_report",
-  "daily_review",
-  "review_comment",
-  "review_comment_done",
-  "review_unreviewed",
-  "review_withdrawn",
-  "review_repaired",
-  "review_repair_attempt",
-  "mode_hold_ask",
-  "mode_hold_notice",
-];
-const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
+interface EntryType {
+  parse: (entry: ProxyEntry) => Record<string, unknown> | undefined;
+  lifecycle: boolean;
+}
+
+const registered = new Map<string, EntryType>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
 export function registerEntryType(
   type: string,
-  parse: (entry: ProxyEntry) => Record<string, unknown> | undefined
+  parse: EntryType["parse"],
+  { lifecycle = true }: { lifecycle?: boolean } = {}
 ): void {
   if (registered.has(type)) throw new Error(`Entry type already registered: ${type}`);
-  registered.set(type, parse);
+  registered.set(type, { parse, lifecycle });
+}
+
+registerEntryType("cover_act", () => undefined, { lifecycle: false });
+
+export function isLifecycleEntry({ type }: Pick<ProxyEntry, "type">): boolean {
+  return type !== "sample_draw" && registered.get(type)?.lifecycle !== false;
 }
 
 function text(value: unknown, field: string): string {
@@ -120,9 +101,9 @@ export function parseEntry(value: unknown): ProxyEntry {
   if (!isDeepStrictEqual(raw, JSON.parse(JSON.stringify(raw))))
     throw new Error("An entry must contain JSON values");
   const type = text(raw.type, "type");
-  const validator = registered.get(type);
+  const validator = registered.get(type)?.parse;
   const itemType = itemTypes.includes(type);
-  if (!itemType && !proxyTypes.includes(type) && !validator)
+  if (!itemType && !proxyEntryTypes.includes(type) && !validator)
     throw new Error(`Unknown entry type: ${type}`);
   const kind = text(raw.kind, "kind");
   if (!/^[a-z][a-z0-9_]*$/.test(kind)) throw new Error("Invalid entry.kind");
@@ -178,6 +159,13 @@ export function parseEntry(value: unknown): ProxyEntry {
     }
     if (raw.mode !== "shadow" && raw.mode !== "decide")
       throw new Error("Item entry.mode needs shadow or decide");
+  }
+  if (raw.source_observed_at !== undefined) utcTime(raw.source_observed_at, "source_observed_at");
+  if (type === "sample_draw") {
+    const { rate, sampled } = raw;
+    if (typeof rate !== "number" || !(rate >= 0 && rate <= 1))
+      throw new Error("entry.rate must be in [0, 1]");
+    if (typeof sampled !== "boolean") throw new Error("entry.sampled needs a boolean");
   }
   if (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) {
     const verdict = asObject(raw.verdict_before);

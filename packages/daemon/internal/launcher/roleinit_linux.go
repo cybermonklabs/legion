@@ -57,8 +57,8 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 		return err
 	}
 	if cfg.MicroVM {
-		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-			return fmt.Errorf("role-init: make this process the child subreaper of the role's processes: %w", err)
+		if err := adoptOrphans(); err != nil {
+			return fmt.Errorf("role-init: %w", err)
 		}
 	}
 	exits := make(chan os.Signal, 1)
@@ -108,14 +108,15 @@ func roleWorkspace(ctx context.Context) error {
 	return nil
 }
 
+const roleMemoryDir = "/dev/shm"
+
 func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	repo, err := ghrepo.Parse("the outside task repository", name)
 	if err != nil {
 		return err
 	}
-	const root = workspace.VirtualStateDir
 	issue := os.Getenv("LEGION_ISSUE")
-	where, err := workspace.Location(root, repo, issue)
+	where, err := workspace.Location(virtualStateDir, repo, issue)
 	if err != nil {
 		return err
 	}
@@ -131,13 +132,18 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 		return err
 	}
 	log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
-	token := func() (string, error) { return ghconfig.DirToken(os.Getenv("GH_CONFIG_DIR")) }
+	token := func() (string, error) {
+		if _, err := os.Stat(roleMemoryDir); err != nil {
+			return "", fmt.Errorf("the GitHub token of %s goes to memory only, and the role has none for it: %w", repo, err)
+		}
+		return ghconfig.DirToken(os.Getenv("GH_CONFIG_DIR"))
+	}
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
 		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
 	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
-		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
+		StateDir: virtualStateDir, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
 		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source:           workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
+		Source:           workspace.ForIssuePod(token, roleMemoryDir, "", "", clock.Real(), 0, procgroup.NoReaper, log),
 		Log:              log, Origin: origin,
 	})
 	return err
@@ -261,8 +267,12 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		if !replaced.temporary {
 			continue
 		}
-		own := filepath.Base(replaced.from(role, homes))
-		if err := makeUnlinked(cfg.TempDir, cfg.Role, own); err != nil {
+		volume := filepath.Dir(cfg.TempDir)
+		own, err := filepath.Rel(volume, replaced.from(role, homes))
+		if err == nil {
+			err = makeUnlinked(volume, strings.Split(own, string(filepath.Separator))...)
+		}
+		if err != nil {
 			return fmt.Errorf("make the role's own %s directory: %w", own, err)
 		}
 	}
@@ -1003,7 +1013,7 @@ func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 		{cover.TempDir, "the roles' temporary directory"},
 		{cover.homeLayersRoot(), "the pods' home layers directory"},
 	} {
-		err := makeUnlinked(made.path)
+		err := makeUnlinked(filepath.Dir(made.path), filepath.Base(made.path))
 		switch {
 		case err == nil:
 		case absentMayStay && noRoom(err):

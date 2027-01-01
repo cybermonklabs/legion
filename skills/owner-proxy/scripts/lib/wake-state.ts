@@ -1,64 +1,26 @@
-import type {
-  EventIndexRow,
-  GitHubReviewDelivery,
-  JsonValue,
-  SourceEvent,
-  SourceItem,
-  SourceResult,
-} from "../kinds/registry.ts";
-import type { Mode, ProxyConfig } from "./config.ts";
-import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import type { JsonValue, SourceItem } from "../kinds/registry.ts";
+import type { ProxyFailure } from "./failure-report.ts";
+import { compareDispatchRequests } from "./judge-request.ts";
+import { ordered } from "./ledger-order.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 
-export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
+import type {
+  Discovery,
+  WakeEntry,
+  WakeFields,
+  WakeRuntime,
+  WakeScope,
+} from "./wake-state-types.ts";
 
-export interface WakeFields {
-  type: string;
-  kind: string;
-  [field: string]: unknown;
-}
-
-export interface WakeEntry extends WakeFields {
-  id: string;
-  at: string;
-}
-
-export interface WakeScope {
-  kind: string;
-  mode(project?: string): Mode;
-  waiting(): Promise<SourceResult>;
-  full(): Promise<SourceResult>;
-  fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
-  readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
-  allowsWork?(item: string, project: string): Promise<boolean>;
-  cap?: number;
-  verdictDueMs?: number;
-}
-
-export interface WakeRuntime {
-  now: Date;
-  clock?(): Date;
-  records: readonly WakeEntry[];
-  sources: readonly WakeScope[];
-  dispatch?: {
-    pageSize?: number;
-    prefetch?: boolean;
-    head(): Promise<number>;
-    events(cursor: number): Promise<readonly EventIndexRow[]>;
-  };
-  append(fields: WakeFields): Promise<WakeEntry>;
-  config?: ProxyConfig;
-  githubDelivery?: GitHubReviewDelivery;
-  beforeWork?(state: WakeState): Promise<void>;
-  overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
-  reportActiveGrants?(state: WakeState): Promise<void>;
-  session?: string;
-  report(failure: ProxyFailure, previous?: ReportProgress): Promise<ReportAttempt>;
-  alwaysAsk: readonly string[];
-  judgeRunning?(session: string): boolean;
-  reconcile?: boolean;
-}
+export type {
+  Discovery,
+  WakeEntry,
+  WakeFields,
+  WakeRuntime,
+  WakeScope,
+} from "./wake-state-types.ts";
 
 export function stableRevision(value: JsonValue): string {
   if (Array.isArray(value)) return `[${value.map(stableRevision).join(",")}]`;
@@ -80,6 +42,7 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
 const ITEM_STATES = new Set([
   "found",
   "judging",
+  "verdict_before",
   "retry",
   "verdict",
   "owner_wait",
@@ -101,6 +64,7 @@ export class WakeState {
   readonly found = new Map<string, WakeEntry>();
   readonly handledEvents = new Set<number>();
   readonly reports: ProxyFailure[] = [];
+  readonly ownerHolds: ((kind: string, item: string) => boolean)[] = [];
   readonly sourceFailures = new SourceReadFailures();
   readonly at: string;
   firstSourceObservation?: (
@@ -116,8 +80,7 @@ export class WakeState {
   }
 
   refresh(records: readonly WakeEntry[]): void {
-    const ordered = [...records].sort((a, b) => a.at.localeCompare(b.at));
-    this.records.splice(0, this.records.length, ...ordered);
+    this.records.splice(0, this.records.length, ...ordered([...records]));
     this.latest.clear();
     this.found.clear();
     this.handledEvents.clear();
@@ -127,6 +90,7 @@ export class WakeState {
   private index(entry: WakeEntry): void {
     if (entry.type === "handled" && typeof entry.event_id === "number")
       this.handledEvents.add(entry.event_id);
+    if (entry.historical_event === true) return;
     if (typeof entry.item !== "string") return;
     const key = itemKey(entry.kind, entry.item);
     if (entry.type === "found") this.found.set(key, entry);
@@ -142,16 +106,19 @@ export class WakeState {
         stableRevision(entry.revision as JsonValue) ||
         (typeof found.project === "string" &&
           typeof entry.project === "string" &&
-          found.project !== entry.project))
+          found.project !== entry.project) ||
+        compareDispatchRequests(entry, found) < 0)
     )
       return;
     this.latest.set(key, entry);
   }
 
   async append(fields: WakeFields): Promise<WakeEntry> {
+    checkWakeDeadline();
     const entry = await this.runtime.append(fields);
     this.records.push(entry);
     this.index(entry);
+    checkWakeDeadline();
     return entry;
   }
 
@@ -179,17 +146,30 @@ export class WakeState {
     item: SourceItem,
     foundBy: Discovery,
     eventId?: number,
-    observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString()
+    observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString(),
+    sourceFailure?: string
   ): Promise<void> {
+    checkWakeDeadline();
     const mode = scope.mode(item.project);
     if (mode === "off") return;
     const key = itemKey(scope.kind, item.item);
     const existing = this.latest.get(key);
+    const found = this.found.get(key);
+    const requestOrder = compareDispatchRequests(
+      item,
+      existing?.revision_arrived !== undefined ? existing : (found ?? existing ?? {})
+    );
+    if (requestOrder < 0) return;
     const alreadyFound =
       existing?.revision !== undefined &&
       (!scope.allowsWork || existing.project === item.project) &&
-      stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
+      stableRevision(existing.revision as JsonValue) === stableRevision(item.revision) &&
+      requestOrder === 0;
     if (alreadyFound && existing.type !== "found") return;
+    const gainedRequestBinding =
+      alreadyFound &&
+      ((existing.revision_arrived === undefined && item.revision_arrived !== undefined) ||
+        (existing.request_seq === undefined && item.request_seq !== undefined));
     const reason = existing ? "changed" : "new";
     const { arrived, observed_at, observation_source } = item;
     const timestamp = arrived ?? observed_at;
@@ -202,9 +182,17 @@ export class WakeState {
     const first = this.firstSourceObservation?.(scope.kind, item, observedAt);
     const { path, at } = first ?? { path: foundBy, at: observedAt };
     const prior = alreadyFound ? existing : undefined;
+    const sourceObservedAt =
+      typeof prior?.source_observed_at === "string"
+        ? prior.source_observed_at
+        : item.source_observed_at;
     const hadObservation =
       typeof prior?.found_at === "string" && typeof prior.found_by === "string";
-    const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
+    const noticeKey = JSON.stringify([
+      key,
+      stableRevision(item.revision),
+      ...(item.revision_arrived ? [item.revision_arrived, item.request_seq] : []),
+    ]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
         type: "missed_event",
@@ -212,6 +200,7 @@ export class WakeState {
         kind: scope.kind,
         item: item.item,
         at,
+        ...(sourceFailure && { recoveredFrom: "source_unreadable", sourceFailure }),
         message: `The ${path} read found ${item.item} without a delivered event.`,
       });
     }
@@ -222,7 +211,11 @@ export class WakeState {
       revision: item.revision,
       mode,
       arrived,
+      revision_arrived:
+        item.revision_arrived ?? (alreadyFound ? existing?.revision_arrived : undefined),
+      request_seq: item.request_seq ?? (alreadyFound ? existing?.request_seq : undefined),
       observed_at,
+      ...(sourceObservedAt !== undefined && { source_observed_at: sourceObservedAt }),
       observation_source,
       free_at: null,
       found_at: hadObservation ? prior.found_at : at,
@@ -232,7 +225,11 @@ export class WakeState {
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,
     };
-    if (!alreadyFound || (fields.owner_wait && existing.owner_wait !== true)) {
+    if (
+      !alreadyFound ||
+      gainedRequestBinding ||
+      (fields.owner_wait && existing.owner_wait !== true)
+    ) {
       await this.append({ ...fields, type: "found", state: "waiting" });
     }
   }

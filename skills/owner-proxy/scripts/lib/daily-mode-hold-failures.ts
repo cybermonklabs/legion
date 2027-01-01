@@ -1,7 +1,5 @@
-import {
-  DispatchCreateRefused,
-  DispatchPublicationUnconfirmed,
-} from "./dispatch-create-outcome.ts";
+import { DispatchPublicationUnconfirmed } from "./daily-publication.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import type { ProxyEntry } from "./entry.ts";
 
 export type UnattributedAsk = {

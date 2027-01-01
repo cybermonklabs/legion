@@ -2,7 +2,7 @@ import { matchesPersonalDecision, personalDecision } from "./daily-answer-feedba
 import { actTime, inDailyWindow, inlineMarkdown, reportKinds, sourceLink } from "./daily-report.ts";
 import { type DailyReviewEvidence, parseDailyReviewEvidence } from "./daily-review-evidence.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { sameItem } from "./ledger.ts";
+import { matchesLifecycleItem as sameItem } from "./ledger-order.ts";
 
 const labels: Record<DailyReviewEvidence["reason"], string> = {
   scope: "Possible use of the owner's words outside their scope",

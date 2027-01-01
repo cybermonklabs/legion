@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -20,7 +22,7 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	t.Parallel()
 	client, asker := testServerClient(t), testServerClient(t)
 	client.subscriptionsMu.Lock()
-	slot := &client.subscriptions[coreSubscription]
+	slot := client.slotLocked(coreSubscription, DispatchSessionAccessSubjects)
 	slot.binding = make(chan struct{})
 	client.subscriptionsMu.Unlock()
 	release := sync.OnceFunc(func() { _ = client.endBind(slot, nil, errors.New("the bind in flight failed"), false) })
@@ -28,7 +30,7 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	releasing, cleanup := make(chan struct{}), make(chan struct{})
 	continueCleanup := sync.OnceFunc(func() { close(cleanup) })
 	t.Cleanup(continueCleanup)
-	client.beforeFailedRelease = func() {
+	client.testHooks.beforeFailedRelease = func() {
 		close(releasing)
 		<-cleanup
 	}
@@ -125,14 +127,14 @@ func TestASessionAccessServiceWhoseContextEndedLeavesEachRequestToAnother(t *tes
 	testwait.Receive(t, "the ending service to hold a request", entered)
 	serveSessionAccess(t, t.Context(), serving, &served)
 	ending.subscriptionsMu.Lock()
-	registered := ending.subscriptions[coreSubscription].active
+	registered := ending.coreSubscriptions[DispatchSessionAccessSubjects].active
 	ending.subscriptionsMu.Unlock()
 	require.True(t, registered.IsValid())
 
 	end()
 	testwait.Until(t, "the end of the context to remove the service's core subscription", func() (string, bool) {
 		ending.subscriptionsMu.Lock()
-		held := ending.subscriptions[coreSubscription].handler != nil
+		held := ending.coreSubscriptions[DispatchSessionAccessSubjects].handler != nil
 		ending.subscriptionsMu.Unlock()
 		subscribed := registered.IsValid()
 		return fmt.Sprintf("registered with the client %t, subscribed %t", held, subscribed), !held && !subscribed

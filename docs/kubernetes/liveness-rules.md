@@ -90,7 +90,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   and one whose agent registers and never says it is ready is retired at its registration plus the base deadline alone (6 min from the registration, again from a daemon restart that finds it registered), then resumed as the same session one generation later and counted as a launch failure.
   A tmux pane carries no bound to begin with, since it starts the agent at once with no init phase.
   The state and the issue record show the deadline a machine watches a claim's process by as `registrationDeadline` on its claim view (API entry 20261225163406, `claim-registration-view`).
-  Beside it, `launchFailures` counts the claim's failed launches since its agent was last ready or the claim was last retried (a production check's retry of a claim whose launches ran out keeps it one short of the limit), and `launchFailureLimit` is `launch_failure_limit`, the count at which the claim fails.
+  Beside it, `launchFailures` counts the claim's failed launches since its agent was last ready or the claim was last retried, and `launchFailureLimit` is `launch_failure_limit`, the count at which the claim fails.
   All three are absent while no deadline watches the process the claim records: a launch that waits in the pacing or for its pod's start, and an agent that said it is ready.
   The deadline is the machine's, kept in memory alone, and the daemon shows it only where the stored claim records the process it watches; the count is the stored claim's.
   A caller below that entry is served none of the three.
@@ -135,6 +135,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 `unknown` never marks anything dead by itself.
 A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace (`Suspend`, `internal/runtime/sandbox/sandbox.go`).
 The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
+Where the launcher runs the agent's program itself (a role in `acp_roles`), it kills every process of that agent at once, without the stop grace.
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
 Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
@@ -172,8 +173,8 @@ The daemon applies the wake as any agent wake: it marks a live claim for the mes
 A message starts again no agent whose session ended ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds)), but for two cases, each a tree root's architect.
 In a tree that runs, a message published to its role topic, a message to its session or on a topic it follows, and a notice the daemon holds for it start that architect again in the session it kept, whatever ended the session, its own exit among them, but for a project release (below) (`sessionWake`, `internal/workflow/wake.go`; `wakeRootForNotice`, `internal/daemon/notice_exceptions.go`).
 After a close, a message to its role starts the architect the close stopped while its tree takes the wake of a retro's finding (`retroWake`, `internal/workflow/retro.go`).
-No wake starts again an agent that a project release stopped, except a closed tree's root architect while its tree takes a retro's wake (`retroWake`, `internal/workflow/retro.go`): a message to its role queues that wake's start, which a release still running holds until the daemon's next boot, and that boot writes no second start of it.
-Every other agent a project release stopped is started only by the daemon's next boot.
+No wake starts again an agent that a project release stopped, except a closed tree's root architect while its tree takes a retro's wake (`retroWake`, `internal/workflow/retro.go`): a message to its role queues that wake's start, which a release still running holds until it finishes, and the daemon's next boot writes no second start of it.
+Every other agent a project release stopped is started again only by the read of the task roster that the release's finish asks for, where its task is owed, or by the daemon's next boot.
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
 The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a stop by a later wake, a start or, for a claim a project release stopped, the next boot's start, of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):

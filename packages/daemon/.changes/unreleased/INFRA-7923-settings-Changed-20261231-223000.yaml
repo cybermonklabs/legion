@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon's settings file for Oh My Pi, `omp-worker-settings.yml`, now reaches the controller too, and it is the first overlay of a launch and no longer the last, so an operator's file that names one of its keys wins. The answer engine sets the same. It holds what Oh My Pi 19.9 would otherwise do differently from 18.18.6 outside a terminal:
+
+  - `tools.intentTracing: true`. Without it, a model names no intent with a tool call, and Dispatch's live view titles the call with its command or path instead of the agent's own words.
+  - `task.crossInstance: false`. Without it, Oh My Pi processes that share a state directory, such as the panes of one tmux host, can read each other's output and start turns in each other, and each role runs one more process of about 120 MB for it.
+  - `tools.textToolCalls: false`. Without it, a tool call that a model writes as text raises a question that no one at an agent answers. Such a call is now refused at once; on 18.18.6 it ran. An operator whose chain ends at a model that writes its calls as text, such as Kimi, brings that back with `tools.textToolCalls: true` in a settings file of its own.
+
+  `bash.autoBackground.enabled` and `eval.autoBackground.enabled` stay in it for a pod that still runs Oh My Pi 18.
+time: 2026-12-31T22:30:00Z
+custom:
+  Issue: INFRA-7923

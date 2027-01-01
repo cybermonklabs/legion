@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,7 +32,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 
 	atNewest := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1").CI
 	want := &model.CheckCI{
-		Run: "go-checks", State: model.CIStateNoResult, Case: core.CiCaseAbsentForTest,
+		Run: "go-checks", State: model.CIStateNoResult, Case: checkkit.CiCaseAbsentForTest,
 		Detail: fmt.Sprintf("No CI run named go-checks is on %s, the head of acme/widgets#71.", ciEachHeadH2),
 		Line:   "- Check c1 (before_merge): CI run go-checks has no result (absent)",
 		Commit: ciEachHeadH2, Repo: "acme/widgets",

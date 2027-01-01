@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves the four `/api/v1` routes of definitions: `POST /api/v1/definitions`,
+  `GET /api/v1/definitions/{id}`, `GET /api/v1/definitions/{id}/stream` and
+  `GET /api/v1/me/definitions`. Each has the same path under `/api/v2`, which the web app now calls.
+time: 2026-12-31T03:05:00Z
+custom:
+    Issue: INFRA-10464

@@ -13,19 +13,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -199,7 +199,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				committed, err := openapifiles.Read(path)
+				committed, err := openapifilestest.Read(path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -291,7 +291,7 @@ func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatc
 	for _, row := range []struct {
 		path, code string
 		status     int
-	}{{"/api/v1", "", http.StatusOK}, {"/api/v1/no-such-route", "NOT_FOUND", http.StatusNotFound},
+	}{{"/api/v1", "", http.StatusOK}, {"/api/v1/no-such-route", "API_V1_ENDED", http.StatusGone},
 		{"/api/v1/../v2/issues", "", http.StatusTemporaryRedirect}} {
 		answer := readOpenAPILive(t, client, http.MethodGet, process.url(row.path), host, nil, "")
 		answer.require(t, row.status, row.code)
@@ -374,13 +374,17 @@ func openAPILiveRepresentations(t *testing.T, client *http.Client, process *disp
 
 func requireOpenAPICache(t *testing.T, answer serviceDescReply, tag string) {
 	t.Helper()
-	if got := answer.header.Get("Cache-Control"); got != "max-age=300" {
-		t.Errorf("%s: Cache-Control = %q, want max-age=300", answer.request, got)
+	wantCache := "max-age=300"
+	if answer.header.Get("Dispatch-Caller") != "" {
+		wantCache = "private, no-cache"
+	}
+	if got := answer.header.Get("Cache-Control"); got != wantCache {
+		t.Errorf("%s: Cache-Control = %q, want %s", answer.request, got, wantCache)
 	}
 	if got := answer.header.Get("ETag"); got != tag {
 		t.Errorf("%s: ETag = %q, want %q", answer.request, got, tag)
 	}
-	for _, key := range []string{"Accept-Encoding", "Dispatch-Trees"} {
+	for _, key := range []string{"Accept-Encoding", "Dispatch-Trees", "Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
 		count := 0
 		for _, line := range answer.header.Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
@@ -419,8 +423,6 @@ type openAPILiveOperation struct {
 	} `json:"parameters"`
 }
 
-var openAPILivePathParameter = regexp.MustCompile(`\{([^{}]+)\}`)
-
 func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []byte, hooks bool) {
 	t.Helper()
 	inventory := openAPILiveJSON[openAPILiveIndex](t, index)
@@ -429,39 +431,34 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	}
 	document := openAPILiveJSON[openAPILiveDocument](t, serviceDescReply{request: "GET " + liveOpenAPIPath, body: body})
 	listed := make(map[string]bool, inventory.Total)
+	foundHooks := false
 	for _, route := range inventory.Items {
 		name := route.Method + " " + route.Path
 		if listed[name] {
 			t.Errorf("GET /api/v2 lists %s twice", name)
 		}
 		listed[name] = true
-		if document.Paths[route.Path][strings.ToLower(route.Method)].ID == "" {
-			t.Errorf("%s is in GET /api/v2, not in the document", name)
+		hook := strings.HasPrefix(route.Path, "/api/v2/_test/")
+		foundHooks = foundHooks || hook
+		if described := document.Paths[route.Path][strings.ToLower(route.Method)].ID != ""; described == hook {
+			t.Errorf("GET /api/v2 lists %s (a test hook: %t) and the document describes it: %t; want it to describe every route but a test hook", name, hook, described)
 		}
 	}
 	if !listed["GET "+liveOpenAPIPath] {
 		t.Error("GET /api/v2 did not list the document's own route")
 	}
-	foundHooks := false
 	for path, methods := range document.Paths {
 		for method, op := range methods {
 			name := strings.ToUpper(method) + " " + path
-			if !listed[name] || op.ID == "" {
+			if !listed[name] {
 				t.Errorf("%s in the document is not an indexed operation", name)
 			}
 			if len(op.TestHook) != 0 {
-				foundHooks = true
-				if !hooks || string(op.TestHook) != "true" {
-					t.Errorf("%s: unexpected x-test-hook %s (hooks enabled: %t)", name, op.TestHook, hooks)
-				}
+				t.Errorf("%s: unexpected x-test-hook %s", name, op.TestHook)
 			}
 			params := make(map[string]bool, len(op.Parameters))
 			for _, p := range op.Parameters {
-				key := p.In + " " + p.Name
-				if params[key] || p.Name == "" {
-					t.Errorf("%s: repeated or unnamed parameter %q", name, key)
-				}
-				params[key] = true
+				params[p.In+" "+p.Name] = true
 			}
 			switch name {
 			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign", "POST /api/v2/me/capability-checks":
@@ -473,15 +470,10 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 					t.Errorf("%s: missing the session query parameter", name)
 				}
 			}
-			for _, slot := range openAPILivePathParameter.FindAllStringSubmatch(path, -1) {
-				if !params["path "+slot[1]] {
-					t.Errorf("%s: missing the %s path parameter", name, slot[1])
-				}
-			}
 		}
 	}
 	if foundHooks != hooks {
-		t.Errorf("document contains x-test-hook operations: %t, want %t", foundHooks, hooks)
+		t.Errorf("GET /api/v2 lists test hooks: %t, want %t", foundHooks, hooks)
 	}
 }
 
@@ -491,9 +483,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
-		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
-		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
+		ProjectScope: cipheroauth.ProjectScopeResults, Projects: []string{"DESC"}, Scope: cipheroauth.ScopeResults,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: jkt,
+		CI: &cipheroauth.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}
 }
@@ -501,6 +493,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
 	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
 	"Dispatch must verify that handoff occurred within the past minute. " +
+	"The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. " +
 	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
 	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
 

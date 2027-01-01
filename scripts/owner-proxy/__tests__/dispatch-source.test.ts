@@ -99,6 +99,8 @@ test("the waiting and full approval reads scope the Inbox and agree on a sorted 
       ],
     });
     if (!result.ok) throw new Error(result.error);
+    expect(result.items[0]?.revision_arrived).toBeUndefined();
+    expect(result.items[0]?.request_seq).toBeUndefined();
     const work = readWork({
       ...result.items[0],
       kind: "approvals",
@@ -156,6 +158,7 @@ const questionItem = {
   project: "LIVE",
   arrived: createdAt,
   revision: editedAt,
+  revision_arrived: editedAt,
   keys: ["LIVE", spec, "export-md"],
 };
 
@@ -363,6 +366,22 @@ test("a malformed approval is unreadable instead of disappearing from the Inbox"
     ok: false,
     error: "Dispatch approval has an invalid document version",
   });
+});
+
+test.each([
+  { approval_requested_at: "2026-12-29T10:00:00.000042Z" },
+  { approval_request_seq: 42 },
+  { approval_requested_at: null, approval_request_seq: null },
+  { approval_requested_at: "2026-12-29", approval_request_seq: 42 },
+  { approval_requested_at: "2026-12-29T09:00:00Z", approval_request_seq: 42 },
+  { approval_requested_at: "2026-12-29T10:00:00.000042Z", approval_request_seq: 0 },
+  {
+    approval_requested_at: "2026-12-29T10:00:00.000042Z",
+    approval_request_seq: Number.MAX_SAFE_INTEGER + 1,
+  },
+])("the Inbox rejects an incomplete or invalid projected request %j", async (invalid) => {
+  const [source] = createDispatchKindSources(async () => [{ ...approval, ...invalid }]);
+  expect(await source.readWaiting(scope)).toMatchObject({ ok: false, error: expect.any(String) });
 });
 
 test("the cursor starts at the safe string head and reads one unfiltered metadata page", async () => {

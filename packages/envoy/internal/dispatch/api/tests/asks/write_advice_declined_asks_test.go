@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor map[string]any, blockID, question string) string {
@@ -37,8 +40,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should the billing exporter use?"
 	const note = "I have no view on this one; pick what the team can run."
-	theDeclinedAsk := func(id string) core.AdviceDeclinedAskForTest {
-		return core.AdviceDeclinedAskForTest{ID: id, Question: question, Note: note}
+	theDeclinedAsk := func(id string) displaymodel.AdviceDeclinedAsk {
+		return displaymodel.AdviceDeclinedAsk{ID: id, Question: question, Note: note}
 	}
 
 	t.Run("the ask route and an edit that adds an ask block, but not a comment or a plain edit", func(t *testing.T) {
@@ -51,7 +54,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.DeclineTheAsk(t, handler, declinedID, note)
 		declined := theDeclinedAsk(declinedID)
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which store should the exporter write to?", "actor": actor,
 		})
 		if asked.Code != http.StatusCreated {
@@ -100,7 +103,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "EACH")
 		spec := "# Three refusals\n"
 		issue := testserver.CreateAdviceIssue(t, handler, "EACH", "Three declined asks", &spec)
-		want := []core.AdviceDeclinedAskForTest{
+		want := []displaymodel.AdviceDeclinedAsk{
 			{Question: "Which transport should the exporter use?", Note: "Whatever the team can run."},
 			{Question: "Which store should it write to?", Note: "Not my call."},
 			{Question: "Which region holds the replica?", Note: ""},
@@ -110,7 +113,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 			apitest.DeclineTheAsk(t, handler, want[index].ID, want[index].Note)
 		}
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which window do we deploy in?", "actor": apitest.AdviceSessionActor("session-each"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -131,6 +134,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.DeclineTheAsk(t, handler, declinedID, note)
 		openID := testserver.OpenAskAs(t, handler, issue.Key, "session-node", "Which store should it write to?")
 		ctx := t.Context()
+		facts.LetRowsDiffer(t, database.Pool)
 		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', resolution = null where id = $1`, declinedID); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("reopen the row of the declined ask %s alone, as the release before writes it: %v", declinedID, err)
 		}
@@ -141,7 +145,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 			t.Fatalf("decline the row of the open ask %s alone, as the release before writes it: %v", openID, err)
 		}
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which window do we deploy in?", "actor": apitest.AdviceSessionActor("session-node"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -166,27 +170,27 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.DeclineTheAsk(t, handler, declinedID, note)
 		declined := theDeclinedAsk(declinedID)
 
-		crowded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		crowded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": crowding, "actor": apitest.AdviceSessionActor("session-crowded"),
 		})
 		if crowded.Code != http.StatusCreated {
 			t.Fatalf("the ask whose check is crowded: status=%d body=%s", crowded.Code, crowded.Body.String())
 		}
 		suggestions := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, crowded).Advice.Suggestions
-		if suggestions.Outcome != core.RelatedFoundForTest || len(suggestions.Related) != core.SuggestionRelatedCountForTest {
-			t.Fatalf("suggestions = %+v, want all %d places filled by other items", suggestions, core.SuggestionRelatedCountForTest)
+		if suggestions.Outcome != searchkit.RelatedFoundForTest || len(suggestions.Related) != searchkit.SuggestionRelatedCountForTest {
+			t.Fatalf("suggestions = %+v, want all %d places filled by other items", suggestions, searchkit.SuggestionRelatedCountForTest)
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check filled every place", crowded.Body.String(), declined)
 
 		(*api.ServerSuggestionTimeoutForTest(served)) = apitest.SpentRelatedAllowance
-		unchecked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		unchecked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which of them comes last?", "actor": apitest.AdviceSessionActor("session-crowded"),
 		})
 		if unchecked.Code != http.StatusCreated {
 			t.Fatalf("the ask whose check was not made: status=%d body=%s", unchecked.Code, unchecked.Body.String())
 		}
-		if outcome := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, unchecked).Advice.Suggestions.Outcome; outcome != core.RelatedNotMadeForTest {
-			t.Fatalf("the check's outcome = %q, want %q", outcome, core.RelatedNotMadeForTest)
+		if outcome := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, unchecked).Advice.Suggestions.Outcome; outcome != searchkit.RelatedNotMadeForTest {
+			t.Fatalf("the check's outcome = %q, want %q", outcome, searchkit.RelatedNotMadeForTest)
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check was not made", unchecked.Body.String(), declined)
 	})
@@ -195,7 +199,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		handler, _ := testserver.NewFailingAdviceHandler(t, "declined_asks", 0)
 		issueKey, _, blocker := testserver.IssueWithADeclinedAsk(t, handler, "STANDS", "session-standing")
 
-		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
+		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/asks", map[string]any{
 			"question": "Which store should the exporter write to?", "actor": apitest.AdviceSessionActor("session-standing"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -232,7 +236,7 @@ func TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote(t *testing.T) 
 		apitest.DeclineTheAsk(t, handler, testserver.OpenAskAs(t, handler, issue.Key, "session-heavy", question), note)
 	}
 
-	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which window do we deploy in?", "actor": apitest.AdviceSessionActor("session-heavy"),
 	})
 	if asked.Code != http.StatusCreated {

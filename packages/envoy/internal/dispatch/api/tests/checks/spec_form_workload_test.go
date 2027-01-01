@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -69,7 +70,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 			judge := func(count int) {
 				documents := []model.AskApprovalDocument{{ArtifactID: issues[count].PrimaryArtifactID, Name: "spec.md", Version: 1}}
 				counter := &countingQueryer{q: tree.Database.Pool}
-				result, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, documents, specform.ActRequest)
+				result, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, conversationkit.TermsUnheld(), documents, specform.ActRequest)
 				if err != nil {
 					t.Fatalf("judge %d statements: %v", count, err)
 				}
@@ -126,7 +127,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 			t.Fatalf("under a root of %d approved documents the judgment read the names %q, want %d", count, names, count)
 		}
 		counter := &countingQueryer{q: tree.Database.Pool}
-		if _, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, documents, specform.ActRequest); err != nil {
+		if _, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, conversationkit.TermsUnheld(), documents, specform.ActRequest); err != nil {
 			t.Fatalf("judge under a root of %d approved documents: %v", count, err)
 		}
 		sent[count] = counter.statements

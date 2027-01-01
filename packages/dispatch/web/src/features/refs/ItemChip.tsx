@@ -16,7 +16,7 @@ export function ItemChip({
   const summary = useQuery(issueSummaryQuery(issue)).data;
   return (
     <span
-      className={`not-prose inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 align-middle text-sm leading-5 font-normal whitespace-nowrap no-underline ${borderDefault} ${surfaceMutedBg}`}
+      className={`not-prose inline-flex max-w-full items-center gap-1 rounded-md border px-1 align-middle text-sm font-normal whitespace-nowrap no-underline ${borderDefault} ${surfaceMutedBg}`}
       data-testid="item-chip"
       title={
         hover === undefined || summary === undefined

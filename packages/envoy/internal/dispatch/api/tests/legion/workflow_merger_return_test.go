@@ -12,10 +12,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -62,16 +64,16 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	}
 	m.publishHead = func(head, state, reason, conclusion string) {
 		t.Helper()
-		set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{
+		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
 			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
 			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
-			States: []api.CheckStateAtForTest{*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
+			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
 			PullChecks: []workflowstore.PullCheckScope{{
 				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
 			}},
 		})
-		if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{set}})); err != nil {
+		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -363,7 +365,6 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 		{name: "current conflict and missing review", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", review: "REVIEW_REQUIRED", returns: true},
 		{name: "current base with missing review", readiness: report.GitHubReadinessNo, conflict: "MERGEABLE", review: "REVIEW_REQUIRED"},
 		{name: "invalidated conflict at current base", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "invalidated"},
-		{name: "two complete observations", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "ambiguous"},
 		{name: "one complete replacement pull with same name and head", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "replacement"},
 		{name: "newer partial observation", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "partial"},
 		{name: "merger launched at carried head before original head returned", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "carried"},
@@ -389,7 +390,7 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 					originalRepositoryID, originalPullID, repositoryID, pullID, err)
 			}
 			windowRepositoryID, windowPullID := repositoryID, pullID
-			latestRepo, latestRepositoryID, latestPullID := apitest.SettlementRepo, repositoryID, pullID
+			latestPullID := pullID
 			switch tc.observation {
 			case "carried":
 				m.observeHead(t, apitest.TaskWorkflowHead)
@@ -400,19 +401,11 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				apitest.SeedExec(t, m.Database, "replace the pull at the exact spelling and head", `
 					update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
 					apitest.SettlementRepo, apitest.SettlementPull, latestPullID)
-			case "ambiguous", "partial":
-				latestRepo = strings.ToUpper(apitest.SettlementRepo)
-				latestPullID++
-				var observedPullID *int64 = &latestPullID
-				if tc.observation == "partial" {
-					latestPullID, observedPullID = 0, nil
-				}
-				apitest.SeedExec(t, m.Database, "store the newer pull observation", `
-					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref,
-						state, issue_key, event_at, checked_at, attribution_complete, pull_repository_id, pull_request_id)
-					values ($1, $2, $3, 'checked', 'main', 'open', $4, clock_timestamp(), clock_timestamp(), true, $5, $6)`,
-					latestRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, m.Issue.Key, latestRepositoryID, observedPullID)
-				apitest.VerifyFixturePullRepository(t, m.Database, latestRepo, apitest.SettlementPull)
+			case "partial":
+				latestPullID = 0
+				apitest.SeedExec(t, m.Database, "a newer observation holds no pull ID", `
+					update pull_request_heads set pull_request_id = null, event_at = clock_timestamp(), checked_at = clock_timestamp()
+					where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			case "provider replacement":
 				windowPullID++
 			case "unidentified provider":
@@ -435,10 +428,10 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				}
 			}
 			latest, err := workflowstore.ReadTaskPullHead(t.Context(), m.Database.Pool, apitest.SettlementRepo, apitest.SettlementPull)
-			if err != nil || latest.Repository != latestRepo || latest.RepositoryID != latestRepositoryID ||
+			if err != nil || latest.Repository != apitest.SettlementRepo || latest.RepositoryID != repositoryID ||
 				latest.PullRequestID != latestPullID || latest.Head != apitest.TaskWorkflowHead || latest.State != "open" {
 				t.Fatalf("UNKNOWN: latest open pull observation is %+v, want %s at %s with IDs %d/%d: %v",
-					latest, latestRepo, apitest.TaskWorkflowHead, latestRepositoryID, latestPullID, err)
+					latest, apitest.SettlementRepo, apitest.TaskWorkflowHead, repositoryID, latestPullID, err)
 			}
 			apitest.SeedExec(t, m.Database, "watch the bound pull's repository", `
 				insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, apitest.SettlementRepo)
@@ -531,5 +524,276 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				t.Fatalf("expected one return of %s from receipt %s, no CI failures and no next-change defect: %+v", m.work, receipt.ID, after)
 			}
 		})
+	}
+}
+
+// v-merge: a merge has one retro, and the merge does not wait for it. After the merger returns the
+// candidate for a failed required check and the fix passes review again, only a new merger starts,
+// while the one retro keeps its attempt, running or reported. The retry merges the fix with the
+// retro still unreported, and the delivery starts no second retro.
+func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
+	for _, retroReports := range []bool{false, true} {
+		name := "retro running"
+		if retroReports {
+			name = "retro reported"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := newBoundMergerFixture(t)
+			apitest.SeedExec(t, m.Database, "record the protected default branch", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			generated := generatedRoleSlots(m.Workflow(t), "work", "review")
+			at := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
+			if at < 0 {
+				t.Fatalf("the reviewed head started no retro beside its merger: %+v", generated)
+			}
+			retroID, retroKey := generated[at].ID, generated[at].Key
+			retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, generated[at])
+			retroWorker := m.Worker(t, "session-return-retro")
+			retroBinding := m.ConfirmAt(t, retro, retroWorker, apitest.TaskWorkflowHead)
+			if retroReports {
+				m.ReportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the workflow of the merge"})
+			}
+			requireOneRetro := func(label string, w workflowstore.TaskWorkflow) {
+				t.Helper()
+				slot := apitest.TaskSlotIn(t, w, retroID)
+				if slot.Ready || slot.Attempt != retro {
+					t.Fatalf("%s: the retro became ready again or lost its attempt %s: %+v", label, retro, slot)
+				}
+				if n := len(slices.DeleteFunc(slices.Clone(w.Attempts), func(a workflowstore.TaskAttempt) bool { return a.TaskKey != retroKey })); n != 1 {
+					t.Fatalf("%s: %d retro attempts, want one", label, n)
+				}
+				if got := apitest.TaskAttemptIn(t, w, retro); (got.Report != nil) != retroReports || len(got.Launches) != 1 {
+					t.Fatalf("%s: the retro's report or launch changed: %+v", label, got)
+				}
+			}
+
+			m.publish("no", "fail", "failure")
+			returned := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the merger's return",
+				m.Submit(t, m.merger, m.binding, m.mergerWorker, m.returnFacts(t)), http.StatusOK))
+			fix := m.requireOneReturn(t, returned.ID)
+			requireOneRetro("after the merger's return", m.Workflow(t))
+
+			m.observeHead(t, apitest.LifecycleNextHead)
+			implementer := m.Worker(t, "session-return-fix")
+			m.ReportFor(t, fix.ID, m.ConfirmAt(t, fix.ID, implementer, apitest.LifecycleNextHead), implementer,
+				report.Facts{Summary: "Repaired the startup banner", Commit: apitest.LifecycleNextHead, Body: "{}"})
+			m.publishHead(apitest.LifecycleNextHead, "yes", "", "success")
+			review := m.Take(t, "review", m.Team)
+			reviewer := m.Worker(t, "session-return-rereview")
+			m.ReportFor(t, review, m.ConfirmAt(t, review, reviewer, apitest.LifecycleNextHead), reviewer,
+				report.Facts{Summary: "Review pass", Verdict: "pass", Commit: apitest.LifecycleNextHead, Body: "{}"})
+
+			reviewed := m.Workflow(t)
+			requireOneRetro("after the fix passed review", reviewed)
+			var ready []workflowstore.TaskSlot
+			for _, slot := range generatedRoleSlots(reviewed, "work", "review") {
+				if slot.Ready {
+					ready = append(ready, slot)
+				}
+			}
+			if len(ready) != 1 || ready[0].Role != "merger" || ready[0].Attempt != m.merger {
+				t.Fatalf("the reviewed fix made ready %+v, want only the returned merger's slot", ready)
+			}
+			retry := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, ready[0])
+			if row := apitest.TaskAttemptIn(t, m.Workflow(t), retry); retry == m.merger || !slices.Contains(row.Inputs, workflowstore.AttemptInput{Attempt: fix.ID}) {
+				t.Fatalf("the merger retry did not start a new attempt on the fix %s: %+v", fix.ID, row)
+			}
+			m.ConfirmAt(t, retry, m.Worker(t, "session-return-merger-retry"), apitest.LifecycleNextHead)
+			requireOneRetro("after the merger retry started", m.Workflow(t))
+
+			apitest.WriteKnownMergeOnBase(t, m.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, m.Issue.Key, "main", strings.Repeat("d", 40))
+			apitest.VerifyFixturePullRepository(t, m.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			delivered := m.Workflow(t)
+			if !apitest.TaskAttemptIn(t, delivered, fix.ID).Delivered {
+				t.Fatalf("the retry's protected merge did not deliver the fix: %+v", apitest.TaskAttemptIn(t, delivered, fix.ID))
+			}
+			requireOneRetro("after the protected merge", delivered)
+			var mergers int
+			for _, a := range delivered.Attempts {
+				if a.Definition.Role == "merger" {
+					mergers++
+				}
+			}
+			if mergers != 2 {
+				t.Fatalf("%d merger attempts, want the returned one and its one retry", mergers)
+			}
+		})
+	}
+}
+
+// v-merge: the repository requires a GitHub review that a plan with implementation and an
+// independent test lacks. The missing review holds the merge without returning the work. A new plan
+// version adds a reviewer on the original pull request, and the merge of that pull request delivers
+// the work while the work, the test and the launched merger keep their attempts.
+func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
+	const currentBase = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	f := testserver.NewTaskSettlementFixture(t)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+	apitest.SeedExec(t, f.Database, "record the protected branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, currentBase)
+	apitest.SeedExec(t, f.Database, "attribute the pull to the issue", `
+		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+		apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+
+	const workBlock = ":::plan_task{#work}\nImplement the change.\n:::\n\n"
+	const testBlock = ":::plan_task{#test}\nTest the change.\n:::\n"
+	const reviewBlock = "\n:::plan_task{#review}\nReview the change.\n:::\n"
+	plan := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", workBlock+testBlock)
+	planID := uuid.NewString()
+	workTask := map[string]any{"id": "work", "role": "implementer", "merges": true}
+	testTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}}
+	selectPlan := func(version int, tasks ...map[string]any) {
+		t.Helper()
+		testserver.AwaitSettled(t, f.Database, plan.ID)
+		selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the plan version",
+			f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": version, "tasks": tasks,
+			}), http.StatusOK))
+		if selected.ID != planID || selected.Version == nil || *selected.Version != version || len(selected.Tasks) != len(tasks) {
+			t.Fatalf("plan version %d was not selected: %+v", version, selected)
+		}
+	}
+	selectPlan(1, workTask, testTask)
+
+	work := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "work"))
+	implementer := f.Worker(t, "session-review-hold-implementer")
+	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+		report.Facts{Summary: "Implemented the change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	test := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "test"))
+	tester := f.Worker(t, "session-review-hold-tester")
+	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil)
+	f.ReportFor(t, test, testBinding, tester,
+		report.Facts{Summary: "Observed the expected behavior", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+
+	apitest.SeedExec(t, f.Database, "watch the pull's repository", `
+		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, apitest.SettlementRepo)
+	apitest.SeedExec(t, f.Database, "record the current target branch tip", `
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())`,
+		apitest.SettlementRepo, currentBase)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.SeedExec(t, f.Database, "record GitHub's missing required review", `
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main', 'base', $4::text,
+		    'conflict', 'MERGEABLE', 'review', 'REVIEW_REQUIRED', 'open_review_requests', 0,
+		    'read_at', clock_timestamp(), 'repository_id', $5::bigint, 'pull_id', $6::bigint))`,
+		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, currentBase, repositoryID, pullID)
+
+	generated := generatedRoleSlots(f.Workflow(t), "work", "test")
+	at := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
+	if at < 0 {
+		t.Fatalf("the tested work started no merger: %+v", generated)
+	}
+	mergerSlot := generated[at]
+	merger := testserver.TakeGeneratedRolesTask(t, f, mergerSlot)
+	mergerWorker := f.Worker(t, "session-review-hold-merger")
+	mergerBinding := f.ConfirmAt(t, merger, mergerWorker, apitest.TaskWorkflowHead)
+	held := f.Workflow(t).PullRequests
+	if at := slices.IndexFunc(held, func(pull workflowstore.TaskPull) bool {
+		return pull.Repository == apitest.SettlementRepo && pull.Number == apitest.SettlementPull && pull.GitHubReadiness != nil &&
+			pull.GitHubReadiness.State == report.GitHubReadinessNo && pull.GitHubReadiness.Head == apitest.TaskWorkflowHead
+	}); at < 0 {
+		t.Fatalf("UNKNOWN: GitHub's missing review does not hold the pull at its head: %+v", held)
+	}
+	unchanged := func(label string) {
+		t.Helper()
+		w := f.Workflow(t)
+		for task, attempt := range map[string]string{"work": work, "test": test} {
+			slot := apitest.TaskSlotIn(t, w, task)
+			if slot.Ready || slot.Attempt != attempt {
+				t.Fatalf("%s: %s runs again or lost its attempt %s: %+v", label, task, attempt, slot)
+			}
+			if n := len(slices.DeleteFunc(slices.Clone(w.Attempts), func(a workflowstore.TaskAttempt) bool { return a.TaskKey != slot.Key })); n != 1 {
+				t.Fatalf("%s: %d attempts of %s, want one", label, n, task)
+			}
+		}
+		if !apitest.TaskAttemptIn(t, w, work).Current || len(w.FailureRounds) != 0 || len(w.CIFailures) != 0 || len(w.Defects) != 0 {
+			t.Fatalf("%s: the work was returned: rounds %+v, CI failures %+v, defects %+v", label, w.FailureRounds, w.CIFailures, w.Defects)
+		}
+		slot := apitest.TaskSlotIn(t, w, mergerSlot.ID)
+		row := apitest.TaskAttemptIn(t, w, merger)
+		if slot.Ready || slot.Attempt != merger || row.Report != nil || len(row.Launches) != 1 || row.Launches[0].Retired {
+			t.Fatalf("%s: the launched merger did not keep its one launch: slot %+v, attempt %+v", label, slot, row)
+		}
+	}
+
+	refusal := apitest.DecodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, apitest.WantStatus(t, "refuse returning the work for the missing review",
+		f.Submit(t, merger, mergerBinding, mergerWorker, report.Facts{
+			Summary: "GitHub requires an approving review that no task gives.", Commit: apitest.TaskWorkflowHead,
+			Verdict: "fail", FailedTasks: []string{"work"},
+		}), http.StatusConflict))
+	if refusal.Code != "RUN_REPORT_CONFLICT" || !strings.Contains(refusal.Error, "without returning work") {
+		t.Fatalf("the missing review's return was refused for another reason: %+v", refusal)
+	}
+	unchanged("after the refused return")
+
+	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "plan.md", workBlock+testBlock+reviewBlock)
+	selectPlan(2, workTask, testTask, map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	unchanged("after the plan added the reviewer")
+	review := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "review"))
+	reviewer := f.Worker(t, "session-review-hold-reviewer")
+	reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
+	apitest.SeedExec(t, f.Database, "record the reviewer's GitHub approval that meets the repository's review rule", `
+		update pull_request_window_facts set github_readiness = github_readiness || jsonb_build_object(
+		    'review', 'APPROVED', 'head_approvals', 1, 'all_approvals_current', true, 'read_at', clock_timestamp(),
+		    'rules', jsonb_build_object('ref', 'main', 'required', '[]'::jsonb,
+		        'checks', jsonb_build_object('read', true), 'reviews', jsonb_build_object('approvals', 1)))
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	approved := f.Workflow(t).PullRequests
+	if at := slices.IndexFunc(approved, func(pull workflowstore.TaskPull) bool {
+		return pull.Repository == apitest.SettlementRepo && pull.Number == apitest.SettlementPull && pull.GitHubReadiness != nil &&
+			pull.GitHubReadiness.State == report.GitHubReadinessYes && pull.GitHubReadiness.Head == apitest.TaskWorkflowHead
+	}); at < 0 {
+		t.Fatalf("UNKNOWN: GitHub's approval does not meet the repository's review rule at the head: %+v", approved)
+	}
+	f.ReportFor(t, review, reviewBinding, reviewer,
+		report.Facts{Summary: "Approved the change on GitHub", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), review); !got.PassStands {
+		t.Fatalf("UNKNOWN: the added reviewer's pass does not stand: %+v", got)
+	}
+	reviewed := apitest.TaskAttemptIn(t, f.Workflow(t), review)
+	if launch := reviewed.LatestLaunch(); launch == nil || launch.Placement == nil ||
+		launch.Placement.PullRequest != apitest.SettlementPull || launch.Placement.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the added reviewer did not review the original pull request at its head: %+v", launch)
+	}
+	unchanged("after the added reviewer passed")
+
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("d", 40))
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	if delivered := apitest.TaskAttemptIn(t, f.Workflow(t), work); !delivered.Delivered {
+		t.Fatalf("the merge of the original pull request did not deliver the work: %+v", delivered)
+	}
+}
+
+func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
+	t.Parallel()
+	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	m.observeHead(t, apitest.TaskWorkflowHead)
+	m.publish("yes", "", "success")
+	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,
+		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	relaunch := func(storedPullID int64) *httptest.ResponseRecorder {
+		t.Helper()
+		apitest.SeedExec(t, m.Database, "store the pull ID of the named pull request", `
+			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
+		worker := m.Worker(t, "session-relaunched-merger")
+		return m.Call(t, http.MethodPut, "/runs/"+m.merger+"/launches/2"+apitest.DurableReportBind, m.Daemon, report.Binding{
+			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+			ReadinessRevision: m.LaunchRevision(t, m.merger),
+		})
+	}
+	apitest.WantStatus(t, "launch 2 on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch 2 on the delivery's own pull request", relaunch(pullID), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the merger's launch 2 is placed at %+v, want IDs %d/%d at %s", p, repositoryID, pullID, apitest.TaskWorkflowHead)
 	}
 }

@@ -1,3 +1,7 @@
+import {
+  type DispatchFeedbackSources,
+  feedbackActor,
+} from "../../../../../../skills/owner-proxy/scripts/lib/dispatch-feedback-act";
 import type { ActorAct, MyAnswerRow, MyAnswerToken, MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxAnsweredBy } from "../refs/routes";
@@ -61,22 +65,49 @@ function dismissalChoices(thread: MyReplyRow | undefined): readonly InboxAnswere
   return dismissal.act == null ? ["you"] : ["agent", ...dismissalSources(thread)];
 }
 
-export function doneActorChoices(row: InboxListRow): readonly InboxAnsweredBy[] {
-  if (row.kind === "thread") return dismissalChoices(row.thread);
-  if (row.kind !== "answered") return [];
+export function doneActorChoices(
+  row: InboxListRow,
+  proxySources?: DispatchFeedbackSources
+): readonly InboxAnsweredBy[] {
+  if (row.kind === "ask") return [];
+  const thread = row.kind === "thread" ? row.thread : row.answered.thread;
+  const sources = [...dismissalChoices(thread)];
+  const dismissal = thread?.dismissal;
+  if (
+    proxySources !== undefined &&
+    dismissal?.event_id !== undefined &&
+    feedbackActor(proxySources.owner, dismissal.act ?? null, proxySources, {
+      eventId: dismissal.event_id,
+    }) === "proxy"
+  ) {
+    sources.push("proxy");
+  }
+  if (row.kind === "thread") return sources;
   const by = answeredBy(row.answered);
-  const sources = row.answered.entries.flatMap(answerSources);
   if (by !== undefined) sources.push(by);
-  sources.push(...dismissalChoices(row.answered.thread));
+  for (const entry of row.answered.entries) {
+    sources.push(...answerSources(entry));
+    if (
+      proxySources !== undefined &&
+      entry.kind === "answer" &&
+      entry.event_id !== undefined &&
+      feedbackActor(entry.answer?.user, entry.answer?.act ?? null, proxySources, {
+        eventId: entry.event_id,
+      }) === "proxy"
+    ) {
+      sources.push("proxy");
+    }
+  }
   return sources;
 }
 
 export function inAnsweredByFilter(
   row: InboxListRow,
-  chosen: readonly InboxAnsweredBy[] | undefined
+  chosen: readonly InboxAnsweredBy[] | undefined,
+  proxySources?: DispatchFeedbackSources
 ): boolean {
   if (chosen === undefined || chosen.length === 0) return true;
-  return doneActorChoices(row).some((source) => chosen.includes(source));
+  return doneActorChoices(row, proxySources).some((source) => chosen.includes(source));
 }
 
 export function handledWord(answered: AnsweredAsk): string {

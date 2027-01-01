@@ -8,10 +8,10 @@
  
  	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 -	"github.com/sjawhar/envoy/internal/cipher/record"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
  )
  
- // Path is the way a session takes its mail.
-@@ -72,7 +71,7 @@
+@@ -80,7 +79,7 @@
  func HolderOf(person, service string) string {
  	switch {
  	case person != "":

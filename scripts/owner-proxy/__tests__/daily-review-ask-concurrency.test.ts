@@ -1,19 +1,25 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import type {
+  PublisherMessage,
+  PublisherOptions,
+  PublisherResult,
+} from "./fixtures/daily-ask-concurrency-publisher.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
-const delivery = new URL(
-  "../../../skills/owner-proxy/scripts/lib/daily-review-dispatch.ts",
-  import.meta.url
-).pathname;
 const path = "/api/v1/issues/FIXTURE-7/asks";
 const recipient = "owner@example.test";
 const key = "daily-review-2026-11-06";
+const publisher = new URL("./fixtures/daily-ask-concurrency-publisher.ts", import.meta.url);
 
 async function fixture({ simultaneous = false, loseReceipt = false } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-open-review-"));
+  const flock = Bun.which("flock");
+  if (!flock) throw new Error("Missing flock for the isolated review publishers");
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-open-review-"));
+  await symlink(flock, join(directory, "flock"));
   const asks = [
     {
       id: "unrelated",
@@ -22,21 +28,25 @@ async function fixture({ simultaneous = false, loseReceipt = false } = {}) {
       asked_of: recipient,
     },
   ];
-  let joined = 0;
+  const workers = new Set<Worker>();
+  const contenders: string[] = [];
+  const requests: string[] = [];
   let creates = 0;
   let hideNextRead = false;
-  const bothReady = Promise.withResolvers<void>();
+  const firstPost = Promise.withResolvers<void>();
+  const releaseFirstPost = Promise.withResolvers<void>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const route = new URL(request.url).pathname;
       if (route === "/ready" && simultaneous) {
-        if (++joined === 2) bothReady.resolve();
-        await bothReady.promise;
+        await firstPost.promise;
         return new Response();
       }
       if (route !== path) return new Response(null, { status: 404 });
+      const session = request.headers.get("x-fixture-session") ?? "";
+      requests.push(`${session} ${request.method}`);
       if (request.method === "GET") {
         if (hideNextRead) {
           hideNextRead = false;
@@ -46,14 +56,22 @@ async function fixture({ simultaneous = false, loseReceipt = false } = {}) {
       }
       if (request.method !== "POST") return new Response(null, { status: 405 });
       const input = (await request.json()) as { question: string; asked_of: string };
+      const number = ++creates;
+      if (simultaneous && number === 1) {
+        firstPost.resolve();
+        await releaseFirstPost.promise;
+      } else {
+        releaseFirstPost.resolve();
+      }
       const row = {
-        id: `ask-${++creates}`,
-        author: { kind: "session", id: request.headers.get("x-fixture-session") ?? "" },
+        id: `ask-${number}`,
+        issue_key: "FIXTURE-7",
+        author: { kind: "session", id: session },
         question: input.question,
         asked_of: input.asked_of,
       };
       asks.push(row);
-      if (loseReceipt && creates === 1) {
+      if (loseReceipt && number === 1) {
         hideNextRead = true;
         return Response.json({ error: "receipt lost" }, { status: 503 });
       }
@@ -62,63 +80,52 @@ async function fixture({ simultaneous = false, loseReceipt = false } = {}) {
   });
   const origin = server.url.origin;
   const environment = attestDispatchFixture(directory, origin);
-  const entry = join(directory, "review.ts");
-  await writeFile(
-    join(directory, "dispatch"),
-    `#!${process.execPath}
-const flags = process.argv.slice(2);
-const path = flags[flags.indexOf('--path') + 1];
-const method = flags.includes('--method') ? flags[flags.indexOf('--method') + 1] : 'GET';
-const response = await fetch(process.env.DISPATCH_URL + path, {
-  method,
-  headers: { 'x-fixture-session': process.env.OMP_SESSION_ID },
-  body: method === 'POST' ? await Bun.stdin.text() : undefined,
-});
-if (response.ok) console.log(await response.text());
-else console.error('dispatch: status: ' + response.status);
-process.exitCode = response.ok ? 0 : 1;
-`,
-    { mode: 0o700 }
-  );
-  await writeFile(
-    entry,
-    `import { dailyReviewDispatch } from ${JSON.stringify(delivery)};
-${simultaneous ? "await fetch(process.env.DISPATCH_URL + '/ready');" : ""}
-const client = dailyReviewDispatch({ report_to: 'dispatch://FIXTURE-7', owner: { email: ${JSON.stringify(recipient)} } }, process.env.OMP_SESSION_ID, []);
-try {
-  const result = await client.openAsk({ key: ${JSON.stringify(key)}, question: 'Review the isolated fixture.' });
-  console.log(JSON.stringify(result));
-} catch (error) {
-  console.log(JSON.stringify({ error: error.message }));
-}
-`
-  );
   return {
+    contenders,
+    requests,
     get creates() {
       return creates;
     },
     async invoke(session: string) {
-      const child = Bun.spawn([process.execPath, entry], {
+      const waitForFirst = simultaneous && session === "review-two";
+      const child = new Worker(publisher, {
+        workerData: { path, recipient, key, waitForFirst } satisfies PublisherOptions,
         env: {
-          ...process.env,
           ...environment,
           OMP_SESSION_ID: session,
-          PATH: `${directory}:/usr/bin:/bin`,
+          PATH: directory,
           XDG_STATE_HOME: directory,
         },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 100_000,
       });
-      const [code, out, err] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      if (code !== 0) throw new Error(`Review publisher exited ${code}: ${err}`);
-      return JSON.parse(out);
+      workers.add(child);
+      const exited = Promise.withResolvers<number>();
+      let receipt: PublisherResult | undefined;
+      child.on("message", (message: PublisherMessage) => {
+        if ("contended" in message) {
+          contenders.push(session);
+          releaseFirstPost.resolve();
+        } else {
+          receipt = message.result;
+        }
+      });
+      child.once("error", exited.reject);
+      child.once("exit", (code) => {
+        workers.delete(child);
+        exited.resolve(code);
+      });
+      try {
+        const code = await exited.promise;
+        if (code !== 0 || !receipt) throw new Error(`Review publisher ${session} exited ${code}`);
+        return receipt;
+      } finally {
+        if (waitForFirst) releaseFirstPost.resolve();
+        else firstPost.resolve();
+      }
     },
     async close() {
+      firstPost.resolve();
+      releaseFirstPost.resolve();
+      await Promise.all([...workers].map((child) => child.terminate()));
       await server.stop(true);
       await rm(directory, { recursive: true, force: true });
     },
@@ -133,10 +140,11 @@ test("overlapping review publishers from distinct sessions post one ask and read
     const results = await Promise.all([f.invoke("review-one"), f.invoke("review-two")]);
     expect(f.creates).toBe(1);
     expect(results).toEqual([receipt, receipt]);
+    expect(f.contenders).toEqual(["review-two"]);
   } finally {
     await f.close();
   }
-}, 120_000);
+});
 
 test("a new session reads an accepted ask after its predecessor lost both immediate receipts", async () => {
   const f = await fixture({ loseReceipt: true });
@@ -146,7 +154,8 @@ test("a new session reads an accepted ask after its predecessor lost both immedi
     });
     expect(await f.invoke("restarted-review")).toEqual(receipt);
     expect(f.creates).toBe(1);
+    expect(f.requests).toEqual(["first-review POST", "first-review GET", "restarted-review GET"]);
   } finally {
     await f.close();
   }
-}, 120_000);
+});

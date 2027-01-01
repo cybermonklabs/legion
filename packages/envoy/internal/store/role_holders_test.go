@@ -299,7 +299,7 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 	waits := clocktest.New(registryClockStart)
 	reg.roleWatcher = kvwatch.New("role claims", stalling, roleCache{reg},
 		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return waits.AfterFunc(d, f) }),
-		kvwatch.WithNow(waits.Now), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithNow(waits.Now), kvwatchtest.WithoutStreamProbe())
 	reg.roleWatcher.Start()
 	testwait.Until(t, fmt.Sprintf("the stalled first read to deliver %d claims", delivered), func() (string, bool) {
 		reg.holdersMu.RLock()
@@ -463,7 +463,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		},
 	}
 	reg.roleWatcher.Stop()
-	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe())
 	reg.roleWatcher.Start()
 	waitFor(t, reg.roleWatcher.Ready)
 	heldOnceComplete(t, reg, "ses_holder", []string{"planner", "reviewer"}, nil)

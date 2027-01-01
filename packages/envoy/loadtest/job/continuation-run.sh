@@ -16,18 +16,22 @@
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
 #                     projects scaled, with no other seed beside it). Then an index of
-#                     issues_rank_list_order's definition, under a name of its own, is built on the
-#                     seeded template by that migration's own statement and dropped again, its size and
-#                     the build's time and WAL bytes to rank-index-build.tsv (rank_index_build); the
-#                     serving index stays as it is.
+#                     issues_rank_list_order's definition, under a name of its own, is built concurrently
+#                     on the seeded template, after a checkpoint, by that migration's own statement and
+#                     dropped again, its size and the build's time and WAL bytes to rank-index-build.tsv
+#                     (rank_index_build); the serving index stays as it is. Then person-2 becomes a
+#                     restricted member on P01's access list alone in that template (limited_caller,
+#                     limited-caller.log), so the filtered groups have a caller who may read fewer
+#                     issues than it may not.
 #                     With CONTINUATION_SQL_BEFORE, its SQL file then runs on the seeded template (the
 #                     SQL hooks, below). Then
 #                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch, with
 #                     its parts 2 and 3,
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
 #                     with the settings of CI's Postgres services), with ISSUE_CONTINUATION_CAPTURE_DIR,
-#                     so the fixtures it captures reach the bucket too: the place the tester runs
-#                     section 10's test where the issue pod cannot compile it. Then stack.sh reset,
+#                     so the fixtures it captures reach the bucket too (continuation-fixtures.tgz): the
+#                     place the tester runs section 10's test where the issue pod cannot compile it.
+#                     Then stack.sh reset,
 #                     which starts Dispatch on a clone of the seeded template, and loadgen
 #                     continuation-cost as person-0's personal agent token from seed-tokens: its
 #                     preflight (the first page's total of GET /api/v2/issues?limit=250 exactly
@@ -51,32 +55,37 @@
 #                     it in summary.json; its elapsed time in the PostgreSQL log,
 #                     log_autovacuum_min_duration being 0 on issues meanwhile); its filtered groups
 #                     and the dirty groups of the time windows that keep at least half of the
-#                     largest list (README.md, "The continuation cost run in a Job"). Only then its
+#                     largest list (`loadgen continuation-cost --help`). Only then its
 #                     measurements of the server's own executions, each window of which vacuums the
 #                     two continuation tables first, so no manual VACUUM of any table comes before a
 #                     timed phase or a dirty group; and its judge over Dispatch's access log. All of
 #                     it goes into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
 #                     each write; pg_stat_io's WAL rows, read every 15 s while continuation-cost
-#                     runs, go to wal-io.tsv (wal_io_start). Then the run's updates of issues on
-#                     dispatch since right before continuation-cost and how many of them were
-#                     heap-only, to issues-updates.tsv (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
+#                     runs, go to wal-io.tsv (wal_io_start; stack.sh turns track_wal_io_timing on).
+#                     Then the run's updates of issues on dispatch since right before continuation-cost
+#                     and how many of them were heap-only, the growth of pg_stat_user_tables' counters,
+#                     each reading taken once two readings 11 s apart agree, to issues-updates.tsv
+#                     (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
 #                     dispatch (the SQL hooks, below). The
 #                     stack's PostgreSQL log, whose checkpoints the judge names on each group they
 #                     fell in, then goes to pg-log.tar.gz, before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
 #                     `git apply` of job/continuation-negative-control.patch onto the cloned head
-#                     before anything is built: a later page reads its key rows from chunk 0 (a
-#                     prefix read). The patch is checked first (git apply --check), and a patch that
+#                     before anything is built. The patch changes continuation.KeyRowsStatement alone: a
+#                     later page reads its key rows from chunk 0 to the chunk of its own last place (a
+#                     prefix read) and answers its own chunks from them. The patch is checked first
+#                     (git apply --check), and a patch that
 #                     does not apply cleanly ends the mode with 4 before any build, so no run
 #                     measures the unpatched code as the control. envoy-dispatch is built from the
 #                     patched checkout (no LOADTEST_DISPATCH_COMMIT, whose build would be a git
 #                     archive of the unpatched commit), and loadgen from the same checkout, so both
 #                     carry it; the build record must name the head with a dirty tree. The run
 #                     writes the head it cloned and the patch's diff as applied (git diff of the
-#                     clone) to the bucket. Its expected end is `fail` (3): the judge's growth
-#                     verdict of the largest list fails (summary.json's judge.growth), naming its
-#                     last page reading 714 key rows where the second page reads 2, while its
+#                     clone) to the bucket (negative-control.txt, negative-control.diff). Its expected end
+#                     is `fail` (3): the judge's growth verdict of the largest list fails (summary.json's
+#                     judge.growth), naming its last page (place 178,250, chunk 713) reading 714 key rows
+#                     where the second page (place 250, chunk 1) reads 2, while its
 #                     latency groups are judged as any run's. Any other verdict, a pass or a
 #                     failure of other groups alone, ends the mode with 4: the control then did not
 #                     show the growth it is there to show. So does a page that did not answer its
@@ -88,11 +97,17 @@
 #                     CONTINUATION_DATABASE_URL, the copy's database as its postgres user, which the
 #                     copy's instructions name and the manifest takes from the copy's Secret, with
 #                     the stack's listener as its ENVOY_URL, so route_status reads its roster, and
-#                     whose boot runs the head's migrations on the copy; no seed. Then
+#                     whose boot runs the head's migrations on the copy; no seed. Before that boot or any
+#                     write, in a read-only transaction (copy_preflight), the run refuses a session whose
+#                     role (current_user) is no superuser, by that name alone: the copy's login is its
+#                     Postgres pod's POSTGRES_USER, a superuser. For a superuser it names each need that
+#                     the server does not meet: PostgreSQL 18, for its completed-checkpoint count, and a
+#                     primary whose sessions can write. A refusal ends the run with no verdict; it skips
+#                     no phase and makes no grant. Then
 #                     rank_index_build builds and drops its index on the copy, as in cost. The
 #                     caller the copy's instructions name
 #                     (CONTINUATION_COPY_CALLER, one that reads every project) gets a personal agent
-#                     token through POST /api/v1/me/agent-tokens, sent as that person in the identity
+#                     token through POST /api/v2/me/agent-tokens, sent as that person in the identity
 #                     header, as seed-tokens mints the seed's; so does continuation-limited, a login
 #                     the run first makes a restricted member on the access list of the copy's largest
 #                     project alone (copy_limited_caller), the limited caller. Then the same loadgen
@@ -105,17 +120,50 @@
 #                     (-checkpoint-poll). Then the run's updates of issues on the copy and how many
 #                     were heap-only (issues_updates). Only the data's source, the preflight's expectations, the limited
 #                     caller and the checkpoints' source differ from cost.
-#   bed JOB           the submitter's, in its own pod, once the Job JOB's pod has a node: the bed the
-#                     run measures on, which the Job cannot read from inside its pod, to bed.json and
-#                     bed.txt in the run's prefix of the bucket (bed, below). Touches no Job.
+#   bed JOB [NAMESPACE]
+#                     the submitter's, in its own pod, once the pod of the Job JOB in NAMESPACE (default
+#                     builds) has a node, with KUBECONFIG naming the cluster that runs the pod: the worker
+#                     that job-where names for a Job of builds, cluster dispatch for the copy's in
+#                     dispatch-scratch. It records the bed the run measures on, which the Job cannot read
+#                     from inside its pod, since the pod holds no Kubernetes credential, to bed.json and
+#                     bed.txt in the run's prefix of the bucket: the node and its instance type, machine
+#                     family, zone and compute class; each claim that the pod mounts with its volume, its
+#                     storage class and that class's type, and the zonal disk behind it with its own type,
+#                     size, IOPS and throughput (gcloud compute disks list), since build-scratch's type is
+#                     "dynamic"; kubectl get storageclass; and the copy's check c-copy as Dispatch gives
+#                     its results, with whether a pass of it stands (pass_stands.answer), the check's
+#                     first branch. It exits 2 while no pod of the Job has a node and on a wrong argument,
+#                     and 1 where a read fails, names no check c-copy or gives it no pass_stands.answer,
+#                     each copying nothing. Touches no Job.
 #   render MODE       the submitter's, in its own pod: prints the Job of MODE (below). Touches no
 #                     cluster.
-#   help              prints this header.
+#   help              prints this header, on standard output, and exits 0; so do -h and --help.
+#
+# Every mode is timed: 16 CPUs, the request equal to the limit, with the label theorem.dev/cpu-qos
+# "guaranteed" and no runtimeClassName, 32 GiB, and a deadline of 8 hours for cost, 5 for
+# negative-control and 6 for copy (render_mode). copy runs on the on-demand class. cost and
+# negative-control run on build-timing-c4d-highcpu-32, whose one machine is a C4D of 32 CPUs and which
+# waits for one rather than take another family. There PostgreSQL's data directory and WAL are on a
+# 200Gi build-scratch claim at /pgdata, network-attached SSD (Hyperdisk Balanced on C4D): a first page
+# extends issue_continuation_keys and flushes the WAL inside its key statement, so the disk's sync
+# time is the page's own cost, and the builds namespace admits no claim of pd-ssd's class.
 #
 # cost and negative-control read pg_database's datcollate, datctype and datlocprovider of
 # template1 before the seed, of dispatch_seed before the rank index build and of dispatch before
 # timing (check_stack_collation): each must be libc en_US.UTF-8, production's collation, or the run
-# ends with 4.
+# ends with 4. Each reading goes to collation-<database>.tsv in the bucket. copy reads the copy as it
+# stands.
+#
+# The copy's database credentials reach psql through a private libpq service file and the environment,
+# not its command line (pgfile_psql). No psql or libpq diagnostic of a call that holds them reaches a
+# log, since one can quote any field of the URL: a failed call prints its status or cause and the
+# functions that called it. Before psql runs, a URL is refused with status 65 and a line of its own
+# where the part between :// and its first / holds a second @, or a ? or # before its @; where its
+# host, address or database holds @, its user holds : or /, or its port holds anything but digits and
+# commas; and where it does not parse or a libpq service file cannot hold its values. A malformed URL
+# can put a credential into another field in other ways too, so the withheld diagnostics are the
+# guarantee. The stack's own listener bearer, made for the run, takes another path: this is no claim
+# that every command line of the stack is free of secrets.
 #
 # The SQL hooks, of cost and negative-control alone (render refuses either for copy):
 # CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER each name one SQL file in the bucket by its
@@ -189,15 +237,21 @@
 #   export CONTINUATION_COMMIT=<the pushed head, 40 hex>
 #   CONTINUATION_RUN=cost-1 bash continuation-run.sh render cost >"$TMPDIR/infra-7641-cost-1.yaml"
 #   CONTINUATION_RUN=negative-control-1 bash continuation-run.sh render negative-control >"$TMPDIR/infra-7641-negative-control-1.yaml"
+#   gcloud storage cp <index>.sql <explain>.sql gs://<build bucket>/in/infra-7641/
 #   CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
 #     CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
 #     bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
 #   # once job-where names the worker that runs the Job and its pod has a node:
 #   CONTINUATION_RUN=<run> KUBECONFIG=<that worker's kubeconfig> bash continuation-run.sh bed <the Job's name>
+#   gcloud storage ls "$CONTINUATION_BUCKET/<run>/"
+#   gcloud storage cat "$CONTINUATION_BUCKET/<run>/cost/report.md"
+#   gcloud storage cat "$CONTINUATION_BUCKET/explain-1/sql-after.log"
 #
-# and the copy's, from the names the copy's instructions on dispatch://INFRA-7159 give:
+# and the copy's, from the names the copy's instructions on dispatch://INFRA-7159 give. The role that
+# needs the run posts the rendered manifest on that issue, and INFRA's controller dry-runs and creates
+# it there:
 #
 #   CONTINUATION_RUN=copy-1 CONTINUATION_COPY_SECRET=<its Secret> CONTINUATION_COPY_SECRET_KEY=<its key> \
 #     CONTINUATION_COPY_CALLER=<its caller's login> bash continuation-run.sh render copy >"$TMPDIR/infra-7641-copy-1.yaml"
@@ -729,7 +783,7 @@ run_built_test() {
   mkdir -p -- "$out/continuation-fixtures"
   (cd -- "$src/packages/envoy" && DISPATCH_TEST_DATABASE_URL=$test_db \
     ISSUE_CONTINUATION_CAPTURE_DIR=$out/continuation-fixtures GOWORK=off \
-    go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
+    go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
   upload "$out/built-test.log"
   tar -C "$out" -czf "$out/continuation-fixtures.tgz" continuation-fixtures
   upload "$out/continuation-fixtures.tgz"
@@ -1131,9 +1185,9 @@ mint_token() {
   body=$(jq -cn '{name: "INFRA-7641 continuation cost"} + if $ARGS.positional == [] then {} else {projects: $ARGS.positional} end' --args "${@:4}") ||
     fail "could not write the token request of $2"
   answer=$(curl -sf -X POST -H "X-Dispatch-User: $2" -H 'Content-Type: application/json' \
-    -d "$body" "http://127.0.0.1:$1/api/v1/me/agent-tokens") ||
-    fail "POST /api/v1/me/agent-tokens as $2 was refused on the copy"
-  jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v1/me/agent-tokens as $2 answered no token"
+    -d "$body" "http://127.0.0.1:$1/api/v2/me/agent-tokens") ||
+    fail "POST /api/v2/me/agent-tokens as $2 was refused on the copy"
+  jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v2/me/agent-tokens as $2 answered no token"
 }
 
 copy_limited=continuation-limited

@@ -4,111 +4,62 @@ package documents_test
 
 import (
 	"net/http"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
-func policyRow(name string, version core.ApiVersionForTest, next core.SuccessorForTest, body core.RequestBodyForTest) core.ApiRouteForTest {
-	method, pattern, _ := strings.Cut(name, " ")
-	return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern, Body: body}, Version: version, Successor: next, Columns: version == core.ApiV2ForTest})
-}
-
-func policyTable() []core.ApiRouteForTest {
-	states := core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{"approved": struct{}{}, "denied": struct{}{}, "dismissed": struct{}{}}}
-	undecoded := policyRow("PUT /api/v2/old/{id}/state", core.ApiV2ForTest, core.SuccessorForTest{}, states)
-	undecoded.OfINFRA979 = true
-	return []core.ApiRouteForTest{
-		policyRow("POST /api/v1/things/{id}/review", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPost, "/things/{id}/reviews"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/things/{id}/approve", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/things/{id}/deny", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/things/{id}/dismiss", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("DELETE /api/v1/plain", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodDelete, "/plain"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/old/{id}/approve", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/old/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/gone", core.ApiV1ForTest, core.DeletedForForTest(http.MethodPost, "/things/{id}/reviews"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/elsewhere", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPost, "/missing"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/unrelated", core.ApiV1ForTest, core.SuccessorForTest{}, core.RequestBodyForTest{}),
-		policyRow("POST /api/v2/things/{id}/reviews", core.ApiV2ForTest, core.SuccessorForTest{}, core.RequestBodyForTest{Kind: core.BodyJSONForTest}),
-		policyRow("PUT /api/v2/things/{id}/state", core.ApiV2ForTest, core.SuccessorForTest{}, states),
-		policyRow("DELETE /api/v2/plain", core.ApiV2ForTest, core.SuccessorForTest{}, core.RequestBodyForTest{}),
-		undecoded,
-	}
-}
-
-func TestTheApprovePolicyStampsTheRowsTheListNames(t *testing.T) {
+func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 	t.Parallel()
-	table := policyTable()
-	list := []core.ApproveRouteForTest{
-		*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/review"}),
-		*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/approve", State: "approved"}),
-		*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/deny", State: "denied", ApprovalsOnly: true}),
-		*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "DELETE /api/v1/plain"}),
+	review := core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/things/{id}/reviews", Versions: core.OnlyV2ForTest, ApproveOnly: true,
+		Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest},
 	}
-	if faults := core.ApplyApprovePolicyForTest(table, list); len(faults) != 0 {
-		t.Fatalf("the faults of a list that maps onto the table = %q; want none", faults)
+	state := core.RouteRowForTest{
+		Method: http.MethodPut, Pattern: "/things/{id}/state", Versions: core.OnlyV2ForTest, ApproveOnly: true, ApproveStates: []string{"approved", "denied"},
+		Body: core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+			"approved": reflect.TypeFor[struct{}](), "denied": reflect.TypeFor[struct{}](), "dismissed": reflect.TypeFor[struct{}](),
+		}},
 	}
-	type stamp struct {
-		only   bool
-		states []string
-		asks   bool
+	const reviewRoute, stateRoute = "POST /api/v2/things/{id}/reviews", "PUT /api/v2/things/{id}/state"
+	with := func(row core.RouteRowForTest, change func(*core.RouteRowForTest)) core.RouteRowForTest {
+		change(&row)
+		return row
 	}
-	want := map[string]stamp{
-		"POST /api/v1/things/{id}/review":  {only: true},
-		"POST /api/v1/things/{id}/approve": {only: true},
-		"POST /api/v1/things/{id}/deny":    {only: true, asks: true},
-		"DELETE /api/v1/plain":             {only: true},
-		"POST /api/v2/things/{id}/reviews": {only: true},
-		"PUT /api/v2/things/{id}/state":    {only: true, states: []string{"approved", "denied"}, asks: true},
-		"DELETE /api/v2/plain":             {only: true},
-	}
-	for _, route := range table {
-		name := route.Method + " " + route.Pattern
-		got, expected := stamp{route.ApproveOnly, route.ApproveStates, route.ApproveApprovalAsks}, want[name]
-		if got.only != expected.only || got.asks != expected.asks || !slices.Equal(got.states, expected.states) {
-			t.Errorf("%s is stamped %+v; want %+v", name, got, expected)
-		}
-	}
-}
-
-func TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable(t *testing.T) {
-	t.Parallel()
+	stateless := with(state, func(row *core.RouteRowForTest) { row.ApproveStates = nil })
 	for _, test := range []struct {
 		name   string
-		list   []core.ApproveRouteForTest
+		rows   []core.RouteRowForTest
 		faults []string
 	}{
-		{"a route the table does not mount", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/nowhere"})}, []string{"POST /api/v1/nowhere"}},
-		{"a route that is no /api/v1 route", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v2/things/{id}/reviews"})}, []string{"POST /api/v2/things/{id}/reviews"}},
-		{"a route listed twice", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "DELETE /api/v1/plain"}), *core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "DELETE /api/v1/plain"})}, []string{"DELETE /api/v1/plain"}},
-		{"a route with no successor", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/unrelated"})}, []string{"POST /api/v1/unrelated"}},
-		{"a route whose successor is deleted", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/gone"})}, []string{"POST /api/v1/gone"}},
-		{"a route whose successor the table does not mount", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/elsewhere"})}, []string{"POST /api/v1/elsewhere"}},
-		{"a state for a successor that takes none", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/review", State: "approved"})}, []string{"POST /api/v1/things/{id}/review"}},
-		{"a state for a successor the decoder does not read", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/old/{id}/approve", State: "approved"})}, []string{"POST /api/v1/old/{id}/approve"}},
-		{"a state the successor does not declare", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/approve", State: "settled"})}, []string{"POST /api/v1/things/{id}/approve"}},
-		{"no state for a successor that takes several", []core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/approve"})}, []string{"POST /api/v1/things/{id}/approve"}},
-		{
-			"every fault, sorted",
-			[]core.ApproveRouteForTest{*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/unrelated"}), *core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/nowhere"}), *core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "DELETE /api/v1/plain"})},
-			[]string{"POST /api/v1/nowhere", "POST /api/v1/unrelated"},
-		},
+		{"grants their routes hold", []core.RouteRowForTest{review, state, with(state, func(row *core.RouteRowForTest) { row.ApproveApprovalAsks = true })}, nil},
+		{"routes with no grant", []core.RouteRowForTest{
+			with(review, func(row *core.RouteRowForTest) { row.ApproveOnly = false }), with(stateless, func(row *core.RouteRowForTest) { row.ApproveOnly = false }),
+		}, nil},
+		{"no state for a route that takes several", []core.RouteRowForTest{stateless}, []string{stateRoute}},
+		{"a state for a route that takes none", []core.RouteRowForTest{with(review, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved"} })}, []string{reviewRoute}},
+		{"a state for a route the decoder does not read", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.OfINFRA979 = true })}, []string{stateRoute}},
+		{"a state the route does not declare", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved", "settled"} })}, []string{stateRoute}},
+		{"states with no grant", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.ApproveOnly = false })}, []string{stateRoute}},
+		{"the approval asks alone with no grant", []core.RouteRowForTest{with(stateless, func(row *core.RouteRowForTest) { row.ApproveOnly, row.ApproveApprovalAsks = false, true })}, []string{stateRoute}},
+		{"every fault, sorted", []core.RouteRowForTest{stateless, with(review, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved"} })}, []string{reviewRoute, stateRoute}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			table := policyTable()
-			faults := core.ApplyApprovePolicyForTest(table, test.list)
+			var table []core.ApiRouteForTest
+			for _, row := range test.rows {
+				table = append(table, requestkit.MountRowForTest(row)...)
+			}
+			faults := asks.ApprovePolicyFaults(table)
 			if len(faults) != len(test.faults) {
 				t.Fatalf("the faults = %q; want one for each of %q", faults, test.faults)
 			}
 			for index, fault := range faults {
-				if !strings.HasPrefix(fault, test.faults[index]) {
+				if !strings.HasPrefix(fault, test.faults[index]+" ") {
 					t.Errorf("fault %d = %q; want one naming %s", index, fault, test.faults[index])
-				}
-			}
-			for _, route := range table {
-				if route.ApproveOnly || route.ApproveStates != nil || route.ApproveApprovalAsks {
-					t.Errorf("%s %s is stamped although the list was refused", route.Method, route.Pattern)
 				}
 			}
 		})

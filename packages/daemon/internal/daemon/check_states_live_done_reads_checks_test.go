@@ -143,7 +143,7 @@ func (r *statesProof) doneReadsChecks() {
 }
 
 func (d *statesDoneRun) mint(login string) string {
-	req, err := http.NewRequest(http.MethodPost, d.dispatch.base+"/api/v1/me/agent-tokens", strings.NewReader(`{"name":"done-checks","scopes":["person"]}`))
+	req, err := http.NewRequest(http.MethodPost, d.dispatch.base+"/api/v2/me/agent-tokens", strings.NewReader(`{"name":"done-checks","scopes":["person"]}`))
 	if err != nil {
 		d.t.Fatal(err)
 	}

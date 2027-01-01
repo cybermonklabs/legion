@@ -26,12 +26,6 @@ var capabilityReadStatement = regexp.MustCompile(`^(?:\(\s*)*(?:select|with)\b`)
 
 var capabilityEffectStatement = regexp.MustCompile(`\b(?:pg_notify|nextval|setval|pg_logical_emit_message)"?\s*\(`)
 
-var SessionTieLockStatement = NormalizedStatement(`
-	with person_locked as (
-		select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
-	)
-	select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked`)
-
 var SessionTieWriteStatement = NormalizedStatement(`
 	with written as (
 		insert into session_owners (session_id, login, first_at)
@@ -58,13 +52,24 @@ var CallerTokenStatement = NormalizedStatement(`
 	from agent_read_tokens
 	where token_hash = $1`)
 
+var FenceReadStatement = NormalizedStatement(`select epoch, raised_at, raised_by from legion_fences where project_key = $1`)
+
+var FenceStepGateStatement = NormalizedStatement(`
+	select state.wrote, state.isolation,
+		(case when state.wrote and state.isolation = 'read committed'
+			then pg_advisory_xact_lock_shared($1, hashtext($2::text)) end) is not null as gated
+	from (select txid_current_if_assigned() is not null as wrote,
+		current_setting('transaction_isolation') as isolation) as state`)
+
+var FenceStepReadStatement = NormalizedStatement(`select coalesce((select epoch from legion_fences where project_key = $1), 0)`)
+
 var CallerProofStatement = NormalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 	on conflict (jti, htu) do update set expires_at = excluded.expires_at
 	where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
 	returning true`)
 
-var PersonRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s+returning\s+1\s*\)\s*` +
-	`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)
+var PersonRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+created\s+as\s*\(\s*insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+people\s+where\s+email\s*=\s*\$1\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*\)\s*` +
+	`select\s+exists\s*\(\s*select\s+1\s+from\s+people\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s*\)\s*$`)
 
 func CheckBegins(statements []RequestTraceStatement) int {
 	return slices.IndexFunc(statements, func(statement RequestTraceStatement) bool {

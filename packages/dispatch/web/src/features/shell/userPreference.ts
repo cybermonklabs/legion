@@ -5,6 +5,7 @@ import { whoAmIQuery } from "../../api/queries";
 
 export type UserPreference =
   | "agents.activity-pane"
+  | "conversation.page"
   | "inbox.folded-groups"
   | "inbox.list-width"
   | "inbox.thread-order"
@@ -20,7 +21,8 @@ export type UserPreference =
   | "search.recents"
   | "shell.margin"
   | "shell.margin-width"
-  | "shell.sidebar";
+  | "shell.sidebar"
+  | `sidebar.fold.${"agents" | "pinned" | "projects"}`;
 
 export function userPreferenceStorageKey(login: string, preference: UserPreference): string {
   return `dispatch.${preference}:${login}`;

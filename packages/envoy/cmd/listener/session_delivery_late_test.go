@@ -84,6 +84,10 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 		return sent, sent == 2
 	})
 	rig.requireNoConsumer(t, sessionID)
+	consumerMade := make(chan struct{})
+	letRelayRead := sync.OnceFunc(func() { close(consumerMade) })
+	t.Cleanup(letRelayRead)
+	confirmation.HoldNext(consumerMade)
 	fake.Set(creating.ends)
 	testwait.Receive(t, "the detached create to record its send and confirmation failure", creating.done)
 	if got := testwait.Receive(t, "the failed detached landing to return", landed); got != sessionID {
@@ -99,11 +103,10 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 	if kept := delivery.keptStart(sessionID); kept.start != fixed || kept.cause != cause {
 		t.Fatalf("failed create kept %+v, want answered start %d and cause %q", kept, fixed, cause)
 	}
-	if original.Sent() != 1 || retries.Sent() != 1 || confirmation.Sent() != 2 {
-		t.Fatalf("after the failed landing, retained creates=%d submitted creates=%d consumer reads=%d; want 1, 1, 2", original.Sent(), retries.Sent(), confirmation.Sent())
+	if original.Sent() != 1 || retries.Sent() != 1 {
+		t.Fatalf("after the failed landing, retained creates=%d submitted creates=%d; want 1, 1", original.Sent(), retries.Sent())
 	}
 	rig.requireNoConsumer(t, sessionID)
-	confirmation.Arm(0)
 	letOriginalExecute()
 	made := testwait.Until(t, "the server to expose the originally submitted consumer", func() (*jetstream.ConsumerInfo, bool) {
 		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -119,6 +122,7 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 		made.Config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || made.Config.OptStartSeq != fixed {
 		t.Fatalf("the original create made %+v with configuration %+v, want %s on %s at answered start %d", made, made.Config, name, bus.Stream, fixed)
 	}
+	letRelayRead()
 	requireUnchanged := func() {
 		t.Helper()
 		after, err := rig.consumers.Info(testwait.Context(t), sessionID)

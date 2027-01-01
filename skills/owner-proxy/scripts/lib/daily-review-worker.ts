@@ -7,10 +7,10 @@ import { withDailyReportDelivery } from "./daily-run-report-file.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
-import { asObject } from "./json.ts";
+import { asObject, field } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError } from "./ledger.ts";
-import { readProjectRepositories } from "./lifecycle-projects.ts";
+import { queueFailureForWake } from "./report-wake-queue.ts";
 
 type WorkerInput = Omit<FeedbackInput, "delivery"> & {
   id: string;
@@ -42,7 +42,12 @@ async function correctionRepository(
           : undefined;
       }
     }
-    const repo = (await readProjectRepositories(read))[project];
+    const sources = await read("/api/v1/projects");
+    if (!Array.isArray(sources)) return;
+    const repo = field(
+      sources.find((row) => field(row, "key") === project),
+      "default_repo"
+    );
     if (typeof repo === "string" && repositoryName.test(repo)) return repo.toLowerCase();
   } catch {
     return;
@@ -76,7 +81,6 @@ export async function processReviewComment({
   const entry = (fields: Record<string, unknown>) =>
     newEntry({
       kind: work.kind,
-      at: now.toISOString(),
       session,
       actor: `agent:${session}`,
       comment_entry_id: id,
@@ -86,8 +90,9 @@ export async function processReviewComment({
     state: string,
     { reason, preceding }: { reason?: string; preceding?: Record<string, unknown> } = {}
   ) {
-    const done = entry({ type: "review_comment_done", state, reason });
-    if (preceding) await ledger.appendBatch([entry(preceding), done]);
+    const at = new Date().toISOString();
+    const done = entry({ type: "review_comment_done", state, reason, at });
+    if (preceding) await ledger.appendBatch([entry({ ...preceding, at }), done]);
     else await ledger.append(done);
     return { state, ...(reason && { reason }) };
   }
@@ -102,12 +107,9 @@ export async function processReviewComment({
         )
       )
         return;
-      await reportUsingLedger(
-        config,
-        { key, type, message, at: now.toISOString(), session },
-        session,
-        ledger
-      );
+      const failure = { key, type, message, at: new Date().toISOString(), session };
+      if (await queueFailureForWake(config, failure)) return;
+      await reportUsingLedger({ ...config, report_to: undefined }, failure, session, ledger);
     });
   }
   if (!target || !source?.entryIds.includes(target.id)) {
@@ -166,7 +168,6 @@ export async function processReviewComment({
       revision: target.revision,
       mode: target.mode,
       state: "final",
-      at: now.toISOString(),
       session,
       actor: `person:${owner}`,
       comment_entry_id: id,

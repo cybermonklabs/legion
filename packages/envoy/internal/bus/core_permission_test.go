@@ -192,13 +192,13 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	if err := client.Conn.LastError(); err != nil {
 		t.Fatalf("the server that grants %s refused it: %v", subject, err)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is false on a server that grants the subscription")
 	}
 
 	server.Restart(t, testnats.SubscribeGrantConfig(public, "_INBOX.>"))
 	waitFor(t, "CoreSubOK to read the restarted server's refusal of the re-sent subscription", func() bool {
-		return client.Connected() && !client.CoreSubOK()
+		return client.Connected() && !client.CoreSubOK(subject)
 	})
 	if !held.IsValid() {
 		t.Fatal("nats.go dropped the refused subscription; the test proves nothing about a refusal it keeps valid")
@@ -209,7 +209,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 
 	server.Restart(t, granted)
 	waitFor(t, "CoreSubOK once a server that grants the subscription has it again", func() bool {
-		return client.Connected() && client.CoreSubOK()
+		return client.Connected() && client.CoreSubOK(subject)
 	})
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the re-sent subscription: %v", err)
@@ -228,7 +228,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	if got := testwait.Receive(t, "the subscription the server granted again to receive the publish", received); got != topic {
 		t.Fatalf("the subscription received %s, want %s", got, topic)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is false after the server accepted the subscription and delivered to it")
 	}
 }
@@ -255,7 +255,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is false on a server that grants the subscription")
 	}
 
@@ -263,7 +263,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 		t.Fatalf("reload without the grant: %v", err)
 	}
 	waitFor(t, "CoreSubOK to read the reload's revocation of the subscription", func() bool {
-		return !client.CoreSubOK()
+		return !client.CoreSubOK(subject)
 	})
 	if !client.Connected() {
 		t.Fatal("the client lost its connection to a server that only reloaded")
@@ -278,7 +278,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 
 	server.Restart(t, granted)
 	waitFor(t, "CoreSubOK once a restarted server that grants the subscription has it again", func() bool {
-		return client.Connected() && client.CoreSubOK()
+		return client.Connected() && client.CoreSubOK(subject)
 	})
 }
 
@@ -332,7 +332,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	if err := server.Reload(t, testnats.SubscribeGrantConfig(public, "_INBOX.>")); err != nil {
 		t.Fatalf("reload without the grant: %v", err)
 	}
-	waitFor(t, "CoreSubOK to read the reload's revocation", func() bool { return !client.CoreSubOK() })
+	waitFor(t, "CoreSubOK to read the reload's revocation", func() bool { return !client.CoreSubOK(subject) })
 	sent := func(from int) int { return strings.Count(server.Log()[from:], "<<- [SUB "+subject+" ") }
 	from := len(server.Log())
 	if err := client.ResendRefusedCore(); err != nil {
@@ -344,7 +344,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	if n := sent(from); n != 0 {
 		t.Fatalf("the client sent the subscription %d times while a message delivered before the revocation was pending, want 0", n)
 	}
-	if client.CoreSubOK() {
+	if client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is true for a revoked subscription the client did not send again")
 	}
 
@@ -388,7 +388,7 @@ func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testn
 	if err := server.Reload(t, testnats.SubscribeGrantConfig(public, "_INBOX.>")); err != nil {
 		t.Fatalf("reload without the grant: %v", err)
 	}
-	waitFor(t, "CoreSubOK to read the reload's revocation", func() bool { return !client.CoreSubOK() })
+	waitFor(t, "CoreSubOK to read the reload's revocation", func() bool { return !client.CoreSubOK(subject) })
 	sent := func(from int) int { return strings.Count(server.Log()[from:], "<<- [SUB "+subject+" ") }
 	return client, server, granted, sent
 }
@@ -399,11 +399,11 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 	client, server, _, sent := revokedCoreClient(t, "notifications.>", "resend-answer-test")
 	from := len(server.Log())
 	for attempt := 1; attempt <= sends; attempt++ {
-		waitFor(t, "CoreSubOK to read the refusal before the next send", func() bool { return !client.CoreSubOK() })
+		waitFor(t, "CoreSubOK to read the refusal before the next send", func() bool { return !client.CoreSubOK("notifications.>") })
 		if err := client.ResendRefusedCore(); err != nil {
 			t.Fatalf("send %d: %v", attempt, err)
 		}
-		if client.CoreSubOK() {
+		if client.CoreSubOK("notifications.>") {
 			t.Fatalf("CoreSubOK read true right after send %d, which the server refuses", attempt)
 		}
 	}
@@ -439,7 +439,7 @@ func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
-	if client.CoreSubOK() {
+	if client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK reads true before the reconnect callback ran; the test proves nothing about the gap")
 	}
 	if err := client.ResendRefusedCore(); err != nil {
@@ -453,5 +453,5 @@ func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(
 	if subs != 1 || unsubs != 0 {
 		t.Fatalf("after the reconnect and before its callback ran, the server received %d SUBs and %d UNSUBs; want nats.go's one SUB and no UNSUB", subs, unsubs)
 	}
-	waitFor(t, "CoreSubOK once the reconnect callback ran", client.CoreSubOK)
+	waitFor(t, "CoreSubOK once the reconnect callback ran", func() bool { return client.CoreSubOK(subject) })
 }

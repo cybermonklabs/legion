@@ -28,6 +28,9 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 	if interests == nil {
 		interests = map[string][]string{}
 	}
+	if sessions == nil {
+		sessions = []map[string]any{}
+	}
 	state := &apitest.FakeListener{Interests: interests, Sessions: sessions, Filters: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +200,7 @@ func CreateTestIssue(t *testing.T, handler http.Handler, project, title string) 
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": title,
 	}, "alice")
 	if created.Code != http.StatusCreated {

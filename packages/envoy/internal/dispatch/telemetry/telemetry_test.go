@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -23,7 +22,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -134,7 +132,7 @@ func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context, func
 		f.held = false
 		f.mu.Unlock()
 	}()
-	return Unlocked(ctx, fn)
+	return fn(ctx, func(context.Context) error { return nil })
 }
 
 func startFake(t *testing.T, fake *fakeClickHouse) *Client {
@@ -247,7 +245,7 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
+		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clk, time.Hour)
 	}()
 	for range 2 {
 		due := clk.Now().Add(time.Hour)
@@ -278,7 +276,7 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
+		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clk, time.Hour)
 	}()
 	clk.AwaitArmedAt(t, "the migration retry before cancellation", clk.Now().Add(time.Hour))
 	cancel()
@@ -287,74 +285,6 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	defer fake.mu.Unlock()
 	if attempts := failures - fake.failures; attempts != 1 {
 		t.Fatalf("a canceled run attempted the failing migration %d times; want once", attempts)
-	}
-}
-
-// noProjects is a boot snapshot of a Dispatch that holds no project.
-func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
-
-// Once a run applies every migration, Run reads the boot snapshot and inserts each project's
-// visibility into events.project_visibility as a snapshot row (is_snapshot 1), in one insert after
-// the migrations, and logs SnapshotLine with the count. A snapshot read that fails, and an insert
-// ClickHouse refuses, are each a failed run of the snapshot alone: SnapshotFailedLine, never
-// FailedLine, which says the migrations did not all apply, and the run again after retry, the
-// migrations and the read with it. Controls: the first read fails and the first insert is refused,
-// so a Run that stopped at either would log no SnapshotLine and insert no row.
-//
-//nolint:paralleltest // it reads Run's lines through the process's default logger.
-func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
-	var logged logtest.Recorder
-	logtest.SetDefault(t, &logged)
-	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility (", failures: 1}
-	server := httptest.NewServer(fake)
-	t.Cleanup(server.Close)
-	var reads atomic.Int32
-	snapshot := func(context.Context) ([]Visibility, error) {
-		if reads.Add(1) == 1 {
-			return nil, errors.New("the test's first read fails")
-		}
-		return []Visibility{{Project: "PB", Visibility: "public", EventID: 7, Repositories: []string{"acme/pub", "acme/pub-old"}}, {Project: "PV", Visibility: "private", EventID: 0}}, nil
-	}
-	clk := clocktest.New(time.Unix(0, 0))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, snapshot, clk, time.Hour)
-	}()
-	for range 2 {
-		due := clk.Now().Add(time.Hour)
-		clk.AwaitArmedAt(t, "the snapshot retry", due)
-		clk.Set(due)
-	}
-	testwait.Receive(t, "Run to return once a run stores the snapshot", done)
-	if got := reads.Load(); got != 3 {
-		t.Errorf("Run read the snapshot %d times, want 3: after a failed read and after a refused insert, each once", got)
-	}
-	fake.mu.Lock()
-	statements := slices.Clone(fake.statements)
-	fake.mu.Unlock()
-	want := "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n" +
-		`{"project_key":"PB","visibility":"public","event_id":7,"is_snapshot":1,"repositories":["acme/pub","acme/pub-old"]}` + "\n" +
-		`{"project_key":"PV","visibility":"private","event_id":0,"is_snapshot":1,"repositories":[]}` + "\n"
-	if last := statements[len(statements)-1]; last != want {
-		t.Errorf("Run's last statement is %q, want the snapshot's insert %q", last, want)
-	}
-	recorded := map[string]int{}
-	var projects int64
-	for _, record := range logged.Records() {
-		recorded[record.Message]++
-		if record.Message == SnapshotLine {
-			record.Attrs(func(attr slog.Attr) bool {
-				if attr.Key == "projects" {
-					projects = attr.Value.Int64()
-				}
-				return true
-			})
-		}
-	}
-	if recorded[SnapshotFailedLine] != 2 || recorded[FailedLine] != 0 || recorded[SnapshotLine] != 1 || projects != 2 {
-		t.Errorf("Run logged %d SnapshotFailedLine, %d FailedLine, %d SnapshotLine with projects=%d; want 2, 0, 1 and 2",
-			recorded[SnapshotFailedLine], recorded[FailedLine], recorded[SnapshotLine], projects)
 	}
 }
 
@@ -554,7 +484,7 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}
 	createRole := regexp.MustCompile(`^CREATE ROLE IF NOT EXISTS (\w+) ON CLUSTER events\b`)
-	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events ADD SETTINGS\b`)
+	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events (?:ADD|MODIFY) SETTINGS\b`)
 	grant := regexp.MustCompile(`^GRANT ON CLUSTER events (.+?) ON (\S+) TO (.+?)( WITH GRANT OPTION)?$`)
 	namesRole := regexp.MustCompile(`\bROLE\b`)
 	namesBusWriter := regexp.MustCompile(`\b` + RoleBusWriter + `\b`)

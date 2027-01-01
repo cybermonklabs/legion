@@ -2,10 +2,10 @@
 
 [Envoy infrastructure](../README.md)
 
-`envoy-infra buckets` creates the key-value buckets a listener copies, and checks that no writer of
-them runs: every envoy-listener of the deployment, and every envoy-dispatch when `envoy_ci_state`
-is among the buckets. `create` takes no such check: it makes only a bucket that is absent, which
-holds no write to lose.
+`envoy-infra buckets` manages the operator-provisioned key-value buckets listed in `bus.CopiedBuckets`.
+For a replacement, the writer hold covers every `envoy-listener` in the deployment and every `envoy-dispatch` when the replacement includes `envoy_ci_state`.
+The `check` command looks for the same writers before a restore.
+`create` can run while writers serve because it makes only absent buckets.
 
 See [first deployment, replacement and restore](#first-deployment-replacement-and-restore) for
 the operator steps and [missing buckets](#missing-buckets-and-replica-counts) for listener symptoms.
@@ -30,17 +30,19 @@ NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets create --nats nats://<hub>:
 NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets check --nats nats://<hub>:4222 --host <machine>
 ```
 
+<a name="the-bucket-operators-grant"></a>
+
 The command reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own
 connection, as `--nats` names the hub. It takes its replies under `--inbox-prefix`, by default
-`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and no other
-reply prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
+`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and not that
+prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
 clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
 what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
 
 - publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
   `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`
-  again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
+  again), and for each operator-managed bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
   `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
   (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
   and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
@@ -50,7 +52,7 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
-`create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
+`create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
 configuration the listeners' bus declares for it - file storage, one value a key, and the session
@@ -198,16 +200,16 @@ A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them:
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
-`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
+More than one replica requires clustered NATS.
+Use `aws:NatsService` with three members or `gcp:ClusteredNatsHub`.
+On a single server, the listener stays unready and logs `start refused by the NATS cluster's state; retrying` with the requested replica count.
 
-No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
-`envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A
-bucket deleted and created again while a listener runs loses every write the deleted bucket
-acknowledged, and the listener told its caller each of them landed. So the
-operator creates them with `envoy-infra buckets create`. A listener that finds one missing fails
-closed, except for `envoy_known_sessions`, which it serves without:
+The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
+Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
+For other deployments, run the command as described under [first deployment](#first-deployment-replacement-and-restore).
+Deleting a bucket loses the writes it acknowledged.
+A listener can serve without `envoy_known_sessions`.
+Missing required buckets affect startup, writes, and health checks.
 
 - a start waits for each missing required bucket with every route answering 503.
   A read the grant refuses waits out the shared backoff before the listener asks again.
@@ -234,10 +236,17 @@ closed, except for `envoy_known_sessions`, which it serves without:
 
 ## First deployment, replacement and restore
 
-- **A first deployment:** once the NATS server is up, run `envoy-infra buckets create` at the
-  deployment's copies (`--replicas`, or `ENVOY_NATS_REPLICAS`). It needs no listener or
-  envoy-dispatch stopped, before or after they start: a listener that starts first waits for the
-  buckets and serves once they exist.
+- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` that allows the static
+  bucket operator:** configure the
+  [bucket operator for the Pulumi update](../README.md#start-the-message-server-listener-and-dispatch-in-one-update).
+  The update runs `envoy-infra buckets create` and waits for it to succeed before starting the listener.
+- **A private-project or held hub:** omit the static bucket job. Once NATS is ready, run
+  `envoy-infra buckets create` with an operator credential that the hub admits. Follow the
+  [cutover procedure](#until-the-cutover-create---break-glass)
+  if the hub does not yet admit an operator identity. Start the listener after the buckets exist.
+- **Other first deployments:** run `envoy-infra buckets create` once the NATS server is up, with
+  `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.
+  A listener that starts first waits for the buckets and serves once they exist.
 - **A bucket goes missing while listeners run:** see [the symptoms above](#missing-buckets-and-replica-counts).
   The listeners do not recreate the bucket on their own.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
@@ -263,7 +272,9 @@ closed, except for `envoy_known_sessions`, which it serves without:
   own, stops that `create` with exit 1, a `differs:` line naming each difference, and nothing is
   created, the missing buckets included: run it again with a `--bucket` for each bucket the restore
   did not bring, which leaves the restored ones as they are.
-  Start the writers after the command succeeds.
+  If the restore brought `envoy_roles`, run `envoy-listener raise-holder-epochs` next, while every
+  listener is still at zero ([Raise the role claims' epochs](#raise-the-role-claims-epochs-after-a-restore)).
+  Start the writers after both commands succeed.
   Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
   Nothing holds the checked state through the restore.
   That is the "unheld restore" the command warns of.
@@ -285,3 +296,22 @@ closed, except for `envoy_known_sessions`, which it serves without:
   1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
+
+### Raise the role claims' epochs after a restore
+
+A restored `envoy_roles` holds each claim with the holder epoch that it had at the backup.
+A role that changed its holder since then has already been answered with a higher one, and its restored claim stands below that.
+So raise every claim after the restore and before any listener starts on the restored store:
+
+```sh
+NATS_URLS=<the restored hub> ENVOY_MACHINE_ID=<a listener's machine id> envoy-listener raise-holder-epochs
+```
+
+Run it with the settings and the NATS credential of a listener of that hub, and for an edge listener with its `ENVOY_EDGE_PROJECTS`.
+It opens the role bucket alone, and creates no bucket and no stream.
+It prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when every claim was raised.
+Each claim gets an epoch above its restored one, read from the clock of the machine that runs the command.
+So run it where the clock is right: behind the last holder change before the restore, it raises every claim, exits 0, and still leaves a claim below an epoch that a listener has answered.
+At any other exit keep the listeners at zero and run it again: a second run raises every claim once more, which is safe.
+For a failed claim it names the role and the cause, which you remove first.
+For the claims that it left it gives the number alone: one that a write changed first means that something still writes to the bucket, and an unreadable one holds no claim that this release can decode.

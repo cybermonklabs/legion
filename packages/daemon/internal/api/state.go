@@ -47,10 +47,22 @@ type State struct {
 	LowestPluginContract *int                    `json:"lowestPluginContract,omitempty"`
 	IntakeGiveUps        IntakeGiveUpsView       `json:"intakeGiveUps"`
 	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	KeptVolumes          *KeptVolumesView        `json:"keptVolumes,omitempty"`
 	intakeGiveUpsHidden  bool
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
+
+// KeptVolumesView is the project's issue Sandboxes that own a kept volume claim, read from the
+// daemon's Sandbox store, against runtime.kubernetes.sandbox.microvm.keep_volume_limit (Limit
+// absent: no limit), and how many times this daemon process refused a kept volume because the
+// count was at the limit: a new issue Sandbox made with a pod-owned disk, or a wait of a launch
+// under codex_issues.
+type KeptVolumesView struct {
+	Claims   int   `json:"claims"`
+	Limit    *int  `json:"limit,omitempty"`
+	Refusals int64 `json:"refusals"`
+}
 
 type ConsumerLagView struct {
 	Name             string     `json:"name"`
@@ -547,6 +559,10 @@ type CloseWaitView struct {
 	Unread           *CloseWaitUnreadView       `json:"unread,omitempty"`
 }
 
+type closeWaitInFlight struct {
+	InFlight []CloseWaitHeadView `json:"inFlight"`
+}
+
 type CloseWaitIssueView struct {
 	Key    string    `json:"key"`
 	Status string    `json:"status"`
@@ -674,13 +690,10 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 			}
 		}
 		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
-			type closeWait struct {
-				InFlight []CloseWaitHeadView `json:"inFlight,omitempty"`
-			}
 			return json.Marshal(struct {
 				wire
-				CloseWait closeWait `json:"closeWait"`
-			}{wire: out, CloseWait: closeWait{InFlight: i.CloseWait.InFlight}})
+				CloseWait closeWaitInFlight `json:"closeWait"`
+			}{wire: out, CloseWait: closeWaitInFlight{InFlight: i.CloseWait.InFlight}})
 		}
 	}
 	return json.Marshal(out)
@@ -793,6 +806,7 @@ const (
 	ClaimStarting      ClaimWord = "starting"
 	ClaimRunning       ClaimWord = "running"
 	ClaimFailedToStart ClaimWord = "failed to start"
+	ClaimExhausted     ClaimWord = "exhausted"
 )
 
 func ClaimWordOf(state supervise.ClaimState) ClaimWord {
@@ -805,6 +819,8 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
 		return ClaimRunning
 	case supervise.StateFailed:
 		return ClaimFailedToStart
+	case supervise.StateExhausted:
+		return ClaimExhausted
 	default:
 		panic(fmt.Sprintf("api: the claim state %q has no claim word", state))
 	}
@@ -1003,15 +1019,6 @@ type SetPullRequestView struct {
 	PullRequestView
 	Task   string `json:"task,omitempty"`
 	Linked bool   `json:"linked"`
-}
-
-func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
-	type wire PullRequestView
-	return json.Marshal(struct {
-		wire
-		Task   string `json:"task,omitempty"`
-		Linked bool   `json:"linked"`
-	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
 }
 
 type GateView struct {

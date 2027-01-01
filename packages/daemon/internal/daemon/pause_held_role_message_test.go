@@ -23,10 +23,9 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)
-	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
 	r.envoy.gone(worker)
 	trace := r.traced()
-	r.boot()
+	r.bootTaskImplementers(issue)
 
 	r.pauseProject()
 	r.awaitState(worker, supervise.StateQueued, "the pause stops the idle implementer")
@@ -61,7 +60,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	r.settled(worker)
 
 	deliveredOnce := func() string {
-		if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+		if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].Message != body {
 			return fmt.Sprintf("the role message reached the role %d times (%+v), want once with its body", len(sent), sent)
 		}
 		var launchedAfter int
@@ -92,9 +91,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)
-	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
 	r.envoy.gone(worker)
-	r.boot()
+	r.bootTaskImplementers(issue)
 
 	r.pauseProject()
 	r.awaitState(worker, supervise.StateQueued, "the pause stops the idle implementer")
@@ -119,7 +117,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	var sent []pauseEnvoyPublish
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
 		sent = r.envoy.publishedTo(worker)
-		return len(sent) != 1 || sent[0].message != body
+		return len(sent) != 1 || sent[0].Message != body
 	}) {
 		t.Fatalf("the held role message reached the role %d times once its row ran between the role's ready and its role claim, want once with its body", len(sent))
 	}
@@ -130,9 +128,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)
-	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
 	r.envoy.gone(worker)
-	r.boot()
+	r.bootTaskImplementers(issue)
 
 	first := r.pauseProject()
 	r.awaitState(worker, supervise.StateQueued, "the first pause stops the idle implementer")
@@ -192,7 +189,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	var sent []pauseEnvoyPublish
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
 		sent = r.envoy.publishedTo(worker)
-		return len(sent) != 1 || sent[0].message != body
+		return len(sent) != 1 || sent[0].Message != body
 	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause, want once with its body", len(sent))
 	}
@@ -203,9 +200,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)
-	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
 	r.envoy.gone(worker)
-	r.boot()
+	r.bootTaskImplementers(issue)
 
 	r.pauseProject()
 	r.awaitState(worker, supervise.StateQueued, "the first pause stops the idle implementer")
@@ -266,7 +262,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	var sent []pauseEnvoyPublish
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
 		sent = r.envoy.publishedTo(worker)
-		return len(sent) != 1 || sent[0].message != body
+		return len(sent) != 1 || sent[0].Message != body
 	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause whose stop its resume cancelled, want once with its body", len(sent))
 	}

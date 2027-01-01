@@ -30,7 +30,7 @@ const (
 // longest wait for a redial after it (listenerRedialMax) and the connect.
 const leaseReceiveLost = 3 * time.Second
 
-// leaseRetryEvery is the wait after a failed renewal. The holder's last full interval can end 1 s
+// leaseRetryEvery is the wait after a renewal that failed inside the validity. The holder's last full interval can end 1 s
 // before its validity does, so a retry after leaseRenewEvery could miss a link that is back in time.
 const leaseRetryEvery = 100 * time.Millisecond
 
@@ -166,6 +166,7 @@ type lease struct {
 	bucketCreated  time.Time
 	lastRead       time.Time
 	claim          *leaseClaim
+	releasing      bool
 	forsaken       string
 	released       leaseRecord
 	releasedRev    uint64
@@ -377,8 +378,9 @@ func (l *lease) wake() {
 // Release stops the lease and marks this process's record released, so a standby takes it at its next
 // poll with no TTL wait. It returns nil only once the record is released or shown to be another
 // pod's: a record whose release failed, or a take whose answer never came, stays owed, and the next
-// Release tries it again. The released record keeps the flags as they stand, and a term whose validity
-// had run out leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
+// Release tries it again. A Release during another one leaves the record to that one and returns nil
+// at once. The released record keeps the flags as they stand, and a term whose validity had run out
+// leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
 // and a standby takes the record as an expired one.
 func (l *lease) Release(ctx context.Context) error {
 	l.mu.Lock()
@@ -418,6 +420,12 @@ func (l *lease) Disconnect() <-chan struct{} {
 	return closed
 }
 
+func (l *lease) releasedWithStaleBinding() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releasedRev != 0 && l.released.StaleBinding
+}
+
 func (l *lease) clearDrained(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
 	defer cancel()
@@ -454,8 +462,9 @@ func (l *lease) clearDrained(ctx context.Context) error {
 func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 	l.mu.Lock()
 	wasHeld, holding := l.held, l.holdingLocked()
-	owed := l.claim != nil
-	if claim := l.claim; claim != nil {
+	owed := l.claim != nil && !l.releasing
+	if claim := l.claim; owed {
+		l.releasing = true
 		if claim.term != 0 && (receiveLost || !holding) {
 			claim.record.Unsettled = true
 		}
@@ -470,7 +479,11 @@ func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 	if !owed {
 		return 0, nil
 	}
-	return l.finishRelease(ctx, holding)
+	rev, err := l.finishRelease(ctx, holding)
+	l.mu.Lock()
+	l.releasing = false
+	l.mu.Unlock()
+	return rev, err
 }
 
 func (l *lease) finishRelease(ctx context.Context, holding bool) (uint64, error) {
@@ -559,7 +572,16 @@ func (l *lease) callContext(within time.Duration) (context.Context, context.Canc
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithTimeout(ctx, within)
+	bounded, cancel := context.WithTimeout(ctx, within)
+	conn := l.bucket().Conn()
+	if conn == nil {
+		return bounded, cancel
+	}
+	call, stop := bus.EndsWithConnection(bounded, conn)
+	return call, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (l *lease) step() time.Duration {
@@ -572,6 +594,9 @@ func (l *lease) step() time.Duration {
 	case givingUp:
 		return l.giveUp()
 	case held && down && lasted >= l.cfg.receiveLost:
+		if !holding {
+			l.lapse()
+		}
 		return l.releaseReceiveLost(lasted)
 	case holding:
 		wait := l.renew()
@@ -677,7 +702,7 @@ func (l *lease) renew() time.Duration {
 func (l *lease) untilRetry() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return max(min(leaseRetryEvery, l.cfg.renewEvery, l.validUntil.Sub(l.now())), 0)
+	return max(min(leaseRetryEvery, l.validUntil.Sub(l.now())), 0)
 }
 
 func (l *lease) stepDown() time.Duration {
@@ -701,12 +726,16 @@ func (l *lease) write(ctx context.Context, record leaseRecord, rev uint64) (uint
 	} else {
 		next, err = l.bucket().UpdateWithin(ctx, l.key, value, rev)
 	}
-	if err == nil {
-		l.mu.Lock()
-		l.knownRev, l.lastRead = next, l.now()
-		l.mu.Unlock()
+	if err != nil {
+		if lost := context.Cause(ctx); errors.Is(lost, bus.ErrRequestLostWithConnection) {
+			return next, lost
+		}
+		return next, err
 	}
-	return next, err
+	l.mu.Lock()
+	l.knownRev, l.lastRead = next, l.now()
+	l.mu.Unlock()
+	return next, nil
 }
 
 func noStreamTook(err error) bool {
@@ -1085,6 +1114,9 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	if previous != nil {
 		claim.rev = previous.Revision()
 		claim.replaced = leaseSighting{id: record.id(), rev: claim.rev, at: previous.Created()}
+	}
+	if record.AcquiredAt.IsZero() {
+		record.ServiceSince = time.Time{}
 	}
 	record.StaleBinding = record.bound()
 	record.Unsettled = record.Unsettled || record.StaleBinding || how == leaseTakenExpired

@@ -201,6 +201,26 @@ test.each(["", "\n\nThe owner's proxy wrote this."])(
   }
 );
 
+test("the daily review recognizes a matching decision in a legacy proxy act", () => {
+  const answer = entry(70, {
+    type: "owner_answer",
+    actor: `person:${owner}`,
+    answer: "Use the existing setting",
+    at: "2026-11-03T03:00:00Z",
+    link: "dispatch://TEST-7/ask/earlier-answer",
+  });
+  const verdict = entry(70, {
+    act_text:
+      "Use the existing setting\n\nThe owner's proxy wrote this.\n\n" +
+      "Owner proxy act 01M6QXYA00AP9M5X6KEBVH1M4X (judge fixture-worker).\n\n" +
+      "Written by the owner's proxy, an agent that acts for the owner.",
+    review: evidence("scope", 5),
+  });
+  const { sections, omitted } = selectDailyReview([answer, verdict], from, to, owner);
+  expect(sections).toEqual([]);
+  expect(omitted.map(({ id }) => id)).toEqual([verdict.id]);
+});
+
 test.each([
   ["another item", { item: "dispatch://TEST-7/ask/other-item" }],
   ["another revision", { revision: 1 }],

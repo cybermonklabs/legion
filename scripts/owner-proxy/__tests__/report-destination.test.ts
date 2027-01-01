@@ -6,7 +6,7 @@ import { assertReportDestination } from "../../../skills/owner-proxy/scripts/lib
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const issue = { report_to: "dispatch://FIXTURE-7" };
-const project = { report_project: "FIXTURE" };
+const project = { report_to: "dispatch://FIXTURE" };
 const live = "https://dispatch.example.invalid";
 const local = "http://127.0.0.1:34377";
 

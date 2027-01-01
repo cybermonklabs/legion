@@ -1,4 +1,4 @@
-import { Field, Input } from "@legion/design/ui";
+import { CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -8,6 +8,7 @@ import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -40,7 +41,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className="min-w-0 basis-full">
+      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link
@@ -91,6 +92,8 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
   );
 }
 
+const DOCUMENTS_NOT_LOADED = "Could not load documents.";
+
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery(projectDocumentsQuery(project));
@@ -98,13 +101,13 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
   }
-  if (documents.isError) {
-    return <p className={dangerText}>Could not load documents.</p>;
+  if (documents.data === undefined) {
+    return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
   }
 
   return (
     <section aria-label="Project documents" className="space-y-4">
-      <CreateDocument documents={documents.data ?? []} owner={{ project }} />
+      <CreateDocument documents={documents.data} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <Field label="Summary (optional)">
           <Input
@@ -130,11 +133,18 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {(documents.data ?? []).length === 0 ? (
+      {documents.isError ? (
+        <QueryError
+          message={DOCUMENTS_NOT_LOADED}
+          onRetry={() => documents.refetch()}
+          retrying={documents.isFetching}
+        />
+      ) : null}
+      {documents.data.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
         <ul>
-          {(documents.data ?? []).map((document) => (
+          {documents.data.map((document) => (
             <DocumentRow document={document} key={document.id} />
           ))}
         </ul>

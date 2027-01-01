@@ -26,6 +26,16 @@ filegroup(
 )
 
 filegroup(
+    name = "owner_proxy_receipt_readers",
+    srcs = [
+        "owner-proxy/scripts/lib/dispatch-feedback-act.ts",
+        "owner-proxy/scripts/lib/dispatch-feedback-read.ts",
+        "owner-proxy/scripts/lib/entry-format.ts",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
     name = "owner_proxy_reader_skills",
     testonly = True,
     srcs = [

@@ -125,6 +125,7 @@ type Registry struct {
 	serviceSince    func() time.Time
 	mu              sync.RWMutex
 	cache           kvwatch.Copy[storedRow]
+	unanswered      map[string]unansweredRemoval
 	chunks          *kvchunk.Chunks
 	index           *subjectIndex
 	watcher         *kvwatch.Watcher
@@ -133,6 +134,8 @@ type Registry struct {
 	roleHolders     kvwatch.Copy[string]
 	roleRepair      roleClaimRepair
 	renewalFailures renewalFailures
+	sharedFailures  *sharedRenewalFailures
+	removals        openRemovals
 	legacySubjects  LegacySubjectCounter
 	timers          clock.Clock
 	reaperCounters  ReaperCounters
@@ -151,11 +154,12 @@ type openOpts struct {
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	reaperCounters ReaperCounters
-	bucketWrap     func(bus.KeyValue) bus.KeyValue
+	bucketWrap     bus.KeyValueWrap
 	requestWait    time.Duration
 	staleBound     time.Duration
 	unreadable     *metrics.Counter
 	scanIdle       time.Duration
+	sharedFailures string
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -203,10 +207,6 @@ type ReaperCounters struct {
 
 func WithReaperCounters(counters ReaperCounters) OpenOption {
 	return func(o *openOpts) { o.reaperCounters = counters }
-}
-
-func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
-	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
@@ -265,9 +265,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = opts.bucketWrap(kv)
-	}
+	kv = opts.bucketWrap.Apply(kv)
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err
@@ -299,6 +297,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	}
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
+	if opts.sharedFailures != "" {
+		r.sharedFailures = newSharedRenewalFailures(r, conn, opts.sharedFailures)
+	}
 	r.watcher.Start()
 	r.roleWatcher.Start()
 	return r, nil
@@ -360,6 +361,7 @@ func (r *Registry) ReadErr() error {
 func (r *Registry) StopWatch() {
 	r.watcher.Stop()
 	r.roleWatcher.Stop()
+	r.sharedFailures.close()
 }
 
 func (r *Registry) EndWatch(ctx context.Context) {

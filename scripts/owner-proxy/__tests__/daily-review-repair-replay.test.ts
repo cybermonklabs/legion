@@ -1,23 +1,29 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
-  dailyReviewRepairDelivery,
   type ReviewRepairDelivery,
   repairDailyReviewAct,
 } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
 import { reportUnattributedRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-journal.ts";
-import { processReviewComment } from "../../../skills/owner-proxy/scripts/lib/daily-review-worker.ts";
 import { scheduledDailyWork } from "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { claimReportPost } from "../../../skills/owner-proxy/scripts/lib/report-post-budget.ts";
 import {
   appendRunReport,
   runReportPath,
 } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import type {
+  RepairWorkerCommand,
+  RepairWorkerData,
+  RepairWorkerInvocation,
+  RepairWorkerReply,
+  RepairWorkerResults,
+} from "./fixtures/daily-repair-worker.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const issue = "FIX-10";
@@ -172,7 +178,7 @@ async function exercise({
       owner_answer: { replacement: { kind: "approval", action: "changes_requested", reason } },
     }),
   };
-  const dir = await mkdtemp(join(tmpdir(), "owner-repair-replay-"));
+  const dir = await mkdtemp(join(memoryRoot(), "owner-repair-replay-"));
   const configPath = join(dir, "config.yaml");
   const ledgerPath = join(dir, "ledger.md");
   const ledger = openLedger(ledgerPath);
@@ -227,8 +233,9 @@ async function exercise({
       const path = url.pathname;
       const answer = repairs.at(-1) ?? priorAnswer;
       if (path === ownerReportPath && request.method === "POST") {
-        ownerNotices.push(await request.text());
-        return Response.json({ id: "owner-notice" }, { status: 201 });
+        const { body } = (await request.json()) as { body: string };
+        ownerNotices.push(body);
+        return Response.json({ id: "owner-notice", body }, { status: 201 });
       }
       if (path === "/auth/whoami") {
         if (request.headers.get("Authorization") !== `Bearer ${fixtureCredential}`)
@@ -373,23 +380,21 @@ async function exercise({
       return Response.json({}, { status: stage === "notice" ? 201 : 200 });
     },
   });
-  const env = {
-    ...(unattested
-      ? { DISPATCH_URL: server.url.origin, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined }
-      : attestDispatchFixture(dir, server.url.origin)),
-    DISPATCH_PUBLIC_URL: "https://dispatch.example",
-    DISPATCH_SESSION_ID: undefined,
-    DISPATCH_TOKEN: undefined,
-    XDG_STATE_HOME: dir,
-    OMP_SESSION_ID: session,
-    PATH: `${dir}:${process.env.PATH}`,
-  };
-  const priorEnv = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  let worker: Worker | undefined;
   try {
-    for (const [name, value] of Object.entries(env)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DISPATCH_URL: server.url.origin,
+      DISPATCH_PUBLIC_URL: "https://dispatch.example",
+      XDG_STATE_HOME: dir,
+      OMP_SESSION_ID: session,
+      PATH: `${dir}:${process.env.PATH}`,
+    };
+    delete env.DISPATCH_SESSION_ID;
+    delete env.DISPATCH_TOKEN;
+    delete env.OWNER_PROXY_ACT_CREDENTIAL;
+    if (unattested) delete env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+    else Object.assign(env, attestDispatchFixture(dir, server.url.origin));
     await writeFile(
       join(dir, "agent-secrets"),
       `#!/bin/sh
@@ -402,61 +407,13 @@ OWNER_PROXY_ACT_CREDENTIAL=${Bun.$.escape(fixtureCredential)} exec "$@"
 `,
       { mode: 0o700 }
     );
+    const dispatchFixture = fileURLToPath(
+      new URL("./fixtures/daily-repair-dispatch.ts", import.meta.url)
+    );
     await writeFile(
       join(dir, "dispatch"),
-      `#!${process.execPath}
-const [command, ...args] = process.argv.slice(2);
-const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
-if (command === 'comment' && option('--ref') === 'dispatch://FIX-11') {
-  const response = await fetch(new URL(${JSON.stringify(ownerReportPath)}, process.env.DISPATCH_URL), {
-    method: 'POST',
-    body: await Bun.stdin.text(),
-  });
-  if (!response.ok) process.exit(76);
-  console.log(await response.text());
-  process.exit(0);
-}
-if (command !== 'api' || !option('--path')?.startsWith('/api/')) process.exit(74);
-const method = option('--method') ?? 'GET';
-const key = option('--idempotency-key');
-const typed = args.includes('--keyed-outcome');
-if (typed && (method !== 'POST' || !key || option('--body-file') !== '-')) process.exit(75);
-const target = new URL(option('--path'), process.env.DISPATCH_URL);
-if (typed && target.searchParams.has('session') &&
-    (target.searchParams.get('session') !== process.env.DISPATCH_SESSION_ID ||
-     !process.env.DISPATCH_TOKEN || process.env.OWNER_PROXY_ACT_CREDENTIAL)) process.exit(77);
-const response = await fetch(target, {
-  method,
-  headers: {
-    'Fixture-Session': typed ? process.env.DISPATCH_SESSION_ID : process.env.OMP_SESSION_ID,
-    ...(typed && { 'Fixture-Keyed-Outcome': '1' }),
-    ...(process.env.DISPATCH_TOKEN && { Authorization: 'Bearer ' + process.env.DISPATCH_TOKEN }),
-    ...(key && { 'Idempotency-Key': key }),
-  },
-  ...(method === 'POST' && { body: await Bun.stdin.text() }),
-});
-if (typed && response.status === 409 && response.headers.get('Idempotency-Key') === key) {
-  const { code } = await response.json();
-  if (code === 'KEY_COMMITTED' || code === 'KEY_IN_FLIGHT') {
-    console.log(JSON.stringify({ status: code === 'KEY_COMMITTED' ? 'committed_no_receipt' : 'in_flight' }));
-    process.exit(0);
-  }
-  process.exit(76);
-}
-if (typed && response.ok) {
-  const status = response.headers.get('Idempotency-Replayed') === '?1' ? 'replayed' : 'created';
-  console.log(JSON.stringify({ status, receipt: await response.json() }));
-  process.exit(0);
-}
-if (typed && response.status === 403 && (await response.clone().json().catch(() => null))?.code === 'FORBIDDEN') {
-  console.log(JSON.stringify({ status: 'refused', code: 'FORBIDDEN' }));
-  process.exit(1);
-}
-if (!response.ok) {
-  console.error('dispatch: status: ' + response.status);
-  process.exit(1);
-}
-console.log(await response.text());
+      `#!/bin/sh
+exec ${Bun.$.escape(process.execPath)} ${Bun.$.escape(dispatchFixture)} "$@"
 `,
       { mode: 0o700 }
     );
@@ -467,45 +424,43 @@ ledger: ${ledgerPath}
 model: test-model
 kinds: {approvals: decide, questions: decide, code_owner_reviews: off, deployments: off}
 credentials: {dispatch: FIXTURE_OWNER}
-${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
+report_to: ${readback || exhaustedBudget ? "dispatch://FIX-11" : "file:owner-notices.jsonl"}
 `
     );
     const config = loadConfig(configPath);
     const start = newEntry({ type: "start", kind: "proxy", session, actor: `agent:${session}` });
-    await ledger.append(act);
-    const publication = await ledger.append(
-      newEntry({
-        type: "daily_review",
-        kind: "proxy",
-        session,
-        actor: `agent:${session}`,
-        state: "sent",
-        document,
-        at: publishedAt,
-        entry_ids: [act.id],
-        sections: { "review-block": act.id },
-      })
-    );
+    const publication = newEntry({
+      type: "daily_review",
+      kind: "proxy",
+      session,
+      actor: `agent:${session}`,
+      state: "sent",
+      document,
+      at: publishedAt,
+      entry_ids: [act.id],
+      sections: { "review-block": act.id },
+    });
     const work = readback
-      ? await ledger.append(
-          newEntry({
-            type: "review_comment",
-            kind: act.kind,
-            session: "feedback-capture",
-            actor: `person:${owner}`,
-            entry_id: act.id,
-            review_id: publication.id,
-            block: "review-block",
-            answer_event_id: commentId,
-            answered_at: correctedAt,
-            answer: feedback.answer,
-            link: feedback.link,
-          })
-        )
+      ? newEntry({
+          type: "review_comment",
+          kind: act.kind,
+          session: "feedback-capture",
+          actor: `person:${owner}`,
+          entry_id: act.id,
+          review_id: publication.id,
+          block: "review-block",
+          answer_event_id: commentId,
+          answered_at: correctedAt,
+          answer: feedback.answer,
+          link: feedback.link,
+        })
       : undefined;
-    await ledger.append(work ? { ...feedback, comment_entry_id: work.id } : feedback);
-    await ledger.append(start);
-    await ledger.append(
+    await ledger.appendBatch([
+      act,
+      publication,
+      ...(work ? [work] : []),
+      work ? { ...feedback, comment_entry_id: work.id } : feedback,
+      start,
       newEntry({
         type: "grant_status",
         kind: "proxy",
@@ -514,43 +469,76 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
         start_id: start.id,
         config_at: config.changed_at,
         write_grants: { FIXTURE_OWNER: "fixture-grant" },
-      })
-    );
-    const review = {
-      async readComments() {
-        return [
-          {
-            id: commentId,
-            block: "review-block",
-            by: owner,
-            at: correctedAt,
-            link: String(feedback.link),
-            body: String(feedback.answer),
-          },
-        ];
-      },
+      }),
+    ]);
+    const repairWorker = new Worker(new URL("./fixtures/daily-repair-worker.ts", import.meta.url), {
+      env,
+      workerData: {
+        config,
+        act,
+        feedback,
+        comment: {
+          id: commentId,
+          block: "review-block",
+          by: owner,
+          at: correctedAt,
+          link: String(feedback.link),
+          body: String(feedback.answer),
+        },
+        wakeSession: session,
+        exhaustedBudget,
+      } satisfies RepairWorkerData,
+    });
+    worker = repairWorker;
+    let pending:
+      | { resolve(reply: RepairWorkerReply): void; reject(error: Error): void }
+      | undefined;
+    let workerError: Error | undefined;
+    const failWorker = (error: Error) => {
+      workerError ??= error;
+      pending?.reject(workerError);
     };
-    if (work) {
-      const runWorker = (now: Date) => {
-        const reopened = openLedger(ledgerPath);
-        return processReviewComment({
-          config,
-          id: work.id,
-          ledger: reopened,
-          now,
+    repairWorker.on("message", (reply: RepairWorkerReply) => pending?.resolve(reply));
+    repairWorker.on("error", failWorker);
+    repairWorker.on("messageerror", failWorker);
+    repairWorker.once("exit", (code) =>
+      failWorker(new Error(`Daily repair worker exited (${code})`))
+    );
+
+    async function invoke<Command extends RepairWorkerCommand>(
+      command: Command,
+      stateHome = dir
+    ): Promise<RepairWorkerResults[Command["action"]]> {
+      if (workerError) throw workerError;
+      const invocation = Promise.withResolvers<RepairWorkerReply>();
+      pending = invocation;
+      try {
+        repairWorker.postMessage({
+          ...command,
           session: currentSession,
-          delivery: dailyReviewRepairDelivery(config, review, reopened),
-        });
-      };
+          stateHome,
+        } satisfies RepairWorkerInvocation);
+        const reply = await invocation.promise;
+        if ("error" in reply) throw reply.error;
+        return reply.result as RepairWorkerResults[Command["action"]];
+      } finally {
+        pending = undefined;
+      }
+    }
+    if (work) {
+      const runWorker = (now: Date) => invoke({ action: "processComment", id: work.id, now });
       async function scheduled(now: Date) {
         const records = await ledger.readDays();
         return scheduledDailyWork({ config, records, now }).some(
           (entry) => entry.entry_id === work?.id
         );
       }
+      const flushNotices = (now: Date) => invoke({ action: "flushNotices", now });
       const firstWrites: Operation[] = operation === "repair" ? ["repair"] : ["repair", "notice"];
       expect(await runWorker(new Date())).toMatchObject({ state: "unknown" });
       expect(writes.map((write) => write.operation)).toEqual(firstWrites);
+      expect(ownerNotices).toEqual([]);
+      await flushNotices(new Date());
       expect(ownerNotices).toEqual([expect.stringContaining("write_unknown")]);
       const started = (await ledger.readDays()).find(
         (row) => row.type === "review_repair_attempt" && row.stage === "repair"
@@ -559,7 +547,7 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
       const expiresAt = new Date(Date.parse(started.at) + 86_400_000);
       const justBefore = new Date(expiresAt.getTime() - 1);
 
-      process.env.OMP_SESSION_ID = currentSession = replacementSession;
+      currentSession = replacementSession;
       failRead = readback === "expires";
       expect(await scheduled(justBefore)).toBe(true);
       const beforeRetry = readbackReads;
@@ -572,12 +560,15 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
       failRead = false;
       const stopAt = readback === "recovers" ? justBefore : expiresAt;
       const beforeStop = readbackReads;
+      const terminalBegan = Date.now();
       expect(await runWorker(stopAt)).toMatchObject({
         state: readback === "recovers" ? "confirmed" : "unknown",
       });
+      const terminalFinished = Date.now();
       if (readback === "expires") expect(readbackReads).toBe(beforeStop);
       expect(await scheduled(stopAt)).toBe(false);
       expect(await runWorker(new Date(expiresAt.getTime() + 1))).toEqual({ state: "settled" });
+      await flushNotices(new Date(expiresAt.getTime() + 1));
       expect(writes.map((write) => write.operation)).toEqual(
         readback === "recovers" ? ["repair", "notice"] : firstWrites
       );
@@ -586,33 +577,14 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
         (row) => row.type === "review_comment_done" && row.comment_entry_id === work.id
       );
       expect(terminal).toMatchObject([
-        { state: readback === "recovers" ? "confirmed" : "unknown", at: stopAt.toISOString() },
+        { state: readback === "recovers" ? "confirmed" : "unknown" },
       ]);
+      const terminalAt = Date.parse(terminal[0]?.at ?? "");
+      expect(terminalAt).toBeGreaterThanOrEqual(terminalBegan);
+      expect(terminalAt).toBeLessThanOrEqual(terminalFinished);
       return;
     }
-    const run = () => {
-      const reopened = openLedger(ledgerPath);
-      return repairDailyReviewAct(
-        config,
-        act,
-        feedback,
-        reopened,
-        dailyReviewRepairDelivery(config, review, reopened)
-      );
-    };
-    if (exhaustedBudget) {
-      const realNow = Date.now;
-      const nextWindow = realNow() + 5 * 60_000;
-      Date.now = () => nextWindow;
-      try {
-        for (let post = 0; post < 3; post++) {
-          expect(await claimReportPost({ destination: rootRef })).toMatchObject({ sent: true });
-        }
-      } finally {
-        Date.now = realNow;
-      }
-      expect(await claimReportPost({ destination: rootRef })).toMatchObject({ sent: false });
-    }
+    const run = (stateHome?: string) => invoke({ action: "repair" }, stateHome);
     const first = await run();
     if (unattested) {
       expect(writes).toEqual([]);
@@ -654,7 +626,7 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
     );
     failRead = invalid === "unreadable";
     changeProof = invalid === "mismatched";
-    if (replacementWorker) process.env.OMP_SESSION_ID = currentSession = replacementSession;
+    if (replacementWorker) currentSession = replacementSession;
     if (invalid === "different token") tokenId = "another-token";
     let result = await run();
     if (invalid) {
@@ -683,7 +655,8 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
       );
       expect(diagnostic).toHaveLength(1);
       expect(diagnostic[0]).toMatchObject(report);
-      const localReports = (await readFile(runReportPath(), "utf8"))
+      const reportPath = await invoke({ action: "reportPath" });
+      const localReports = (await readFile(reportPath, "utf8"))
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line))
@@ -695,17 +668,12 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
         failure_key: diagnostic[0]?.failure_key,
       });
       if (!transportReceipt) {
-        process.env.XDG_STATE_HOME = configPath;
-        try {
-          expect(await run()).toMatchObject({
-            state: "unknown",
-            committedUnattributed: true,
-            reason: expect.stringContaining("Could not record the repair diagnostic"),
-          });
-          expect(writes.filter((write) => write.operation === operation)).toHaveLength(1);
-        } finally {
-          process.env.XDG_STATE_HOME = dir;
-        }
+        expect(await run(configPath)).toMatchObject({
+          state: "unknown",
+          committedUnattributed: true,
+          reason: expect.stringContaining("Could not record the repair diagnostic"),
+        });
+        expect(writes.filter((write) => write.operation === operation)).toHaveLength(1);
       }
       if (!committed) throw new Error("The original keyed request did not commit");
       apply(committed);
@@ -715,7 +683,7 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
       expect(
         (await ledger.readDays()).filter((row) => row.failure_key === report.failure_key)
       ).toHaveLength(1);
-      const local = await readFile(runReportPath(), "utf8");
+      const local = await readFile(reportPath, "utf8");
       expect(
         local
           .trim()
@@ -773,23 +741,22 @@ ${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
     expect(rows.filter((row) => row.stage === "repaired")).toHaveLength(1);
     expect(rows.filter((row) => row.stage === "done")).toHaveLength(1);
   } finally {
-    for (const [name, value] of Object.entries(priorEnv)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
+    try {
+      await worker?.terminate();
+    } finally {
+      server.stop(true);
+      await rm(dir, { recursive: true, force: true });
     }
-    server.stop(true);
-    await rm(dir, { recursive: true, force: true });
   }
 }
 
-test.each([
+test.concurrent.each([
   { operation: "repair", readback: "recovers" },
   { operation: "repair", readback: "expires" },
   { operation: "notice", readback: "expires" },
 ] as const)(
   "an incomplete $operation readback sends no retry and $readback",
-  ({ operation, readback }) => exercise({ operation, loss: "before apply", readback }),
-  30_000
+  ({ operation, readback }) => exercise({ operation, loss: "before apply", readback })
 );
 
 const scenarios: Scenario[] = [
@@ -806,7 +773,7 @@ for (const scenario of scenarios) {
     scenario.loss === "before apply"
       ? "resends its original key after verified absence"
       : `reads back the lost response ${scenario.loss} without a second POST`;
-  test(`${scenario.operation} ${behavior}`, () => exercise(scenario), 30_000);
+  test.concurrent(`${scenario.operation} ${behavior}`, () => exercise(scenario));
 }
 
 const invalidProofs: Scenario[] = [
@@ -818,65 +785,42 @@ const invalidProofs: Scenario[] = [
 ];
 
 for (const scenario of invalidProofs) {
-  test(
-    `${scenario.operation} sends nothing again when proof is ${scenario.invalid}`,
-    () => exercise(scenario),
-    30_000
-  );
+  test.concurrent(`${scenario.operation} sends nothing again when proof is ${scenario.invalid}`, () =>
+    exercise(scenario));
 }
 
 for (const operation of ["repair", "notice"] as const) {
-  test(
-    `${operation} replays the bound checkpoint when a replacement worker takes over`,
-    () => exercise({ operation, loss: "before apply", replacementWorker: true }),
-    30_000
-  );
+  test.concurrent(`${operation} replays the bound checkpoint when a replacement worker takes over`, () =>
+    exercise({ operation, loss: "before apply", replacementWorker: true }));
 }
 
-test(
-  "an owner grant without destination attestation sends no repair POST",
-  () => exercise({ operation: "repair", loss: "before apply", unattested: true }),
-  30_000
-);
+test.concurrent("an owner grant without destination attestation sends no repair POST", () =>
+  exercise({ operation: "repair", loss: "before apply", unattested: true }));
 
-test(
-  "the repair and asker notice send under an exhausted failure-notice budget",
-  () => exercise({ operation: "repair", loss: "before apply", exhaustedBudget: true }),
-  30_000
-);
+test.concurrent("the repair and asker notice send under an exhausted failure-notice budget", () =>
+  exercise({ operation: "repair", loss: "before apply", exhaustedBudget: true }));
 
-test(
-  "approval repair uses the keyed v2 POST and reads the replacement document review",
-  () =>
-    exercise({
-      operation: "repair",
-      loss: "before apply",
-      approval: true,
-      replacementWorker: true,
-    }),
-  30_000
-);
+test.concurrent("approval repair uses the keyed v2 POST and reads the replacement document review", () =>
+  exercise({
+    operation: "repair",
+    loss: "before apply",
+    approval: true,
+    replacementWorker: true,
+  }));
 
-test(
-  "an artifact-backed notice uses a keyed POST scoped to its ask and document",
-  () => exercise({ operation: "notice", loss: "before apply", artifact: true }),
-  30_000
-);
+test.concurrent("an artifact-backed notice uses a keyed POST scoped to its ask and document", () =>
+  exercise({ operation: "notice", loss: "before apply", artifact: true }));
 
-test.each(["repair", "notice"] as const)(
+test.concurrent.each(["repair", "notice"] as const)(
   "a typed Dispatch refusal stays terminal for the %s across retries",
-  (operation) => exercise({ operation, loss: "native refusal" }),
-  30_000
+  (operation) => exercise({ operation, loss: "native refusal" })
 );
 
-test(
-  "a typed commit stays readback-only until the exact answer event can be attributed",
-  () => exercise({ operation: "repair", loss: "committed before readback" }),
-  30_000
-);
+test.concurrent("a typed commit stays readback-only until the exact answer event can be attributed", () =>
+  exercise({ operation: "repair", loss: "committed before readback" }));
 
 test("daily repair preserves an older learning replay's private failure report", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-repair-private-report-"));
+  const dir = await mkdtemp(join(memoryRoot(), "owner-repair-private-report-"));
   const previousState = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = dir;
   try {
@@ -913,11 +857,10 @@ test("daily repair preserves an older learning replay's private failure report",
   }
 });
 
-test.each(["created", "replayed"] as const)(
+test.concurrent.each(["created", "replayed"] as const)(
   "a typed %s repair receipt leaves the checkpoint readback-only",
   (transportReceipt) =>
-    exercise({ operation: "repair", loss: "committed before readback", transportReceipt }),
-  30_000
+    exercise({ operation: "repair", loss: "committed before readback", transportReceipt })
 );
 
 test.each([
@@ -928,7 +871,7 @@ test.each([
 ])(
   "GitHub $interrupted recovers only the exact comment after a lost response (applied=$applied)",
   async ({ interrupted, applied }) => {
-    const dir = await mkdtemp(join(tmpdir(), "owner-repair-github-"));
+    const dir = await mkdtemp(join(memoryRoot(), "owner-repair-github-"));
     const configPath = join(dir, "config.yaml");
     const pull = "https://github.com/example-org/example-repo/pull/43";
     const pullPath = "/repos/example-org/example-repo/pulls/43";
@@ -1033,6 +976,7 @@ test.each([
         configPath,
         `owner: {email: ${owner}, github: example-owner}
 ledger: ledger.md
+report_to: file:owner-notices.jsonl
 model: test-model
 kinds: {approvals: off, questions: off, code_owner_reviews: decide, deployments: off}
 `

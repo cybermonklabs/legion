@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -669,15 +668,15 @@ func (r *doneByChecksRig) awaitIssue(issue, what string, hold func(api.Issue) er
 	t.Helper()
 	var got api.Issue
 	var why error
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		shown, ok := r.d.state().Issues[issue]
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		shown, ok := s.Issues[issue]
 		if !ok {
 			why = fmt.Errorf("the state shows no %s", issue)
 			return false
 		}
 		got, why = shown, hold(shown)
 		return why == nil
-	}) {
+	})) {
 		t.Fatalf("%s at %s does not hold within %s: %v; the state shows %s", issue, what, stepRecordsWait, why, stateOf(got))
 	}
 	t.Logf("the state route at %s: %s", what, stateOf(got))
@@ -707,82 +706,6 @@ func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
 		}
 	}
 	return wait
-}
-
-func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string, string) {
-	t := r.t
-	t.Helper()
-	prompt := r.taskWithin(c, bound)
-	opened, err := checkOpenedAt(prompt.Message)
-	if err != nil {
-		t.Fatalf("the task of look %d of %s's production check %v", look, r.key, err)
-	}
-	lookID, err := lookIDOf(prompt.Message)
-	if err != nil {
-		t.Fatalf("the task of look %d of %s's production check %v: %s", look, r.key, err, prompt.Message)
-	}
-	check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-	if check.Looks != look || !check.LookOpen || !check.Open() || !check.OpenedAt.Equal(opened) {
-		t.Fatalf("%s's production check at its task is %+v, want look %d open of the check opened at %s", r.key, check, look, opened)
-	}
-	var starts int
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-			and (payload->>'checkLook')::int = $2`, r.key, look).Scan(&starts); err != nil {
-			t.Fatalf("count the start rows of look %d of %s: %v", look, r.key, err)
-		}
-		return starts == 0
-	}) {
-		t.Fatalf("%d start rows of look %d of %s stand in the outbox %s after its task reached %s, want none", starts, look, r.key, stepRecordsWait, c.token)
-	}
-	t.Logf("look %d of %s's production check (generation %d, merge %s, opened %s) started: its start row done, its task delivered to %s",
-		look, r.key, check.Generation, check.MergeSHA, opened.UTC().Format(time.RFC3339Nano), c.token)
-	return opened, lookID, prompt.Message
-}
-
-func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int, lookID, verdict string, wake *time.Time) time.Time {
-	t := r.t
-	t.Helper()
-	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production reads " + verdict, Verdict: verdict, CheckOpenedAt: &opened, LookID: lookID, WakeAt: wake}); status != http.StatusOK {
-		t.Fatalf("the report of %s on look %d of %s's production check = %d %s, want 200", verdict, look, r.key, status, body)
-	}
-	event := fmt.Sprintf("check:%s:%d:%d:%s", r.key, opened.UnixMicro(), look, verdict)
-	at := r.awaitProcessed("api", event)
-	t.Logf("the report applied: processed_events row (source api, event_id %s, processed_at %s)", event, at.UTC().Format(time.RFC3339Nano))
-	return at
-}
-
-func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
-	t := r.t
-	t.Helper()
-	var check record.ProductionCheck
-	var queued []time.Time
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		check = readProductionCheck(t, r.st.Pool(), r.records, r.key)
-		rows, err := r.st.Pool().Query(t.Context(), `select next_at from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindCheckWake))
-		if err != nil {
-			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
-		}
-		if queued, err = pgx.CollectRows(rows, pgx.RowTo[time.Time]); err != nil {
-			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
-		}
-		return check.WakeAt != nil && len(queued) == 1 && queued[0].Equal(*check.WakeAt)
-	}) {
-		t.Fatalf("%s's production check after the pending of look %d is %+v with the check_wake rows due at %v, want one row due at the check's wake", r.key, look, check, queued)
-	}
-	floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond)
-	ceiling := named.Add(workflow.CheckWakeFloor + stepRecordsWait)
-	if check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) || check.WakeAt.After(ceiling) {
-		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake between %s and %s, the floor after the wake %s the report named",
-			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), ceiling.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
-	}
-	tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
-		r.key, string(record.OutboxKindCheckWake), *check.WakeAt)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("bring the check_wake row of %s due now: %d rows, %v", r.key, tag.RowsAffected(), err)
-	}
-	t.Logf("the wake of %s's production check after the pending of look %d stood at %s, %s after the wake the report named; its check_wake row is due now",
-		r.key, look, check.WakeAt.UTC().Format(time.RFC3339Nano), check.WakeAt.Sub(named).Round(time.Millisecond))
 }
 
 func (r *doneByChecksRig) reportRefused(c *stepClaimant, opened time.Time, look int, verdict string) string {

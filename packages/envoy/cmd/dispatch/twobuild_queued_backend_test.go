@@ -4,32 +4,33 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
+func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(within)
-	for {
+	type backend struct {
+		PID   uint32
+		Query string
+	}
+	var found backend
+	testwait.Until(t, fmt.Sprintf("a backend of %v that runs a statement matching %s, PIDs %v aside, to queue behind the lock the test holds", applications, statement, except), func() ([]backend, bool) {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
+			where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and `+lockwaittest.Waiting, applications)
 		if err != nil {
 			t.Fatal(err)
-		}
-		type backend struct {
-			PID   uint32
-			Query string
 		}
 		backends, err := pgx.CollectRows(rows, pgx.RowToStructByPos[backend])
 		if err != nil {
@@ -42,13 +43,11 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			if queued, err := storetest.QueuedBehind(ctx, holder, candidate.PID); err != nil {
 				t.Fatal(err)
 			} else if queued {
-				return candidate.PID, candidate.Query
+				found = candidate
+				return backends, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no backend of %v running a statement matching %s, excluding PIDs %v, queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
-				applications, statement, except, within, backends)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return backends, false
+	})
+	return found.PID, found.Query
 }

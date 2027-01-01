@@ -1,0 +1,14 @@
+# nats-mailrules-returning-list-keeps-first-number: a list that goes back keeps the number of its first writing.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOnlyAHandoverKeepsItsFirstNumberWhenItGoesBack
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -80,7 +80,7 @@
+ 
+ func keptFirstNumber(f LandingFacts, entry ListEntry) (uint64, *LogPosition) {
+ 	number := firstNumber(entry)
+-	if entry.Kind != "handover" || number == 0 {
++	if number == 0 {
+ 		return 0, nil
+ 	}
+ 	position := &LogPosition{entry.LogID, number}

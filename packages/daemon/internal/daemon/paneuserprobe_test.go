@@ -276,6 +276,22 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 	alerts := config.Config{DispatchURL: "https://dispatch.example.test"}
 	const alertTopic = "projects/scratch-project/topics/alerts"
+	const snsTopic = "arn:aws:sns:us-west-2:111122223333:alerts"
+	const snsRole = "arn:aws:iam::111122223333:role/test-alerts"
+	awsWebToken := write("aws-web-token")
+	awsStaleToken := write("aws-stale-token")
+	awsProfile := filepath.Join(dir, "alert-profile.ini")
+	profile := fmt.Sprintf(`[default]
+role_arn = %[1]s
+web_identity_token_file = %[2]s
+
+[profile publisher-identity]
+role_arn = %[1]s
+web_identity_token_file = %[3]s
+`, snsRole, awsStaleToken, awsWebToken)
+	if err := os.WriteFile(awsProfile, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	googleSubject := write("google-subject-token")
 	external := fmt.Sprintf(`{"type":"external_account","audience":"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test/providers/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"https://sts.googleapis.com/v1/token","credential_source":{"file":%q}}`, googleSubject)
 	adc := func(name, body string) string {
@@ -370,7 +386,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		host     paneuser.Switch
 	}{
 		{name: "the sudo rule does not work", selfErr: errors.New("exit status 1: sudo: a password is required"),
-			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", "docs/deployment.md"}},
+			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", paneUserSudoRule}},
 		{name: "the self-test answered no line", host: sayingSwitch{},
 			says: []string{"the self-test of `legion worker-shim host` answered no line, want one", paneUserSudoRule}},
 		{name: "the self-test answered two lines", host: sayingSwitch{lines: []string{mustJSON(t, good), mustJSON(t, good)}},
@@ -382,7 +398,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{}},
 			says: []string{"`legion worker-shim host can-read` answered for 0 of the", paneUserSudoRule}},
 		{name: "the helper ran as root", self: func(a *paneuser.SelfTestAnswer) { a.UID = 0 },
-			says: []string{"ran as root (uid 0)", "docs/deployment.md"}},
+			says: []string{"ran as root (uid 0)", paneUserSudoRule}},
 		{name: "the helper ran as the daemon's own user", self: func(a *paneuser.SelfTestAnswer) { a.UID = os.Getuid() },
 			says: []string{"ran as this daemon's own user"}},
 		{name: "the helper ran as a third user", self: func(a *paneuser.SelfTestAnswer) { a.UID = account.UID + 7 },
@@ -456,6 +472,9 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "with no workflow a readable Google credentials file is unused",
 			environ:  map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
 			readable: []string{google, googleDefault}},
+		{name: "the pane user can read the token of a directly selected SNS profile",
+			cfg: alerts, environ: map[string]string{alertline.SNSTopicVariable: snsTopic, "HOME": dir, "AWS_CONFIG_FILE": awsProfile, "AWS_PROFILE": "publisher-identity"},
+			readable: []string{awsWebToken, awsStaleToken}, says: []string{awsWebToken}, absent: []string{awsStaleToken}},
 		{name: "metadata authentication selects no credential file",
 			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "HOME": filepath.Join(dir, "no-google-home")}},
 		{name: "the selected external-account subject-token file is readable",

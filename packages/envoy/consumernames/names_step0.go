@@ -132,7 +132,7 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 		}
 	}
 	if info != nil {
-		floor, err := n.recordFloor(ctx, sel.Logical, n.cfg.Floor(info))
+		floor, err := n.recordFloor(ctx, sel.Logical, info)
 		if err != nil {
 			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
@@ -147,11 +147,12 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 	return next, info, err
 }
 
-func (n *Names) recordFloor(ctx context.Context, logical string, floor uint64) (uint64, error) {
+func (n *Names) recordFloor(ctx context.Context, logical string, info *jetstream.ConsumerInfo) (uint64, error) {
+	floor := n.cfg.Floor(info)
 	if n.cfg.RecordFloor == nil {
 		return floor, nil
 	}
-	return n.cfg.RecordFloor(ctx, logical, floor)
+	return n.cfg.RecordFloor(ctx, logical, floor, info.Created)
 }
 
 func (n *Names) clearDeleted(ctx context.Context, sel Selection) (Selection, error) {
