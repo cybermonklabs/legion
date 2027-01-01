@@ -811,7 +811,7 @@ sed "s/'' | ?' '\\*) ;;/'') ;;/" "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon
 check 'control: the copy keeps the status lines that compare the index with HEAD' "$(is "$(grep -cF "'' | ?' '*) ;;" "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
 case_name='control: the passing test binary under that copy, in a repository whose HEAD names no commit'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
-check "$case_name: fails the sums check on both trees, so the pass above needs a check of the trees against the index alone" "$(is "$status:$(grep -cE '^(daemon|dispatch): ' <<<"$output")" 3:2)"
+check "$case_name: fails the check of the daemon tree, so the pass above needs a check of the trees against the index alone" "$(is "$status:$(grep -cF "daemon-dispatch-skew: $real_trees/$historical_commit is no tree of $historical_commit: where " <<<"$output")" 3:1)"
 cp "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh"
 git -C "$repo" symbolic-ref HEAD refs/heads/main
 case_name='the prebuilt form with --prebuilt-trees of a link to each file'
@@ -863,12 +863,12 @@ sed '/GIT_INDEX_FILE=\$index git -C "\$root" read-tree/d' "$work/skew-kept.sh" >
 check 'control: the copy reads no tree into the scratch index' "$(is "$(grep -c 'GIT_INDEX_FILE=$index git -C "$root" read-tree' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
 case_name='control: the passing test binary under a copy that reads no tree into the scratch index'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
-check "$case_name: fails the sums check, so the pass above needs the index" "$(is "$status:$(said 'dispatch: ?? packages/envoy/go.sum')" 3:1)"
+check "$case_name: fails the check of the daemon tree, so the pass above needs the index" "$(is "$status:$(said "daemon-dispatch-skew: $real_trees/$historical_commit is no tree of $historical_commit: where $historical_commit and $current_commit differ, git status lists ?? packages/daemon/fixture; ?? packages/daemon/internal/daemon/test_groups.bzl")" 3:1)"
 sed 's/ -c core\.fileMode=false / /' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
 check 'control: the copy compares the modes of the files' "$(is "$(grep -c 'core.fileMode=false' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
 case_name='control: the passing test binary under a copy that compares the modes of the read-only trees'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
-check "$case_name: fails the sums check, so the pass above needs core.fileMode=false" "$(is "$status:$(said 'dispatch:  M packages/envoy/go.sum')" 3:1)"
+check "$case_name: fails the check of the daemon tree, so the pass above needs core.fileMode=false" "$(is "$status:$(said "daemon-dispatch-skew: $real_trees/$historical_commit is no tree of $historical_commit: where $historical_commit and $current_commit differ, git status lists  M packages/daemon/fixture;  M packages/daemon/internal/daemon/test_groups.bzl")" 3:1)"
 sed 's/for tree in "\${worktrees\[@\]}"; do/for tree in "$daemon_tree" "$dispatch_tree"; do/' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
 check 'control: the copy takes the trees for worktrees in its cleanup' "$(is "$(grep -c 'for tree in "$daemon_tree" "$dispatch_tree"; do' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 1)"
 case_name='control: the passing test binary under a copy whose cleanup takes the trees for worktrees'
@@ -880,6 +880,57 @@ run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebui
 expect_status 3
 check "$case_name: names the file that is not the daemon commit's" "$(is "$(said "daemon-dispatch-skew: $(realpath "$work/trees-swapped")/$historical_commit/packages/daemon/fixture is not the packages/daemon/fixture of $historical_commit, so $(realpath "$work/trees-swapped")/$historical_commit is no tree of $historical_commit")" 1)"
 check "$case_name: runs no test binary and finishes its cleanup" "$(is "$(test -e "$case_dir/binary.env" && echo ran || echo 'not run'):$(steps)" 'not run:local-start worktrees-start cleanup-start cleanup-done')"
+later_commit() {
+  local index=$work/$1.index blob
+  GIT_INDEX_FILE=$index git -C "$repo" read-tree current
+  blob=$(printf '%s\n' "$1" | git -C "$repo" hash-object -w --stdin)
+  GIT_INDEX_FILE=$index git -C "$repo" update-index --add --cacheinfo "100644,$blob,packages/later"
+  git -C "$repo" branch "$1" "$(git -C "$repo" commit-tree -p current -m "$1" "$(GIT_INDEX_FILE=$index git -C "$repo" write-tree)")"
+  git -C "$repo" rev-parse "$1"
+}
+later_a=$(later_commit later-a)
+later_b=$(later_commit later-b)
+later=$work/trees-later
+for commit in "$later_a" "$later_b" "$current_commit"; do
+  mkdir -p "$later/$commit"
+  git -C "$repo" archive "$commit" | tar -xf - -C "$later/$commit"
+done
+link_trees() {
+  local dir=$work/$1
+  mkdir -p "$dir"
+  shift
+  while [ "$#" -gt 0 ]; do
+    ln -s "$later/$2" "$dir/$1"
+    shift 2
+  done
+}
+link_trees later-right "$later_a" "$later_a" "$later_b" "$later_b"
+link_trees later-swapped "$later_a" "$later_b" "$later_b" "$later_a"
+link_trees later-missing "$later_a" "$current_commit" "$current_commit" "$current_commit"
+link_trees later-extra "$later_a" "$later_a" "$current_commit" "$later_a"
+case_name='the prebuilt form with --prebuilt-trees of two commits that share their first file'
+run --daemon-ref later-a --dispatch-ref later-b --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/later-right"
+expect_status 0
+check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
+case_name='the prebuilt form with --prebuilt-trees: the trees of two commits that share their first file, swapped'
+run --daemon-ref later-a --dispatch-ref later-b --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/later-swapped"
+expect_status 3
+check "$case_name: names the file where the daemon tree is not the daemon commit's" "$(is "$(said "daemon-dispatch-skew: $(realpath "$work/later-swapped")/$later_a is no tree of $later_a: where $later_a and $later_b differ, git status lists  M packages/later")" 1)"
+check "$case_name: runs no test binary and finishes its cleanup" "$(is "$(test -e "$case_dir/binary.env" && echo ran || echo 'not run'):$(steps)" 'not run:local-start worktrees-start cleanup-start cleanup-done')"
+case_name='the prebuilt form with --prebuilt-trees: a daemon tree that lacks a file of its commit'
+run --daemon-ref later-a --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/later-missing"
+expect_status 3
+check "$case_name: names the file it lacks" "$(is "$(said "daemon-dispatch-skew: $(realpath "$work/later-missing")/$later_a is no tree of $later_a: where $later_a and $current_commit differ, git status lists  D packages/later")" 1)"
+case_name='the prebuilt form with --prebuilt-trees: a Dispatch tree that holds a file its commit lacks'
+run --daemon-ref later-a --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/later-extra"
+expect_status 3
+check "$case_name: names the file its commit lacks" "$(is "$(said "daemon-dispatch-skew: $(realpath "$work/later-extra")/$current_commit is no tree of $current_commit: where $current_commit and $later_a differ, git status lists ?? packages/later")" 1)"
+sed 's/^  \[ -z "\$changed" \] ||$/  true ||/' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy takes each prebuilt tree without its comparison where the two commits differ' "$(is "$(grep -c '^  true ||$' "$repo/scripts/e2e/daemon-dispatch-skew.sh"):$(grep -c '^  true ||$' "$work/skew-kept.sh")" 1:0)"
+case_name='control: the swapped trees of two commits that share their first file, under that copy'
+run --daemon-ref later-a --dispatch-ref later-b --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/later-swapped"
+check "$case_name: pass, so the refusal above needs the comparison" "$(is "$status:$(said 'SKEW PASS')" 0:1)"
+cp "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh"
 chmod 0000 "$work/trees-unreadable/$current_commit"
 case_name='the prebuilt form with --prebuilt-trees: a Dispatch tree that cannot be read'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/trees-unreadable"

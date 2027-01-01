@@ -138,7 +138,8 @@ add_worktree() {
 }
 
 prebuilt_tree() {
-  local commit=$1 line blob name found
+  local commit=$1 other=$2 line blob name found tree differs changed commit_tree other_tree
+  local -a paths
   line=$(git -C "$root" ls-tree -r "$commit" | awk '!found && /^100(644|755) blob / {print; found = 1}') ||
     die "could not list the files of $commit"
   [ -n "$line" ] || die "$commit lists no file by which to find its prebuilt tree"
@@ -147,20 +148,32 @@ prebuilt_tree() {
     die "could not read $name in the prebuilt tree $prebuilt_trees/$commit"
   [ "$(git -C "$root" hash-object --no-filters --stdin <"$found")" = "$blob" ] ||
     die "$found is not the $name of $commit, so $prebuilt_trees/$commit is no tree of $commit"
-  printf '%s\n' "${found%/"$name"}"
-}
-
-sums_changed() {
-  local kind=$1 tree=$2 commit=$3 index gitdir listed line
-  if [ -z "$prebuilt_trees" ]; then
-    git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum'
+  tree=${found%/"$name"}
+  differs=$work/$commit.differs
+  git -C "$root" diff-tree -r --no-renames --name-only -z "$other" "$commit" >"$differs" ||
+    die "could not list the paths where $commit and $other differ"
+  if [ ! -s "$differs" ]; then
+    commit_tree=$(git -C "$root" rev-parse --verify --quiet "$commit^{tree}") &&
+      other_tree=$(git -C "$root" rev-parse --verify --quiet "$other^{tree}") && [ "$commit_tree" = "$other_tree" ] ||
+      die "UNKNOWN: git diff-tree listed no path where $commit and $other differ"
+    printf '%s\n' "$tree"
     return
   fi
-  index=$work/$kind.sums-index
+  mapfile -d '' -t paths <"$differs"
+  changed=$(GIT_LITERAL_PATHSPECS=1 tree_changes "$work/$commit.tree-index" "$tree" "$commit" "${paths[@]}") ||
+    die "could not compare $prebuilt_trees/$commit with $commit where $commit and $other differ"
+  [ -z "$changed" ] ||
+    die "$prebuilt_trees/$commit is no tree of $commit: where $commit and $other differ, git status lists ${changed//$'\n'/; }"
+  printf '%s\n' "$tree"
+}
+
+tree_changes() {
+  local index=$1 tree=$2 commit=$3 gitdir listed line
+  shift 3
   gitdir=$(git -C "$root" rev-parse --absolute-git-dir) || return
   GIT_INDEX_FILE=$index git -C "$root" read-tree "$commit" || return
   listed=$(GIT_INDEX_FILE=$index git -C "$tree" --git-dir="$gitdir" --work-tree="$tree" -c core.fileMode=false \
-    status --porcelain --no-renames --untracked-files=all --ignored=matching -- '*.sum') || return
+    status --porcelain --no-renames --untracked-files=all --ignored=matching -- "$@") || return
   while IFS= read -r line; do
     case $line in
       '' | ?' '*) ;;
@@ -168,6 +181,15 @@ sums_changed() {
       *) printf ' %s\n' "${line:1}" ;;
     esac
   done <<<"$listed"
+}
+
+sums_changed() {
+  local kind=$1 tree=$2 commit=$3
+  if [ -z "$prebuilt_trees" ]; then
+    git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum'
+    return
+  fi
+  tree_changes "$work/$kind.sums-index" "$tree" "$commit" '*.sum'
 }
 
 stamp_flags() {
@@ -295,8 +317,8 @@ if [ -z "$prebuilt_trees" ]; then
   add_worktree "$daemon_tree" "$daemon_commit"
   add_worktree "$dispatch_tree" "$dispatch_commit"
 else
-  daemon_tree=$(prebuilt_tree "$daemon_commit") || exit 3
-  dispatch_tree=$(prebuilt_tree "$dispatch_commit") || exit 3
+  daemon_tree=$(prebuilt_tree "$daemon_commit" "$dispatch_commit") || exit 3
+  dispatch_tree=$(prebuilt_tree "$dispatch_commit" "$daemon_commit") || exit 3
 fi
 step worktrees-done
 
