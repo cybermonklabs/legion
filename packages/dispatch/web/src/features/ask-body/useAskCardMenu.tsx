@@ -29,6 +29,7 @@ export interface AskCardMenu {
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly splitButton: (state: {
+    form?: string;
     look?: "card";
     menuOnly?: boolean;
     onRefusedPress?: () => void;
@@ -258,12 +259,14 @@ export function useAskCardMenu({
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
+    form,
     look,
     menuOnly = false,
     onRefusedPress,
     reasonId,
     size,
   }: {
+    form?: string;
     look?: "card";
     menuOnly?: boolean;
     onRefusedPress?: () => void;
@@ -274,6 +277,7 @@ export function useAskCardMenu({
       <SplitButton
         action={menuOnly ? undefined : actionLabel}
         actionBusy={actionBusy}
+        actionForm={form}
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}

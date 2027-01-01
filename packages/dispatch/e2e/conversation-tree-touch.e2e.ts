@@ -1,9 +1,10 @@
 /** @stack real the Conversation outline on a touch screen 800 px wide: the Contents pane cuts a
- *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, a letter the
- *  tree does not use stays in the tree, the act buttons are drawn as in the prototype, a waiting
- *  row keeps its words beside them, and an arriving or saved row is drawn at its full height at
- *  once; on a phone 390 px wide one tap on the blank line or on the words of an own row puts the
- *  caret there within the tap, and what is written there is stored once and kept */
+ *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, Answer sends
+ *  by a tap and by a click from the row's place for it, once, a letter the tree does not use stays
+ *  in the tree, the act buttons are drawn as in the prototype, a waiting row keeps its words beside
+ *  them, and an arriving or saved row is drawn at its full height at once; on a phone 390 px wide
+ *  one tap on the blank line or on the words of an own row puts the caret there within the tap,
+ *  and what is written there is stored once and kept */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
@@ -270,6 +271,51 @@ test("tree-touch-answer-refused: when the server refuses an answer, the question
   await expect(rowOf(page, `ask/${id}/answer`), "no answer row stands").toHaveCount(0);
   await expect(question.getByRole("radio", { name: "After noon" })).toBeChecked();
   await expect(field, "the typed words come back").toHaveValue("Only after lunch.");
+});
+
+// SLOW(>=2s): two page loads and two reloads; one answer tapped at 390 px, one clicked at 1440 px.
+test("tree-touch-answer-press: Answer, drawn in the row's place outside the answer form, sends by a tap at 390 px and by a click at 1440 px, once however often it is pressed while the answer is on its way, and the answer reads back after a reload", async ({
+  page,
+}) => {
+  let sent = 0;
+  let release = Promise.withResolvers<void>();
+  await page.route("**/api/v1/asks/*/answer", async (route) => {
+    sent += 1;
+    await release.promise;
+    await route.continue();
+  });
+  // force: a busy Answer is aria-disabled, and Playwright would wait for it where a person presses.
+  const tap = (target: Locator, force = false) => target.tap({ force });
+  const click = (target: Locator, force = false) => target.click({ force });
+  for (const [width, press] of [
+    [390, tap],
+    [1440, click],
+  ] as const) {
+    await page.setViewportSize({ height: 900, width });
+    const { id } = await questionAbovePost(page, `An answer pressed at ${width} px`);
+    const question = rowOf(page, `ask/${id}`);
+    await press(
+      question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" })
+    );
+    const words = `Only after lunch, at ${width} px.`;
+    await question.locator("[data-ask-answer]").fill(words);
+    const action = question.locator("[data-tree-answer-actions] [data-ask-action]");
+    const before = sent;
+    await press(action);
+    await expect.poll(() => sent, `at ${width} px the press sends the answer`).toBe(before + 1);
+    await press(action, true);
+    await page.waitForTimeout(300);
+    expect(sent, `at ${width} px a second press on the way sends nothing`).toBe(before + 1);
+    release.resolve();
+    await expect(rowOf(page, `ask/${id}/answer`)).toContainText(words);
+    release = Promise.withResolvers<void>();
+    await page.reload();
+    await expect(
+      rowOf(page, `ask/${id}/answer`),
+      `at ${width} px the answer reads back after a reload`
+    ).toContainText(words);
+  }
+  expect(sent, "each question's answer was sent once").toBe(2);
 });
 
 // SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.

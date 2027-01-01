@@ -818,6 +818,8 @@ export function AskBody({
     ) : (
       <div className="flex gap-2">
         {menu.splitButton({
+          // The tree draws these buttons outside the form (AnswerActionsSlot), so the action names it.
+          form: formId,
           onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
           reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
           size: outline ? "small" : "regular",
