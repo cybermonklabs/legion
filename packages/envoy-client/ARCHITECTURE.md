@@ -494,8 +494,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - On the native path the first list that Envoy gives replaces the follows that Envoy was asked for and has answered, as each later one does.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
   A topic that those fields have, and neither that list nor an open follow, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
-  That holds also where its newest open change is an unfollow: the saved list lost the topic with that change, so it was followed again since, and neither Envoy's answer to the unfollow nor a list from before that answer ends it.
-  The listener's answer to a registration leaves such an unfollow open (`answeredByListener`), or Envoy's next list would count as one that took the topic off.
+  That holds also for a topic that left the saved list since Envoy gave its list, and was followed again then (`leftSinceListed` in `savedFollows`): Envoy's list still names it only because the unfollow is under way.
+  So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
+  It stops counting as left once a list of Envoy lacks it, or Envoy is asked for it again.
   A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.

@@ -14,6 +14,7 @@ import { rememberedTopics } from "../stream-topics";
 import { keptByName, type LastAsks, NO_ASKS } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
+import type { NativeSessionPayload } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -31,6 +32,7 @@ export interface SavedFollows {
   readonly askedAt: ReadonlyMap<string, number>;
   readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
+  readonly leftSinceListed: ReadonlySet<string>;
 }
 
 function setsOf(
@@ -151,6 +153,11 @@ function inReadingOrder(records: SavedRecords): SavedRecords {
   return placed.sort((a, b) => a.place - b.place).map(({ entry }) => entry);
 }
 
+function nativeIn(record: SavedRecords[number]["record"]): NativeSessionPayload | undefined {
+  if (record?.kind === "native-session") return record.payload;
+  return record?.kind === "follow-change" ? record.payload.native : undefined;
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
@@ -160,6 +167,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const askedAt = new Map<string, number>();
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
+  const leftSinceListed = new Set<string>();
   for (const { record } of inReadingOrder(records)) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
@@ -185,6 +193,9 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+        const forms = formsOf(topic);
+        if (!forms.some((form) => sets?.topics.has(form)))
+          for (const form of forms) leftSinceListed.add(form);
       }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
@@ -194,6 +205,13 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
           ...(change.takenFrom === undefined ? {} : { drain: position?.drain }),
         };
       }
+    }
+    const native = nativeIn(record);
+    for (const { topic, kind } of native?.changes ?? [])
+      if (kind === "follow") for (const form of formsOf(topic)) leftSinceListed.delete(form);
+    if (native?.list !== undefined) {
+      const listed = new Set(native.list.topics.flatMap(formsOf));
+      for (const form of leftSinceListed) if (!listed.has(form)) leftSinceListed.delete(form);
     }
     if (record?.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
@@ -229,6 +247,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     askedAt,
     lastAskAt,
     leftAt,
+    leftSinceListed,
   };
 }
 

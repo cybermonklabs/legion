@@ -453,8 +453,10 @@ export function notAtEnvoy(
 ): readonly string[] {
   if (list === undefined) return [];
   const { sessionId } = view.binding;
-  const known = normalized(followed(list.topics, newestChanges(view).values()));
-  return (savedFollows(view).state?.topics ?? []).filter(
+  const { state, leftSinceListed } = savedFollows(view);
+  const listed = list.topics.filter((topic) => !leftSinceListed.has(topic));
+  const known = normalized(followed(listed, newestChanges(view).values()));
+  return (state?.topics ?? []).filter(
     (topic) =>
       !known.has(normalizeSubscriptionTopic(topic)) &&
       !isOwnSubject(sessionId, topic) &&
@@ -466,8 +468,7 @@ export function answeredByListener(
   view: RecordView,
   topics: Iterable<string>
 ): NativeSessionPayload | undefined {
-  const followedAgain = followedSinceTheirEnd(view);
-  const settled = new Set([...normalized(topics)].filter((topic) => !followedAgain.has(topic)));
+  const settled = normalized(topics);
   const answered = [...view.native.changes.values()].flatMap(({ id, topic }) =>
     settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
   );
