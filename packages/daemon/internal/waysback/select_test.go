@@ -281,3 +281,23 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 		t.Errorf("the ways back left for the hand that change one project's rows are %q, want %q", local, want)
 	}
 }
+
+// TestTheRunnerReadsTheTablesAWayBackOfOneProjectsRowsChangesByName reads what each statement of a
+// way back of one project's rows changes, for the runner to ask the database what else the change
+// reaches: the table by its name, which the database knows, not by the alias the statement reads it
+// by. A way back that is not one project's rows by its text changes nothing the runner asks about.
+func TestTheRunnerReadsTheTablesAWayBackOfOneProjectsRowsChangesByName(t *testing.T) {
+	t.Parallel()
+	block := "begin;\n" +
+		"delete from outbox as o where o.project = '<PROJECT>';\n" +
+		"update issues i set hold_reason = null where i.project = '<PROJECT>';\n" +
+		"update design_gates g set approved_version = 1 from issues j where g.issue = j.key and j.project = '<PROJECT>';\n" +
+		"commit;\n"
+	want := []change{{table: "outbox", delete: true}, {table: "issues"}, {table: "design_gates"}}
+	if changes, local := localChanges(block); !local || !slices.Equal(changes, want) {
+		t.Errorf("localChanges = %+v, %t; want %+v, true", changes, local, want)
+	}
+	if changes, local := localChanges("update outbox o set payload = '{}' where o.project <> '<PROJECT>';"); local || changes != nil {
+		t.Errorf("localChanges of an update of every other project = %+v, %t; want nil, false", changes, local)
+	}
+}

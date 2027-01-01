@@ -364,17 +364,34 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	}
 	steps, refusals := selectSteps(recorded, r.o.Manifest.Migrations, r.newer, NoWayBack)
 	r.refusals = append(r.refusals, refusals...)
-	// runs says whether a way back runs here; shared, whether a selected step, a way back run here or
-	// by hand or a restore of the database, changes what every project of the database shares
-	// (step.Shared), so that every project rolls back and each check reads every project.
-	runs, shared := false, false
+	// shared says whether a selected step, a way back run here or by hand or a restore of the
+	// database, changes what every project of the database shares (step.Shared), so that every
+	// project rolls back and each check reads every project.
+	shared := slices.ContainsFunc(steps, func(s step) bool { return s.Shared })
+	// Where every selected step is one project's by its text, no step changes the schema, so the
+	// catalog read here is the one each way back meets when run by hand: a foreign key, a trigger or
+	// a rule of a table it changes can carry the change to the rows of every other project, and the
+	// step is then shared. Where a step is shared already, every project rolls back anyway.
+	if !shared {
+		for i, s := range steps {
+			why, err := widens(ctx, tx, s.Changes)
+			if err != nil {
+				return 0, err
+			}
+			if why != "" {
+				steps[i].Shared, shared = true, true
+				steps[i].Refusal += "; run for one project, it also changes the rows of other projects: " + why
+			}
+		}
+	}
+	// runs says whether a way back runs here.
+	runs := false
 	for _, s := range steps {
 		r.result.Selected = append(r.result.Selected, Selected{Version: s.Migration.Version, Name: s.Migration.Name, WayBack: s.WayBack != nil})
 		if s.Refusal != "" {
 			r.refuse("%s: %s", migrationName(s.Migration), s.Refusal)
 		}
 		runs = runs || s.WayBack != nil
-		shared = shared || s.Shared
 	}
 
 	projects, err := census(ctx, tx)

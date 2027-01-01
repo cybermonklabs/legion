@@ -34,10 +34,15 @@ type step struct {
 	Refusal string
 	// Shared says whether the step, run by the runner or by hand, changes what every project of the
 	// database shares: each way back the runner runs, and each step it refuses, unless its way back
-	// is one that projectLocal reads as a change of one project's rows. A restore of the database,
-	// or a way back the runner cannot read, changes every project. A migration that waysback.NoWayBack
-	// keeps, and that carries no way back, changes nothing.
+	// is one that localChanges reads as a change of one project's rows and no foreign key, trigger or
+	// rule of the database carries that change further (widens). A restore of the database, or a way
+	// back the runner cannot read, changes every project. A migration that waysback.NoWayBack keeps,
+	// and that carries no way back, changes nothing.
 	Shared bool
+	// Changes are what the statements of a way back that localChanges reads as one project's rows
+	// change, for the runner to ask the database whether a foreign key, a trigger or a rule carries
+	// them to other projects; nil for every other step.
+	Changes []change
 }
 
 func migrationName(m migrations.Migration) string { return strings.TrimSuffix(m.Name, ".up.sql") }
@@ -110,5 +115,9 @@ func stepOf(m migrations.Migration, keeping Keeping) step {
 		return step{Migration: m, Shared: true, Refusal: fmt.Sprintf("its header holds no way back: %v", err)}
 	}
 	statements, refusal := checkBlock(block)
-	return step{Migration: m, WayBack: statements, Refusal: refusal, Shared: statements != nil || !projectLocal(block)}
+	if statements != nil {
+		return step{Migration: m, WayBack: statements, Refusal: refusal, Shared: true}
+	}
+	changes, local := localChanges(block)
+	return step{Migration: m, Refusal: refusal, Shared: !local, Changes: changes}
 }

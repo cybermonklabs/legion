@@ -5,29 +5,40 @@ import (
 	"strings"
 )
 
-// projectLocal says whether a way back, run once for a project with the project's key in place of
-// <PROJECT>, changes that project's rows alone. A mention of <PROJECT> proves nothing: a DO block can
-// name the project in a notice and drop a column every project shares, and an UPDATE can name it
-// in "project <> '<PROJECT>'" and change every other project's rows. So each statement must have a
-// shape that oneProjectsRows reads in full; a way back with any other statement, or none, changes
-// what every project of the database shares.
-func projectLocal(block string) bool {
+// change is what one statement of a way back that localChanges reads does: it deletes rows of the
+// table, or updates them.
+type change struct {
+	table  string
+	delete bool
+}
+
+// localChanges says whether a way back, run once for a project with the project's key in place of
+// <PROJECT>, changes that project's rows alone as far as its text says, and returns what each of its
+// statements changes. A mention of <PROJECT> proves nothing: a DO block can name the project in a
+// notice and drop a column every project shares, and an UPDATE can name it in "project <>
+// '<PROJECT>'" and change every other project's rows. So each statement must have a shape that
+// oneProjectsRows reads in full; a way back with any other statement, or none, changes what every
+// project of the database shares. The text is not the whole answer: a foreign key, a trigger or a
+// rule of a changed table can carry the change to the rows of other projects, which only the
+// database says (widens).
+func localChanges(block string) ([]change, bool) {
 	parsed, err := split(block)
 	if err != nil {
-		return false
+		return nil, false
 	}
-	local := 0
+	var changes []change
 	for _, s := range parsed {
 		w := s.words()
 		if len(w) == 0 || isBegin(w) || isCommit(w) {
 			continue
 		}
-		if !oneProjectsRows(block[s.start:s.end]) {
-			return false
+		c, ok := oneProjectsRows(block[s.start:s.end])
+		if !ok {
+			return nil, false
 		}
-		local++
+		changes = append(changes, c)
 	}
-	return local > 0
+	return changes, len(changes) > 0
 }
 
 // lexeme is a token of a statement that oneProjectsRows reads: a keyword or an identifier in lower
@@ -151,19 +162,20 @@ var calls = []string{"split_part", "jsonb_set", "coalesce", "now", "in", "any", 
 // alias where the statement has a FROM, whose tables could hold the same columns), or two of them
 // join it to a table issues of the FROM and hold that to the project: <table>.issue = <issues>.key
 // and <issues>.project = '<PROJECT>'. An UPDATE does not set a project or an issue key, and the
-// statement calls no function but those that write nothing (calls). Every other statement may
-// change what every project shares.
-func oneProjectsRows(statement string) bool {
+// statement calls no function but those that write nothing (calls). It returns the table the
+// statement changes, by its name, not its alias. Every other statement may change what every
+// project shares.
+func oneProjectsRows(statement string) (change, bool) {
 	tokens, ok := lex(statement)
 	if !ok {
-		return false
+		return change{}, false
 	}
 	if n := len(tokens); n > 0 && tokens[n-1] == word(";") {
 		tokens = tokens[:n-1]
 	}
 	for i, t := range tokens {
 		if i+1 < len(tokens) && tokens[i+1] == word("(") && !t.quoted && identifierStart(t.text[0]) && !slices.Contains(calls, t.text) {
-			return false
+			return change{}, false
 		}
 	}
 	var (
@@ -171,23 +183,26 @@ func oneProjectsRows(statement string) bool {
 		issues    []string // the names by which it reads each table issues of its FROM
 		from      bool
 		condition []lexeme
+		changed   change
 	)
 	switch {
 	case len(tokens) > 4 && tokens[0] == word("delete") && tokens[1] == word("from"):
 		ref, n := fromItem(tokens[2:])
 		if n == 0 || 2+n >= len(tokens) || tokens[2+n] != word("where") {
-			return false
+			return change{}, false
 		}
 		table, condition = ref, tokens[3+n:]
+		changed = change{table: tokens[2].text, delete: true}
 	case len(tokens) > 4 && tokens[0] == word("update"):
 		ref, n := fromItem(tokens[1:])
 		if n == 0 || tokens[1+n] != word("set") {
-			return false
+			return change{}, false
 		}
 		table = ref
+		changed = change{table: tokens[1].text}
 		where := topLevel(tokens, 2+n, "where")
 		if len(where) != 1 {
-			return false
+			return change{}, false
 		}
 		sets := tokens[2+n : where[0]]
 		switch at := topLevel(sets, 0, "from"); len(at) {
@@ -197,7 +212,7 @@ func oneProjectsRows(statement string) bool {
 			for _, item := range splitAt(sets[at[0]+1:], ",") {
 				ref, n := fromItem(item)
 				if n == 0 || n != len(item) {
-					return false
+					return change{}, false
 				}
 				if item[0] == word("issues") {
 					issues = append(issues, ref)
@@ -205,21 +220,21 @@ func oneProjectsRows(statement string) bool {
 			}
 			sets = sets[:at[0]]
 		default:
-			return false
+			return change{}, false
 		}
 		for _, set := range splitAt(sets, ",") {
 			if len(set) < 3 || !named(set[0]) || set[1] != word("=") || slices.Contains([]string{"project", "issue", "key"}, set[0].text) {
-				return false
+				return change{}, false
 			}
 		}
 		condition = tokens[where[0]+1:]
 	default:
-		return false
+		return change{}, false
 	}
 	// A CASE, a BETWEEN or an OR can hold an AND that joins no two conditions of the WHERE.
 	for _, refused := range []string{"or", "between", "case", "returning", "from", "using", "where"} {
 		if len(topLevel(condition, 0, refused)) > 0 {
-			return false
+			return change{}, false
 		}
 	}
 	terms := splitAt(condition, "and")
@@ -232,17 +247,17 @@ func oneProjectsRows(statement string) bool {
 	}
 	for _, ref := range refs {
 		if slices.ContainsFunc(keyTerms(ref), holds) {
-			return true
+			return changed, true
 		}
 	}
 	for _, i := range issues {
 		joined := holds(slices.Concat(column(table, "issue"), []lexeme{word("=")}, column(i, "key"))) ||
 			holds(slices.Concat(column(i, "key"), []lexeme{word("=")}, column(table, "issue")))
 		if joined && holds(slices.Concat(column(i, "project"), []lexeme{word("="), quoted("<PROJECT>")})) {
-			return true
+			return changed, true
 		}
 	}
-	return false
+	return change{}, false
 }
 
 // fromItem reads a table at the start of tokens, as name, name alias or name AS alias, and returns

@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "build.go",
         "crossings.go",
+        "effects.go",
         "features.go",
         "manifest.go",
         "nowayback.go",
