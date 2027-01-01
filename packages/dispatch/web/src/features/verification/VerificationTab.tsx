@@ -6,11 +6,11 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
+import { EmptyState } from "@legion/design/compositions";
 import { Button, ChipText, type ChipTextProps } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";

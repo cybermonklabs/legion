@@ -4,6 +4,7 @@ import type {
   BroadcastRead,
   BroadcastRecipient,
 } from "@legion/contracts/dispatch-api-v2";
+import { EmptyState } from "@legion/design/compositions";
 import { Button, ChipText } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -11,7 +12,6 @@ import { useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import { EmptyState } from "../../components/EmptyState";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";

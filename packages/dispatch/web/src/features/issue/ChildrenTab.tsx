@@ -1,8 +1,8 @@
 import type { IssueDetails } from "@legion/contracts";
+import { EmptyState } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { CappedGroup } from "../../components/CappedGroup";
-import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { statusText } from "../../lib/issue-status";
