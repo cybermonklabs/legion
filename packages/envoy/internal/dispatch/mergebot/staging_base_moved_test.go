@@ -22,14 +22,15 @@ func TestAStagingStartsOnlyOnTheMainItsGroupWasJudgedAt(t *testing.T) {
 	judged := w.h.Origin.SHA("main")
 	moved := w.h.Commit(judged, "a sibling's squash merge", map[string]string{"q.txt": "q\n"})
 	w.h.Pass()
-	if groups := w.groups(t); len(groups) != 1 || groups[0].BaseSHA != judged {
-		t.Fatalf("the window recorded groups %+v; want one of main %.12s", groups, judged)
-	}
 
+	// The bot's step records the window's group, then starts it: main moves in between.
 	w.h.Exec(`update merge_window_repositories set base_sha = $2 where repo = $1`, mergewindowtest.Repo, moved)
 	w.bot.Step(t.Context())
 	if staged, _, active, err := w.store.InFlightStaging(t.Context(), mergewindowtest.Repo); err != nil || active {
 		t.Fatalf("a group judged at main %.12s started after main moved to %.12s: %+v, active=%t err=%v", judged, moved, staged, active, err)
+	}
+	if groups := w.groups(t); len(groups) != 1 || groups[0].BaseSHA != judged {
+		t.Fatalf("the bot recorded groups %+v; want one of main %.12s", groups, judged)
 	}
 
 	w.h.Exec(`update merge_window_repositories set base_sha = $2 where repo = $1`, mergewindowtest.Repo, judged)

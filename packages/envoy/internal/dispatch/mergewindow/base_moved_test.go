@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestAPassOvertakenByAPushOfMainDecidesNothing(t *testing.T) {
 		t.Fatalf("the passes judged main %v; want only the new main %.12s", judged, next)
 	}
 	run, ok := h.GitHub.LatestCheckRun(head)
-	if !ok || run.Conclusion == "success" {
-		t.Fatalf("#1, which conflicts with the new main, got %+v (present %t); want no success", run, ok)
+	if !ok || !strings.Contains(run.Summary, "git answers that #1 conflicts with main") {
+		t.Fatalf("#1, which conflicts with the new main, got %+v (present %t); want the git conflict with main", run, ok)
 	}
 }
