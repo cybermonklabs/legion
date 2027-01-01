@@ -223,7 +223,7 @@ func TestRecoverStopsOnlyARunNoAgentTookUp(t *testing.T) {
 	claimTestRun(t, pool, "third", old.ID)
 	execTest(t, pool, `update going_runs set lease_ends_at = now() - make_interval(secs => $2) - interval '1 second' where id = $1`, lost.ID, TakeUpWindow.Seconds())
 	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, recent.ID)
-	execTest(t, pool, `update going_runs set created_at = created_at - interval '1 day' where id = $1`, old.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 day' where id = $1`, old.ID)
 	if err := Recover(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestRenewKeepsTheLeaseOfARunAskedOverAnHourAgo(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	run := createTestRun(t, pool, "alice")
 	claimed := claimTestRun(t, pool, "first", run.ID)
-	execTest(t, pool, `update going_runs set created_at = created_at - interval '2 hours' where id = $1`, run.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '2 hours' where id = $1`, run.ID)
 	until, err := Renew(t.Context(), pool, run.ID, "first", claimed.LeaseToken)
 	if err != nil || until.Before(claimed.LeaseEndsAt) {
 		t.Fatalf("the renewal of a run asked two hours ago = %s, %v; want its lease kept, to end at or after %s", until, err, claimed.LeaseEndsAt)
