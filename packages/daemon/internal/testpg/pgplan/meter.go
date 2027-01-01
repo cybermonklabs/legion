@@ -565,17 +565,17 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 		}
 		planning := top[0].Planning.SharedHitBlocks + top[0].Planning.SharedReadBlocks
 		if planning == 0 {
-			return measured, fmt.Errorf("the run searched the indexes of %s %d times and its plan reports %d, though PostgreSQL did not plan it again in the run (its planning read no block), so its counts and its plan disagree",
+			return measured, fmt.Errorf("the run searched the indexes of %s %d times and its plan reports %d, and its planning read no shared block, so no planning searched an index: its counts and its plan disagree",
 				m.relation, searches, planned)
 		}
-		plannedAgain = append(plannedAgain, fmt.Sprintf("run %d searched them %d times, its plan reports %d, and its planning read %d blocks",
+		plannedAgain = append(plannedAgain, fmt.Sprintf("run %d searched them %d times, its plan reports %d, and its planning read %d shared blocks",
 			run, searches, planned, planning))
 		if run == plannedAgainRuns {
-			return measured, fmt.Errorf("PostgreSQL planned it again with a search of the indexes of %s in each of %d runs, so no run's counts are its execution's alone: %s",
+			return measured, fmt.Errorf("the runs searched the indexes of %s a number of times that differs from their plans' in each of %d runs, and each run's planning read shared blocks, so each count may hold a search by planning and no run's counts are its execution's alone: %s",
 				m.relation, run, strings.Join(plannedAgain, "; "))
 		}
-		m.t.Logf("pgplan: PostgreSQL planned the %s plan of\n%s\nagain in its measured run %d, which searched the indexes of %s %d times while its plan reports %d and its planning read %d blocks; the run is measured again on the plan that PostgreSQL cached",
-			form, sql, run, m.relation, searches, planned, planning)
+		m.t.Logf("pgplan: measured run %d of the %s plan of\n%s\nsearched the indexes of %s %d times while its plan reports %d, and its planning read %d shared blocks, so PostgreSQL may have planned it again with a search of them; the meter measures a new run of the plan that PostgreSQL cached",
+			run, form, sql, m.relation, searches, planned, planning)
 		if _, err := q.Exec(ctx, "rollback to savepoint pgplan_run", simple); err != nil {
 			return measured, fmt.Errorf("rollback to savepoint pgplan_run: %w", err)
 		}
