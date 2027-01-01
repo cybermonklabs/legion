@@ -3,6 +3,7 @@
 package jsstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -357,10 +358,7 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 		if err != nil {
 			return answer{}, err
 		}
-		err = bus.AnsweredByLeader(a.Cluster, a.Config.Copies)
-		if err == nil {
-			err = bus.RefuseCrossed(s.name, a.Config.Name)
-		}
+		err = cmp.Or(bus.RefuseOtherStream(s.name, a.Config.Name), bus.AnsweredByLeader(a.Cluster, a.Config.Copies))
 		if err == nil {
 			err = bus.RefuseCrossed(request.Subjects, slices.Collect(maps.Keys(a.State.Subjects))...)
 		}
@@ -429,7 +427,7 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 			if err != nil {
 				return answer{}, err
 			}
-			if err := bus.RefuseCrossed(subject, a.Message.Subject); err != nil {
+			if err := bus.RefuseOutside(subject, a.Message.Subject); err != nil {
 				return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
 			}
 			return a, nil

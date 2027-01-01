@@ -72,9 +72,6 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
 	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
-	if bearer {
-		readers = readers[:2]
-	}
 	for _, reader := range readers {
 		noteSight(w.judge.asked, name, reader.who)
 	}
@@ -193,8 +190,41 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			w.t.Errorf("%s: no call with %s answers the member, and sightUnreadOptions does not name it: %s", name, option, unread[option])
 		}
 	}
+	if name == sightCheckInList {
+		w.checkInListRefusals(route)
+	}
 	w.besideSilent(route)
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+func (w *sightWalk) checkInListRefusals(route core.ApiRouteForTest) {
+	w.t.Helper()
+	call := w.f.Calls(route, w.f.Hidden)[0]
+	absent := w.f.NobodysCall(call)
+	if call.Target == absent.Target {
+		w.t.Fatal("the check-in list's missing control still names HIDDEN's session")
+	}
+	for _, headers := range testserver.SightReadHeaders(route) {
+		hidden := w.read(w.shared, route, call, headers)
+		missing := w.read(w.shared, route, absent, headers)
+		for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
+			apitest.RequireTaken(w.t, "list check-ins with the shared token", response, http.StatusOK)
+			list := apitest.DecodeBody[struct {
+				CheckIns []json.RawMessage `json:"check_ins"`
+			}](w.t, response)
+			if list.CheckIns == nil || len(list.CheckIns) != 0 {
+				w.t.Errorf("list check-ins with the shared token: %s, want an empty check_ins list", response.Body)
+			}
+		}
+		noteSight(w.judge.asked, sightCheckInList, w.shared.who)
+		w.judge.answer(route, w.shared.who, call, hidden)
+		w.judge.tells(route, w.shared.who, call, hidden, missing)
+
+		other := w.read(w.agent, route, call, headers)
+		apitest.WantAccess(w.t, "list HIDDEN's check-ins as another session", other, http.StatusForbidden, apicode.SessionScope)
+		noteSight(w.judge.asked, sightCheckInList, w.agent.who)
+		w.judge.answer(route, w.agent.who, call, other)
+	}
 }
 
 type sightSilent struct {
@@ -220,6 +250,7 @@ func (w *sightWalk) besideSilent(route core.ApiRouteForTest) {
 			return w.send(w.outsider, sightWrite{step: "a read beside a hidden answer", method: route.Method, path: target})
 		}
 		answered := ask(target)
+		w.judge.answer(route, w.outsider.who, apitest.SightCall{Target: target}, answered)
 		like := answered
 		if other := strings.ReplaceAll(target, sightAnswersInSeen, sightAnswersAlone); other != target {
 			like = ask(other)

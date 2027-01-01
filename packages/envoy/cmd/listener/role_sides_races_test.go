@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 func TestAHardConditionalClaimLeavesTheRoleToWhoeverTookItMeanwhile(t *testing.T) {
@@ -138,21 +139,21 @@ func TestAHardClaimTellsNoHeldRoleFromAFreeOneWhileNobodyKnowsIfItsProjectIsPriv
 func TestAHardClaimEndsWhereTheServiceCanSayNothingAtItsSecondQuestion(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
-	owner, caller := rig.register(t, sidesHolder, "epoch-1", "PRIV", "CORE"), rig.register(t, sidesOther, "epoch-1", "INFRA")
-	const role = "CORE.reviewer"
-	epoch := rig.takes(t, owner, sidesHolder, role)
+	owner, caller := rig.register(t, sidesHolder, "epoch-1", "PRIV"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.takes(t, owner, sidesHolder, sidesRole)
 	rig.makePrivate(t, "PRIV")
-	asked := false
+	role, err := rolelease.ParseRole(sidesRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := ""
 	defer rig.atCall(3, func() {
-		asked = true
-		rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+		listed = rig.deps.lists.holderOf(testwait.Context(t), contracts.RoleClaimKey(role.Project, role.Name))
+		rolestoretest.Put(t, rig.admin, bus.RoleLeasesBucket, role.Key(), []byte(`{"v":1}`))
 	})()
-	answer := rig.claimRole(t, caller, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role})
-	if !asked {
-		t.Fatalf("UNKNOWN: the claim ended before its second question: %s", answer.Body)
+	answer := rig.claimRole(t, caller, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": sidesRole})
+	if listed != sidesHolder {
+		t.Fatalf("UNKNOWN: at the second question the list of holders names %q, want %s: %s", listed, sidesHolder, answer.Body)
 	}
 	requireTryAgain(t, answer, "the claim", listenerwire.CodeRoleClaimNotWritten, "", "it cannot say now who holds the role")
-	if lease := rig.storedHolder(t, role); lease.session != sidesHolder || lease.epoch != epoch {
-		t.Errorf("the lease is %+v, want %s with epoch %d", lease, sidesHolder, epoch)
-	}
 }

@@ -42,8 +42,9 @@ export interface RoleLeaseHolder {
 }
 
 /** A lease read's answer. A release leaves a lease with no holder and with its epoch as it is; the
- *  next holder gets a higher epoch. An `unavailable` carries the epoch where somebody holds the role,
- *  and it is unknown whether that holder runs or whether the calling session sees it. */
+ *  next holder gets a higher epoch. An `unavailable` carries the epoch where the calling session sees
+ *  the role's project, somebody holds the role, and it is unknown whether that holder runs or whether
+ *  the session sees it. */
 export type RoleLeaseRead =
   | {
       readonly result: "lease";

@@ -538,6 +538,19 @@ func (k *heldStreams) handle(kv bus.KeyValue) bus.KeyValue {
 	return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), k)
 }
 
+func anotherBucketsStream(t *testing.T, conn *natsgo.Conn) string {
+	t.Helper()
+	const bucket = "kvwatch-test-other-stream"
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: bucket}); err != nil {
+		t.Fatalf("create %s: %v", bucket, err)
+	}
+	return "KV_" + bucket
+}
+
 func waitingInTheGate(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
 	return strings.Contains(header, "[chan receive") &&

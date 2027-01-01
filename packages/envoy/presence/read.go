@@ -140,7 +140,7 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 						if err != nil {
 							return nil, err
 						}
-						return message, bus.RefuseCrossed(subjects[i], message.Subject)
+						return message, bus.RefuseOutside(subjects[i], message.Subject)
 					})
 				})
 				switch {
@@ -181,6 +181,7 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 type streamInfoPage struct {
+	Type   string              `json:"type"`
 	Error  *jetstream.APIError `json:"error"`
 	Total  int                 `json:"total"`
 	Offset int                 `json:"offset"`
@@ -212,12 +213,12 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request, filter string, bo
 			if err := json.Unmarshal(reply.Data, &page); err != nil {
 				return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
 			}
+			if err := bus.RefuseOtherStreamInfo(presenceStream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+				return streamInfoPage{}, err
+			}
 			if page.Error != nil {
 				eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
 				return streamInfoPage{}, page.Error
-			}
-			if err := bus.RefuseCrossed(presenceStream, page.Config.Name); err != nil {
-				return streamInfoPage{}, err
 			}
 			return page, bus.RefuseCrossed(filter, slices.Collect(maps.Keys(page.State.Subjects))...)
 		})

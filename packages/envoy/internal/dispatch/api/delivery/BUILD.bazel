@@ -34,7 +34,6 @@ go_library(
         "merge_bot_sight.go",
         "merge_bot_staging.go",
         "merge_bot_tell.go",
-        "merge_bot_tree_checks.go",
         "merge_window_decisions.go",
         "merge_window_labels.go",
         "merge_window_tail.go",
@@ -54,7 +53,6 @@ go_library(
         "route_api_v2_merge-bot_journal+get.go",
         "route_api_v2_merge-bot_shadow+get.go",
         "route_api_v2_merge-bot_staging+get.go",
-        "route_api_v2_merge-bot_tree-checks+get.go",
         "route_api_v2_merge-window_decisions+get.go",
         "route_api_v2_merge-window_labels+get.go",
         "route_api_v2_merge-window_tail+get.go",
@@ -76,7 +74,6 @@ go_library(
     deps = [
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
-        "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
