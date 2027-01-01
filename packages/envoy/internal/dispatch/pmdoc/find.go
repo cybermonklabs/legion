@@ -346,7 +346,7 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence *int
 	return quoteMatch{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
 }
 
-// Matches lists every match of quote, in no promised order.
+// Matches lists every match of quote, in the order in which an occurrence counts them.
 func (f *QuoteFinder) Matches(quote string) ([]Range, error) {
 	matches, err := f.matches(quote)
 	if err != nil {

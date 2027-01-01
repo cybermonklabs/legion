@@ -1949,6 +1949,7 @@ go_test(
         "unplaceable_delivery_acceptance_test.go",
         "unplaceable_delivery_wait_test.go",
         "unplaceable_private_item_test.go",
+        "unread_known_record_test.go",
         "unread_record_handoff_test.go",
         "unreadable_subject_test.go",
         "unsubscribe_filter_loss_test.go",

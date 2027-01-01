@@ -407,11 +407,16 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 		}
 		return queued > 0
 	})
-	if got := controllerNoticeRows(t, r.st.Pool()); got != 0 {
-		t.Fatalf("the root architect's failed restart queued %d controller notices", got)
+	var told int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events where source = $1 and event_id = $2`,
+		record.PodTroubleToldSource, r.key).Scan(&told); err != nil {
+		t.Fatal(err)
+	}
+	if got := controllerNoticeRows(t, r.st.Pool()); told != 1 || got > 1 {
+		t.Fatalf("the root architect's failed restart was told to the controller %d times and has %d controller notices in the outbox, want it told once", told, got)
 	}
 	assertNoClose()
-	t.Log("the root architect died, its launch was retried and refused, and its notice waited for it without a controller copy")
+	t.Log("the root architect died, its launch was retried and refused, its notice waited for it, and the controller was told once")
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"

@@ -75,6 +75,12 @@ func TestLandingConflictExceptionKeepsGitHubChecksAndReviews(t *testing.T) {
 	})
 }
 
+// TestLandingConflictExceptionKeepsAnUnreadWindowDecision: #1's change conflicts with main and with
+// the change of #3, whose Dispatch issue is not read. Read above #1, #3 would hold it, so the window
+// judges #1 Not judged and publishes that as a conflict with main. The landing's conflict exception
+// must not take that published conflict for the window's leave to land #1. A peer that conflicts
+// with nothing of #1 leaves its base conflict judged, so #3's conflict is what keeps the decision
+// unread.
 func TestLandingConflictExceptionKeepsAnUnreadWindowDecision(t *testing.T) {
 	t.Parallel()
 	w := newWaitingLanding(t, 1)
@@ -102,7 +108,10 @@ func TestLandingConflictExceptionKeepsAnUnreadWindowDecision(t *testing.T) {
 		response := conflicts.Response{}
 		for _, q := range request.Questions {
 			verdict := conflicts.VerdictClean
-			if q.Head == pr.Head {
+			switch {
+			case q.Head == pr.Head && q.Protected == peer.Head:
+				verdict = conflicts.VerdictConflict
+			case q.Head == pr.Head:
 				verdict = conflicts.VerdictChangeConflictsBase
 			}
 			response.Answers = append(response.Answers, conflicts.Answer{Question: q, Verdict: verdict, Method: conflicts.MethodVersion})

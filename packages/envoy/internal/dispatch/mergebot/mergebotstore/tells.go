@@ -98,12 +98,13 @@ func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mer
 
 // DepartureModeTx reads the mode of the group that left's staging tested, or of the group that
 // left.Staging names where no staging has that ID: a group that leaves out a pull request from a fork
-// records the departure under its own ID. It reads "" where neither is recorded.
+// records the departure under its own ID. It fails with pgx.ErrNoRows where neither is recorded: a
+// new proposal prunes no group that an untold departure needs, so the notice stays owed.
 func DepartureModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
 	var mode string
 	err := tx.QueryRow(ctx, `
-		select coalesce((select g.mode from merge_bot_groups g where g.repo=$1 and g.id=coalesce(
-			(select s.group_id from merge_bot_stagings s where s.repo=$1 and s.id=$2), $2)), '')`, left.Repo, left.Staging).Scan(&mode)
+		select g.mode from merge_bot_groups g where g.repo=$1 and g.id=coalesce(
+			(select s.group_id from merge_bot_stagings s where s.repo=$1 and s.id=$2), $2)`, left.Repo, left.Staging).Scan(&mode)
 	return mode, err
 }
 

@@ -30,7 +30,6 @@ import (
 var termsOwnerRoutes = []string{
 	"POST /api/v1/issues",
 	"POST /api/v2/issues",
-	"GET /api/v1/projects/{key}/related",
 	"POST /api/v1/projects/{key}/related",
 	"POST /api/v2/projects/{key}/related-searches",
 	"POST /api/v1/issues/{key}/asks",
@@ -89,8 +88,8 @@ func termsOwnerSettle(t *testing.T, rig *testserver.PrivateProjectRig, listed bo
 	}
 }
 
-func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig, requests *store.Store, viewer model.Viewer, project string) (searchkit.RelatedTermsForTest, error) {
-	var picked searchkit.RelatedTermsForTest
+func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig, requests *store.Store, viewer model.Viewer, project string) (searchkit.RelatedTerms, error) {
+	var picked searchkit.RelatedTerms
 	ctx = store.WithViewer(ctx, store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open})
 	err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
 		var role string
@@ -102,7 +101,7 @@ func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig
 		}
 		var err error
 		picked, err = api.ServerPickRelatedTermsForTest(rig.Served, ctx, tx, project, termsOwnerText, termsOwnerTitle,
-			searchkit.RelatedExclusionForTest{}, viewer, searchkit.PriceUnheldTermsForTest)
+			searchkit.RelatedExclusion{}, viewer, searchkit.PriceUnheldTerms)
 		return err
 	})
 	return picked, err
@@ -157,7 +156,7 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 		got := map[string]string{}
 		for login, viewer := range readers {
 			owned, err := api.ServerPickRelatedTermsForTest(rig.Served, ctx, rig.Database.Pool, home, termsOwnerText, termsOwnerTitle,
-				searchkit.RelatedExclusionForTest{}, viewer, searchkit.PriceUnheldTermsForTest)
+				searchkit.RelatedExclusion{}, viewer, searchkit.PriceUnheldTerms)
 			if err != nil {
 				t.Fatalf("%s: pick the terms as the owner for %s: %v", when, login, err)
 			}
