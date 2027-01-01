@@ -113,7 +113,7 @@ func New(config Config) (*Receiver, error) {
 		config.GitHubBound = 6500 * time.Millisecond
 	}
 	if config.SlackBound == 0 {
-		config.SlackBound = 1500 * time.Millisecond
+		config.SlackBound = time.Second
 	}
 	if config.Clock == nil {
 		config.Clock = clock.Real()
