@@ -517,12 +517,9 @@ func (f oneHopFixture) sizes(t *testing.T) oneHopSizes {
 		select
 			(select count(*) from out_refs)
 			+ (select count(*) from block_refs r join own_documents o on o.id = r.artifact_id)
-			+ (select count(*) from ask_block_refs r join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
-			   where b.position is not null and r.ask_id in (select id from own_asks))
-			+ (select count(*) from comment_block_refs r join comment_blocks b on b.comment_id = r.comment_id and b.block_id = r.block_id
-			   where b.position is not null and r.comment_id in (select id from own_comments))
-			+ (select count(*) from message_block_refs r join message_blocks b on b.message_id = r.message_id and b.block_id = r.block_id
-			   where b.position is not null and r.message_id in (select id from own_messages)),
+			+ (select count(*) from ask_block_refs r where r.ask_id in (select id from own_asks))
+			+ (select count(*) from comment_block_refs r where r.comment_id in (select id from own_comments))
+			+ (select count(*) from message_block_refs r where r.message_id in (select id from own_messages)),
 			(select count(*) from in_refs)
 			+ (select count(*) from block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)
 			+ (select count(*) from ask_block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)

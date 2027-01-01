@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -549,8 +548,6 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, after: (*workerAloneRig).awaitCoverageRecount, check: workerAloneSQL(
-		`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
@@ -626,8 +623,8 @@ var workerAloneWork = []workerAloneRow{
 		"TestAStoreWithNoSnapshotWaitsForTheMigrations",
 	}},
 	{job: jobOwedIndexBuild, seed: (*workerAloneRig).seedOwedIndex, check: workerAloneSQL(`select
-		exists (select from schema_migrations where version = 20261222175305)
-		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
+		exists (select from schema_migrations where version = 20261231110458)
+		and exists (select from pg_index where indexrelid = to_regclass('public.graph_tuples_person_nodes_in')
 			and indisvalid and indisready and indislive)`)},
 	{job: jobBootRepairs, seed: (*workerAloneRig).seedDeliveryState, check: workerAloneSQL(`select seeded from event_delivery_rollout`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
@@ -793,7 +790,6 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
-	activation *duty.Hold
 	told       *atomic.Pointer[cipherwire.AccessLosses]
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string

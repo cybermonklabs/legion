@@ -180,6 +180,8 @@ function answerFor(
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v2/references":
+      return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
       return response({
         items: [],

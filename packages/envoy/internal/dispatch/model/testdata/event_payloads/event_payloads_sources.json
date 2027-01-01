@@ -4461,9 +4461,7 @@
     },
     {
       "event_type": "check_in.changed",
-      "files": [
-        "check_in.changed-writer.json"
-      ],
+      "files": ["check_in.changed-writer.json"],
       "payload_members": [
         "change",
         "check_in_id",
@@ -4476,9 +4474,7 @@
     },
     {
       "event_type": "check_in.reminded",
-      "files": [
-        "check_in.reminded-writer.json"
-      ],
+      "files": ["check_in.reminded-writer.json"],
       "payload_members": [
         "check_in_id",
         "due_at",

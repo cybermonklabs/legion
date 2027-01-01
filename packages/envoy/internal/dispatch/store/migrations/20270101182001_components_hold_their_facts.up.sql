@@ -11,8 +11,8 @@
 --   - The facts of a deleted component go at the commit, and only if no component has its key then. At the delete itself
 --     nobody can tell a component that the older release adds again from one that is gone.
 --
--- Every writer of either table, in both releases, first locks the source's row of architecture_sources, and an import locks the
--- rows of all the project's sources. So no two transactions write the facts of one component at a time.
+-- Every writer of either table, in both releases, locks the source's row of architecture_sources before it writes, and an import
+-- locks the rows of all the project's sources. So no two transactions write the facts of one component at a time.
 --
 -- The triggers end in the release whose rollback floor is this one. component_facts goes in the release after it.
 --

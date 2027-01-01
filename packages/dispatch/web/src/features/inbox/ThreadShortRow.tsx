@@ -1,6 +1,5 @@
+import type { MyReplyRow } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { ShortRowFrame, type ShortRowPart } from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -176,6 +175,13 @@ export function ThreadShortRow({
     >
       {(part) => {
         switch (part) {
+          case "actions":
+            return (
+              <>
+                {copy("max-md:-mr-2 max-md:-ml-2")}
+                <DismissControl shown={selected} thread={thread} />
+              </>
+            );
           case "after":
             return after;
           case "check":
@@ -192,17 +198,11 @@ export function ThreadShortRow({
             return inIssue ? copy() : null;
           case "owner":
             return (
-              <>
-                <ThreadOwnerLine
-                  className={`truncate text-sm ${textMutedOnCanvas}`}
-                  sizedByKey
-                  thread={thread}
-                />
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {copy("max-md:-mr-2 max-md:-ml-2")}
-                  <DismissControl shown={selected} thread={thread} />
-                </div>
-              </>
+              <ThreadOwnerLine
+                className={`truncate text-sm ${textMutedOnCanvas}`}
+                sizedByKey
+                thread={thread}
+              />
             );
           case "text":
             return phone && thread.kind !== "agent" ? (

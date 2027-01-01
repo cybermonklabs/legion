@@ -58,7 +58,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
-	r.exec(`drop index issue_task_progress_rules_rule`)
+	r.exec(`drop index graph_tuples_person_nodes_in`)
 }
 
 func (r *workerAloneRig) seedKeyFill() {
@@ -316,30 +316,6 @@ func (r *workerAloneRig) checkRegistry() {
 	})
 }
 
-func (r *workerAloneRig) seedCoverage() {
-	r.activation = takeUpkeepLaneHold(r.t, r.db)
-	for _, stmt := range []string{
-		`delete from search_coverage_counts`,
-		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
-		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_sync_at, last_commit, succeeded_at)
-			values ('ACME', 'acme/coverage', 'main', 77, ` + workerAloneActor + `, now(), '` + takeoverArchitecture + `', now())`,
-		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
-		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
-			select 'ACME', 'coverage', 'Coverage', 'The coverage component prose.', snapshot.id, source.id
-			from architecture_snapshots snapshot, architecture_sources source
-			where snapshot.project_key = 'ACME' and source.repo = 'acme/coverage'`,
-	} {
-		r.exec(stmt)
-	}
-}
-
-func (r *workerAloneRig) awaitCoverageRecount() {
-	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
-	if err := r.activation.Release(r.ctx); err != nil {
-		r.t.Fatalf("let the search upkeep activate: %v", err)
-	}
-}
-
 func (r *workerAloneRig) checkCoverageReport() {
 	r.waitFor("the worker's whole search coverage report", func() bool {
 		return r.p.loggedLine(logLine("dispatch embedqueue: search coverage of a kind", "kind", "document_block")) &&
@@ -350,6 +326,13 @@ func (r *workerAloneRig) checkCoverageReport() {
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_sync_at, last_commit, succeeded_at)
+			values ('ACME', 'acme/display-tree', 'main', 77, ` + workerAloneActor + `, now(), '` + takeoverArchitecture + `', now())`,
+		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
+		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id
+			from architecture_snapshots snapshot, architecture_sources source
+			where snapshot.project_key = 'ACME' and source.repo = 'acme/display-tree'`,
 		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
@@ -381,7 +364,7 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
 			"Display tree withdrawn question?", "Display tree resolution.",
-			"Display tree review.", "Display tree result.", "The coverage component prose.",
+			"Display tree review.", "Display tree result.", "Display tree component prose.",
 		}},
 	} {
 		for _, text := range group.texts {

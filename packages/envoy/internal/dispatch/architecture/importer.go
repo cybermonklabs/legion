@@ -471,6 +471,9 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture import: %w", err)
+	}
 	locked, repos, moved, err := lockProjectSources(ctx, tx, source)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -679,6 +682,9 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture failure record: %w", err)
+	}
 	locked, moved, err := lockSourceRow(ctx, tx, source)
 	if err != nil {
 		return model.ArchitectureSource{}, err

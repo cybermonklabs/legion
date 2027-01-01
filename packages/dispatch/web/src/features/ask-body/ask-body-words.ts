@@ -160,7 +160,11 @@ export const ASK_DECLINE_WORDS = Object.freeze({
   failed: "Could not decline this question. Try again.",
   left: "left",
   note: "Note (optional)",
-  stopped: Object.freeze({ done: "made", what: "your decline" } as const),
+  stopped: Object.freeze({
+    done: "made",
+    late: stillSendingText("decline", "made"),
+    what: "your decline",
+  } as const),
 } as const);
 
 export const ASK_RECORD_WORDS = Object.freeze({

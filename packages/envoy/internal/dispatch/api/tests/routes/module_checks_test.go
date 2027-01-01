@@ -84,10 +84,3 @@ func refusalSpecRunRecordedAt(commit string) func(*testing.T, *testserver.RouteT
 		return tour.SpecRun(t, apitest.NewSpecGitHub(), commit)
 	}
 }
-
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/v2/projects/{key}/spec-check-results": func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key := tour.ProjectOf(t, tour.Issue(t))
-		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: callerPassingResult(t, tour, key)}
-	},
-})
