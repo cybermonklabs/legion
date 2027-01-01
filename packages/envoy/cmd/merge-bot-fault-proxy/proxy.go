@@ -16,6 +16,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -575,7 +576,15 @@ func writeResponse(w http.ResponseWriter, resp *http.Response) {
 	if _, ok := resp.Header["Content-Type"]; !ok {
 		h["Content-Type"] = nil
 	}
-	if resp.ContentLength >= 0 {
+	announced := make([]string, 0, len(resp.Trailer))
+	for name := range resp.Trailer {
+		announced = append(announced, name)
+	}
+	if len(announced) > 0 {
+		slices.Sort(announced)
+		h["Trailer"] = []string{strings.Join(announced, ", ")}
+	}
+	if resp.ContentLength >= 0 && len(announced) == 0 {
 		h.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	w.WriteHeader(resp.StatusCode)
@@ -583,7 +592,11 @@ func writeResponse(w http.ResponseWriter, resp *http.Response) {
 		panic(http.ErrAbortHandler)
 	}
 	for name, values := range resp.Trailer {
-		h[http.TrailerPrefix+name] = values
+		if slices.Contains(announced, name) {
+			h[name] = values
+		} else {
+			h[http.TrailerPrefix+name] = values
+		}
 	}
 }
 
