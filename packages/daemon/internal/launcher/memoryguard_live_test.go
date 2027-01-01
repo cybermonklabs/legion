@@ -273,6 +273,10 @@ print("probe: done", flush=True)
 // The live test needs a dedicated gVisor container with a memory limit.
 // Build it with `bazel build //packages/daemon/internal/launcher:launcher_live_binary` and run that
 // binary as the container's PID 1 with LEGION_MEMORY_GUARD_LIVE=1 and -test.run naming the test.
+// The container also needs python3 and a cgroup v1 memory limit: the test reads
+// /sys/fs/cgroup/memory/memory.limit_in_bytes and memory.usage_in_bytes, and refuses a limit it
+// reads as none. Set the scenario in LEGION_CONTROLLER_LIVE_SCENARIO: grow, mapped, shared, pool,
+// protpool, sharedpool, latepool or band.
 // `//packages/daemon/internal/launcher:launcher_controller_memoryguard_test` checks the
 // controller's kill reports and log lines on fixture cgroup files in CI.
 //
