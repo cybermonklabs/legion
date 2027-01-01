@@ -519,7 +519,7 @@ func TestEachFailedDockerReadingFailsTheStartAndRemovesTheContainer(t *testing.T
 			"UNKNOWN: Docker did not report the image ID of " + fixtureName, "2147483648"},
 		{"an image inspect that fails", func(f *fixture) { f.docker.fail["image"] = errors.New("No such image: " + fixtureImage) },
 			"UNKNOWN: cannot inspect the image " + fixtureImage + ": No such image: " + fixtureImage, "2147483648"},
-		{"an image without an ID", func(f *fixture) { f.docker.imageID = "" },
+		{"an image without an ID", func(f *fixture) { f.docker.localID = "" },
 			"UNKNOWN: cannot inspect the image " + fixtureImage + ": no image ID in the answer of Docker", "2147483648"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -541,7 +541,9 @@ func TestAMissingBridgeAddressFailsTheStart(t *testing.T) {
 		setup func(f *fixture)
 		why   string
 	}{
-		{"no address", func(f *fixture) { f.docker.fail["address"] = errors.New("container has no address on the Docker network bridge") },
+		{"no address", func(f *fixture) {
+			f.docker.fail["address"] = errors.New("container has no address on the Docker network bridge")
+		},
 			"container has no address on the Docker network bridge"},
 		{"an address that is no IP address", func(f *fixture) { f.docker.address = "not-an-address" }, `the address "not-an-address" is no IP address`},
 	} {
@@ -1091,7 +1093,9 @@ func TestARemovalThatFailsExitsOne(t *testing.T) {
 		said  string
 	}{
 		{"a removal that fails", func(f *fixture) {
-			f.change(func(d *fakeDocker) { d.fail["remove"] = errors.New("Error response from daemon: removal of container is already in progress") })
+			f.change(func(d *fakeDocker) {
+				d.fail["remove"] = errors.New("Error response from daemon: removal of container is already in progress")
+			})
 		}, "could not remove " + fixtureName + ": Error response from daemon: removal of container is already in progress"},
 		{"a removal that hangs", func(f *fixture) {
 			f.limits.removal = 300 * time.Millisecond

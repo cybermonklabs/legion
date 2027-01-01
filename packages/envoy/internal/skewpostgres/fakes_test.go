@@ -62,7 +62,7 @@ type fakeDocker struct {
 	host     container.HostConfig
 	id       string
 	image    string
-	imageID  string
+	localID  string
 	address  string
 	logText  string
 	edit     func(*container.InspectResponse)
@@ -79,7 +79,7 @@ func newFakeDocker() *fakeDocker {
 		existing: map[string]bool{},
 		id:       fixtureID,
 		image:    fixtureImageID,
-		imageID:  fixtureImageID,
+		localID:  fixtureImageID,
 		address:  fixtureAddress,
 		fail:     map[string]error{},
 		hang:     map[string]bool{},
@@ -157,7 +157,7 @@ func (d *fakeDocker) imageID(_ context.Context, image string) (string, error) {
 	if image != fixtureImage {
 		return "", fmt.Errorf("no image %s", image)
 	}
-	return d.imageID, nil
+	return d.localID, nil
 }
 
 func (d *fakeDocker) bridgeAddress(_ context.Context, name string) (string, error) {
