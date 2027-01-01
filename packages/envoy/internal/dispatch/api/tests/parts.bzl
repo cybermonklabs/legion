@@ -246,7 +246,6 @@ _PARTS = {
         "one_list_upkeep",
         "one_list_ways",
         "ownerless_comments",
-        "phrase_bound",
         "project_items",
         "word_counts",
     ]
@@ -492,6 +491,10 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "phrase_bound_test": _part(
+        ["phrase_bound"],
         check = _SKIPS_CHECK,
     ),
     "reader_cost_test": _part(
