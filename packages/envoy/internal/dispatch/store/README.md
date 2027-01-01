@@ -1725,7 +1725,7 @@ A post that has keys keeps its project, its owner and its persons, and the proje
 An edit of a later post takes the facts of its writer anew on purpose: with the old ones, the readers of an agent's former project would read its new text.
 
 A broadcast is stored before its copies and takes the projects of its agents from them, so each copy passes its projects on when it is stored.
-No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStoredBeforeItsCopies` holds that order for the server.
+The foreign key `comments_broadcast_id_fkey` refuses a copy whose broadcast is not stored yet.
 
 Three steps of the key fill follow the walks over the tables: `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts`.
 Each goes through the direct posts and stamps a row again that took its keys while the post had none, because a walk passes by a row that looks whole.
