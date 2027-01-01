@@ -242,6 +242,115 @@ test("counter_db ends at its bound when the daemon stops answering", () => {
   });
 });
 
+// The relay-control and tree-stop reads of Postgres and the listener's log. The rig puts the Docker
+// refusal first on PATH, so each read must reach the client through the bounded runner, with the
+// caller's stdin, and end at its bound when the daemon stops answering.
+const readsDaemon = `[ ! -e "$STATE/silent" ] || exec sleep 600
+case $1 in
+  exec) IFS= read -r line; printf 'stdin %s\\n' "$line" >>"$LOG"; cat "$STATE/answer" ;;
+  logs) printf '%s\\n' '{"msg":"settled"}'; printf '%s\\n' 'listener diagnostic' >&2 ;;
+esac`;
+const relayRun = `repo=owner/repo probe_sha=c0ffee probe_pull=7
+printf '{}\\n' >"$evidence/relay-expected.json"`;
+
+test("relay_control_applied reads Dispatch's ledger through the bounded runner", () => {
+  const dir = scene(readsDaemon);
+  writeFileSync(path.join(dir, "state/answer"), '{"suites":[]}\n');
+  const ran = run(
+    dir,
+    singleNodeScript(
+      dir,
+      `${singleNodeFunctions("relay_control_applied")}
+${relayRun}
+jq() { printf 'jq %s\\n' "$(command cat)" >>"$LOG"; }
+status=0
+relay_control_applied || status=$?
+printf 'applied %s %s\\n' "$status" "$(command cat "$evidence/relay-applied.json" 2>&1)" >>"$LOG"`,
+      "5"
+    )
+  );
+  expect(ran.lines).toEqual([
+    "docker exec -i cid psql -U legion -d dispatch -X -qAt -v ON_ERROR_STOP=1 -v repo=owner/repo -v head=c0ffee",
+    "stdin select jsonb_build_object(",
+    'jq {"suites":[]}',
+    'applied 0 {"suites":[]}',
+    "end",
+  ]);
+});
+
+test("relay_control_settled reads the listener's whole log through the bounded runner", () => {
+  const dir = scene(readsDaemon);
+  const ran = run(
+    dir,
+    singleNodeScript(
+      dir,
+      `${singleNodeFunctions("relay_control_settled")}
+${relayRun}
+jq() { command cat; }
+status=0
+relay_control_settled || status=$?
+printf 'settled %s\\n' "$status" >>"$LOG"
+LC_ALL=C sort "$evidence/relay-settlement.jsonl" >>"$LOG"`,
+      "5"
+    )
+  );
+  expect(ran.lines).toEqual([
+    "docker logs listener-test",
+    "settled 0",
+    "listener diagnostic",
+    '{"msg":"settled"}',
+    "end",
+  ]);
+});
+
+test("tree_stop_applied reads the daemon's store through the bounded runner", () => {
+  const dir = scene(readsDaemon);
+  writeFileSync(path.join(dir, "state/answer"), "1|3\n");
+  const ran = run(
+    dir,
+    singleNodeScript(
+      dir,
+      `${singleNodeFunctions("tree_stop_applied")}
+answer=$(tree_stop_applied evt-1) || printf 'tree_stop_applied %s\\n' "$?" >>"$LOG"
+printf 'applied %s\\n' "$answer" >>"$LOG"`,
+      "5"
+    )
+  );
+  expect(ran.lines).toEqual([
+    "docker exec -i cid psql -U legion -d legion -X -v ON_ERROR_STOP=1 -tA -v id=evt-1 -f -",
+    "stdin select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'",
+    "applied 1|3",
+    "end",
+  ]);
+});
+
+for (const read of [
+  "relay_control_applied",
+  "relay_control_settled",
+  "tree_stop_applied",
+] as const) {
+  test(`${read} ends at its bound when the daemon stops answering`, () => {
+    const dir = scene(readsDaemon);
+    writeFileSync(path.join(dir, "state/silent"), "");
+    const ran = run(
+      dir,
+      singleNodeScript(
+        dir,
+        `${singleNodeFunctions(read)}
+${relayRun}
+set -o pipefail
+jq() { command cat >/dev/null; }
+${read} evt-1 >/dev/null || printf '${read} %s\\n' "$?" >>"$LOG"`,
+        "0.5"
+      )
+    );
+    expect({ withinBound: ran.seconds < ENDED_AT_BOUND_S, lines: ran.lines.slice(-2) }).toEqual({
+      withinBound: true,
+      lines: [`${read} 137`, "end"],
+    });
+  });
+}
+
 for (const [fault, injection, publisherStatus] of [
   [
     "read-only journal",

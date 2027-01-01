@@ -971,7 +971,7 @@ start_fixture_dispatch() {
 
 relay_control_applied() {
   local ledger expected="$evidence/relay-expected.json"
-  ledger=$(docker exec -i "$rig_postgres_id" psql -X -qAt -v ON_ERROR_STOP=1 -U legion -d dispatch \
+  ledger=$(rig_psql -i dispatch -X -qAt -v ON_ERROR_STOP=1 \
     -v repo="$repo" -v head="$probe_sha" <<'SQL'
 select jsonb_build_object(
   'suites', (select coalesce(jsonb_agg(jsonb_build_object('id', check_suite_id, 'delivery', delivery)), '[]')
@@ -998,7 +998,7 @@ SQL
 }
 
 relay_control_settled() {
-  docker logs "$listener_container" 2>&1 | jq -Rce \
+  rig_docker logs "$listener_container" 2>&1 | jq -Rce \
     --arg owner "${repo%/*}" --arg repo "${repo#*/}" --arg number "$probe_pull" --arg sha "$probe_sha" '
       fromjson? | select(.msg == "checks settlement published" and
         (.owner | ascii_downcase) == ($owner | ascii_downcase) and
@@ -1609,7 +1609,7 @@ tree_stop_watch_stop() {
 
 tree_stop_applied() {
   printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
-    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+    rig_psql -i legion -X -v ON_ERROR_STOP=1 -tA -v id="$1" -f - 2>&1
 }
 
 tree_stop_applied_late() {
