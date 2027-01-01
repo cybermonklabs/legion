@@ -397,7 +397,7 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		from, to int
 	}{
 		{"the first level", noLevel, 0},
-		{"a first raise", noLevel, 1},
+		{"a first raise", noLevel, natslevel.Newest()},
 		{"a raise", 0, 1},
 		{"level 1 to 2", 1, 2},
 		{"level 2 to 3", 2, 3},
@@ -473,6 +473,56 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 			older[2].awaitRefused(t, "the hub to refuse an older service that starts late")
 			h.requireSignIns(t, "after an older service started late")
 			require.Equal(t, before, signed(), "older services signed clients in at level %d", move.to)
+		})
+	}
+}
+
+// TestLoginLevelHubTakesAFirstRaiseBack restarts one of three servers with the newest level, and then
+// takes the level out of the file again. Where all servers read one file, another one that restarts by
+// itself in between takes the level too, and keeps it until it restarts again. The login service on the
+// third server signs the first server's clients in too, so a second one connects to the first server
+// alone: only its own sign-ins show that a service works at the level.
+func TestLoginLevelHubTakesAFirstRaiseBack(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name      string
+		restarted []int
+	}{
+		{"one server restarted", []int{0}},
+		{"another server restarted by itself", []int{0, 1}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			h := startLevelHubs(t, noLevel)
+			first, decisions := startLevelService(t, h.cluster.URLs()[:1], h.keys)
+			third, _ := startLevelService(t, h.cluster.URLs()[2:], h.keys)
+			levels := []int{noLevel, noLevel, noLevel}
+			move := func(name string, level, answersAt int) {
+				stop := h.signIns(t)
+				h.reload(t, level, false, levels...)
+				stop()
+				h.requireQuiet(t, name+": the file reached every running server")
+				for _, index := range run.restarted {
+					stop := h.signIns(t)
+					h.restart(t, index, level)
+					stop()
+					levels[index] = level
+					h.requireLevels(t, levels...)
+					h.requireQuiet(t, fmt.Sprintf("%s: server %d restarted", name, index))
+				}
+				requireLoginLevel(t, first, answersAt)
+				require.Equal(t, h.cluster.URLs()[0], hubConn(t, first).ConnectedUrl())
+				requireLoginLevel(t, third, 0)
+				before := decisions.total()
+				testwait.Until(t, name+": the first server's own login service to sign a client in", func() (int, bool) {
+					h.requireSignIns(t, name)
+					signed := decisions.total() - before
+					return signed, signed > 0
+				})
+			}
+			move("the raise", natslevel.Newest(), natslevel.Newest())
+			move("the way back", noLevel, 0)
+			h.requireLevels(t, noLevel, noLevel, noLevel)
 		})
 	}
 }
