@@ -267,6 +267,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
+	} else if p.Mergeable == "MERGEABLE" && merge != nil && len(merge.Parents.Nodes) == 2 && merge.Parents.Nodes[1].OID == p.Head &&
+		repo.trunk != "" && p.BaseRef == repo.trunk {
+		out.Conflict, out.Base = p.Mergeable, merge.Parents.Nodes[0].OID
 	}
 	if out.NonCandidate && !repo.readsReviewCheckPolicy(p) {
 		return out
