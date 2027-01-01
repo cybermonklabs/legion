@@ -290,8 +290,8 @@ func blockRefCarries(fromKind, alias string) string {
 // and a block's membership of its document stays in_document.
 func TupleKinds() []string {
 	kinds := slices.Concat([]string{
-		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
-		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
+		graphstore.TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
+		graphstore.TupleFollowedBy, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
 	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
@@ -382,8 +382,9 @@ func liveVisibleNodeOf(kindExpr, address string) string {
 
 // liveNode is the one read of the node's row that liveVisibleNode and liveVisibleNodeOf make: the
 // row of the node kindExpr and address name, aliased live, whose state is not gone and which
-// visible, the predicate of the node over live, holds. It ends in `offset 0` for both, so it stays
-// a subplan probed by the node's primary key, for the reason liveVisibleNode gives.
+// visible, a predicate of the node, holds: one over live, or one that reads the node by its address.
+// It ends in `offset 0` for both, so it stays a subplan probed by the node's primary key, for the
+// reason liveVisibleNode gives.
 func liveNode(kindExpr, address, visible string) string {
 	return `exists (select 1 from graph_nodes live
 		where live.kind = ` + kindExpr + ` and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
@@ -777,7 +778,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
-		`t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`t.kind <> '`+graphstore.TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
 		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
@@ -787,7 +788,7 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
+	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+graphstore.TupleShaped+`'`, "")
 }
 
 // carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a

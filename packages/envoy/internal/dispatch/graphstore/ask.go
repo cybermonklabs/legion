@@ -65,9 +65,14 @@ func AskFacts(id, project string, parties []string, author model.Actor, at time.
 	return nodes, tuples
 }
 
-func askRelations(places AskPlaces) [3]struct{ kind, address string } {
-	return [3]struct{ kind, address string }{
-		{TupleAnchoredTo, places.Anchor}, {TupleOwnedBy, places.Owner}, {TuplePartOf, places.Document},
+type askRelation struct {
+	kind    LinkKind
+	address string
+}
+
+func askRelations(places AskPlaces) [3]askRelation {
+	return [3]askRelation{
+		{LinkAnchoredTo, places.Anchor}, {LinkOwnedBy, places.Owner}, {LinkPartOf, places.Document},
 	}
 }
 
@@ -77,7 +82,7 @@ func askRelations(places AskPlaces) [3]struct{ kind, address string } {
 // (askRelations), which an ask in a document's text holds; such an ask takes no place in the tree.
 func PlacedUnder(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
 	return Tuple{
-		FromKind: kind, FromID: id, Kind: TuplePartOf, ToKind: toKind, ToID: toID,
+		FromKind: kind, FromID: id, Kind: LinkPartOf, ToKind: toKind, ToID: toID,
 		At: at, Who: who, SourceEvent: event, Asserted: true,
 	}
 }
@@ -91,7 +96,7 @@ const TupleRespondsTo = "responds_to"
 // toKind/toID.
 func RespondedTo(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
 	return Tuple{
-		FromKind: kind, FromID: id, Kind: TupleRespondsTo, ToKind: toKind, ToID: toID,
+		FromKind: kind, FromID: id, Kind: LinkRespondsTo, ToKind: toKind, ToID: toID,
 		At: at, Who: who, SourceEvent: event, Asserted: true,
 	}
 }

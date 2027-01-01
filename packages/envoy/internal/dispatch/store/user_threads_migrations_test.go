@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const beforeUserThreads = 94
-
 type userThread struct {
 	kind        string
 	unread      bool
@@ -39,12 +37,13 @@ func insertReturningID(t *testing.T, store *Store, query string, args ...any) st
 	return id
 }
 
-func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
+func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeUserThreads)
+	store := openTestStore(t)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
 			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -84,13 +83,10 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Nice.')
 		returning id::text`, file)
 
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateOlderRows(t, store)
-
 	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
-		if !ok || row.kind != want.kind || row.unread {
-			t.Fatalf("seeded %s row = %+v (found %v), want a read %s row", want.kind, row, ok, want.kind)
+		if !ok || row.kind != want.kind || !row.unread {
+			t.Fatalf("%s row after a session's reply = %+v (found %v), want an unread %s row", want.kind, row, ok, want.kind)
 		}
 	}
 	for _, thread := range []string{direct, fileComment} {
@@ -153,92 +149,15 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	}
 }
 
-func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeUserThreads+1)
-	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
-		insert into issues (key, project_key, number, title, created_by, rank)
-			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("seed issue: %v", err)
-	}
-	comment := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?')
-		returning id::text`)
-	reply := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Yes.', $1)
-		returning id::text`, comment)
-	if row, ok := readUserThread(t, store, "alice", comment); !ok || !row.unread {
-		t.Fatalf("before the seed: %+v (found %v), want the trigger's unread row", row, ok)
-	}
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateOlderRows(t, store)
-	row, ok := readUserThread(t, store, "alice", comment)
-	if !ok || row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
-		t.Fatalf("after the seed: %+v (found %v), want a read row naming %s", row, ok, reply)
-	}
-}
-
-func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeUserThreads)
-	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
-		insert into issues (key, project_key, number, title, created_by, rank)
-			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("seed issue: %v", err)
-	}
-	root := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?')
-		returning id::text`)
-	migrateAbove(t, store, beforeUserThreads, beforeUserThreads+3)
-
-	seed, err := migrationFiles.ReadFile("migrations/0098_user_threads_seed.up.sql")
-	if err != nil {
-		t.Fatalf("read the seed: %v", err)
-	}
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(seed)); err != nil {
-		t.Fatalf("run the seed: %v", err)
-	}
-	reply := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Yes.', $1)
-		returning id::text`, root)
-	if _, err := tx.Exec(ctx, `insert into schema_migrations (version) values ($1)`, beforeUserThreads+4); err != nil {
-		t.Fatalf("record the seed: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
-	}
-	if row, ok := readUserThread(t, store, "alice", root); !ok || row.unread || row.lastReplyID != nil {
-		t.Fatalf("after the raced seed: %+v (found %v), want the read row that missed the reply", row, ok)
-	}
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateOlderRows(t, store)
-	row, ok := readUserThread(t, store, "alice", root)
-	if !ok || !row.unread || row.lastReplyID == nil || *row.lastReplyID != reply {
-		t.Fatalf("after the catch-up: %+v (found %v), want an unread row naming %s", row, ok, reply)
-	}
-}
-
-// TestUserThreadsCountAnAnswerAsAWrite stores an answered ask before the user threads. Once the database is migrated
-// to the head, the asker's and the answerer's rows are read and the asker's row names the ask; a new answer makes the
+// TestUserThreadsCountAnAnswerAsAWrite stores an answered ask. The asker's and the answerer's rows are read and the asker's row names the ask; a new answer makes the
 // asker's row unread, and the asker's own reply makes it read again.
 func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeUserThreads)
+	store := openTestStore(t)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
 			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -249,15 +168,13 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which region?', 'answered',
 			jsonb_build_object('user', 'bob', 'selected', '["eu-west-1"]'::jsonb, 'at', now() - interval '1 hour'))
 		returning id::text`)
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateOlderRows(t, store)
 	for _, login := range []string{"alice", "bob"} {
 		if row, ok := readUserThread(t, store, login, ask); !ok || row.unread {
-			t.Fatalf("%s's row after the deploy: %+v (found %v), want read", login, row, ok)
+			t.Fatalf("%s's row of the answered ask: %+v (found %v), want read", login, row, ok)
 		}
 	}
 	if row, _ := readUserThread(t, store, "alice", ask); row.lastReplyID == nil || *row.lastReplyID != ask {
-		t.Fatalf("alice's row after the deploy: %+v, want it to name the answer (the ask)", row)
+		t.Fatalf("alice's row of the answered ask: %+v, want it to name the answer (the ask)", row)
 	}
 
 	if _, err := store.Pool.Exec(ctx, `
@@ -280,16 +197,15 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	}
 }
 
-// TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes stores a root message, a chain of 64 replies below it and
-// alice's reply to the last of them before the user threads. Once the database is migrated to the head, alice's
-// seeded row is the message 64 steps up from her reply, where the trigger's walk stops too, and not the root; the
-// trigger's row of her later reply there is the same row.
-func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
+// TestUserThreadsStopTheMessageWalkAfter64Steps stores a root message, a chain of 64 replies below it and alice's
+// reply to the last of them. Alice's row is the message 64 steps up from her reply, and not the root; the row of her
+// later reply there is the same row.
+func TestUserThreadsStopTheMessageWalkAfter64Steps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeUserThreads)
+	store := openTestStore(t)
 	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
 			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -306,15 +222,11 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
 		returning id::text`, chain[64])
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	if _, ok := readUserThread(t, store, "alice", chain[0]); ok {
-		t.Fatalf("the seed walked past 64 steps to the root")
+		t.Fatalf("the trigger walked past 64 steps to the root")
 	}
 	if _, ok := readUserThread(t, store, "alice", chain[1]); !ok {
-		t.Fatalf("the seed did not stop at the root 64 steps up")
+		t.Fatalf("the trigger did not stop at the message 64 steps up")
 	}
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
@@ -324,7 +236,7 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 		t.Fatalf("count alice's threads: %v", err)
 	}
 	if threads != 1 {
-		t.Fatalf("alice has %d threads, want the seed's and the trigger's to be one", threads)
+		t.Fatalf("alice has %d threads, want one for both replies", threads)
 	}
 }
 
