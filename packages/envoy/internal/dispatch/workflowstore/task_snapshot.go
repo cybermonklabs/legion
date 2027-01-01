@@ -52,9 +52,7 @@ type taskAttemptState struct {
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
 	revokedByFold    bool
-	// The import of a legacy workflow, or a continuation of it, holds the attempt
-	// (TaskWorkflow.ConvertedMerger).
-	imported bool
+	imported         bool
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.

@@ -808,7 +808,6 @@ func (p pullLaunches) endFirstLaunchAndMoveHead(t *testing.T, attempt, team, ses
 	p.see(t, apitest.LifecycleNextHead)
 }
 
-// wantPlacedAtMovedHead returns the placement of a launch that it wants placed, or nil.
 func (p pullLaunches) wantPlacedAtMovedHead(t *testing.T, launched *httptest.ResponseRecorder, want int, workspace string) *report.Placement {
 	t.Helper()
 	response := apitest.WantStatus(t, "the launch at the pull request's present head", launched, want)
