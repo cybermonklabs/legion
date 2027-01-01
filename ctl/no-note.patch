@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/hooks/session-hook.ts b/packages/claude-envoy/hooks/session-hook.ts
+--- a/packages/claude-envoy/hooks/session-hook.ts
++++ b/packages/claude-envoy/hooks/session-hook.ts
+@@ -236,7 +236,7 @@
+   if (pluginData === undefined) return keepSources(input, { kind: "unknown" })
+   const handoff = sessionHandoffFile(pluginData, process.ppid)
+   let previous: ServedBefore = { kind: "unknown" }
+-  if (input.source === "clear") {
++  if (input.source === "never") {
+     await noteClearedSession(pluginData, handoff, input.session_id).catch((error: unknown) => {
+       process.stderr.write(
+         `envoy: could not record which session this one replaces — ${messageFor(error)}\n`,

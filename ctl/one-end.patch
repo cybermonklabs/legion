@@ -1,0 +1,15 @@
+diff --git a/packages/claude-envoy/src/mod-session.ts b/packages/claude-envoy/src/mod-session.ts
+--- a/packages/claude-envoy/src/mod-session.ts
++++ b/packages/claude-envoy/src/mod-session.ts
+@@ -482,8 +482,9 @@
+     const rowEnd = rowEndOf(event)
+     if (rowEnd !== undefined && "uuids" in event) {
+       for (const uuid of event.uuids) {
+-        rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
+-        for (const message of open) if (message.row === uuid) endRow(message, rowEnd)
++        const ended = [...open].find(({ row }) => row === uuid)
++        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
++        else endRow(ended, rowEnd)
+       }
+     }
+     if (event.kind === "rows-waiting") {
