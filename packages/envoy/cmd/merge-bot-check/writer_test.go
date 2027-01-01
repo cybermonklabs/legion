@@ -144,6 +144,18 @@ func stackPartial(r *writerRecord) {
 	r.OpenPulls = append(r.OpenPulls, open)
 }
 
+// mergedWhileTheBotPostedFailure gives #104's merge two journal rows: the row of the bot's call,
+// whose failure the bot posted while GitHub merged, and the row that then counted that merge.
+func mergedWhileTheBotPostedFailure(r *writerRecord) {
+	call := &r.Journal[1]
+	call.Action, call.ConfirmedAt, call.FailurePostedAt = "failure_posted", nil, atp("2026-12-22T03:00:05Z")
+	r.Journal = slices.Insert(r.Journal, 2, writerJournalRow{
+		ID: 4, Staging: call.Staging, Action: "found_done", MainBefore: call.MainBefore,
+		Layers:     []mergebot.MergeLayer{{Number: 104, Head: sha("a104"), Commit: sha("c104")}},
+		IntendedAt: at("2026-12-22T03:01:00.2Z"), ConfirmedAt: atp("2026-12-22T03:01:00.6Z"),
+	})
+}
+
 func runWriter(t *testing.T, r writerRecord) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -275,6 +287,16 @@ func TestWriterFromFile(t *testing.T) {
 			other := r.Journal[1]
 			other.ID = 5
 			r.Journal = slices.Insert(r.Journal, 2, other)
+		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
+		{"merge-in-a-failure-row-and-its-count", "day-pass", mergedWhileTheBotPostedFailure, 0, "main: 3 commits on 2026-12-22"},
+		{"merge-in-two-rows-at-other-heads", "day-pass", func(r *writerRecord) {
+			mergedWhileTheBotPostedFailure(r)
+			r.Journal[2].Layers[0].Head = sha("a1f4")
+			r.Checks[sha("a1f4")] = []writerCheckRun{}
+		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
+		{"merge-in-two-rows-of-other-stagings", "day-pass", func(r *writerRecord) {
+			mergedWhileTheBotPostedFailure(r)
+			r.Journal[2].Staging = "019b4a00-0000-7000-8000-000000000009"
 		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
 		{"squash-two-parents", "day-pass", func(r *writerRecord) { commitOf(r, sha("c104")).Parents = []string{sha("c103"), sha("d0d0")} }, 1, "#104's squash commit " + sha("c104") + " has 2 parents, not one"},
 		{"layer-commit-off-main", "day-pass", func(r *writerRecord) { r.Journal[1].Layers[0].Commit = sha("c1ff") }, 1, "#104's squash commit " + sha("c1ff") + " is not on main's first-parent history"},
