@@ -5,6 +5,7 @@
   "cluster": "build-cluster",
   "project": "build-project",
   "namespace": "builds-ns",
+  "read_at": "2026-12-16T06:00:00Z",
   "stagings": [
     {
       "id": "a1000000-0000-4000-8000-000000000000",

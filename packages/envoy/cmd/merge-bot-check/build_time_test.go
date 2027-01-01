@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const buildWeekEnd = "2026-12-16T05:00:00Z"
@@ -244,6 +246,10 @@ func TestBuildTimeFromFile(t *testing.T) {
 		fault string
 	}{
 		{"pass", nil, 0, "launch 1 of staging a100000b-0000-4000-8000-00000000000b never pushed"},
+		// A read that began before the week's end may miss runs of its last minutes (review 6584002954, 1).
+		{"read-before-the-weeks-end", setField("read_at", "2026-12-16T04:59:59Z"), 3,
+			"the reading began at 2026-12-16T04:59:59Z, before the window's end 2026-12-16T05:00:00Z"},
+		{"read-time-not-recorded", setField("read_at", nil), 3, "the record holds no time at which its reading began"},
 		{"legacy-recording-without-manager-uids", func(m map[string]any) {
 			for _, s := range buildStagings(m) {
 				if s.(map[string]any)["tester"] != "build" {
@@ -557,6 +563,47 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 		if len(got) != len(fixture[key].([]any)) {
 			t.Errorf("recorded %d %s, want %d", len(got), key, len(fixture[key].([]any)))
 		}
+	}
+	if at, _ := recorded["read_at"].(string); at == "" {
+		t.Errorf("the record holds no read_at: %s", b)
+	}
+}
+
+// A live read of a window that has not ended is UNKNOWN: review 6584002954's probe, a read on
+// 1 January of the 60 days from 9 December.
+func TestBuildTimeLiveReadOfAnOpenWindowIsUnknown(t *testing.T) {
+	fixture := readFixture[map[string]any](t, "build-time", "week")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/merge-bot/staging":
+			serveBuildTimeStagings(w, fixture, r.URL.Query().Get("day"))
+		case "/repos/acme/widgets/activity":
+			activity := append(slices.Clone(fixture["activity"].([]any)),
+				map[string]any{"id": 3, "ref": "refs/heads/main", "timestamp": "2026-12-08T20:00:00Z", "activity_type": "push"})
+			_ = json.NewEncoder(w).Encode(activity)
+		default:
+			t.Errorf("unexpected read %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	t.Setenv("DISPATCH_TOKEN", "")
+	fakeGcloud(t, gcloudLog(t, fixture["plan_jobs"].([]any)))
+	fake := clocktest.New(time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))
+	fake.MoveAtEachArm(t)
+	previous := requestClock
+	requestClock = fake
+	defer func() { requestClock = previous }()
+	record := filepath.Join(t.TempDir(), "build-time.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), timeProbeArgs("--from", "2026-12-09T05:00:00Z", "--days", "60", "--github-api", server.URL, "--record", record), &stdout, &stderr)
+	const want = "UNKNOWN: the reading began at 2027-01-01T12:00:00Z, before the window's end 2027-02-07T05:00:00Z"
+	if text := stdout.String() + stderr.String(); code != 3 || !strings.Contains(text, want) || strings.Contains(text, "PASS") {
+		t.Fatalf("live exit = %d, want 3 naming %q: %s", code, want, text)
+	}
+	if code, text := replay(t, "build-time", record); code != 3 || !strings.Contains(text, want) {
+		t.Fatalf("replay exit = %d, want 3 naming %q: %s", code, want, text)
 	}
 }
 
