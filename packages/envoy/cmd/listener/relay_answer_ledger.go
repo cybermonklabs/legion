@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -24,6 +25,10 @@ const (
 
 func relayAnswerKey(streamID string, sequence uint64, storedAt time.Time) string {
 	return contracts.RelayAnswerKeyPrefix + streamID + "." + strconv.FormatUint(sequence, 10) + "." + strconv.FormatInt(storedAt.UnixNano(), 10)
+}
+
+func takesRelayAnswerKey(item contracts.Envelope) bool {
+	return strings.HasPrefix(bus.MsgIDKey(item).String(), contracts.RelayAnswerKeyPrefix)
 }
 
 func (m *sessionRelays) answerLedger() *dedupe.KV {

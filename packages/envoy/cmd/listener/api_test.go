@@ -3251,7 +3251,7 @@ func TestPublishHandler_RejectsReservedDedupeKeyPrefix(t *testing.T) {
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
-	for _, prefix := range []string{roleForwardDedupePrefix, contracts.RelayAnswerKeyPrefix} {
+	for _, prefix := range []string{roleForwardDedupePrefix} {
 		for _, topic := range []string{
 			"notifications.team.example-team.reserved-prefix",
 			contracts.RoleTopicPrefix + "reserved-prefix-unheld",
@@ -3279,6 +3279,50 @@ func TestPublishHandler_RejectsReservedDedupeKeyPrefix(t *testing.T) {
 				}
 				nothingHeardBefore(t, probe, "the rejected publish")
 			})
+		}
+	}
+}
+
+func TestPublishHandlerTakesACallersKeyThatBeginsWithTheRelayPrefix(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	const topic = "notifications.team.example-team.relay-prefix"
+	probe, err := client.Conn.SubscribeSync(topic)
+	if err != nil {
+		t.Fatalf("subscribe topic probe: %v", err)
+	}
+	t.Cleanup(func() { _ = probe.Unsubscribe() })
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+	publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello","dedupe_key":"`+contracts.RelayAnswerKeyPrefix+`publish.abc"}`)))
+	if recorder.Code/100 != 2 {
+		t.Fatalf("status = %d, want the publish taken: the ledger keys a caller's message under %s, so a key of %s cannot name a relay's answer; body = %s",
+			recorder.Code, contracts.CallerKeyPrefix, contracts.RelayAnswerKeyPrefix, recorder.Body.String())
+	}
+	if _, err := probe.NextMsg(5 * time.Second); err != nil {
+		t.Fatalf("the taken publish did not reach %s: %v", topic, err)
+	}
+}
+
+func TestOnlyAKeyTheLedgerKeepsAsItIsMayNotBeginWithTheRelayPrefix(t *testing.T) {
+	t.Parallel()
+	key := contracts.RelayAnswerKeyPrefix + "stream.1.2"
+	for _, row := range []struct {
+		item    contracts.Envelope
+		refused bool
+	}{
+		{contracts.Envelope{Source: "agent", Topic: "notifications.team.example", DedupeKey: key}, false},
+		{contracts.Envelope{Topic: "notifications.team.example", DedupeKey: key}, false},
+		{contracts.Envelope{Source: contracts.ProgramSource, Topic: "notifications.team.example", DedupeKey: key}, false},
+		{contracts.Envelope{Source: "github", Topic: "notifications.team.example", DedupeKey: key}, true},
+		{contracts.Envelope{Source: "dispatch", Topic: "notifications.team.example", DedupeKey: key}, true},
+	} {
+		if got := takesRelayAnswerKey(row.item); got != row.refused {
+			t.Errorf("source %q with dedupe_key %q: refused %t, want %t: the ledger keys it as %q", row.item.Source, key, got, row.refused, bus.MsgIDKey(row.item).String())
 		}
 	}
 }

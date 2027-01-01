@@ -584,7 +584,7 @@ An explicit `ids` list with `include=unresponsive` refuses an unrecorded candida
 It excludes standing entries before that check, so a title filter that omits an authorized standing entry still answers an empty list.
 The implicit gone-session scan and unrestricted callers keep their existing behavior.
 
-The publish route refuses, with `400` naming `dedupe_key`, `dedupe_key` values beginning with `relay.`, and those beginning with `agent.takeover.` except in a message that the role service hands over from Dispatch: a take-over gives an `agent.takeover.` key to an event of Dispatch's, and Dispatch sends that event again under it.
+The publish route refuses, with `400` naming `dedupe_key`, a `dedupe_key` beginning with `relay.` in a message whose key the delivery ledger keeps as it is (a publisher's own source, `bus.MsgIDKey`; every other caller's key is kept under `envoy.caller.`, so it cannot name a relay's answer), and one beginning with `agent.takeover.` except in a message that the role service hands over from Dispatch: a take-over gives an `agent.takeover.` key to an event of Dispatch's, and Dispatch sends that event again under it.
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 `agent.takeover.` and `takeover` belong to the listener's takeover copies, and `relay.` to its delivery-ledger records of a session's answers (`contracts.RelayAnswerKeyPrefix`).
 The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's own subject as its origin.
