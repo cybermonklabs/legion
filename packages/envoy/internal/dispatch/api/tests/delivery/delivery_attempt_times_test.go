@@ -575,7 +575,7 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 			comment, _ := rig.Mention(t, t.Name(), "session:s-takes")
 			if _, err := rig.database.Pool.Exec(t.Context(), `
 				update comment_deliveries
-				set state = 'failed', error = $2, claimed_at = null, requested_by = case when $3 then '5'::jsonb end
+				set state = 'failed', error = $2, claimed_at = case when $3 then '-infinity'::timestamptz end
 				where comment_id = $1
 			`, comment, conversations.UndeliverableMentionGoneForTest, unreadable); err != nil {
 				t.Fatalf("fail the attempt as the delivery sweep does: %v", err)
@@ -583,8 +583,15 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 			target := apitest.CommentListOf(rig.issue)
 			before := testserver.CommentListValidator(t, rig.handler, target, "GET "+target+" with the attempt failed")
 			intent := testserver.IntentsOf(t, rig.database, comment)[0]
+			relay := api.ServerBackgroundForTest(rig.served).RelayIntent
+			if unreadable {
+				var scanErr pgx.ScanArgError
+				if _, err := relay(t.Context(), intent, nil, model.Fence{}); !errors.As(err, &scanErr) {
+					t.Fatalf("read the attempt with an infinite claim time: got %v, want a scan error", err)
+				}
+			}
 			intent.PastBound = unreadable
-			if _, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil {
+			if _, err := relay(t.Context(), intent, nil, model.Fence{}); err != nil {
 				t.Fatalf("end the intent of the failed attempt: %v", err)
 			}
 			testserver.RequireMovedValidator(t, rig.handler, target, before, "the intent of the failed attempt ended")
