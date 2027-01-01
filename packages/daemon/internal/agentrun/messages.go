@@ -169,14 +169,15 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 
 // commandWaits says whether these blocks are a command of the program, and the program keeps a message of a turn that
 // is over. It gives such a message to the model after a command too, and no client sees that work. known is false
-// while the runner still looks whether the model read the message.
+// while the runner still looks whether the model read the message, and until the turn starts that the message gets.
 func (r *runner) commandWaits(blocks []acp.ContentBlock) (held, known bool) {
 	if !r.commands[commandIn(blocks)] || !r.program.Keeps() {
 		return false, true
 	}
+	_, due := r.journal.Unread()
 	for _, m := range r.messages {
 		if m.steered && !m.turn.runs() {
-			held, known = true, known || m.waiting
+			held, known = true, known || m.waiting && !due
 		}
 	}
 	return held, known || !held
@@ -328,6 +329,10 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return false
 	case m.steered && r.program.Keeps():
 		if read && !m.waiting {
+			if err := r.failure(r.journal.Keep(id)); err != nil {
+				r.log.Error("the journal does not say that the program keeps a message", "message", id, "error", err)
+				return false
+			}
 			m.waiting = true
 			r.hub.MessageState(id, legionacp.MessageWaiting)
 			r.notify()

@@ -485,9 +485,14 @@ func (j *Journal) Save() error {
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
 // runs go, except the newest end of the present conversation, which the launcher tells to a client that
-// follows it. An open turn stays open: the caller reads it first, and ends it as interrupted.
+// follows it. An open turn stays open: the caller reads it first, and ends it as interrupted. What Keep recorded goes,
+// also when the key is the present one: the program that had the messages is gone.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
+		for id, m := range s.Messages {
+			m.Kept = false
+			s.Messages[id] = m
+		}
 		if s.Run == run {
 			return nil
 		}
@@ -645,9 +650,21 @@ func (j *Journal) Unfound() []string {
 	return messages
 }
 
-// Unread gives the messages of which Message says that they are unread. Only Seen and another conversation change
-// that. due says whether a turn is to start by itself that points to them: one of them had no such turn yet, and
-// Halted does not hold it back.
+// Keep records that the program still has a message that went into a turn that is over, and gives it to the model with
+// the next prompt. The conversation does not show the message, and Unread gives it all the same, until the next run.
+func (j *Journal) Keep(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if m := s.Messages[message]; m.Inside && m.Proof == "" {
+			m.Kept = true
+			s.Messages[message] = m
+		}
+		return nil
+	})
+}
+
+// Unread gives the messages of which Message says that they are unread, and those that Keep recorded. Only Seen and
+// another conversation change that, and for one that Keep recorded and that has no proof, the next run. due says whether
+// a turn is to start by itself that points to them: one of them had no such turn yet, and Halted does not hold it back.
 func (j *Journal) Unread() (messages []string, due bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

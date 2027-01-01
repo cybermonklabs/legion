@@ -188,7 +188,8 @@ type Dispatch interface {
 //
 // Keeps says whether the program keeps a message that it took during a turn, when the turn ends before the
 // model read it, and gives it to the model with the next prompt. The runner does not give it such a message again
-// while the program lives, and starts no command of the program while it keeps one.
+// while the program lives, and starts no command of the program while it keeps one. Unless a stop holds the message, the
+// runner sends that prompt itself, with none of the message's words.
 //
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program

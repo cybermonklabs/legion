@@ -59,6 +59,7 @@ type entry struct {
 	Dropped      bool               `json:"dropped,omitempty"`
 	Own          bool               `json:"own,omitempty"`
 	Inside       bool               `json:"inside,omitempty"`
+	Kept         bool               `json:"kept,omitempty"`
 	Pointed      string             `json:"pointed,omitempty"`
 	Alone        bool               `json:"alone,omitempty"`
 	Lost         int                `json:"lost,omitempty"`
@@ -76,13 +77,13 @@ func (m entry) went(now time.Time) time.Time {
 
 func (m entry) into() bool { return m.Inside && m.Proof == "" && !m.Client }
 
-func (m entry) unread() bool { return m.Inside && m.Proof != "" }
+func (m entry) unread() bool { return m.Inside && (m.Kept || m.Proof != "") }
 
 func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !m.unread() }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, Pointed: m.Pointed, At: now}
 	}
 }
 

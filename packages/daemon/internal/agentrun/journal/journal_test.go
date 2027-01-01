@@ -567,6 +567,45 @@ func TestAnUnreadMessageIsKeptUntilTheModelAnswered(t *testing.T) {
 	r.wantMessage("in a new run after the answer", "inside", Message{})
 }
 
+func TestAMessageThatTheProgramKeepsIsUnreadUntilTheNextRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.NewRun("run-1"))
+	turn := r.begin("own")
+	r.steer("kept", "")
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.wantUnread("before Keep", false)
+	for _, message := range []string{"kept", "own", "a message that nobody knows"} {
+		r.must(r.Keep(message))
+	}
+	r.reopen()
+	r.wantUnread("after Keep", true, "kept")
+	r.wantMessage("after Keep", "a message that nobody knows", Message{})
+
+	r.end(r.points(), launcherwire.EndReasonInterrupted)
+	r.wantUnread("after a death in the turn that points to it", true, "kept")
+	points := r.points()
+	r.wantUnread("in the next one", false, "kept")
+	r.must(r.Shown(turn, "kept"))
+	r.end(points, launcherwire.EndReasonFailed)
+	r.reopen()
+	r.wantUnread("after the conversation showed it, and the turn failed", false, "kept")
+	r.must(r.NewRun("run-2"))
+	r.wantUnread("in the next run, with its proof", false, "kept")
+	r.must(r.Seen("kept"))
+	r.wantUnread("after an answer", false)
+
+	turn = r.begin("")
+	r.steer("lost", "")
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.must(r.Keep("lost"))
+	r.wantUnread("before the program died", true, "lost")
+	r.must(r.NewRun("run-2"))
+	r.reopen()
+	r.wantUnread("after the program died", false)
+	r.wantUnfound("after the program died", "lost")
+}
+
 func (r *rig) points() string {
 	r.t.Helper()
 	turn, err := r.BeginTurn(KindPointing, "", "", 0, false)
