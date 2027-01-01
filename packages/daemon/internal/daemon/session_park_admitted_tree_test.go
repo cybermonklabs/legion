@@ -40,10 +40,19 @@ import (
 )
 
 const (
-	admittedParkSession    = "ses-other"
-	admittedParkProven     = "ses-proven-park"
-	admittedParkExit       = 60 * time.Second
-	admittedParkQuiet      = 3 * time.Second
+	admittedParkSession = "ses-other"
+	admittedParkProven  = "ses-proven-park"
+	admittedParkExit    = 60 * time.Second
+	admittedParkQuiet   = 3 * time.Second
+	// admittedParkStartQuiet is how long the rig watches for a role process start that must not come after a
+	// Dispatch message the daemon took. A start that a message the daemon took calls for shows well inside it:
+	// the scratch control in TestAParkReplayedAfterALawfulResumeStopsNothing that moves the child to todo at that
+	// point sees the child's start inside this window and fails.
+	admittedParkStartQuiet = 1500 * time.Millisecond
+	// admittedParkStopQuiet is how long the rig watches a fresh worker that a replay must not end. A stop that a
+	// message the daemon took calls for ends the worker well inside it: the scratch control that parks the root
+	// instead of the replay sees the worker end inside this window and fails.
+	admittedParkStopQuiet  = time.Second
 	admittedParkSweep      = 2 * time.Second
 	admittedParkPoll       = 50 * time.Millisecond
 	admittedParkRoundGrace = 2 * time.Second
@@ -60,6 +69,8 @@ type admittedParkRig struct {
 	teams  map[string]admittedParkTeam
 	active []string
 	takes  *admittedParkTakes
+	// taskRoles names the role of each issue's own task claim that taskSettled found.
+	taskRoles map[string]string
 }
 
 type admittedParkTree struct {
@@ -302,20 +313,24 @@ func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) 
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.root, status, answerNote(answer))
 	}
 	settled(t, p.api, "readmit "+tree.root+" after the person's resume", func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.root) })
-	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts }) {
+	if testwait.Holds(admittedParkStartQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts }) {
 		t.Fatalf("the root %s's resume alone started %s (%d role processes, was %d)", tree.root, tree.child, p.starts(tree.child), starts)
 	}
 	p.openGate(t, p.idleWakeRig, tree.root)
+	registered, prompted := p.taskSeen(t, tree.child)
 	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.child,
 		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.child, status, answerNote(answer))
 	}
 	idleRigEventually(t, "a fresh worker of "+tree.child+" after its own resume", func() bool { return p.starts(tree.child) > starts })
+	// The child's resume starts its architect and then its own task process: the replay's count of role processes
+	// begins after both.
+	p.taskSettledPast(t, tree.child, registered, prompted)
 	worker := p.worker(t, tree.child)
 	t.Logf("after a person resumed %s and then %s, %s's fresh %s worker is pid %d (%d role processes, was %d); replaying %s's park at sequence %d",
 		tree.root, tree.child, tree.child, worker.role, worker.pid, p.starts(tree.child), starts, tree.root, parked.Seq)
 	p.replay(t, tree, parked.Seq)
-	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool {
+	if testwait.Holds(admittedParkStopQuiet, idleRigPoll, func() bool {
 		runs, _ := worker.runs()
 		return !runs || p.row(t, tree.child).stoppedBy != "" || !record.InWorkflow(*readIssue(t, p.pool, tree.child))
 	}) {
@@ -415,7 +430,7 @@ func admittedParkDaemonHooks(o *overrides) { o.intakeNakCap = admittedParkIntake
 
 func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
 	t.Helper()
-	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active}
+	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active, taskRoles: map[string]string{}}
 	launchTools, wrap := p.wrapped(t, "legion")
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
 		orphanSweep:   admittedParkSweep,
@@ -1242,7 +1257,7 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 		t.Fatalf("(d) %s's stop_actor is %q, want %q", tree.root, row.stopActor, want)
 	}
 	idleRigEventually(t, "no start owed to "+tree.child, func() bool { return len(startRowsOf(t, p.pool, tree.child)) == 0 })
-	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts || p.prompts(tree.child) > prompts }) {
+	if testwait.Holds(admittedParkStartQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts || p.prompts(tree.child) > prompts }) {
 		t.Fatalf("(e) after the stop %s started %d role processes (was %d) and took %d prompts (was %d)",
 			tree.child, p.starts(tree.child), starts, p.prompts(tree.child), prompts)
 	}
@@ -1262,24 +1277,54 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 // the pod ends and starts key's architect again. So a worker or a count read earlier names an architect the
 // round already ended, and reads the later starts and prompt as ones after the stop. In a local run at
 // 585e8e08 merged with main a90ab40d, the child's task process registered 4.5 s after its admission and 1.7 s
-// before the park's stop; the rig had read the child's worker and counts before the round.
+// before the park's stop; the rig had read the child's worker and counts before the round. The claim's state after
+// that first prompt does not matter: in a local run of Compat (a tree with an outside team) at 07976b96, the child's
+// task claim registered and took its prompt, and a wait for it to stand ready or working timed out.
 func (p *admittedParkRig) taskSettled(t *testing.T, key string) {
 	t.Helper()
+	p.taskSettledPast(t, key, 0, 0)
+}
+
+// taskSettledPast waits as taskSettled does for a registration and a prompt of key's own task process past the
+// counts registered and prompted, which taskSeen read earlier.
+func (p *admittedParkRig) taskSettledPast(t *testing.T, key string, registeredBefore, promptedBefore int) {
+	t.Helper()
 	r := p.rigOf(key)
-	last := "no working task claim"
-	idleRigEventually(t, fmt.Sprintf("%s's own task process to register and take its first prompt", key), func() bool {
+	last := "no task claim"
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
+		last = "no task claim"
 		for _, c := range r.api.claims() {
-			if c.Issue != key || !strings.Contains(string(c.Token), "-task-") || !idleRigWorking(c) {
+			if c.Issue != key || !strings.Contains(string(c.Token), "-task-") {
 				continue
 			}
 			role := string(c.Role)
 			registered, prompted := r.agents.role(key, role).Registered, len(r.agents.prompts(key, role))
-			last = fmt.Sprintf("task claim %s (role %s): registered %d, prompts %d", c.Token, role, registered, prompted)
-			return registered > 0 && prompted > 0
+			last = fmt.Sprintf("task claim %s (role %s, %s, in a turn %t, round %q): registered %d, prompts %d", c.Token, role, c.State, c.InTurn, c.UpdateRound, registered, prompted)
+			if registered > registeredBefore && prompted > promptedBefore {
+				if p.taskRoles == nil {
+					p.taskRoles = map[string]string{}
+				}
+				p.taskRoles[key] = role
+				return true
+			}
 		}
 		return false
-	})
-	t.Logf("%s's own task process settled before the rig read the workers and counts of the move: %s", key, last)
+	}) {
+		t.Fatalf("%s's own task process did not register and take a prompt past %d registrations and %d prompts within %s: %s\nclaims: %+v",
+			key, registeredBefore, promptedBefore, admittedParkExit, last, r.api.claims())
+	}
+	t.Logf("%s's own task process settled (past %d registrations and %d prompts) before the rig read the workers and counts: %s", key, registeredBefore, promptedBefore, last)
+}
+
+// taskSeen reads how often key's own task process, of the role taskSettled found, registered and was prompted.
+func (p *admittedParkRig) taskSeen(t *testing.T, key string) (registered, prompted int) {
+	t.Helper()
+	role, ok := p.taskRoles[key]
+	if !ok {
+		t.Fatalf("premise: no own task process of %s settled before", key)
+	}
+	r := p.rigOf(key)
+	return r.agents.role(key, role).Registered, len(r.agents.prompts(key, role))
 }
 
 func (p *admittedParkRig) grandchildStopped(t *testing.T, tree admittedParkTree, seq int64, held []*jetstream.RawStreamMsg, logged int) {
