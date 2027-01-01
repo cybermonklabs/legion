@@ -893,7 +893,7 @@ func TestAPodRoundEndsAnOutsideTaskScopeAgainstTheRecordedPodBeforeItReplacesThe
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+	if err := rig.st.BindTaskProcessAt(ctx, outside, implementer.Locator.Sandbox.Generation, implementer.Locator); err != nil {
 		t.Fatal(err)
 	}
 	var proved []string
@@ -945,7 +945,7 @@ func TestAnOutsideTaskScopeTheRoundEndsDisplacesItsHeldWorkerAndChargesNothing(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+	if err := rig.st.BindTaskProcessAt(ctx, outside, implementer.Locator.Sandbox.Generation, implementer.Locator); err != nil {
 		t.Fatal(err)
 	}
 	var held []supervise.PodReplacementHold
@@ -992,7 +992,7 @@ func TestAnOutsideTaskScopeTheRoundCannotEndKeepsThePodAlsoPastTheBound(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+	if err := rig.st.BindTaskProcessAt(ctx, outside, implementer.Locator.Sandbox.Generation, implementer.Locator); err != nil {
 		t.Fatal(err)
 	}
 	refused := errors.New("the launcher of the pod is not connected")
@@ -1064,7 +1064,7 @@ func TestAnOutsideTaskOfAWorkerRelaunchedIntoThePodAsTheRoundReplacesItIsEndedFi
 			t.Error(err)
 			return
 		}
-		if err := rig.st.BindTaskProcessAt(ctx, outside, *rig.claimOf(claim.RoleTester).Locator); err != nil {
+		if err := rig.st.BindTaskProcessAt(ctx, outside, rig.claimOf(claim.RoleTester).Locator.Sandbox.Generation, rig.claimOf(claim.RoleTester).Locator); err != nil {
 			t.Error(err)
 		}
 	})
@@ -1102,7 +1102,7 @@ func TestAnOutsideTaskScopeTheRoundEndedChargesNothingWhenTheRoundThenKeepsThePo
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rig.st.BindTaskProcessAt(ctx, outside, *bound.worker.Locator); err != nil {
+		if err := rig.st.BindTaskProcessAt(ctx, outside, bound.worker.Locator.Sandbox.Generation, bound.worker.Locator); err != nil {
 			t.Fatal(err)
 		}
 	}
