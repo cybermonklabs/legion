@@ -45,9 +45,15 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 }
 
 func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer, target core.ArtifactTarget, input documentkit.ArtifactUploadInput, kind string) error {
-	name := input.Name
 	if target.IssueKey == nil && target.Session == "" {
 		if _, err := s.LoadProject(ctx, q, target.Project); err != nil {
+			return err
+		}
+	}
+	name := input.Name
+	if input.FreeName {
+		var err error
+		if name, err = documentkit.FreeUploadName(ctx, q, target, name, kind); err != nil {
 			return err
 		}
 	}
@@ -73,7 +79,7 @@ func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 		if err != nil {
 			return err
 		}
-		return FileTokenRefusal(kind, input, artifact.ID, standing)
+		return FileTokenRefusal(ctx, input, artifact, standing)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}

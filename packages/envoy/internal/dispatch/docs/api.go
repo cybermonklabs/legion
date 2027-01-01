@@ -22,7 +22,7 @@ type API interface {
 	Text(ctx context.Context, artifactID string) (string, error)
 	ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
-	UploadRefusal(ctx context.Context, artifactID string, precondition *model.EditPrecondition) error
+	UploadRefusal(ctx context.Context, artifactID string, sender model.Actor, precondition *model.EditPrecondition) error
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)
@@ -71,9 +71,14 @@ type API interface {
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 }
 
+// Stored is the text that SeedText or ReplaceText wrote. Under RequiringToken, Token is the token of the
+// document as the write leaves it, the marks on its text included, and Pending are the authors of the
+// edits that the write read and no version names yet.
 type Stored struct {
 	Markdown string
 	Tree     *pmdoc.Node
+	Token    string
+	Pending  []model.Actor
 }
 
 type VersionResult struct {
