@@ -116,7 +116,8 @@ Then run it without `--check`:
 4. It asks the read service to end the session's list, counts what stays behind, and closes the record.
    From then on the listeners serve the session.
 
-5. It stays until the session's consumer stands again, and compares whether the native path had read everything in the log.
+5. It waits up to 30 minutes until the session's consumer stands again, which a listener makes once the session's program is connected.
+   Then it compares whether the native path had read everything in the log.
 
 The result says `handed back`, and these lines can stand below it:
 
@@ -183,8 +184,8 @@ The command turns back by itself where it cannot read the place and the topics f
 | `write_unanswered` | The hub did not answer the write of the record, and the write can still go through. Run the command again. |
 | `no_records` | Make the bucket of the records with the deployment's provisioner. |
 | `record_not_returned`, `record_gone` | The store is damaged. Recover it before you move a session. |
-| `damaged_record` | Do what the line says. Only the record of a session that has never moved can be written anew. |
-| `unknown_record`, `record_disagrees`, `no_recorded_move` | A recovery is not finished, or the session came to its path without this command. The command that repairs this after a restore does not exist yet. Change nothing by hand, keep the output, and ask Envoy's operators. |
+| `damaged_record` | Do what the line says. Only the record of a session that has never moved can be written anew. For any other session, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
+| `unknown_record`, `record_disagrees`, `no_recorded_move` | A recovery is not finished, or the session came to its path without this command. Go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
 | `record_readable`, `no_record` | The record is not damaged. Run the command without `--rewrite-record`. |
 | `later_version` | Use the version of the command that wrote the record. |
 | `list_too_large` | Let the session follow fewer topics. |
@@ -238,3 +239,32 @@ The record of a session that has never moved can be written anew:
    It moves nothing, and writes that the old path serves the session.
 
 4. Offer the session the native path again.
+
+## A record that cannot be repaired
+
+No command repairs a record with `unknown_record`, `record_disagrees` or `no_recorded_move` yet, nor a damaged one of a session that has moved.
+Give the agent a new session instead:
+
+1. Run [`envoy-admin session report`](session-mail.md#read-a-report) for the old session, and keep the output.
+   It says what waits for the agent, and with `oldest` since when.
+
+2. Start a new session for the agent.
+   It has no record of a move, so nothing of the old record holds it up.
+   The agent loses its conversation.
+
+3. Tell the new session that mail may be missing, and since when.
+   Where the report gives no time, name the last time at which the agent is known to have got mail.
+
+4. Change nothing in the old session's record or path.
+
+The alarm `envoy_session_move_unfinished` goes on for the old record.
+While it does, it does not fire anew for another session, so look in the listener's log for the sessions that it names.
+
+## After a restore of the sign-in service's database
+
+The restore loses each change of a path since the backup.
+[The hub's page](../infra/docs/nats-hub.md#a-sessions-mail-path) has the steps, under "After a restore of the database that holds the paths", and a table that says for each session which request to send.
+No command sends these requests yet: the operator sends them by hand, one for each session that the table names.
+
+A way back that was open at the restore names the old `link` in its record, and the sign-in service refuses that one for good.
+No command writes the new `link` into the record yet, so give this agent a new session, as the section above says, in place of the hub page's step for open records.
