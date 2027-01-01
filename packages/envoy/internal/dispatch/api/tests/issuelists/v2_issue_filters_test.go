@@ -1544,8 +1544,8 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // credential that names no person may not read. A key statement of a first page with
 // continuation=true, in each form of the priority and advances terms and its routes form, is read
 // through such a first page, the keys its continuation kept are held to the oracle, and its text
-// holds the terms its form names and no other. Twelve tests read the rows, each on a corpus of its
-// own: this one and its parts 2 to 12, so that none holds Bazel's 60 s case cap. The targets, each
+// holds the terms its form names and no other. Sixteen tests read the rows, each on a corpus of its
+// own: this one and its parts 2 to 16, so that none holds Bazel's 60 s case cap. The targets, each
 // in one state of the server, are dealt out by their load, the heaviest first, each to the part
 // with the least so far. The rows of a target in one state judge one answer to it, each by its own
 // text among the statements that answer sent. This one also holds the table to the builder and runs
@@ -1610,7 +1610,27 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart12(t *testing.T
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 11)
 }
 
-const v2InventoryParts = 12
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart13(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 12)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart14(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 13)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart15(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 14)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart16(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 15)
+}
+
+const v2InventoryParts = 16
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
@@ -3323,7 +3343,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 						got, rep = measured(t, outsider, fromCursor(target, from))
 						label := target + " as the outsider"
 						for _, scan := range rep.unclassified() {
-							if scan.CTE != "page_targets" || scan.Index != "issues_project_and_key" {
+							if scan.CTE != "page_targets" || scan.Index != "issues_project_and_key" || scan.IndexCond == "" {
 								t.Errorf("%s has an unclassified scan of issues or issue_last_event: %s", label, scan)
 							}
 						}

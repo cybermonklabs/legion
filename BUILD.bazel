@@ -128,6 +128,7 @@ harness_test(
     data = [
         ".github/scripts/alpine-tools-mirror.py",
         ".github/scripts/alpine_tools_mirror_test.py",
+        ".github/scripts/mirror_digest.py",
     ],
     tags = ["block-network"],
 )
@@ -479,6 +480,7 @@ tool_harness_test(
     data = [
         ".github/ci-tools.yaml",
         ".github/scripts/ci-tools.sh",
+        ".github/scripts/mirror_digest.py",
         ".github/scripts/publish-tool-mirrors.py",
         ".github/scripts/tool_mirrors_test.py",
         "MODULE.bazel",
