@@ -814,7 +814,7 @@ prepare_run() {
   PREPARE_M1_PID=$!
   snapshot=$(copy_snapshot prepare)
   started=$(utc_ms)
-  COPY_DEFER_READY=1
+  COPY_DEFER_READY=1 COPY_DEADLOCK_INSTANCE=$name
   copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" ""
   scratch_step copy "$started"
   # shellcheck disable=SC2016
@@ -1371,11 +1371,13 @@ prepare_m1_multiply() {
   local started PUBLIC_PROJECTS_RUNNER=$PREPARE_M1_COPY_DIR/public-projects.json ACCEPT_PRIVATE_POD=$PREPARE_M1_COPY_DIR/accept-private-projects
   runner_exec mkdir -p "$PREPARE_M1_COPY_DIR" || die "prepare: mkdir $PREPARE_M1_COPY_DIR in the runner failed"
   public_projects_put
+  scratch_deadlock "$PREPARE_M1" 10s "$2"
   started=$(utc_ms)
   note "prepare: going on with the scrubbed copy $COPY_ID at multiple 1 on the clone $PREPARE_M1 (loadgen copy, then loadgen copy-fills)"
   prepare_m1_job prepare-m1-multiply 86400 "second run at multiple 1 (loadgen copy)" "its second run still ran" \
     "$2"$'\n'"$(copy_multiply_script prepare-m1-multiply "-multiple 1" "$1" "$PREPARE_M1_COPY_DIR")"
   scratch_step multiply-1x "$started"
+  scratch_deadlock "$PREPARE_M1" 1s "$2"
   started=$(utc_ms)
   prepare_m1_job prepare-m1-fills 86400 "search_items fill (loadgen copy-fills)" "its search_items were still filled" \
     "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR")"
@@ -1586,6 +1588,21 @@ scratch_log_flags() {
       + [$held | to_entries[] | select((.key == "cloudsql.enable_auto_explain" or .key == "cloudsql.enable_pgaudit") and .value == "on") | "\(.key) on, not off"]
     | join("; ")' --args "${SCRATCH_LOG_FLAGS[@]}" <"$file") || die "$CMD: reading $name's log flags from the tool's answer $file failed"
   [ -z "$open" ] || die "$CMD: nothing connects to $name, since $SCRATCH_LOG_WHY: $open"
+  open=$(jq -r '.databaseFlags.deadlock_timeout // empty' "$file") || die "$CMD: reading $name's deadlock_timeout from the tool's answer $file failed"
+  [ -z "$open" ] || die "$CMD: nothing connects to $name: its flag deadlock_timeout is $open, which a prepared copy has only while it multiplies"
+}
+
+# scratch_deadlock NAME 10s|1s [AT]: a multiply's sessions wait for each other's locks, and each wait past
+# deadlock_timeout has the server search for a deadlock, so it is 10 s while a copy multiplies. A clone has its
+# source's flags, so the copy goes on only once the server is back at Cloud SQL's default, 1 s. AT holds the DSN lines of
+# an instance that is not the run's own.
+scratch_deadlock() {
+  local change=(--no-flag deadlock_timeout)
+  [ "$2" = 1s ] || change=(--flag deadlock_timeout=10000)
+  scratch_sql_run set "$1" "${change[@]}"
+  runner_check "$CMD: checking that $1 runs with deadlock_timeout $2 (loadgen copy -check-target -deadlock-timeout $2)" \
+    "$CMD: the target guard of $1 with deadlock_timeout $2 refused it" "; its message is above" \
+    "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2")"
 }
 
 # The settings that a session runs with, a role's or a database's own among them, where one differs.

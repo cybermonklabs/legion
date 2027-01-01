@@ -987,7 +987,8 @@
 #       one makes another instance, and the sweeper deletes an instance a failed one made at its
 #       DELETE_AFTER. SHAPE is --tier TIER, --edition ENTERPRISE|ENTERPRISE_PLUS, --zonal,
 #       --regional, --storage-type PD_SSD|HYPERDISK_BALANCED, --storage-gb N, --iops N, --throughput
-#       MBPS, --data-cache, --no-data-cache and --flag NAME=VALUE (again for each flag). Every NAME
+#       MBPS, --data-cache, --no-data-cache and --flag NAME=VALUE (again for each flag); set also takes
+#       --no-flag NAME, which takes a database flag away. Every NAME
 #       and SOURCE starts with P (lower-case letters, digits and '-', at most 78 characters),
 #       DELETE_AFTER is a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most 36 hours ahead, or 191
 #       for a create whose PART starts with prepared-, which clone refuses (the
@@ -1171,6 +1172,8 @@
 #       On the instance the multiply goes on from the scrub, with no dispatch-fill and no ranking copy, and
 #       the copy's own ranking waits for the clone's and takes the source's into copy.json. A failure on
 #       either side stops prepare and deletes the clone.
+#       While the instance multiplies, and with --scrub-first the clone too, its deadlock_timeout is 10 s;
+#       it is read back at 1 s before anything else runs there.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
 #       the counts nor the scrub run, both second runs take the copy id that the database holds, and
 #       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied
@@ -5138,11 +5141,11 @@ scratch_shape_check() {
         shift
         continue
         ;;
-      --tier | --edition | --storage-type | --storage-gb | --iops | --throughput | --flag | --zone)
+      --tier | --edition | --storage-type | --storage-gb | --iops | --throughput | --flag | --no-flag | --zone)
         [ $# -ge 2 ] || die "$cmd: $1 needs a value"
         v=$2
         ;;
-      *) die "$cmd: '$1' is not a SHAPE flag of $verb (--tier, --edition, --zonal, --regional, --storage-type, --storage-gb, --iops, --throughput, --data-cache, --no-data-cache or --flag; create also takes --zone)" ;;
+      *) die "$cmd: '$1' is not a SHAPE flag of $verb (--tier, --edition, --zonal, --regional, --storage-type, --storage-gb, --iops, --throughput, --data-cache, --no-data-cache or --flag; create also takes --zone, and set --no-flag)" ;;
     esac
     case $1 in
       --tier) [[ $v =~ ^db-[A-Za-z0-9-]{1,60}$ ]] || die "$cmd: --tier '$v' is not a Cloud SQL tier (for example db-custom-32-212992)" ;;
@@ -5154,6 +5157,10 @@ scratch_shape_check() {
           die "$cmd: --flag '$v' is not NAME=VALUE (a database flag's name, and a value of letters, digits and _ . : / + , -)"
         [[ $SCRATCH_DEFAULT_FLAGS != *" ${BASH_REMATCH[1]} "* ]] ||
           die "$cmd: --flag $v: every shape run keeps Cloud SQL's default ${BASH_REMATCH[1]}, the tier's own, so the shapes compare at their defaults; give no --flag ${BASH_REMATCH[1]}"
+        ;;
+      --no-flag)
+        [ "$verb" = set ] || die "$cmd: --no-flag is set's alone: an instance is created without the flag"
+        [[ $v =~ ^[a-z][a-z0-9_.]{0,62}$ ]] || die "$cmd: --no-flag '$v' is not a database flag's name"
         ;;
       --zone)
         [ "$verb" = create ] || die "$cmd: --zone is create's alone: a clone takes its source's zone, and set moves no instance"
@@ -5574,6 +5581,8 @@ COPY_DEFER_READY=""
 # COPY_ID is the copy id of every loadgen copy of the run: the one that a scrubbed copy's dump holds, else the run's.
 # COPY_SOURCE_RANKING is the function that puts the source's ranking into copy.json where another database is ranked.
 COPY_ID="" COPY_SOURCE_RANKING=""
+# COPY_DEADLOCK_INSTANCE is the scratch instance whose deadlock_timeout copy_run raises while it multiplies.
+COPY_DEADLOCK_INSTANCE=""
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
@@ -5872,6 +5881,7 @@ copy_run() {
 
   note "copy: multiplying the copy ($(copy_multiple_flags))"
   public_projects_put
+  [ -z "$COPY_DEADLOCK_INSTANCE" ] || scratch_deadlock "$COPY_DEADLOCK_INSTANCE" 10s
   started=$(utc_ms)
   bound=$(copy_step_bound) || exit 1
   COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0
@@ -5886,6 +5896,7 @@ copy_run() {
     { sub(/;.*/, ""); printf "%s%s", sep, $0; sep = "; " }' 2>"$RUN_DIR/logs/copy-steps.tsv") || sets=""
   [ -z "$sets" ] || note "copy: every set of the copy is written: $sets$(sort -rn -- "$RUN_DIR/logs/copy-steps.tsv" | awk -F '\t' 'NR <= 20 { printf "%s%s", NR == 1 ? "; the longest steps: " : "; ", $2 }')"
   copy_step multiply "$started"
+  [ -z "$COPY_DEADLOCK_INSTANCE" ] || scratch_deadlock "$COPY_DEADLOCK_INSTANCE" 1s
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
     bound=$(copy_step_bound) || exit 1

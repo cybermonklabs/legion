@@ -47,6 +47,7 @@ type copyOptions struct {
 	ScrubSeed         uint64
 	CheckTargetOnly   bool
 	ProxyAddress      string
+	DeadlockTimeout   time.Duration
 	CheckComplete     bool
 	UpkeepCounted     bool
 	MakeRankCopy      bool
@@ -120,6 +121,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		target.targetKind(), targetInfo.Instance, targetInfo.DatabaseName, targetInfo.PostgresVersion)
 
 	if opts.CheckTargetOnly {
+		if opts.DeadlockTimeout != 0 {
+			if err := requireDeadlockTimeout(ctx, database.Pool, opts.DeadlockTimeout, deadlockTimeoutWait); err != nil {
+				return nil, err
+			}
+		}
 		if opts.ProxyAddress != "" {
 			return nil, proveProxyInstance(ctx, target.targetDSN(), opts.ProxyAddress, logger)
 		}
@@ -898,6 +904,7 @@ type copyCLIConfig struct {
 	checkTarget       bool
 	restoreCreate     bool
 	proxyAddress      string
+	deadlockTimeout   time.Duration
 	checkComplete     bool
 	upkeepCounted     bool
 	makeRankCopy      bool
@@ -1060,6 +1067,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
 	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.StringVar(&cfg.proxyAddress, "proxy-address", "", "with -check-target and -target cloudsql alone: the HOST:PORT where Google's Cloud SQL Auth Proxy listens for the run's load, which the guard refuses, naming both, unless the DSN's login reaches there the server that the DSN's own address reaches: the same postmaster's start time, and the direct session among its own")
+	fs.DurationVar(&cfg.deadlockTimeout, "deadlock-timeout", 0, "with -check-target and -target cloudsql alone: the deadlock_timeout that the server must run with, for which the guard waits up to a minute")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.upkeepCounted, "upkeep-counted", false, "with -check-complete: also refuse a database on which the search upkeep's first count has not ended, for a copy that was made ready before")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
@@ -1170,6 +1178,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		StoredKeys:        cfg.storedKeys,
 		AfterCopyFills:    cfg.afterCopyFills,
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
+		DeadlockTimeout:   cfg.deadlockTimeout,
 		CheckComplete:     cfg.checkComplete,
 		UpkeepCounted:     cfg.upkeepCounted,
 		MakeRankCopy:      cfg.makeRankCopy,
@@ -1232,6 +1241,10 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 
 	if cfg.restoreCreate && !cfg.checkTarget {
 		return nil, copyOptions{}, errors.New("-restore-create goes with -check-target alone: it is the guard of the restore's create step, which writes nothing through loadgen copy")
+	}
+
+	if opts.DeadlockTimeout != 0 && (!cfg.checkTarget || target.targetKind() != "cloudsql") {
+		return nil, copyOptions{}, errors.New("-deadlock-timeout goes with -check-target and -target cloudsql alone: it reads the server's deadlock_timeout around a prepared copy's multiply")
 	}
 
 	if opts.ProxyAddress != "" {
