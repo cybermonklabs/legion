@@ -230,7 +230,7 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 		switched := make(chan error, 1)
 		go func() { switched <- p.switchUnderItsLock(ctx, "private", 1, "preparing") }()
 		testwait.Until(t, "the switch to wait for the first try", func() (int, bool) {
-			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(tx)))
 		})
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -366,7 +366,7 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			passed <- pass{built, err}
 		}()
 		testwait.Until(t, "the pass to wait for the project's owner", func() (int, bool) {
-			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(tx)))
 		})
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
