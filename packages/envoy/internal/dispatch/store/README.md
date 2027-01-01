@@ -1278,7 +1278,12 @@ The stamp of an attempt takes from the message's attempt who wrote the error, wi
 A message that the key fill has yet to reach leaves its comment without keys, and the walk over `comments`, which follows the one over `messages`, gives them. So Dispatch can make comments from messages beside a running key fill and after a finished one (`TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys`).
 The release pass `moved-post-writers-copy` does the same for the comments and attempts that were stored before those stamps.
 `moved_post_writers_copy.caught_up` says that no message and no message's attempt holds a fact that its comment or its attempt lacks. `done` says that, and that every message has its comment.
-Read `done` before you drop the message tables. The two stamps read those tables, so replace `comments_direct_row_security_stamp` and `comment_deliveries_row_security_stamp` first.
+Before you drop the message tables, ask for `done` and for the end of the step `direct_posts` (`done_at` in `key_fills`).
+`done` leaves out each message that the key fill has not reached. Until then a comment can lack keys, because only the message's row says with which credential it was written.
+If the drop is not to wait for the key fill, ask over all rows instead whether a message holds a key or a fact of its writer or recipient that its comment lacks, and copy those first, `writer_origin` above all.
+A comment without them works out its keys from today's sessions: an agent that had another project then, or did not exist yet, gives it another project than the message has.
+Replace every function that reads the two tables first. `comments_direct_row_security_stamp` and `comment_deliveries_row_security_stamp` are two of them.
+The stamps of `broadcasts` and `events` read them too: without that, a new broadcast fails, and so does the key fill of an event of a message.
 
 A broadcast is stored before its copies and takes the projects of its agents from them, so each copy passes its projects on when it is stored.
 No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStoredBeforeItsCopies` holds that order for the server.
