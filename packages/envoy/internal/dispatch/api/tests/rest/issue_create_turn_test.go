@@ -98,7 +98,7 @@ func TestANewIssueHoldsNeitherItsProjectNorTheBoardWhileItWaitsForTheOther(t *te
 				t.Fatalf("take the first lock of the move: %v", err)
 			}
 			creates := process.sendAll(t, turnRequests(turnWriters, func(i int) turnRequest { return turnCreate("TEST", fmt.Sprintf("New issue %d", i), nil) }))
-			count := process.awaitPlaces(t, "each create to wait", creates...)
+			count := process.awaitOneAtTheLock(t, "one create to stand at the lock and each other one to wait somewhere", creates...)
 			if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != len(creates)-1 {
 				t.Errorf("of %d creates behind the move, %s; want one at the lock and the others in memory", len(creates), count)
 			}
@@ -156,7 +156,7 @@ func TestANewIssueWaitsForItsProjectWithoutTheLockOfItsOwnKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	create := process.send(t, turnCreate("TEST", "The new issue", nil))
-	if place := process.awaitPlaces(t, "the create to wait for the board", create); place.AtLock != 1 {
+	if place := process.awaitOneAtTheLock(t, "the create to wait for the board", create); place.AtLock != 1 {
 		t.Fatalf("the create does not wait for the board: %s", place)
 	}
 	var next int
