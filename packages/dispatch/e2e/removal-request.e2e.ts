@@ -18,7 +18,7 @@ import { shownCardRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue } from "./issue-page";
 import { openAgentsFollowing } from "./issue-page-h";
-import { historyEntries } from "./issue-page-m";
+import { historyEntries, showWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, replayed } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
@@ -145,6 +145,7 @@ async function openFollowingList(page: Page, { at }: Subscription): Promise<View
   await gotoIssue(page, at);
   const list = await openAgentsFollowing(page);
   await expect(list, "Agents following lists no subscribed agent").toBeVisible();
+  await showWholeHistory(page);
   return { list, records: historyEntries(page) };
 }
 

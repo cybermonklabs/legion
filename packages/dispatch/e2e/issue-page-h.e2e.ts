@@ -94,6 +94,7 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { showWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
@@ -2227,6 +2228,7 @@ test("History keeps the comments it read and says that their refresh failed, unt
     });
     await gotoIssue(page, `/issues/${two}/conversation`);
     await openDetails(page);
+    await showWholeHistory(page);
     const history = page.getByTestId("issue-history");
     const before = history.getByText("Read before the failure.");
     await expect(before).toBeVisible();

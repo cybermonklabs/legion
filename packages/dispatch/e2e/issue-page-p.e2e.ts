@@ -2230,9 +2230,17 @@ test("the header's menu gives the focus back to its control on Escape and after 
         );
         await page.keyboard.press("Enter");
         await expect(
-          header.getByTestId("issue-following"),
+          header.getByTestId("issue-following").filter({ visible: true }),
           `the menu's ${words} did not act at ${width} px`
         ).toHaveCount(listed);
+        if (listed === 0) {
+          expect(
+            await header
+              .getByTestId("issue-following")
+              .evaluateAll((boxes) => boxes.map((box) => getComputedStyle(box).display)),
+            `the shut list stays in the focus order or the accessibility tree at ${width} px`
+          ).toEqual(["none"]);
+        }
         await expect(trigger).toHaveAttribute("aria-expanded", "false");
         await framesDrawn(page, 2);
         expect(

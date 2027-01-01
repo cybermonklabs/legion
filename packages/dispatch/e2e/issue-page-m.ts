@@ -21,6 +21,14 @@ export function historyPanel(page: Page): Locator {
   return page.getByTestId("issue-history");
 }
 
+export async function showWholeHistory(page: Page): Promise<void> {
+  await page
+    .getByTestId("issue-history-newest")
+    .getByRole("button", { exact: true, name: CONTROL_LABELS.show_history })
+    .click();
+  await expect(historyPanel(page), "Show the history drew no whole history").toBeVisible();
+}
+
 export function historyHeading(page: Page): Locator {
   return historyPanel(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history });
 }
