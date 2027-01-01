@@ -283,6 +283,29 @@ var errStampTried = errors.New("the write was tried")
 
 type stampedRow struct{ keys, want, value, written string }
 
+func readStampedRow(row pgx.Row) (stampedRow, error) {
+	var result stampedRow
+	err := row.Scan(&result.keys, &result.want, &result.value, &result.written)
+	return result, err
+}
+
+func tryCommentStampWrite(ctx context.Context, tx pgx.Tx, update, read, column string, value *string) (after stampedRow, err error) {
+	var batch pgx.Batch
+	batch.Queue(update, value)
+	batch.Queue(read, column, value)
+	results := tx.SendBatch(ctx, &batch)
+	defer func() {
+		if closeErr := results.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	tag, err := results.Exec()
+	if err != nil || tag.RowsAffected() != 1 {
+		return after, errors.Join(err, errStampTried)
+	}
+	return readStampedRow(results.QueryRow())
+}
+
 func everyPlace(int) bool { return true }
 
 // stampProblems writes the columns of table whose place writes picks, and names the others in left.
@@ -331,11 +354,13 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if len(others) != 0 {
 			held = " t.ctid <> all(array['" + strings.Join(others, "', '") + "']::tid[])"
 		}
-		read := func(q pgx.Tx, column, kind string, value *string) (row stampedRow, err error) {
-			err = q.QueryRow(ctx, "select jsonb_build_array("+strings.Join(stored, ", ")+")::text, (select jsonb_build_array("+strings.Join(expected, ", ")+
-				") from ("+metadata.ExpectedKeys+") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::"+kind+")::text, 'null') from public."+
-				table+" t where"+held, column, value).Scan(&row.keys, &row.want, &row.value, &row.written)
-			return row, err
+		readSQL := func(kind string) string {
+			return "select jsonb_build_array(" + strings.Join(stored, ", ") + ")::text, (select jsonb_build_array(" + strings.Join(expected, ", ") +
+				") from (" + metadata.ExpectedKeys + ") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::" + kind + ")::text, 'null') from public." +
+				table + " t where" + held
+		}
+		read := func(q pgx.Tx, column, kind string, value *string) (stampedRow, error) {
+			return readStampedRow(q.QueryRow(ctx, readSQL(kind), column, value))
 		}
 
 		states := append([]string{""}, stampStates[table]...)
@@ -392,13 +417,20 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					if err != nil {
 						return err
 					}
+					updateSQL := "update public." + table + " t set " + assignment + " where" + held
 					for _, value := range written {
 						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
-							tag, err := try.Exec(ctx, "update public."+table+" t set "+assignment+" where"+held, value)
-							if err != nil || tag.RowsAffected() != 1 {
-								return errors.Join(err, errStampTried)
+							var after stampedRow
+							var err error
+							if table == "comments" {
+								after, err = tryCommentStampWrite(ctx, try, updateSQL, readSQL(column.kind), column.name, value)
+							} else {
+								tag, writeErr := try.Exec(ctx, updateSQL, value)
+								if writeErr != nil || tag.RowsAffected() != 1 {
+									return errors.Join(writeErr, errStampTried)
+								}
+								after, err = read(try, column.name, column.kind, value)
 							}
-							after, err := read(try, column.name, column.kind, value)
 							if err != nil {
 								return err
 							}
