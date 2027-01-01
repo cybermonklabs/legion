@@ -521,18 +521,6 @@ Sign in, then open **Settings**:
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
   together. Saving checks that the GitHub App can read the repository.
-- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
-  workflows, its production jobs, and whose merged pull requests count.
-  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
-  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
-  which only reports the other jobs' result. Saving checks that the GitHub App can read the
-  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
-  Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
-  Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
-  Saving keeps the recorded merges and deploy runs.
-  It also clears the recorded last event, last reconcile and last error.
-  The five-minute pass lists the separate pull-request checks workflow and, once after a save, fills gaps in its last 28 days.
-  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -1015,6 +1003,25 @@ Each logs at INFO as `dispatch: refused an upload that names no version of the d
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
 A search that its caller gave up during the embedding has no answer, so it is not counted.
+
+`dispatch_delivery_start_past_end_total` counts take-over attempts that moved a delivery durable's
+start back to the stream's first retained message because the stream lost messages the durable was
+handed. The labels are the durable's `name` and `moved_to="first"`. Each takeover attempt reads the
+stream's bounds once. When the planned start lies past the stream's end, the takeover moves it only
+after it knows the stream lost those messages: at once for a stream kept in one copy, and for a
+stream kept in more copies only when a later read shows a message stored after the first answer.
+Until then it changes nothing and asks again (INFRA-7368). The start can come from the saved start
+of a missing durable or from an existing durable's acknowledgement floor. The ERROR log gives the
+original start in `start_seq` and the new start in `created_at`. An attempt whose create fails and
+is retried counts again.
+
+`dispatch_delivery_ack_floor_age_seconds` gives the age in seconds of the first retained message
+after the held durable's acknowledgement floor under its filters. The process measures the age
+from the stream's stored time at each hold check. The gauge reports zero if no message waits and
+resets to zero when the process releases the hold. A check that cannot read the durable or the
+message, or finds it delivering to another subscription, drops the series until a check succeeds.
+The durable and the message are read separately, so an acknowledgement or purge between the two
+reads can move the sample to a later message.
 
 Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.

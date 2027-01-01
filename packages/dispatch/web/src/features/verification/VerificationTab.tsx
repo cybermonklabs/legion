@@ -33,6 +33,7 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import type { ItemReference } from "../refs/routes";
 
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
   no: "No pass stands",
@@ -376,7 +377,7 @@ function Check({
           <ComparedWith check={check} />
         </Fact>
       </dl>
-      <BlockReferences reference={check.ref} />
+      <BlockReferences reference={check.ref as ItemReference} />
       <CheckResults active={active} check={check} issueKey={issueKey} />
     </li>
   );
