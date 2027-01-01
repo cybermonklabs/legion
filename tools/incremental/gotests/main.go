@@ -7,9 +7,9 @@
 // so the process itself says which of them ran (package flags). Go's own packages say which files, directories, links and variables it asked
 // for, from its first statement to its last, and which programs it started. What a process has to run again for is in package groups.
 //
-// What the compiler decides in a function counts as its code, such as which variables it puts on the heap: that can change with a function
-// that nobody runs (flags.Decided). A process of a program with C or assembly of the project's own is kept only while the built program is the
-// same file.
+// What counts of a function is what the compiler made of it, and not its source (package compiled). So an edit that the compiler makes nothing of
+// runs nothing, and a function that puts a variable on the heap because of another one, which nobody ran, counts as changed. A process of a
+// program with C or assembly of the project's own is kept only while the built program is the same file.
 //
 // For each package there is a unit "program <package>", which says what the test program is made of, and one for each process of tests, by
 // the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
@@ -89,8 +89,6 @@ type plugin struct {
 	// one process may take.
 	size, parallel int
 	time           time.Duration
-	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
-	byUse bool
 	// makers are the tests that run first and alone. made is a command that names what they made and is there now, and making guards the
 	// notes of that (made.go).
 	makers []maker
@@ -163,8 +161,6 @@ const (
 	aProgram = iota
 	aGroup
 	aMaker
-	// aStart runs no test: it shows that the program starts.
-	aStart
 )
 
 type work struct {
@@ -199,7 +195,6 @@ func run() error {
 	flag.IntVar(&p.size, "size", 10, "how many tests share a process, more or less")
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
-	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
 	at := flag.Int("p", 0, "how many processes of tests run at the same time. Without it as many as together run no more tests at once than go test does, so that a server that the tests share has no more to bear")
 	flag.Func("maker", "<packages>=[<package>:]<test>[,<declaration>]: a test that makes what those packages copy, such as a database, and what it runs only then. It is a test of the same package, where it names none. <packages> may end in /...", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")
@@ -441,9 +436,6 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 		if of.broken != "" {
 			continue
 		}
-		if p.byUse {
-			add(unit{Unit: "start " + of.Name, Needs: []string{made}, Sees: code}, work{kind: aStart, of: of})
-		}
 		tests, needs := of.Tests, []string{made}
 		if isMaker {
 			tests = slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return t == makes.test })
@@ -538,7 +530,7 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	if b.doubt != "" {
 		r.Complete = b.doubt
 	}
-	at, err := p.writeTable(w.of.Name, table(a.code, b.content, p.byUse))
+	at, err := p.writeTable(w.of.Name, table(a.code, b.content))
 	if err != nil {
 		return err
 	}
@@ -602,12 +594,6 @@ func command(ctx context.Context, dir, name string, args ...string) (string, err
 
 // commandWith gives the command these variables too.
 func commandWith(ctx context.Context, env []string, dir, name string, args ...string) (string, error) {
-	out, _, err := commandSaid(ctx, env, dir, name, args...)
-	return out, err
-}
-
-// commandSaid also gives what the command printed beside its output.
-func commandSaid(ctx context.Context, env []string, dir, name string, args ...string) (said, beside string, err error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
@@ -616,9 +602,9 @@ func commandSaid(ctx context.Context, env []string, dir, name string, args ...st
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", "", fmt.Errorf("%s %s: %w\n%s%s", name, args[0], err, out, stderr.String())
+		return "", fmt.Errorf("%s %s: %w\n%s%s", name, args[0], err, out, stderr.String())
 	}
-	return strings.TrimSpace(string(out)), stderr.String(), nil
+	return strings.TrimSpace(string(out)), nil
 }
 
 // endsWithAll gives a program a process group of its own, so that what it started ends with it.

@@ -234,14 +234,12 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 	h.expect("another value of a variable", "m TestVariable")
 }
 
-func TestAStartUpVariableCountsForItsUsersWhereThatIsSaid(t *testing.T) {
-	h := newHost(t, project, "-start-by-use")
+func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
+	h := newHost(t, project)
 	h.run()
 	h.expect("no edit")
-	h.write("low/low.go", strings.Replace(project["low/low.go"], `New("two")`, `New("2")`, 1))
-	h.expect("a first value that no test uses", "program m", "start m", "m TestStarts")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "(\n\t\"errors\"\n\t\"os\"\n)", 1)+"\nfunc init() { os.Exit(3) }\n")
-	h.expect("a program that ends before its first test", "program m", "failed start m", "failed m TestOne", "failed m TestTwo", "failed m TestReads", "failed m TestLists", "failed m TestVariable", "failed m TestStarts", "failed m TestSkips")
+	h.expect("a program that ends before its first test", "program m", "failed m TestOne", "failed m TestTwo", "failed m TestReads", "failed m TestLists", "failed m TestVariable", "failed m TestStarts", "failed m TestSkips")
 }
 
 func TestWhatTheMakerRanCountsForAll(t *testing.T) {

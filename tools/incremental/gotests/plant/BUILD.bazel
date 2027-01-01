@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/plant",
     visibility = ["//visibility:private"],
     deps = [
+        "//tools/incremental/gotests/compiled",
         "//tools/incremental/gotests/flags",
         "//tools/incremental/gotests/groups",
         "//tools/incremental/gotests/testkeys/analysis",

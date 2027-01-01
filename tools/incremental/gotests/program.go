@@ -327,13 +327,6 @@ const (
 	keyNumber = 6
 )
 
-// What starts is under two numbers: as the processes of tests see it, and all of it. They differ only where a start-up variable counts for its
-// users (groups.Rule).
-const (
-	startForTests = 0
-	startWhole    = 1
-)
-
 // key is a kind and a name as a number. Two names with one number have one line in the table, which says both.
 type key struct {
 	kind   int
@@ -347,15 +340,11 @@ func numberOf(name string) uint64 {
 }
 
 // table says under each key what a process that used it rests on, one key a line. file is the digest of the built program's content.
-func table(p *groups.Program, file string, byUse bool) string {
+func table(p *groups.Program, file string) string {
 	all := map[key][]string{
-		{keyFile, 0}:              {file},
-		{keyBuild, 0}:             {p.Build, p.Unknown},
-		{keyStart, startWhole}:    {p.Start},
-		{keyStart, startForTests}: {p.Start},
-	}
-	if byUse {
-		all[key{keyStart, startForTests}] = []string{p.StartByUse}
+		{keyFile, 0}:  {file},
+		{keyBuild, 0}: {p.Build, p.Unknown},
+		{keyStart, 0}: {p.Start},
 	}
 	for id, code := range p.Code {
 		k := key{keyCode, numberOf(id)}

@@ -3,6 +3,7 @@ package groups_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
@@ -123,12 +125,12 @@ func load(t *testing.T, dir string, o analysis.Options) (*analysis.Binary, *grou
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, _, said := buildSaid(t, dir, b, o.Race)
+	program, _, comes := buildSaid(t, dir, b, o.Race)
 	started, err := groups.Started(program)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := groups.Of(b, started, flags.Decided(said, dir))
+	p, err := groups.Of(b, started, comes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,8 +174,29 @@ func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *fl
 	return program, tables
 }
 
-// buildSaid gives what the go command printed as well.
-func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *flags.Tables, string) {
+// left runs a go command with -work that builds a program of b, and gives what the compiler made of it.
+func left(cmd *exec.Cmd, b *analysis.Binary) (groups.Comes, error) {
+	work, err := os.MkdirTemp("", "left")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	cmd.Env = append(cmd.Environ(), "GOTMPDIR="+work)
+	if text, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%w\n%s", err, text)
+	}
+	made, err := compiled.Left(work, groups.Own(b))
+	if err != nil {
+		return nil, err
+	}
+	if made == nil {
+		return nil, errors.New("the go command left nothing of what it linked")
+	}
+	return made.Say, nil
+}
+
+// buildSaid gives what the compiler made of it as well.
+func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *flags.Tables, groups.Comes) {
 	t.Helper()
 	out := t.TempDir()
 	overlay, tables, err := flags.Write(out, b)
@@ -181,7 +204,7 @@ func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string,
 		t.Fatal(err)
 	}
 	program := filepath.Join(out, "m.test")
-	args := append([]string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", program}, flags.Compile(b, "")...)
+	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", program}, flags.Compile("")...)
 	if race {
 		args = append(args, "-race")
 	}
@@ -189,11 +212,11 @@ func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string,
 	cmd := exec.Command(name, append(args, ".")...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
-	text, err := cmd.CombinedOutput()
+	comes, err := left(cmd, b)
 	if err != nil {
-		t.Fatalf("%v\n%s", err, text)
+		t.Fatal(err)
 	}
-	return program, tables, string(text)
+	return program, tables, comes
 }
 
 func TestAProcessSaysWhatItRan(t *testing.T) {
@@ -223,30 +246,34 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 	neither, both := holds{}, holds{true, true}
 	for _, c := range []struct {
 		name, file, old, new string
-		today, byUse         holds
+		want                 holds
 	}{
-		{"nothing", "m.go", "package m", "package m // a comment", both, both},
-		{"a function that one ran", "m.go", "return low.Wrapped[0]", "return nil", holds{false, true}, holds{false, true}},
-		{"a function that none ran", "low/low.go", `return "never"`, `return "ever"`, both, both},
-		{"a constant behind a function", "low/low.go", "Limit = 3", "Limit = 1", holds{true, false}, holds{true, false}},
-		{"a function literal in a variable", "m.go", `return "later"`, `return "now"`, holds{true, false}, holds{true, false}},
-		{"a first value that one uses through another variable", "low/low.go", `New("gone")`, `New("lost")`, neither, holds{false, true}},
-		{"a first value that none uses", "low/low.go", `New("unused")`, `New("still unused")`, neither, both},
-		{"a first value that calls our own code", "low/low.go", `register("low")`, `register("lower")`, neither, neither},
-		{"a first value that now has a side effect", "low/low.go", `= errors.New("unused")`, `= func() error { names = nil; return nil }()`, neither, neither},
-		{"another order of a variable and the code that writes what it copies", "low/low.go", "var Started = start()\nvar Copied = current", "var Copied = current\nvar Started = start()", neither, neither},
-		{"another order of a variable and the code that gets to it through an interface", "low/low.go", "var Early = texts(holder{}).text()\nvar late = errors.New(\"late\")", "var late = errors.New(\"late\")\nvar Early = texts(holder{}).text()", neither, neither},
-		{"another order of two variables that nothing before them can use", "low/low.go", "var ErrGone = errors.New(\"gone\")\n", "var ErrNew = errors.New(\"new\")\nvar ErrGone = errors.New(\"gone\")\n", neither, both},
-		{"an init function", "m.go", `Sprint("start")`, `Sprint("go")`, neither, neither},
-		{"a new init function", "m.go", "func Later()", "func init() { later = nil }\nfunc Later()", neither, neither},
-		{"a new variable without a name", "m.go", "func Later()", "var _ = Later()\n\nfunc Later()", neither, neither},
-		{"a new TestMain", "m_test.go", "func TestGone", "func TestMain(m *testing.M) { m.Run() }\nfunc TestGone", neither, neither},
-		{"a new method of a type", "low/low.go", "type Kind int", "type Kind int\n\nfunc (k Kind) String() string { return \"kind\" }", holds{true, false}, holds{true, false}},
-		{"another test", "m_test.go", "func TestGone", "func TestNew(t *testing.T) {}\nfunc TestGone", both, both},
-		{"another use of a generic function of Go", "low/low.go", `return "never"`, `if _, ok := errors.AsType[interface{ error; Code() int }](ErrGone); ok { return "ever" }; return "never"`, both, both},
-		{"a test that went away", "m_test.go", `func TestSmall(t *testing.T) { t.Log(low.Small(2)) }`, "", holds{true, false}, holds{true, false}},
-		{"a package from outside that is new", "m.go", "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"expvar\"\n", neither, neither},
-		{"the version of the language", "go.mod", "go 1.26", "go 1.25", neither, neither},
+		{"nothing", "m.go", "package m", "package m // a comment", both},
+		{"a function that one ran", "m.go", "return low.Wrapped[0]", "return nil", holds{false, true}},
+		{"a function that none ran", "low/low.go", `return "never"`, `return "ever"`, both},
+		{"a constant behind a function", "low/low.go", "Limit = 3", "Limit = 1", holds{true, false}},
+		{"a function literal in a variable", "m.go", `return "later"`, `return "now"`, holds{true, false}},
+		{"a first value that one uses through another variable", "low/low.go", `New("gone")`, `New("lost")`, neither},
+		{"a first value that none uses", "low/low.go", `New("unused")`, `New("still unused")`, neither},
+		{"a first value that calls our own code", "low/low.go", `register("low")`, `register("lower")`, neither},
+		{"a first value that now has a side effect", "low/low.go", `= errors.New("unused")`, `= func() error { names = nil; return nil }()`, neither},
+		{"another order of a variable and the code that writes what it copies", "low/low.go", "var Started = start()\nvar Copied = current", "var Copied = current\nvar Started = start()", neither},
+		{"another order of a variable and the code that gets to it through an interface", "low/low.go", "var Early = texts(holder{}).text()\nvar late = errors.New(\"late\")", "var late = errors.New(\"late\")\nvar Early = texts(holder{}).text()", neither},
+		{"another order of two variables that nothing before them can use", "low/low.go", "var ErrGone = errors.New(\"gone\")\n", "var ErrNew = errors.New(\"new\")\nvar ErrGone = errors.New(\"gone\")\n", neither},
+		{"an init function", "m.go", `Sprint("start")`, `Sprint("go")`, neither},
+		{"a new init function", "m.go", "func Later()", "func init() { later = nil }\nfunc Later()", neither},
+		{"a new variable without a name", "m.go", "func Later()", "var _ = Later()\n\nfunc Later()", neither},
+		{"a new TestMain", "m_test.go", "func TestGone", "func TestMain(m *testing.M) { m.Run() }\nfunc TestGone", neither},
+		{"a new method of a type", "low/low.go", "type Kind int", "type Kind int\n\nfunc (k Kind) String() string { return \"kind\" }", holds{true, false}},
+		{"another name for a parameter", "low/low.go", "func register(name string) int { names = append(names, name)", "func register(word string) int { names = append(names, word)", both},
+		{"another way to write a constant", "low/low.go", "Limit = 3", "Limit = 1 + 2", both},
+		{"a function without a name before another one", "m.go", "var later = func", "var Other = func() int { return 1 }\nvar later = func", both},
+		{"another type of the same size", "low/low.go", "type Kind int", "type Kind uint", holds{true, false}},
+		{"another test", "m_test.go", "func TestGone", "func TestNew(t *testing.T) {}\nfunc TestGone", both},
+		{"another use of a generic function of Go", "low/low.go", `return "never"`, `if _, ok := errors.AsType[interface{ error; Code() int }](ErrGone); ok { return "ever" }; return "never"`, both},
+		{"a test that went away", "m_test.go", `func TestSmall(t *testing.T) { t.Log(low.Small(2)) }`, "", holds{true, false}},
+		{"a package from outside that is new", "m.go", "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"expvar\"\n", neither},
+		{"the version of the language", "go.mod", "go 1.26", "go 1.25", neither},
 	} {
 		if strings.Count(files[c.file], c.old) < 1 {
 			t.Fatalf("%s: %s holds no %q", c.name, c.file, c.old)
@@ -256,16 +283,10 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		if now.Unknown != "" {
 			t.Fatalf("%s: %s", c.name, now.Unknown)
 		}
-		for _, rule := range []groups.Rule{{}, {StartByUse: true}} {
-			want := c.today
-			if rule.StartByUse {
-				want = c.byUse
-			}
-			one, why := gone.Holds(now, rule)
-			other, whyOther := rest.Holds(now, rule)
-			if (holds{one, other}) != want {
-				t.Errorf("%s, %+v: %v (%s) and %v (%s), want %+v", c.name, rule, one, why, other, whyOther, want)
-			}
+		one, why := gone.Holds(now)
+		other, whyOther := rest.Holds(now)
+		if (holds{one, other}) != c.want {
+			t.Errorf("%s: %v (%s) and %v (%s), want %+v", c.name, one, why, other, whyOther, c.want)
 		}
 		write(t, dir, c.file, files[c.file])
 	}

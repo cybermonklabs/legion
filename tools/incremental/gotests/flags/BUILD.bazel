@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "flags",
     srcs = [
-        "decided.go",
+        "compile.go",
         "decls.go",
         "flags.go",
         "read.go",

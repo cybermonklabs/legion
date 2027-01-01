@@ -97,8 +97,21 @@ type Function struct {
 	says  bool
 }
 
-// Read reads the files of those packages that want says, out of the list that the go command made for the linker.
-func Read(list string, want func(pkg string) bool) (*Program, error) {
+// Left reads the files of those packages that want says. dir is where the go command worked, by GOTMPDIR, and left what it gave to the linker, by
+// -work. There is nothing to read, and no error, where the program stood there already as it is: then the go command links nothing.
+func Left(dir string, want func(pkg string) bool) (*Program, error) {
+	lists, err := filepath.Glob(filepath.Join(dir, "go-build*", "b*", "importcfg.link"))
+	if err != nil || len(lists) == 0 {
+		return nil, err
+	}
+	if len(lists) > 1 {
+		return nil, fmt.Errorf("the go command linked %d programs, not one", len(lists))
+	}
+	return read(lists[0], want)
+}
+
+// read takes the list of the packages that the go command made for the linker.
+func read(list string, want func(pkg string) bool) (*Program, error) {
 	text, err := os.ReadFile(list)
 	if err != nil {
 		return nil, err
@@ -340,9 +353,11 @@ type Home func(f *Function) (ids []string)
 // Said is what the functions come to.
 type Said struct {
 	// Code is what the compiler made of each declaration that has code, and Starts of what each package runs before the first test.
-	Code, Starts map[string]string
+	Code   map[string]string `json:"code"`
+	Starts map[string]string `json:"starts"`
 	// Functions are those with a declaration, and Without those with none.
-	Functions, Without int
+	Functions int `json:"functions"`
+	Without   int `json:"without"`
 }
 
 // unnamed are the numbers that the compiler gives to what has no name, one after the other in a package. Another function before it changes them.
@@ -484,7 +499,8 @@ func (w *walk) self(node int) []byte {
 	o, i := w.p.at(node)
 	h := sha256.New()
 	s := o.symbol(i)
-	fmt.Fprintf(h, "%q %d %d\n", w.label(o, i), s[10], binary.LittleEndian.Uint32(s[13:]))
+	// Its kind, its size and what its place has to be a multiple of.
+	fmt.Fprintf(h, "%q %d %x\n", w.label(o, i), s[10], s[13:])
 	h.Write(o.content(i))
 	w.lines(o, i, func(what []byte, r ref) {
 		to, outside := w.p.find(o, r)

@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
-	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 )
 
 // outside is a module that no program here holds itself.
@@ -190,10 +189,10 @@ func TestOnlyThePlacesThatAProcessWasToldCount(t *testing.T) {
 		if told != (before != after) {
 			t.Errorf("%s: the test said %q and says %q", name, before, after)
 		}
-		if holds, why := record.Holds(was, groups.Rule{}); !holds {
+		if holds, why := record.Holds(was); !holds {
 			t.Errorf("%s: the process runs again though nothing changed: %s", name, why)
 		}
-		if holds, why := record.Holds(now, groups.Rule{}); holds == told {
+		if holds, why := record.Holds(now); holds == told {
 			t.Errorf("%s: kept %t (%s), and its test said %q and says %q; it was told %v", name, holds, why, before, after, record.Places)
 		}
 	})

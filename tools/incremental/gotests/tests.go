@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/steps"
@@ -31,8 +33,8 @@ type binary struct {
 	// content is the digest of the file (contentOf).
 	content string
 	doubt   string
-	// decided is what the compiler decided in the project's own code.
-	decided []flags.Decision
+	// comes says what the compiler made of the project's own code.
+	comes groups.Comes
 }
 
 // errUnbuilt is how the unit of a program ends that was not built. What the compiler said is shown before.
@@ -68,7 +70,7 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.code, err = groups.Of(a.source, started, b.decided); err != nil {
+	if a.code, err = groups.Of(a.source, started, b.comes); err != nil {
 		return nil, err
 	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
@@ -90,10 +92,14 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		return nil, err
 	}
 	b := &binary{file: filepath.Join(at, path.Base(of.Path)+".test"), tables: tables}
-	test := func(env []string, program string, more ...string) (string, error) {
+	version, err := analysis.Version()
+	if err != nil {
+		return nil, err
+	}
+	test := func(env []string, program string, more ...string) error {
 		args := slices.Concat([]string{"test", "-c", "-vet=off", "-buildvcs=false", "-o", b.file}, more, p.options.args(), []string{of.Path})
-		_, said, err := commandSaid(ctx, env, p.root, program, args...)
-		return said, err
+		_, err := commandWith(ctx, env, p.root, program, args...)
+		return err
 	}
 	program, env := tables.Go()
 	if os.Getenv("GOGC") == "" {
@@ -101,23 +107,72 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		// memory than go test.
 		env = append(slices.Clip(env), "GOGC=200")
 	}
-	// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
-	said, err := test(env, program, append(flags.Compile(source, given), "-overlay="+overlay)...)
-	if err != nil {
-		// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
-		if _, plain := test(nil, "go"); plain != nil {
-			err = plain
-		} else {
-			err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
+	for range 2 {
+		work, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "gotests")
+		if err != nil {
+			return nil, err
 		}
-		return nil, unbuilt{err}
+		defer func() { _ = os.RemoveAll(work) }()
+		// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
+		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(flags.Compile(given), "-overlay="+overlay, "-work")...); err != nil {
+			// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
+			if plain := test(nil, "go"); plain != nil {
+				err = plain
+			} else {
+				err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
+			}
+			return nil, unbuilt{err}
+		}
+		if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
+			return nil, err
+		}
+		made, err := compiled.Left(work, groups.Own(source))
+		if err != nil {
+			return nil, err
+		}
+		if b.comes = comes(filepath.Join(at, "compiled.json"), version+" "+b.content, made); b.comes != nil {
+			break
+		}
+		// The program is up to date, and nobody knows any more what the compiler made of it. So it is linked again.
+		if err := os.Remove(b.file); err != nil {
+			return nil, err
+		}
 	}
-	b.decided = flags.Decided(said, p.root)
-	if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
-		return nil, err
+	if b.comes == nil {
+		return nil, fmt.Errorf("the go command left nothing of what it linked into %s", b.file)
 	}
 	fmt.Fprintf(os.Stderr, "gotests: built %s in %.1f s\n", of.Name, time.Since(began).Seconds())
 	return b, nil
+}
+
+// kept is what the compiler made of a built program, for the next time that the go command finds the program up to date. Of names the program, and
+// the version of this plug-in, which can read the same files in another way.
+type kept struct {
+	Of   string         `json:"of"`
+	Said *compiled.Said `json:"said"`
+}
+
+// comes gives what the compiler made of a program, from its own files or, where the go command left none, from the file at. It is nil where neither
+// says it.
+func comes(at, of string, made *compiled.Program) groups.Comes {
+	if made == nil {
+		var was kept
+		if data, err := os.ReadFile(at); err != nil || json.Unmarshal(data, &was) != nil || was.Of != of || was.Said == nil {
+			return nil
+		}
+		return func(compiled.Home) (*compiled.Said, error) { return was.Said, nil }
+	}
+	return func(home compiled.Home) (*compiled.Said, error) {
+		said, err := made.Say(home)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(kept{of, said})
+		if err != nil {
+			return nil, err
+		}
+		return said, replace(at, data)
+	}
 }
 
 // contentOf is what go test takes for the content of a built program: the last part of its build ID, which is a hash of the file without
@@ -264,11 +319,7 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, te
 		}
 		fmt.Fprintf(os.Stderr, "gotests: %s is kept only while its program is the same file: %v\n", r.Unit, err)
 	} else {
-		start := uint64(startForTests)
-		if w.kind == aStart {
-			start = startWhole
-		}
-		keys := map[int][]uint64{keyStart: {start}, keyBuild: {0}}
+		keys := map[int][]uint64{keyStart: {0}, keyBuild: {0}}
 		for id := range record.Ran {
 			keys[keyCode] = append(keys[keyCode], numberOf(id))
 		}
@@ -282,10 +333,8 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, te
 			keys[keyTest] = append(keys[keyTest], numberOf(test))
 		}
 		r.Used = &used{Keys: keysOf(keys)}
-		if w.kind != aStart {
-			if err := p.note(b.program, name, r.Unit, record.Ran); err != nil {
-				fmt.Fprintf(os.Stderr, "gotests: %s leaves no note of what ran: %v\n", r.Unit, err)
-			}
+		if err := p.note(b.program, name, r.Unit, record.Ran); err != nil {
+			fmt.Fprintf(os.Stderr, "gotests: %s leaves no note of what ran: %v\n", r.Unit, err)
 		}
 	}
 	if w.kind == aMaker {

@@ -158,7 +158,7 @@ func (p *plugin) noteFound(ctx context.Context, now *groups.Program, before look
 		if err := json.Unmarshal(data, &was); err != nil {
 			return err
 		}
-		if holds, _ := was.Holds(now, groups.Rule{StartByUse: p.byUse}); holds {
+		if holds, _ := was.Holds(now); holds {
 			return p.noteMade(came(before, after), says, &was)
 		}
 	}

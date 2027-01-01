@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
@@ -654,34 +655,39 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	}
 	program := filepath.Join(out, "s.test")
 	name, env := tables.Go()
-	cmd := exec.Command(name, "test", "-c", "-vet=off", "-overlay="+overlay, "-o", program, ".")
+	cmd := exec.Command(name, "test", "-c", "-vet=off", "-work", "-overlay="+overlay, "-o", program, ".")
 	cmd.Dir = w.dir
 	cmd.Env = append(cmd.Environ(), env...)
-	if text, err := cmd.CombinedOutput(); err != nil {
-		return nil, nil, "", fmt.Errorf("%w\n%s", err, text)
+	comes, err := left(cmd, b)
+	if err != nil {
+		return nil, nil, "", err
 	}
 	started, err := groups.Started(program)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	p, err := groups.Of(b, started, nil)
+	p, err := groups.Of(b, started, comes)
 	if err == nil && p.Unknown != "" {
 		err = errors.New(p.Unknown)
 	}
 	if err != nil || w.blind == nil {
 		return p, tables, program, err
 	}
-	// Two that are wrong on purpose: one does not know the variables of kind A, and the other not the order of the packages.
-	less := *b
-	less.Uses = slices.Clone(b.Uses)
-	for i := range less.Uses {
-		less.Uses[i].Starts = less.Uses[i].Runs
+	// Two that are wrong on purpose: one does not know what a package does as it starts, and the other not the order of the packages.
+	less := func(home compiled.Home) (*compiled.Said, error) {
+		said, err := comes(home)
+		if err == nil {
+			for path := range said.Starts {
+				said.Starts[path] = ""
+			}
+		}
+		return said, err
 	}
 	for i, one := range []struct {
-		source  *analysis.Binary
+		comes   groups.Comes
 		started []string
-	}{{&less, started}, {b, slices.Sorted(slices.Values(started))}} {
-		if w.blind[i], err = groups.Of(one.source, one.started, nil); err != nil {
+	}{{less, started}, {comes, slices.Sorted(slices.Values(started))}} {
+		if w.blind[i], err = groups.Of(b, one.started, one.comes); err != nil {
 			return nil, nil, "", err
 		}
 		w.blind[i].Unknown = ""
@@ -716,9 +722,9 @@ type startCount struct {
 	kept                        [startRules]int
 }
 
-// startRules counts the rules. The first is the one that counts, the second lets a harmless start-up variable count for its users alone, and
-// the others are wrong on purpose: blind to what starts, to variables whose first value runs no code of ours, and to the order of packages.
-const startRules = 5
+// startRules counts the rules. The first is the one that counts, and the others are wrong on purpose: blind to all that starts, to what each
+// package does then, and to the order of the packages.
+const startRules = 4
 
 // tryStarts makes a program and its edits, and says what each rule got wrong.
 func tryStarts(dir, store string, seed uint64, edits int, count func(kind string, c startCount), wrong func(rule int, text string)) error {
@@ -777,15 +783,14 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 				c.changed++
 			}
 			blind := *r
-			blind.Start, blind.StartByUse = now.Start, now.StartByUse
+			blind.Start = now.Start
 			var kept [startRules]bool
-			kept[0], _ = r.Holds(now, groups.Rule{})
-			kept[1], _ = r.Holds(now, groups.Rule{StartByUse: true})
-			kept[2], _ = blind.Holds(now, groups.Rule{StartByUse: true})
+			kept[0], _ = r.Holds(now)
+			kept[1], _ = blind.Holds(now)
 			for n, was := range before {
 				other := *r
-				other.Start, other.StartByUse = was.Start, was.StartByUse
-				kept[3+n], _ = other.Holds(w.blind[n], groups.Rule{})
+				other.Start = was.Start
+				kept[2+n], _ = other.Holds(w.blind[n])
 			}
 			for rule, k := range kept {
 				if k {
@@ -868,7 +873,7 @@ func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 				}, func(rule int, text string) {
 					mu.Lock()
 					defer mu.Unlock()
-					if wrongs[rule]++; rule < 2 && wrongs[rule] <= 5 {
+					if wrongs[rule]++; rule == 0 && wrongs[rule] <= 5 {
 						t.Errorf("WRONG KEEP: %s", text)
 					}
 				})
@@ -888,9 +893,9 @@ func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 		t.Logf("%-70s %5d edits, %5d of them change an answer; %6d tests, %6d see something else; kept %v", kind, c.edits, c.seen, c.tests, c.changed, c.kept)
 	}
 	t.Logf("%d programs, %d of them failed; wrong: %v", programs, failed, wrongs)
-	for rule, n := range wrongs[2:] {
+	for rule, n := range wrongs[1:] {
 		if n == 0 {
-			t.Errorf("rule %d is wrong on purpose and kept nothing wrongly, so these programs show nothing", 2+rule)
+			t.Errorf("rule %d is wrong on purpose and kept nothing wrongly, so these programs show nothing", 1+rule)
 		}
 	}
 }

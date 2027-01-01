@@ -30,25 +30,25 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
 
-// The rules that are asked about every change. The last four are blind on purpose.
+// The rules that are asked about every change. All but the first are blind on purpose.
 const (
-	today     = "every start-up variable counts for all"
-	byUse     = "a start-up variable that does nothing else counts for its users"
+	today     = "what the compiler made of what ran, and of all that starts"
 	noRan     = "blind to what ran"
 	noMention = "blind to types, constants and variables"
 	noNew     = "blind to what runs before the first test"
 	noStart   = "blind to init functions and first values too"
 )
 
-var rules = []string{today, byUse, noRan, noMention, noNew, noStart}
+var rules = []string{today, noRan, noMention, noNew, noStart}
 
 // report is one change and what came of it. Kept and Wrong are by rule. Groups is how many processes were recorded, Depend in how
-// many of them something ran that depends on the changed declaration, KeptRan how many processes that byUse keeps were run with the
+// many of them something ran that depends on the changed declaration, KeptRan how many processes that the rule keeps were run with the
 // change, and Others how many of the rest.
 type report struct {
 	Change   string              `json:"change"`
@@ -173,7 +173,7 @@ func run() error {
 	}
 	loaded := time.Now()
 	b.base = filepath.Join(b.work, "base.test")
-	tables, text, err := b.build(ctx, b.trees[0], b.was, filepath.Join(b.work, "flags-base"), b.base)
+	tables, comes, text, err := b.build(ctx, b.trees[0], b.was, filepath.Join(b.work, "flags-base"), b.base)
 	if err != nil {
 		return fmt.Errorf("the unchanged program does not build: %w\n%s", err, text)
 	}
@@ -182,10 +182,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if b.program, err = groups.Of(b.was, started, flags.Decided(text, b.trees[0])); err != nil {
+	if b.program, err = groups.Of(b.was, started, comes); err != nil {
 		return err
 	}
-	// The other checkouts are not built, so the compiler says nothing of them.
+	// The other checkouts are not built, so they are compared by their source.
 	was, err := groups.Of(b.was, started, nil)
 	if err != nil {
 		return err
@@ -295,8 +295,8 @@ func run() error {
 					}
 					data, _ := json.Marshal(r)
 					fmt.Fprintln(log, string(data))
-					fmt.Printf("%s %d: %s, %s: kept %d and %d of %d, %d of %d others broke, wrong %v, in %.0f + %.0f + %.0f s %s\n", time.Now().UTC().Format(time.TimeOnly), made, r.Change, r.Decl,
-						r.Kept[today], r.Kept[byUse], r.Groups, r.Broke, r.Others, r.Wrong, r.Seconds[0], r.Seconds[1], r.Seconds[2], r.Skipped)
+					fmt.Printf("%s %d: %s, %s: kept %d of %d, %d of %d others broke, wrong %v, in %.0f + %.0f + %.0f s %s\n", time.Now().UTC().Format(time.TimeOnly), made, r.Change, r.Decl,
+						r.Kept[today], r.Groups, r.Broke, r.Others, r.Wrong, r.Seconds[0], r.Seconds[1], r.Seconds[2], r.Skipped)
 				}
 				mu.Unlock()
 			}
@@ -319,15 +319,21 @@ func same(x, y map[string]string) bool {
 }
 
 // build makes the program of a checkout with flags.
-func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, out, to string) (*flags.Tables, string, error) {
-	if err := os.RemoveAll(out); err != nil {
-		return nil, "", err
+func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, out, to string) (*flags.Tables, groups.Comes, string, error) {
+	// The go command links nothing where the program is there already, and then it leaves nothing to read.
+	if err := errors.Join(os.RemoveAll(out), os.RemoveAll(to)); err != nil {
+		return nil, nil, "", err
 	}
 	overlay, tables, err := flags.Write(out, now)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
-	args := append([]string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", to}, flags.Compile(now, os.Getenv("GOFLAGS"))...)
+	work, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "plant")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", to}, flags.Compile(os.Getenv("GOFLAGS"))...)
 	if b.race {
 		args = append(args, "-race")
 	}
@@ -337,9 +343,19 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	name, env := tables.Go()
 	cmd := exec.CommandContext(ctx, name, append(args, b.pkg)...)
 	cmd.Dir = tree
-	cmd.Env = append(cmd.Environ(), env...)
+	cmd.Env = append(append(cmd.Environ(), env...), "GOTMPDIR="+work)
 	text, err := cmd.CombinedOutput()
-	return tables, strings.TrimSpace(string(text)), err
+	if err != nil {
+		return nil, nil, strings.TrimSpace(string(text)), err
+	}
+	made, err := compiled.Left(work, groups.Own(now))
+	if err == nil && made == nil {
+		err = errors.New("the go command left nothing of what it linked")
+	}
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return tables, made.Say, "", nil
 }
 
 var ended = regexp.MustCompile(`(?m)^\x16?--- (PASS|FAIL|SKIP): (\S+)`)
@@ -714,18 +730,17 @@ func (b *bench) keeps(now *groups.Program, uses []analysis.Use, local map[string
 		out[rule] = make([]bool, len(b.processes))
 	}
 	for i, p := range b.processes {
-		out[today][i], _ = p.record.Holds(now, groups.Rule{})
-		out[byUse][i], _ = p.record.Holds(now, groups.Rule{StartByUse: true})
+		out[today][i], _ = p.record.Holds(now)
 		blind := *p.record
 		blind.Ran, blind.Places, blind.Numbers = nil, nil, nil
-		out[noRan][i], _ = blind.Holds(now, groups.Rule{StartByUse: true})
-		out[noMention][i] = p.record.Build == now.Build && p.record.StartByUse == now.StartByUse
+		out[noRan][i], _ = blind.Holds(now)
+		out[noMention][i] = p.record.Build == now.Build && p.record.Start == now.Start
 		for id, was := range p.local {
 			out[noMention][i] = out[noMention][i] && local[id] == was
 		}
 		blind = *p.record
-		blind.Start, blind.StartByUse = now.Start, now.StartByUse
-		out[noNew][i], _ = blind.Holds(now, groups.Rule{StartByUse: true})
+		blind.Start = now.Start
+		out[noNew][i], _ = blind.Holds(now)
 		out[noStart][i] = p.record.Build == now.Build
 		for id, was := range p.record.Ran {
 			if !out[noStart][i] {
@@ -775,7 +790,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	r.Seconds[0] = time.Since(began).Seconds()
 	began = time.Now()
 	binary := filepath.Join(work, "changed.test")
-	_, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary)
+	_, comes, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary)
 	if err != nil {
 		r.Skipped = "it does not compile: " + cmp.Or(text, err.Error())[:min(300, len(cmp.Or(text, err.Error())))]
 		return r, nil
@@ -785,7 +800,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	if err != nil {
 		return r, err
 	}
-	program, err := groups.Of(now, started, flags.Decided(text, tree))
+	program, err := groups.Of(now, started, comes)
 	if err != nil {
 		r.Skipped = "it cannot be read: " + err.Error()
 		return r, nil
@@ -812,7 +827,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	defer func() { r.Seconds[2] = time.Since(began).Seconds() }()
 	var keep, rest []int
 	for i := range b.processes {
-		if kept[byUse][i] || kept[today][i] {
+		if kept[today][i] {
 			keep = append(keep, i)
 		} else {
 			rest = append(rest, i)

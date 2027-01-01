@@ -27,6 +27,7 @@ go_test(
     tools = ["go_sdk"],  # keep
     deps = [
         ":groups",
+        "//tools/incremental/gotests/compiled",
         "//tools/incremental/gotests/flags",
         "//tools/incremental/gotests/testkeys/analysis",
     ],

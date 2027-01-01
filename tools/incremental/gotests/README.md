@@ -45,9 +45,10 @@ Each line of the output is one process of tests, by its package and its first te
 
 It runs again when one of these is another one than in its last run:
 
-- A function that it ran, or a constant or type that such a function uses. An edit in a function that it did not run does not count, and comments do not.
-- What the compiler decided in a function that it ran: which variables it puts on the heap, and which calls it replaces with the code of the called function.
-  This can change through an edit in a function that did not run. A test sees it when it counts allocations with `testing.AllocsPerRun`.
+- What the compiler made of a function that it ran, with the constants, types and first values that such a function uses.
+  An edit in a function that it did not run does not count, and neither does one that leaves the same instructions, such as a comment or another name for a variable.
+  The compiler can make something else of a function after an edit elsewhere: it builds small functions into those that call them, and by that it also
+  decides what goes on the heap. Then the function counts as changed. A test sees it when it counts allocations with `testing.AllocsPerRun`.
 - A file, directory or variable that it asked for. This holds from the start of the process to its end.
 - A line number or the name of a function without a name, where the process was told of one, such as in a stack.
 

@@ -169,13 +169,11 @@ func TestAProcessThatSeesAnotherStartRunsAgain(t *testing.T) {
 		if before == after {
 			t.Errorf("%s: the test says %q before and after, so it shows nothing", name, before)
 		}
-		if holds, _ := record.Holds(was, groups.Rule{}); !holds {
+		if holds, _ := record.Holds(was); !holds {
 			t.Errorf("%s: the process runs again though nothing changed", name)
 		}
-		for _, rule := range []groups.Rule{{}, {StartByUse: true}} {
-			if holds, _ := record.Holds(now, rule); holds {
-				t.Errorf("%s: %+v keeps the process, and its test said %q and says %q", name, rule, before, after)
-			}
+		if holds, _ := record.Holds(now); holds {
+			t.Errorf("%s: the process is kept, and its test said %q and says %q", name, before, after)
 		}
 	})
 }

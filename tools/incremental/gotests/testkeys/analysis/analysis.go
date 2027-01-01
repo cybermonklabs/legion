@@ -81,6 +81,9 @@ type Binary struct {
 	Included []string
 }
 
+// Version names the running program by its bytes, so that what an earlier one left is not taken for its own.
+func Version() (string, error) { return keys.AnalyserVersion() }
+
 // Load analyses the test binary of the package that pattern names, from dir.
 func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) {
 	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env})
