@@ -3205,7 +3205,7 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 	}
 	rule := facts.Rule.OrMain()
 	if rule.StartsOutsideCap(entry.Issue) {
-		if gate.p0Bound == nil || held.P0 < *gate.p0Bound {
+		if gate.p0Bound == nil || held.P0 <= *gate.p0Bound {
 			return ""
 		}
 		return record.PassedP0Bound
