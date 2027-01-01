@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
+import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type RunModel, TurnView } from "./PlanCard";
 import { changePlan, planRow } from "./plan-fixture";
@@ -155,4 +156,29 @@ test("under an answer the foot says Done, with Copy, which copies the answer's w
 test("a foot with no answer and no Retry offers neither", () => {
   const turn = drawn(turnModel({ foot: "Done" }));
   expect(turn.querySelector("[data-run-foot-actions]")).toBeNull();
+});
+
+test('an earlier turn\'s applied plan folds to one line with its Undo, and opens to rows under "Applied 1 change" and the time', async () => {
+  const user = userEvent.setup();
+  const undoRun = jest.fn(() => undefined);
+  const endedAt = Date.UTC(2026, 11, 31, 16, 42);
+  const turn = drawn(
+    turnModel({
+      endedAt,
+      plan: changePlan([planRow(0, { state: "done" })], { state: "done" }),
+      undoRun,
+      undoable: true,
+    })
+  );
+  const folded = turn.querySelector<HTMLElement>("[data-plan-folded]");
+  if (folded === null) throw new Error("the applied plan is not folded");
+  expect(folded.textContent).toBe("Applied 1 changeUndo");
+  expect(turn.querySelector("[data-plan-row]")).toBeNull();
+  await user.click(within(folded).getByRole("button", { name: "Undo" }));
+  expect(undoRun).toHaveBeenCalledTimes(1);
+  await user.click(within(folded).getByRole("button", { name: /Applied 1 change/u }));
+  expect(turn.querySelector("[data-plan-header]")?.textContent).toBe(
+    `Applied 1 change · ${clockWords(endedAt)}`
+  );
+  expect(turn.querySelector("[data-plan-row]")).not.toBeNull();
 });

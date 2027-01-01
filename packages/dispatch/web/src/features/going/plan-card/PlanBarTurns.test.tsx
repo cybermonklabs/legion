@@ -316,7 +316,7 @@ test("a follow-up after Made 3 changes keeps that result and its Undo above the 
     expect(started(bar)[1]).toEqual(expect.objectContaining({ continues: "run-1" }));
     const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
     if (earlier === null) throw new Error("the earlier result is not above the new turn");
-    expect(earlier.textContent).toContain("Made 3 changes");
+    expect(earlier.querySelector("[data-plan-folded]")?.textContent).toContain("Applied 3 changes");
     expect(within(earlier).getByRole("status").textContent).toBe("");
     bar.reopen();
     await flush();
@@ -364,7 +364,7 @@ test("an earlier turn keeps the answer it gave above its plan", async () => {
     const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
     if (earlier === null) throw new Error("the earlier turn is not above the new turn");
     expect(earlier.querySelector("[data-plan-answer]")?.textContent).toContain(answered);
-    expect(earlier.textContent).toContain("Made 3 changes");
+    expect(earlier.querySelector("[data-plan-folded]")?.textContent).toContain("Applied 3 changes");
   } finally {
     bar.restore();
   }
@@ -1116,7 +1116,9 @@ test("a run stopped at a limit after making a change offers Continue, and keeps 
     await bar.user.click(screen.getByRole("button", { name: "Continue" }));
     await flush();
     expect(started(bar)[1]).toEqual(expect.objectContaining({ continues: "run-1" }));
-    expect(runView().querySelector("[data-plan-earlier]")?.textContent).toContain("Made 1 of");
+    expect(runView().querySelector("[data-plan-earlier]")?.textContent).toContain(
+      "Applied 1 of 3 changes"
+    );
   } finally {
     bar.restore();
   }
