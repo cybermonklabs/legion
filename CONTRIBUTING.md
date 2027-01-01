@@ -47,6 +47,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
   A change to a file that `DESIGN_CONFIGS` names, at the root or in those sources, or to `bun.lock`, `MODULE.bazel`, `scripts/package.json`, `scripts/check-biome-design.sh` or a `.grit` file in `scripts/biome-design`, selects the check's own test, `//scripts:check_biome_design_test`.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  A change to the daemon's migrations, `packages/daemon/internal/store/migrations`, selects `//packages/daemon/cmd/legion-store-check:legion-store-check_test`, which refuses a migration that its `reviewed.json` does not list with that migration's sha256.
+  A selected test that has shards runs with each shard that Bazel lists at the tested commit, `<name>_shard_<n>`.
   The selection fails if a change that selects one of these tests removes its package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list a selected one as a small, non-manual test.
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.

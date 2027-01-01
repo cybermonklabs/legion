@@ -965,6 +965,69 @@ class DroppedRequiredTest(RequiredFixture):
         self.assertIn(removes, self.select(removed, root, fails=True).stderr)
 
 
+class StoreCheckTest(RequiredFixture):
+    migrations = 'packages/daemon/internal/store/migrations'
+    check = 'packages/daemon/cmd/legion-store-check'
+    migration = migrations + '/20270101045242_outbox_first_reading.up.sql'
+    vets = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+
+    def setUp(self):
+        super().setUp()
+        for package in (self.migrations, self.check):
+            self.write(package + '/BUILD.bazel')
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+
+    def shards(self, count, name='legion-store-check_test'):
+        numbered = (f'//{self.check}:{name}_shard_{number}' for number in range(2, count + 1))
+        return [f'//{self.check}:{name}', *numbered]
+
+    def rules(self, shards):
+        return {self.migrations: [['go_test', 'migrations_test', []]],
+                self.check: [['go_test', label.partition(':')[2], []] for label in shards] + [
+                    ['go_test', 'legion-store-check_image_test', []]]}
+
+    def selected(self, path, before, after, *, fails=False):
+        self.write('bazel-rules.json', json.dumps(self.rules(before)))
+        self.base = self.commit()
+        self.write('bazel-rules.json', json.dumps(self.rules(after)))
+        self.write(path, 'changed')
+        head = self.commit()
+        self.comparison('')
+        return self.select(head, fails=fails)
+
+    def test_only_a_change_of_the_daemon_migrations_selects_the_store_check(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        for package, expected in (
+            (self.migrations, {f'//{self.check}:legion-store-check_test'}),
+            ('packages/daemon/internal/store', set()), ('packages/daemon/internal/record', set()),
+            ('packages/envoy/internal/dispatch/store/migrations', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {self.check: '100644'}, set(), False))
+
+    def test_a_new_migration_selects_each_shard_that_bazel_lists_at_the_head(self):
+        result = self.selected(self.migration, self.shards(3), self.shards(4))
+        self.assertEqual(sorted([*self.vets, f'//{self.migrations}:migrations_test', *self.shards(4)]),
+                         result.stdout.splitlines())
+
+    def test_a_shard_that_the_head_drops_is_reported_and_not_refused(self):
+        result = self.selected(self.migration, self.shards(3), self.shards(2))
+        self.assertEqual(self.shards(2), [line for line in result.stdout.splitlines() if self.check in line])
+        self.assertIn(f'Removed or renamed required test: //{self.check}:legion-store-check_test_shard_3\n',
+                      result.stderr)
+
+    def test_a_migration_change_fails_when_the_store_check_is_gone(self):
+        result = self.selected(self.migration, self.shards(3), self.shards(3, 'store_check_test'), fails=True)
+        self.assertIn('Removed or renamed a required test that the selector names: '
+                      f'//{self.check}:legion-store-check_test', result.stderr)
+
+    def test_a_macro_change_compares_the_store_check_and_runs_none_of_its_shards(self):
+        result = self.selected('pkg/macros.bzl', self.shards(3), self.shards(3))
+        self.assertEqual(['//:gazelle_test'], result.stdout.splitlines())
+        self.assertIn(f'//{self.check}:*', (self.root / 'query').read_text())
+
+
 class NativeVetTest(RequiredFixture):
     def setUp(self):
         super().setUp()
