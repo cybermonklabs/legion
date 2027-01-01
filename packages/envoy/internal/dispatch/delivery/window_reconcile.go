@@ -1270,6 +1270,7 @@ type windowDirectRepository struct {
 	Pulls         map[string]*windowGitHubPull
 	refusals      map[string]string
 	failures      map[string]error
+	stackFailures map[string]error
 }
 
 // UnmarshalJSON reads the repository's nameWithOwner and every other field as an aliased pull
@@ -1710,9 +1711,9 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
 		windowReviewPageVariables{Owner: repo.owner, Name: repo.name, Number: number, Cursor: cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
+			return nil, windowReadFailure{fmt.Errorf("read reviews of #%d: %w", number, err)}
 		}
-		return nil, err
+		return nil, windowReadFailure{err}
 	}
 	if data.Repository == nil {
 		return nil, nil
@@ -2394,6 +2395,9 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			case data.Repository.failures[alias] != nil:
 				continue
 			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
+				if refused == "stack" && e.Type != "NOT_FOUND" {
+					data.Repository.refuseStack(alias, windowGraphQLRefusal(e))
+				}
 			case len(e.Path) == 2 && pull == nil:
 				var failure error
 				if e.Type != "NOT_FOUND" {
@@ -2432,4 +2436,11 @@ func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
 		}
 		d.failures[alias] = failure
 	}
+}
+
+func (d *windowDirectRepository) refuseStack(alias string, failure error) {
+	if d.stackFailures == nil {
+		d.stackFailures = map[string]error{}
+	}
+	d.stackFailures[alias] = failure
 }

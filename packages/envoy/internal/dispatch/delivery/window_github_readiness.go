@@ -235,7 +235,9 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
 			return nil, windowReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
 		}
-		raw = data.Repository.Commit.Checks
+		if raw = data.Repository.Commit.Checks; len(raw) == 0 || string(raw) == "null" {
+			return nil, fmt.Errorf("check rollup page %d answered no rollup", pageIndex+2)
+		}
 	}
 	return nil, fmt.Errorf("check rollup still has a continuation after %d pages", windowReadinessCheckPages)
 }

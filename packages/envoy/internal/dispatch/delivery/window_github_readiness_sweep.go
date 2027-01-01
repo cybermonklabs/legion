@@ -348,22 +348,8 @@ func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
 		return nil
 	}
-	var gaps, failures []error
-	for _, number := range slices.Sorted(maps.Keys(uncovered)) {
-		if failure, failed := uncovered[number].(windowReadFailure); failed {
-			failures = append(failures, failure.error)
-		} else {
-			gaps = append(gaps, uncovered[number])
-		}
-	}
-	incomplete := errReadinessIncomplete
-	if len(gaps) != 0 {
-		incomplete = fmt.Errorf("%w: %v", errReadinessIncomplete, gaps[0])
-	}
-	if len(failures) == 0 {
-		return incomplete
-	}
-	return errors.Join(append([]error{incomplete}, failures...)...)
+	first := slices.Min(slices.Collect(maps.Keys(uncovered)))
+	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
 }
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
@@ -388,13 +374,17 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	observations := make([]windowReadinessSubject, 0, len(numbers))
 	missing := map[int]error{}
 	for i, number := range numbers {
-		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
+		alias := "p" + strconv.Itoa(i)
+		p := data.Repository.Pulls[alias]
 		if p == nil || p.Number != number || p.Refused != "" {
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
-			if failure := data.Repository.failures["p"+strconv.Itoa(i)]; failure != nil {
-				missing[number] = windowReadFailure{fmt.Errorf("the batch did not answer #%d: %w", number, failure)}
+			if failure := data.Repository.failures[alias]; failure != nil {
+				cost.leftUnreadError(repo.full, number, "GitHub refused the read of the pull request", windowReadFailure{failure}, "github_readiness_pull")
 			}
 			continue
+		}
+		if failure := data.Repository.stackFailures[alias]; failure != nil {
+			cost.leftUnreadError(repo.full, number, "GitHub refused the stack of the pull request", windowReadFailure{failure}, "github_readiness_stack")
 		}
 		if head, ok := expected[number]; ok && (p.State != "OPEN" || head != repo.censusHead(*p)) {
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
@@ -428,11 +418,14 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
-		var reviewsFailed error
+		var reviewsFailed bool
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				reviewsFailed = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
+				if err := r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost); errors.As(err, new(windowReadFailure)) {
+					reviewsFailed = true
+					cost.leftUnreadError(repo.full, p.Number, "could not read a page of the readiness reviews", err, "github_readiness_reviews")
+				}
 				if !p.ReviewsUnread {
 					classicOff := false
 					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
@@ -453,10 +446,11 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
 			} else if p.ReviewsUnread {
-				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
-				if reviewsFailed != nil {
-					incomplete[p.Number] = windowReadFailure{incomplete[p.Number]}
+				cause := p.Causes[mergewindow.UnreadReviews]
+				if reviewsFailed {
+					cause = "the read of a page of its reviews failed"
 				}
+				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, cause)
 			} else {
 				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
 					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)

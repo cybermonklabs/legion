@@ -210,8 +210,10 @@ type readinessUnreadFailure struct {
 
 func (f readinessUnreadFailure) Error() string {
 	text := fmt.Sprintf("%s#%d %s: %s", f.pull.Repo, f.pull.Number, f.fact, f.cause.message)
-	if status, ok := errors.AsType[*githubapp.StatusError](f.cause.err); ok {
-		text += fmt.Sprintf(" (GitHub answered %d)", status.Status)
+	for i := 0; i+1 < len(f.cause.fields); i += 2 {
+		if f.cause.fields[i] == "upstream_status" {
+			return fmt.Sprintf("%s (GitHub answered %v)", text, f.cause.fields[i+1])
+		}
 	}
 	return text
 }
