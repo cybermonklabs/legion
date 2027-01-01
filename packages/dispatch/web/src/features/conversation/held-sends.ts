@@ -20,7 +20,7 @@ import {
   useState,
 } from "react";
 
-import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { api, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
@@ -39,7 +39,8 @@ import {
   refusedByDispatch,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
-  SendStoppedError,
+  type Unseen,
+  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -576,7 +577,6 @@ function heldUnder(
   additional?: RefusedSend[]
 ): HeldSend | undefined {
   const name = hashKey(sendName(mutationKey));
-  const compose = address !== undefined && isComposeSend(mutationKey);
   let primary: HeldSend | undefined;
   let movedPrimary: HeldSend | undefined;
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -591,11 +591,7 @@ function heldUnder(
     if (here && primary === undefined) {
       if (additional === undefined) return held;
       primary = held;
-    } else if (
-      held.status === "refused" &&
-      endedWithoutVerdict(held.refusal) &&
-      (!compose || !isRefusal(held.refusal))
-    ) {
+    } else if (held.status === "refused" && endedWithoutVerdict(held.refusal)) {
       if (!here) movedPrimary ??= held;
       additional?.push(held);
     }
@@ -609,7 +605,7 @@ function addressedAs(
   refusal: Error,
   request: SentRequest
 ): ComposerSend {
-  const stopped = stoppedSend ?? (refusal instanceof SendStoppedError ? detail.request : undefined);
+  const stopped = stoppedSend ?? (endedWithoutVerdict(refusal) ? detail.request : undefined);
   if (stopped === undefined) return { ...detail, request };
   if (sameAddress(stopped, request)) return { ...detail, request: stopped };
   return {
@@ -658,6 +654,17 @@ function holdsSeeds(held: HeldSend, seeds: HeldDraft["seeds"]): boolean {
     kept.length === holds.length &&
     kept.every((seed, at) => seed.target === holds[at]?.target && seed.text === holds[at]?.text)
   );
+}
+
+function resentUnseen(
+  { refusal, request: refused }: RefusedSend,
+  next: SentRequest
+): Unseen | undefined {
+  const resent =
+    next.sendKey !== refused.sendKey &&
+    !(refusal instanceof SendMovedError) &&
+    unedited(refused, next);
+  return resent ? unseenUnderANewKey(refusal) : undefined;
 }
 
 export class HeldSends {
@@ -709,7 +716,7 @@ export class HeldSends {
       if (write?.status !== "refused" || hashKey(write.detail.mutationKey) !== name) continue;
       const { draft, request } = write.detail;
       if (!sameAddress(request, next)) continue;
-      if (isRefusal(write.refusal) || refusedByDispatch(write.refusal)) {
+      if (refusedByDispatch(write.refusal)) {
         definitive ??= write;
         this.#writes.supersede(write.id);
         continue;
@@ -758,6 +765,7 @@ export class HeldSends {
     if (request.edit?.olderBuild === true) return false;
     let wire: WriteRequest | undefined;
     let takesPlaceOf: number | undefined;
+    let unseen: Unseen | undefined;
     let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
     if (isComposeSend(mutationKey)) {
       const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
@@ -775,6 +783,7 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
+      unseen = resentUnseen(held, request);
       if (sendKind(request) === "comment") {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
@@ -804,6 +813,7 @@ export class HeldSends {
         press: focus,
         refused,
         takesPlaceOf,
+        unseen,
         target:
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`

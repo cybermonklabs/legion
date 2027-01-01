@@ -25,7 +25,7 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
@@ -112,18 +112,20 @@ function dismissalOf(count: number | undefined, restore: boolean): string {
     : `the dismissal of ${threadsOf(count)}`;
 }
 
-export function dismissStoppedText(
+function dismissDoubt(
   count: number | undefined,
   restore: boolean,
-  stopped: SendStoppedError
-): string {
+  refusal: Error
+): string | undefined {
   const them = count === 1 ? "it" : "them";
-  return stoppedWriteNote(dismissalOf(count, restore), DISMISS_MADE, {
-    anew: restore
+  return doubtedNote(
+    refusal,
+    dismissalOf(count, restore),
+    DISMISS_MADE,
+    restore
       ? `Moving ${them} back again sends a new write.`
-      : `Dismissing ${them} again sends a new write.`,
-    stopped,
-  });
+      : `Dismissing ${them} again sends a new write.`
+  );
 }
 
 export function dismissKeptText(
@@ -230,13 +232,12 @@ export function useInboxDismiss({
     onError: (error, input, rollback) => {
       const named = "rows" in input ? input.rows.length : undefined;
       setRefusal(
-        error instanceof SendStoppedError
-          ? dismissStoppedText(named, input.restore === true, error)
-          : dismissRefusalText(
-              named ?? droppedRows(rollback).length,
-              input.restore === true,
-              error.message
-            )
+        dismissDoubt(named, input.restore === true, error) ??
+          dismissRefusalText(
+            named ?? droppedRows(rollback).length,
+            input.restore === true,
+            error.message
+          )
       );
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>

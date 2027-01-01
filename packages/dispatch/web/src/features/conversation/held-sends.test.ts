@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
@@ -19,6 +18,7 @@ import {
   pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
@@ -28,6 +28,7 @@ import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
+  endedWithoutVerdict,
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
   SendExpiredError,
@@ -45,7 +46,7 @@ import {
 } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
-import { type SentRequest, saveCommentEdit } from "./send-request";
+import { SendMovedError, type SentRequest, saveCommentEdit } from "./send-request";
 import { type SessionSends, useSessionSends } from "./useSessionSends";
 
 beforeAll(async () => {
@@ -863,6 +864,66 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
       expect(held.get(agentKey)).toBeUndefined();
     } finally {
       createAgentMessage.mockRestore();
+    }
+  });
+});
+
+test("a message that may have arrived keeps its doubt when it is sent again unchanged, and an edited one starts without it", async () => {
+  await onFakeClock(async () => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      lostThenRefused("/api/v1/agents/planner-session/messages")
+    );
+    const { held } = heldOf();
+    const sentAs = async (send: SentRequest) => {
+      held.send(agentKey, send);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      const refused = held.get(agentKey);
+      return {
+        doubted: refused?.status === "refused" && endedWithoutVerdict(refused.refusal),
+        tries: createAgentMessage.mock.calls.length,
+      };
+    };
+    try {
+      expect(await sentAs(agentSend)).toEqual({ doubted: true, tries: 2 });
+      expect(await sentAs({ ...agentSend, sendKey: "send-2" })).toEqual({
+        doubted: true,
+        tries: 3,
+      });
+      const edited = { body: "Another message", replacement: "" };
+      expect(await sentAs({ ...agentSend, draft: edited, sendKey: "send-3" })).toEqual({
+        doubted: false,
+        tries: 4,
+      });
+    } finally {
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
+test("a comment that may have been posted says where it may be once it is carried to another issue", async () => {
+  await onFakeClock(async () => {
+    const createComment = spyOn(api, "createComment").mockImplementation(
+      lostThenRefused("/api/v1/issues/CORE-1/comments")
+    );
+    const { held } = heldOf();
+    const name: MutationKey = ["conversation-composer", "CORE-1"];
+    try {
+      held.send(name, request);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      held.carry(name, request, {
+        owner: { issueKey: "CORE-2", kind: "issue" },
+        replyTo: null,
+        statement: undefined,
+      });
+      const carried = held.get(name);
+      expect(carried?.status === "refused" && carried.refusal).toBeInstanceOf(SendMovedError);
+      expect(carried?.request.sendKey).not.toBe(request.sendKey);
+    } finally {
+      createComment.mockRestore();
     }
   });
 });

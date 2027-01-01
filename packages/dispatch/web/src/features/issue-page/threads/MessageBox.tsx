@@ -34,7 +34,9 @@ import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
+import { retryCanHelp, stoppedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
+import { SEND_KIND_WORDS } from "../../writes/write-words";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
@@ -42,6 +44,8 @@ export interface MessageAddress {
   readonly inReplyTo?: string;
   readonly thread?: { readonly target: string; readonly delivery: DeliveryCapability };
 }
+
+const REPLY_SENT_WORDS = { made: "posted", what: "your reply" } as const;
 
 interface MessagePress {
   readonly body: string;
@@ -117,6 +121,9 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
+  const { made, what } =
+    write.variables?.input.in_reply_to === undefined ? SEND_KIND_WORDS.message : REPLY_SENT_WORDS;
+  const doubted = stoppedNote(write, what, made);
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
@@ -179,25 +186,28 @@ export function MessageBox({
       ) : null}
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          {write.error instanceof ApiError ? (
+          {doubted === undefined && write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (
             <span {...pageChrome}>
-              {address?.inReplyTo === undefined
-                ? ANSWER_LINES.threads_message_not_sent
-                : ANSWER_LINES.threads_reply_not_sent}
+              {doubted ??
+                (address?.inReplyTo === undefined
+                  ? ANSWER_LINES.threads_message_not_sent
+                  : ANSWER_LINES.threads_reply_not_sent)}
             </span>
           )}
-          <button
-            className={`font-medium underline ${pageMutedText}`}
-            {...heldPress(held, () => {
-              if (!sendingNow()) write.retry();
-            })}
-            type="button"
-            {...pageChrome}
-          >
-            {CONTROL_LABELS.retry}
-          </button>
+          {retryCanHelp(write.error) ? (
+            <button
+              className={`font-medium underline ${pageMutedText}`}
+              {...heldPress(held, () => {
+                if (!sendingNow()) write.retry();
+              })}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.retry}
+            </button>
+          ) : null}
         </p>
       ) : null}
     </form>

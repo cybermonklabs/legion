@@ -19,7 +19,7 @@ import {
 } from "../issue/parent-status/useIssueStatusMove";
 import { stateForIssue } from "../issue/pins";
 import { type IssueDrafts, type IssueUpdateInput, useIssueDrafts } from "../issue/useIssueDrafts";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import {
   type KeyedPress,
   type KeyedWriteOptions,
@@ -203,11 +203,12 @@ export function useIssueHeaderWrites(
     drafts,
     labels,
     parentError:
-      updateIssue.error instanceof SendStoppedError
-        ? stoppedWriteNote("the new parent", "saved", {
-            anew: "Saving it again sends it as a new write.",
-          })
-        : apiErrorMessage(updateIssue.error, "Could not save parent."),
+      doubtedNote(
+        updateIssue.error,
+        "the new parent",
+        "saved",
+        "Saving it again sends it as a new write."
+      ) ?? apiErrorMessage(updateIssue.error, "Could not save parent."),
     parentSaveFailed: updateIssue.isError && updateIssue.variables?.input.parent !== undefined,
     pendingStatus,
     pickStatus,

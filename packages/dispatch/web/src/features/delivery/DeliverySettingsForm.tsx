@@ -13,7 +13,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 const SEPARATOR_CHARACTERS = String.raw`\s,`;
@@ -372,11 +372,12 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
         <div className="mt-4">
           <QueryError
             message={
-              save.error instanceof SendStoppedError
-                ? stoppedWriteNote("the delivery settings", "saved", {
-                    anew: "Save delivery settings sends what the form holds now.",
-                  })
-                : apiErrorMessage(save.error, "Couldn't save the delivery settings.")
+              doubtedNote(
+                save.error,
+                "the delivery settings",
+                "saved",
+                "Save delivery settings sends what the form holds now."
+              ) ?? apiErrorMessage(save.error, "Couldn't save the delivery settings.")
             }
           />
         </div>

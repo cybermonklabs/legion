@@ -69,12 +69,7 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog } from "../shell/AppDialog";
-import {
-  doubtAfterReason,
-  endedWithoutVerdict,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
@@ -133,13 +128,10 @@ function refusalWords(
   method: WriteMethod
 ): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  if (refusal instanceof SendStoppedError) {
-    return stoppedWriteNote(what, made, { method, stopped: refusal });
-  }
-  const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  return endedWithoutVerdict(refusal)
-    ? `${refused}. ${doubtAfterReason(what, made, method, refusal)}`
-    : refused;
+  return (
+    stoppedNote({ error: refusal, method }, what, made) ??
+    `${COMPOSER_WORDS.refused.before}${refusal.message}`
+  );
 }
 
 type Outcome =

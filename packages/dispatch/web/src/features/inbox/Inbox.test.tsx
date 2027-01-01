@@ -43,6 +43,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import {
   rows as listRows,
   optionNames,
@@ -178,7 +179,6 @@ import {
 } from "./inbox-page-fixture";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
-import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
 pressEachControlAtItsOwnPlace();
@@ -4269,12 +4269,12 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
 
     await act(async () => {
       firstSave.reject(
-        new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-3 is closed; reopen it first" })
+        new ApiError(403, { code: "FORBIDDEN", error: "CORE-3 is not yours to assign" })
       );
       await firstSave.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-3 is closed; reopen it first");
+    expect(alert).toHaveTextContent("CORE-3 is not yours to assign");
     expect(rowIds()).toEqual(["ask-orphan"]);
 
     getInbox.mockResolvedValue([
@@ -6095,36 +6095,44 @@ test("beside the column, a live read that takes the last row away with nothing o
   }
 });
 
-test("Inbox shows an alert when Mark all read is stopped", async () => {
-  const reads = listThreads(1);
-  const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
-  answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderInbox("/?group=none");
-  try {
-    const user = userEvent.setup();
-    const bar = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
-      if (found === null) throw new Error("expected the list's control row");
-      return found;
-    });
-    await user.click(await within(bar).findByRole("button", { name: "More" }));
-    const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
-    expect(markAll).toHaveTextContent(/^Mark all read$/);
-    expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
-    jest.useFakeTimers();
-    await userOnFakeClock().click(markAll);
-    await stopTheLateWrite(queryClient);
+test.each(lateEndings)(
+  "a Mark all read %s says that the marks may have been saved",
+  async (_ending, { end, stopped }) => {
+    const reads = listThreads(1);
+    const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
+    const marks = answerInboxReads().mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    );
+    const { queryClient, unmount } = renderInbox("/?group=none");
+    try {
+      const user = userEvent.setup();
+      const bar = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
+        if (found === null) throw new Error("expected the list's control row");
+        return found;
+      });
+      await user.click(await within(bar).findByRole("button", { name: "More" }));
+      const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
+      expect(markAll).toHaveTextContent(/^Mark all read$/);
+      expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
+      jest.useFakeTimers();
+      await userOnFakeClock().click(markAll);
+      await end(queryClient, marks);
 
-    expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
-  } finally {
-    realClock();
-    unmount();
-    reads();
-    opened.mockRestore();
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the read mark", "saved", {
+          anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      unmount();
+      reads();
+      opened.mockRestore();
+    }
   }
-});
+);
 
 test.each([...OWN_SEND_SIZES])(
   "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",
@@ -12435,13 +12443,13 @@ test("an Assign to me from the column's head keeps its row while it is out after
 
     await act(async () => {
       refusal.reject(
-        new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed; reopen it first" })
+        new ApiError(403, { code: "FORBIDDEN", error: "CORE-1 is not yours to assign" })
       );
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "CORE-1 is closed; reopen it first"
+        "CORE-1 is not yours to assign"
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -12450,7 +12458,7 @@ test("an Assign to me from the column's head keeps its row while it is out after
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = within(screen.getByTestId("inbox-pane")).getByRole("alert");
-    expect(refused).toHaveTextContent("CORE-1 is closed; reopen it first");
+    expect(refused).toHaveTextContent("CORE-1 is not yours to assign");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
 

@@ -12,7 +12,7 @@ import {
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -184,11 +184,12 @@ export function IssueHeader({
         <RefusalLine
           failed={issueRefused && writes.titleRefusal === null}
           message={
-            updateIssue.error instanceof SendStoppedError
-              ? stoppedWriteNote("this change to the issue", "saved", {
-                  anew: "Retry sends what the field holds now as a new write.",
-                })
-              : "Could not update this issue."
+            doubtedNote(
+              updateIssue.error,
+              "this change to the issue",
+              "saved",
+              "Retry sends what the field holds now as a new write."
+            ) ?? "Could not update this issue."
           }
           onRetry={drafts.retry}
           pending={updateIssue.isPending}

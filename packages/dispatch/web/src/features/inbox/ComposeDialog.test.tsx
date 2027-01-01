@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
@@ -16,6 +15,7 @@ import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import type {
@@ -35,11 +35,17 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
+import {
+  leftOpenBy,
+  SEND_DEADLINE_MS,
+  SendExpiredError,
+  SendInterruptedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, SAME_ADDRESS_SEND_WORDS } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
@@ -1990,6 +1996,51 @@ test.each([
     realClock();
     listIssues.mockRestore();
     getComment.mockRestore();
+    send.mockRestore();
+  }
+});
+
+test("a Compose message that lost its answer and was then refused before Dispatch read its key stays in doubt through another address and another send", async () => {
+  const send = spyOn(api, "send")
+    .mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw refusedBeforeKey();
+    })
+    .mockImplementationOnce(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+    });
+  const listIssues = mockIssueList();
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  const doubt = stoppedWriteNote("your message", "delivered", {
+    method: "POST",
+    stopped: leftOpenBy(refusedBeforeKey(), "under-key"),
+  });
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", "Status please");
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(2_000);
+    expect(pane.getByText(doubt)).toBeVisible();
+
+    await pickIssue(user);
+    expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
+    await pickIssue(user, "No issue");
+    expect(pane.getByText(doubt)).toBeVisible();
+
+    await user.click(pane.getByRole("button", { name: "Retry" }));
+    await tick(1_000);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[1].key).not.toBe(send.mock.calls[0]?.[1].key);
+    expect(pane.getByText(SAME_ADDRESS_SEND_WORDS.lead)).toBeVisible();
+    expect(pane.getByText(SAME_ADDRESS_SEND_WORDS.anew("message"), { exact: false })).toBeVisible();
+  } finally {
+    dialog.restore();
+    realClock();
+    listIssues.mockRestore();
     send.mockRestore();
   }
 });

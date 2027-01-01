@@ -14,6 +14,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
@@ -1117,64 +1118,69 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-const stoppedStep = (key: string) =>
-  stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
-    stopped: new SendStoppedError(),
-  });
+const stoppedStep = (key: string, stopped: Error) =>
+  stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped });
 
 // If this test fails because it is brittle, delete it.
-test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  restores.push(() => send.mockRestore());
-  table([
-    issue("CORE-1", { labels: ["legion"], rank: "A" }),
-    issue("CORE-2", { labels: ["legion"], rank: "B" }),
-    issue("CORE-3", { labels: ["legion"], rank: "C" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
-  await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
-  const said = (await screen.findByRole("alert")).textContent;
-  expect(said).toContain(
-    `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
-  );
-  expect(said).not.toContain("CORE-3, CORE-2");
-});
+test.each(lateEndings)(
+  "Start next names a step %s as unconfirmed, not as an issue that did not move up",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockRejectedValue(stopped);
+    restores.push(() => send.mockRestore());
+    table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+    const said = (await screen.findByRole("alert")).textContent;
+    expect(said).toContain(
+      `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3", stopped)} Retry each failed change in Pending changes.`
+    );
+    expect(said).not.toContain("CORE-3, CORE-2");
+  }
+);
 
 // If this test fails because it is brittle, delete it.
-test("a merge with a stopped move says the move may have been made and the source stays open", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    if (request.path.endsWith("CORE-3")) throw new SendStoppedError();
-    return savedIssue("CORE-4") as never;
-  });
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-      issue("CORE-4", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: /^Merge$/,
-    })
-  );
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    `The source epic CORE-1 remains open. 1 of 2 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
-  );
-});
+test.each(lateEndings)(
+  "a merge with a move %s says the move may have been made and the source stays open",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockImplementation(async (request) => {
+      if (request.path.endsWith("CORE-3")) throw stopped;
+      return savedIssue("CORE-4") as never;
+    });
+    restores.push(() => send.mockRestore());
+    table(
+      [
+        issue("CORE-1", { labels: ["epic"], title: "Source" }),
+        issue("CORE-2", { labels: ["epic"], title: "Target" }),
+        issue("CORE-3", { parent: "CORE-1" }),
+        issue("CORE-4", { parent: "CORE-1" }),
+      ],
+      "?group=epic"
+    );
+    const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
+    if (!source) throw new Error("The source epic has no heading row");
+    await user.click(within(source).getByRole("button", { name: "Epic actions" }));
+    await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
+    await user.click(screen.getByRole("option", { name: "Target" }));
+    await user.click(screen.getByRole("button", { name: "Merge…" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+        name: /^Merge$/,
+      })
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      `The source epic CORE-1 remains open. 1 of 2 changes saved. ${stoppedStep("CORE-3", stopped)} Retry each failed change in Pending changes.`
+    );
+  }
+);
 
 test("a merge with a stopped move and one whose key ran out says each move's own Retry", async () => {
   const user = userEvent.setup();
@@ -1215,22 +1221,25 @@ test("a merge with a stopped move and one whose key ran out says each move's own
 });
 
 // If this test fails because it is brittle, delete it.
-test("a stopped epic creation says the epic may have been made, not a message's words", async () => {
-  const user = userEvent.setup();
-  const create = spyOn(api, "createIssue").mockRejectedValue(new SendStoppedError());
-  const named = nameTheEpic(user, "Committed once");
-  restores.push(() => create.mockRestore());
-  table([issue("CORE-1")]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await named;
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    `${stoppedWriteNote("the epic “Committed once”", "made", {
-      method: "POST",
-      stopped: new SendStoppedError(),
-    })} Retry it in Pending changes.`
-  );
-});
+test.each(lateEndings)(
+  "an epic creation %s says the epic may have been made, not a message's words",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const create = spyOn(api, "createIssue").mockRejectedValue(stopped);
+    const named = nameTheEpic(user, "Committed once");
+    restores.push(() => create.mockRestore());
+    table([issue("CORE-1")]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+    await user.click(screen.getByRole("button", { name: "New epic from these" }));
+    await named;
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      `${stoppedWriteNote("the epic “Committed once”", "made", {
+        method: "POST",
+        stopped,
+      })} Retry it in Pending changes.`
+    );
+  }
+);
 
 test("x selects the focused issue and the bar is told, in the order the table lists them", async () => {
   const user = userEvent.setup();

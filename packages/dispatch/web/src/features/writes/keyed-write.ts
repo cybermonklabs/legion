@@ -253,15 +253,19 @@ interface PressedAgain {
 export type StoppedControl =
   | PressedAgain
   | (PressedAgain & { readonly again: string })
-  | { readonly anew: string; readonly stopped?: Error };
+  | { readonly anew: string; readonly stopped: Error };
 
 function sentences(...said: readonly (string | undefined)[]): string {
   return said.filter((each) => each !== undefined).join(" ");
 }
 
-function doubtNote(what: string, made: string, stopped: Error | undefined): string {
+function openText(what: string, made: string, ending: Error): string {
+  return ending instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made);
+}
+
+function doubtNote(what: string, made: string, stopped: Error): string {
   return sentences(
-    stopped instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made),
+    openText(what, made, stopped),
     stopped instanceof ApiError ? lastAnswerText(stopped.message) : undefined
   );
 }
@@ -277,19 +281,21 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   );
 }
 
-export function doubtAfterReason(
+export function doubtedNote(
+  refusal: unknown,
   what: string,
   made: string,
-  method: WriteMethod,
-  refusal: Error
-): string {
-  return stoppedWriteNote(what, made, { anew: pressRetryNote(method, refusal, made) });
+  anew: string
+): string | undefined {
+  return refusal instanceof Error && endedWithoutVerdict(refusal)
+    ? stoppedWriteNote(what, made, { anew, stopped: refusal })
+    : undefined;
 }
 
 function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
-  if (!endedWithoutVerdict(refusal)) return next;
-  const interrupted = refusal instanceof SendInterruptedError ? { stopped: refusal } : {};
-  return stoppedWriteNote(what, made, { ...interrupted, anew: next });
+  return refusal instanceof Error && endedWithoutVerdict(refusal)
+    ? sentences(openText(what, made, refusal), next)
+    : next;
 }
 
 export interface EndedWrite {

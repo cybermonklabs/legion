@@ -9,12 +9,11 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
@@ -863,31 +862,35 @@ test("a record that arrives while the save is out keeps a list's trailing line b
   }
 });
 
-test("a save the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockRejectedValue(
-    new NetworkError("/api/v2/settings/delivery", new TypeError("Failed to fetch"))
-  );
-  const queryClient = renderForm();
-  try {
-    await screen.findByDisplayValue("acme/widgets");
-    await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
-    await stopTheLateWrite(queryClient);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the delivery settings", "saved", {
-        anew: "Save delivery settings sends what the form holds now.",
-      })
+test.each(lateEndings)(
+  "a save %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
+    const putDeliverySettings = spyOn(api, "putDeliverySettings").mockRejectedValue(
+      new NetworkError("/api/v2/settings/delivery", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    getDeliverySettings.mockRestore();
-    putDeliverySettings.mockRestore();
+    const queryClient = renderForm();
+    try {
+      await screen.findByDisplayValue("acme/widgets");
+      await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
+      await end(queryClient, putDeliverySettings);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the delivery settings", "saved", {
+          anew: "Save delivery settings sends what the form holds now.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    }
   }
-});
+);
 
 test("Save keeps the focus once the save lands and draws the stored record, and no field takes it", async () => {
   const user = userEvent.setup();

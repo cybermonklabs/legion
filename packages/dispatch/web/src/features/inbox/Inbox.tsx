@@ -197,7 +197,7 @@ import {
   rowLastActivityAt,
 } from "./list-row";
 import { ThreadMarkCheckbox } from "./MarkCheckbox";
-import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
+import { MARK_ALL_REFUSED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { listHoldsAsksOf } from "./one-read";
 import { ASK_OPTION_KEYS } from "./option-digits";
@@ -3063,7 +3063,7 @@ function InboxBody({
       </p>
     ) : markAll.failure === "stopped" ? (
       <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
-        {MARK_ALL_STOPPED_TEXT}
+        {markAll.doubt}
       </p>
     ) : null;
 

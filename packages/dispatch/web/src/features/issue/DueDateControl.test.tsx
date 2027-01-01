@@ -3,12 +3,11 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
@@ -17,7 +16,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
@@ -459,31 +458,34 @@ test("a day Dispatch refuses for another reason says Dispatch's words, with a Re
   }
 });
 
-test("a day whose save the reader stopped says what the stopped save may have done, naming the due date", async () => {
-  const view = renderControl("today", { due_date: HELD });
-  view.patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  try {
-    await openBox(view.user, "today", HELD);
-    await enterDay(view.user, "2026-12-10");
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await stopTheLateWrite(view.client);
-    const alert = screen.getByRole("alert");
-    expect(
-      within(alert).getByText(
-        stoppedWriteNote(`the due date of ${KEY}`, "saved", {
-          method: "PATCH",
-          stopped: new SendStoppedError(),
-        })
-      )
-    ).toBeInTheDocument();
-  } finally {
-    realClock();
-    view.unmount();
+test.each(lateEndings)(
+  "a day whose save %s says what that save may have done, naming the due date",
+  async (_ending, { end, stopped }) => {
+    const view = renderControl("today", { due_date: HELD });
+    view.patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    try {
+      await openBox(view.user, "today", HELD);
+      await enterDay(view.user, "2026-12-10");
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("{Enter}");
+      await end(view.client, view.patchIssue);
+      const alert = screen.getByRole("alert");
+      expect(
+        within(alert).getByText(
+          stoppedWriteNote(`the due date of ${KEY}`, "saved", {
+            method: "PATCH",
+            stopped,
+          })
+        )
+      ).toBeInTheDocument();
+    } finally {
+      realClock();
+      view.unmount();
+    }
   }
-});
+);
 
 test("a day another writer sets draws on the new page's row, and sends nothing", async () => {
   const view = renderControl("page", { due_date: HELD });

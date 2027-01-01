@@ -13,10 +13,11 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { SendStoppedError } from "../writes/keyed-write";
+import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, SEND_KIND_WORDS } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
+import { SendMovedError, sendMethod } from "./send-request";
 import type { SessionSends } from "./useSessionSends";
 
 export function PendingSendTurn({
@@ -67,19 +68,26 @@ export function PendingSendStatus({
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
-            {held.refusal instanceof SendStoppedError
+            {held.refusal instanceof SendMovedError
               ? held.refusal.message
-              : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
+              : (stoppedNote(
+                  { error: held.refusal, method: sendMethod(held.request) },
+                  SEND_KIND_WORDS.message.what,
+                  SEND_KIND_WORDS.message.made
+                ) ??
+                `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`)}
           </p>
-          <Button
-            onClick={(event) => {
-              armHeldClick(event);
-              sends.retry(held);
-            }}
-            variant="secondary-compact"
-          >
-            Retry
-          </Button>
+          {retryCanHelp(held.refusal) ? (
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                sends.retry(held);
+              }}
+              variant="secondary-compact"
+            >
+              Retry
+            </Button>
+          ) : null}
           <Button
             onClick={(event) => {
               armHeldClick(event);

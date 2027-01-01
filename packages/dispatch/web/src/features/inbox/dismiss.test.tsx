@@ -9,18 +9,17 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { holdListReads } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
+import { lateEndings } from "../../__tests__/late-endings";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerInboxDismissesByType,
 } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
@@ -1330,91 +1329,103 @@ test.each([
   }
 );
 
-test("a dismissal the reader stopped says it may have been made, not that it was refused", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([replyRow("c1"), replyRow("c9")]);
-  renderInbox(client);
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-    await stopTheLateWrite(client);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the dismissal of 1 thread", "made", {
-        anew: "Dismissing it again sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    client.clear();
-  }
-});
-
-test("a move back to the Inbox the reader stopped says it may have been made", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [
-      threadsRead([
-        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
-        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
-      ]),
-    ],
-  });
-  renderInbox(client, "/?show=done");
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-    await stopTheLateWrite(client);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
-        anew: "Moving it back again sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    client.clear();
-  }
-});
-
-test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
-  const snoozes = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
-  );
-  restores.push(snoozes);
-  const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
-  const client = seeded([], [ask]);
-  renderInbox(client);
-  try {
-    await screen.findByText("Which approach?");
-    const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
-    await user.click(asksMark as HTMLElement);
-    await screen.findByText("1 selected");
+test.each(lateEndings)(
+  "a dismissal %s says it may have been made, not that it was refused",
+  async (_ending, { end, stopped }) => {
     jest.useFakeTimers();
-    const picker = screen.getByLabelText("Snooze selected asks");
-    await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
-    await stopTheLateWrite(client);
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe(
-        stoppedWriteNote("the snooze of 1 of 1", "saved", {
-          anew: "It stays marked, and the next pick snoozes it as a new write.",
-        })
-      )
+    const user = userOnFakeClock();
+    const dismissed = answerInboxDismisses();
+    dismissed.mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    client.clear();
+    const client = seeded([replyRow("c1"), replyRow("c9")]);
+    renderInbox(client);
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      await end(client, dismissed);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the dismissal of 1 thread", "made", {
+          anew: "Dismissing it again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
   }
-});
+);
+
+test.each(lateEndings)(
+  "a move back to the Inbox %s says it may have been made",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const dismissed = answerInboxDismisses();
+    dismissed.mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+    );
+    const client = seeded([]);
+    client.setQueryData(dismissedThreadsQuery().queryKey, {
+      pageParams: [undefined],
+      pages: [
+        threadsRead([
+          replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+          replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+        ]),
+      ],
+    });
+    renderInbox(client, "/?show=done");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      await end(client, dismissed);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
+          anew: "Moving it back again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
+  }
+);
+
+test.each(lateEndings)(
+  "a bulk snooze %s says it may have been saved, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    const snoozes = answerAskSnoozes().mockRejectedValue(
+      new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
+    );
+    restores.push(snoozes);
+    const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
+    const client = seeded([], [ask]);
+    renderInbox(client);
+    try {
+      await screen.findByText("Which approach?");
+      const user = userEvent.setup();
+      const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
+      await user.click(asksMark as HTMLElement);
+      await screen.findByText("1 selected");
+      jest.useFakeTimers();
+      const picker = screen.getByLabelText("Snooze selected asks");
+      await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
+      await end(client, snoozes);
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toBe(
+          stoppedWriteNote("the snooze of 1 of 1", "saved", {
+            anew: "It stays marked, and the next pick snoozes it as a new write.",
+            stopped,
+          })
+        )
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
+  }
+);

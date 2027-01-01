@@ -29,9 +29,11 @@ import {
   isParentStatusConflict,
 } from "../issue/parent-status/useParentStatusMove";
 import {
+  doubtedNote,
+  endedWithoutVerdict,
   refusedByDispatch,
-  retriesUnderItsKey,
-  SendStoppedError,
+  retryCanHelp,
+  stoppedNote,
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
@@ -112,6 +114,12 @@ function afreshSteps(record: TableAction): readonly string[] {
 function resendsStep(record: TableAction): (step: string) => boolean {
   const afresh = afreshSteps(record);
   return (step) => !afresh.includes(step);
+}
+
+function retriedInPending(error: unknown, what: string): string | undefined {
+  const doubted = stoppedNote({ error, method: "POST" }, what, "made");
+  if (doubted === undefined || !retryCanHelp(error)) return doubted;
+  return `${doubted} Retry it in Pending changes.`;
 }
 
 function sourceClosed(current: readonly IssueSummary[], source: string): boolean {
@@ -220,9 +228,9 @@ export function useIssueTableActions({
     );
     if (failed.length) {
       const refused: { error: unknown; key: string }[] = [];
-      const stopped: { error: SendStoppedError; key: string }[] = [];
+      const stopped: { error: Error; key: string }[] = [];
       for (const { error, key } of failed) {
-        if (error instanceof SendStoppedError) stopped.push({ error, key });
+        if (error instanceof Error && endedWithoutVerdict(error)) stopped.push({ error, key });
         else refused.push({ error, key });
       }
       const refusedKeys = refused.map(({ key }) => key).join(", ");
@@ -231,17 +239,21 @@ export function useIssueTableActions({
         refused[0] === undefined
           ? ""
           : ` Changes not saved: ${refusedKeys}. ${why instanceof Error ? why.message : String(why)}`;
-      const notes = [
-        stopped.filter(({ error }) => retriesUnderItsKey(error)),
-        stopped.filter(({ error }) => !retriesUnderItsKey(error)),
-      ].flatMap((group) => {
-        const first = group[0];
-        if (first === undefined) return [];
-        const keys = group.map(({ key }) => key).join(", ");
-        const what = group.length === 1 ? `the change to ${keys}` : `the change to each of ${keys}`;
-        return [` ${stoppedWriteNote(what, "saved", { method: "PATCH", stopped: first.error })}`];
-      });
-      const unconfirmed = notes.join("");
+      const groups = new Map<string, { readonly error: Error; readonly keys: string[] }>();
+      for (const { error, key } of stopped) {
+        const said = stoppedWriteNote("", "saved", { method: "PATCH", stopped: error });
+        const group = groups.get(said);
+        if (group === undefined) groups.set(said, { error, keys: [key] });
+        else group.keys.push(key);
+      }
+      const unconfirmed = [...groups.values()]
+        .map(({ error, keys }) => {
+          const listed = keys.join(", ");
+          const what =
+            keys.length === 1 ? `the change to ${listed}` : `the change to each of ${listed}`;
+          return ` ${stoppedWriteNote(what, "saved", { method: "PATCH", stopped: error })}`;
+        })
+        .join("");
       const saved = `${operations.length - failed.length} of ${operations.length} changes saved.`;
       throw new Error(
         `${saved}${unsaved}${unconfirmed} Retry each failed change in Pending changes.`,
@@ -333,16 +345,16 @@ export function useIssueTableActions({
       if (answer !== null) mergeIssue(client, answer.issue);
     } catch (error) {
       const what = `the reopen of ${epic}`;
-      const why =
-        error instanceof SendStoppedError
-          ? id === undefined
-            ? `${stoppedWriteNote(what, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`
-            : stoppedWriteNote(what, "made", {
-                anew: `Finish the interrupted action: it reads ${epic} again, and moves no issue under it while it is done.`,
-              })
-          : error instanceof Error
-            ? error.message
-            : String(error);
+      const doubted =
+        id === undefined
+          ? retriedInPending(error, what)
+          : doubtedNote(
+              error,
+              what,
+              "made",
+              `Finish the interrupted action: it reads ${epic} again, and moves no issue under it while it is done.`
+            );
+      const why = doubted ?? (error instanceof Error ? error.message : String(error));
       throw new Error(`No issue moved to ${epic}. ${why}`, { cause: error });
     }
   };
@@ -480,7 +492,7 @@ export function useIssueTableActions({
       queued,
       async () => {
         const ran = await runStartNext(record, items, (remaining, error) => {
-          const stopped = error instanceof Error && error.cause instanceof SendStoppedError;
+          const stopped = error instanceof Error && endedWithoutVerdict(error.cause);
           const unmoved = stopped ? remaining.slice(1) : remaining;
           const why = error instanceof Error ? error.message : String(error);
           return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;
@@ -557,12 +569,8 @@ export function useIssueTableActions({
         });
         recovery.watch(key, `Create epic “${title}”`);
         const epic = await creation.catch((error: unknown) => {
-          throw error instanceof SendStoppedError
-            ? new Error(
-                `${stoppedWriteNote(`the epic “${title}”`, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`,
-                { cause: error }
-              )
-            : error;
+          const doubted = retriedInPending(error, `the epic “${title}”`);
+          throw doubted === undefined ? error : new Error(doubted, { cause: error });
         });
         if (!recovery.active(record.id)) return undefined;
         if (epic === null) {

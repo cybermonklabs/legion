@@ -6,8 +6,8 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type {
@@ -397,33 +397,39 @@ test("an explicit set naming components of two sources shows each as a bare id c
   }
 });
 
-test("components the reader stopped say they may have been saved, not a message's words", async () => {
-  const view = renderLine(
-    { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-    tree
-  );
-  try {
-    view.patchIssue.mockRejectedValue(
-      new NetworkError("/api/v1/issues/CORE-7", new TypeError("Failed to fetch"))
+test.each(lateEndings)(
+  "components %s say they may have been saved, not a message's words",
+  async (_ending, { end, stopped }) => {
+    const view = renderLine(
+      { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+      tree
     );
-    await userEvent
-      .setup()
-      .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
-    const option = await screen.findByRole("option", { name: "dispatch-server · Dispatch server" });
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    await user.click(option);
-    screen.getByRole("combobox", { name: "Search components" }).focus();
-    await user.keyboard("{Escape}");
-    await stopTheLateWrite(view.queryClient);
-    expect(view.q.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the components of CORE-7", "saved", {
-        anew: "They are read again from Dispatch, and saving them again sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    view.unmountAll();
-    view.queryClient.clear();
+    try {
+      view.patchIssue.mockRejectedValue(
+        new NetworkError("/api/v1/issues/CORE-7", new TypeError("Failed to fetch"))
+      );
+      await userEvent
+        .setup()
+        .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
+      const option = await screen.findByRole("option", {
+        name: "dispatch-server · Dispatch server",
+      });
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await user.click(option);
+      screen.getByRole("combobox", { name: "Search components" }).focus();
+      await user.keyboard("{Escape}");
+      await end(view.queryClient, view.patchIssue);
+      expect(view.q.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the components of CORE-7", "saved", {
+          anew: "They are read again from Dispatch, and saving them again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      view.unmountAll();
+      view.queryClient.clear();
+    }
   }
-});
+);

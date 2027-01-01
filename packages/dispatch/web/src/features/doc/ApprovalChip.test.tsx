@@ -490,7 +490,10 @@ test("a change request the reader stopped says it may have been made, not that i
     await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
     await stopTheLateWrite(queryClient);
     expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your review", "made", { anew: "Request changes sends a new review." })
+      stoppedWriteNote("your review", "made", {
+        anew: "Request changes sends a new review.",
+        stopped: new SendStoppedError(),
+      })
     );
   } finally {
     createArtifactReview.mockRestore();

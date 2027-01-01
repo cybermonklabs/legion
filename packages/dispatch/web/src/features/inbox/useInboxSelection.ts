@@ -1,9 +1,10 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { ApiError } from "../../api/client";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { rangeOf } from "./selection-range";
@@ -19,7 +20,10 @@ function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): str
   const refused = failed.filter(
     (failure): failure is Extract<AskSnoozeFailure, { stopped: false }> => !failure.stopped
   );
-  const unconfirmed = snoozeStoppedText(failed.length - refused.length, of);
+  const unconfirmed = snoozeDoubt(
+    failed.flatMap((failure) => (failure.stopped ? [failure.refusal] : [])),
+    of
+  );
   const first = refused[0];
   if (first === undefined) return unconfirmed;
   const reasons = new Set(refused.map(({ reason }) => reason));
@@ -30,14 +34,16 @@ function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): str
   return unconfirmed === undefined ? said : `${said} ${unconfirmed}`;
 }
 
-function snoozeStoppedText(stopped: number, of: number): string | undefined {
-  if (stopped === 0) return undefined;
-  return stoppedWriteNote(`the snooze of ${stopped} of ${of}`, "saved", {
-    anew:
-      stopped === 1
-        ? "It stays marked, and the next pick snoozes it as a new write."
-        : "They stay marked, and the next pick snoozes them as a new write.",
-  });
+function snoozeDoubt(refusals: readonly Error[], of: number): string | undefined {
+  const answered = refusals.find((refusal) => refusal instanceof ApiError) ?? refusals[0];
+  return doubtedNote(
+    answered,
+    `the snooze of ${refusals.length} of ${of}`,
+    "saved",
+    refusals.length === 1
+      ? "It stays marked, and the next pick snoozes it as a new write."
+      : "They stay marked, and the next pick snoozes them as a new write."
+  );
 }
 
 interface RangeStart {

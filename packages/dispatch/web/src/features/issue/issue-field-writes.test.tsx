@@ -55,7 +55,12 @@ import type {
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
-import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  MAX_BACKOFF_MS,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
@@ -678,6 +683,8 @@ function saveStatus(client: DispatchQueryClient): void {
 }
 
 const closed = () => new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" });
+const notYours = () =>
+  new ApiError(403, { code: "FORBIDDEN", error: "CORE-1 is not yours to change" });
 
 test("an older pick's refusal reported with no Retry stays while a save of another field of the issue lands, until the newer pick lands", async () => {
   const first = Promise.withResolvers<Issue>();
@@ -824,14 +831,14 @@ test("an older pick's refusal reported with no Retry offers Retry once the newer
     await pickPriority(user, "P0", 0);
     await pickPriority(user, "P2", 1);
     await act(async () => {
-      first.reject(closed());
+      first.reject(notYours());
       await first.promise.catch(() => undefined);
     });
     const reported = await onPage().findByRole("alert");
     expect(within(reported).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
     await act(async () => {
-      second.reject(closed());
+      second.reject(notYours());
       await second.promise.catch(() => undefined);
     });
     expect(await inDrawer().findByRole("button", { name: "Retry" })).toBeInTheDocument();
@@ -866,7 +873,7 @@ test("an older pick's refusal reported with no Retry offers Retry once the newer
     saveStatus(client);
     await pickPriority(user, "P2", 1);
     await act(async () => {
-      first.reject(closed());
+      first.reject(notYours());
       await first.promise.catch(() => undefined);
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { status: "done" }]));
@@ -1225,7 +1232,7 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
     const answerReads = reads.hold();
 
     await act(async () => {
-      save.reject(closed());
+      save.reject(notYours());
       await save.promise.catch(() => undefined);
     });
     await waitFor(() =>
@@ -1527,9 +1534,7 @@ test("a read sent before a pick landed that answers after a later pick's refusal
 });
 
 test("a refused priority pick with no newer live pick puts back the confirmed priority and shows Dispatch's reason with Retry", async () => {
-  const patchIssue = answerIssuePatches().mockRejectedValueOnce(
-    new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" })
-  );
+  const patchIssue = answerIssuePatches().mockRejectedValueOnce(notYours());
   const client = signedIn();
   const reads = dispatchReads();
   const detailRead = mock(reads.detail);
@@ -1591,7 +1596,7 @@ test("a refused pick whose older pick was refused before it puts back the priori
     const answerReads = reads.hold();
 
     await act(async () => {
-      second.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+      second.reject(notYours());
       await second.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
@@ -1635,7 +1640,7 @@ test("a refused pick puts back the priority of Dispatch's newest answer, another
     const readsBefore = detailRead.mock.calls.length;
 
     await act(async () => {
-      save.reject(closed());
+      save.reject(notYours());
       await save.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
@@ -4230,6 +4235,7 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     expect(alert).toHaveTextContent(
       stoppedWriteNote("the priority of CORE-1", "saved", {
         anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
+        stopped: new SendStoppedError(),
       })
     );
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

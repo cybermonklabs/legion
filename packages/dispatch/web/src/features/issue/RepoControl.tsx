@@ -72,7 +72,7 @@ export function repoTextControlName(
 export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
-  readonly stopped: boolean;
+  readonly stopped: Error | undefined;
 };
 
 export function RepoControl({
@@ -489,7 +489,7 @@ function RepositoryBox({
         ? sayFailure({
             message: write.error ?? `Could not update the repository of ${issueKey}.`,
             retry: write.retry,
-            stopped: write.stopped !== undefined,
+            stopped: write.stopped,
           })
         : null}
     </div>

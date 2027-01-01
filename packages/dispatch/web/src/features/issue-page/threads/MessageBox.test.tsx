@@ -16,12 +16,14 @@ import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matri
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
+import { lateEndings } from "../../../__tests__/late-endings";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { ApiError, api } from "../../../api/client";
 import type { Agent, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { stoppedWriteNote } from "../../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
@@ -201,6 +203,39 @@ test.each([
     window.restore();
   }
 });
+
+test.each(
+  (
+    [
+      ["reply under the root", ROOT.id, "your reply", "posted"],
+      ["message at the foot", "foot", "your message", "delivered"],
+    ] as const
+  ).flatMap(([sent, which, what, made]) =>
+    lateEndings.map(([ending, { stopped }]) => [sent, ending, which, what, made, stopped] as const)
+  )
+)(
+  "a %s %s says that it may be there and what its Retry does",
+  async (_sent, _ending, which, what, made, stopped) => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockRejectedValue(stopped);
+    const drawn = drawThreads(threadsAt(ROOT.id), { client: signedInAsReader(newQueryClient()) });
+    try {
+      await openBoxes(user);
+      const composer = within(box(which) as HTMLElement);
+      await user.type(composer.getByRole("textbox"), WORDS);
+      await user.keyboard("{Meta>}{Enter}{/Meta}");
+      expect((await composer.findByRole("alert")).textContent).toBe(
+        `${stoppedWriteNote(what, made, { method: "POST", stopped })}${CONTROL_LABELS.retry}`
+      );
+    } finally {
+      drawn.done();
+      create.mockRestore();
+      window.restore();
+    }
+  }
+);
 
 test("Retry hands the focus on at its press", async () => {
   const window = stubWindow(1440);
