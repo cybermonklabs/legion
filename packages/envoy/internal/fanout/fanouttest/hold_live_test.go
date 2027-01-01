@@ -16,7 +16,7 @@ import (
 func TestAMessageWaitsForASlowedServerOfEachMajority(t *testing.T) {
 	t.Parallel()
 	if !holdsHere(t) {
-		return
+		t.Skip(noHold)
 	}
 	ctx := testnats.Context(t)
 	server := cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: "../../..", Target: "github.com/nats-io/nats-server/v2"})

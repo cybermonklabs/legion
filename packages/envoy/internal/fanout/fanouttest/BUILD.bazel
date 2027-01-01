@@ -357,7 +357,7 @@ go_control_run_test(
         ("play-with-clocks-apart", "TestNoPlayStartsWithClocksTooFarApart", "a play with clocks a second apart is let go:"),
         ("play-without-its-leads", "TestNoPlayStartsWithoutItsLeads", "a play whose server lacks the lead of"),
         ("quiet-from-left-out", "TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt", "quiet copies judged true: the record names []"),
-        ("slowed-servers-do-not-wait", "TestOnlyTheSyncedWritesOfASlowedServerWait", "want each synced write on n2's alone to take at least 500ms"),
+        ("slowed-servers-do-not-wait", "TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy", "the held writes ran after map[1:0s 2:0s 3:50ms 4:50ms]"),
         ("stop-by-hand-counts-every-message", "TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen", "want \"stored 2 of 50 judged copies\""),
         ("text-above-the-limit-counts-as-it-is", "TestTheKindOfACopyIsThatOfItsTextsLength/one_byte_above_the_limit_stored_as_it_is", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
         ("text-within-the-limit-counts-as-too-large", "TestTheKindOfACopyIsThatOfItsTextsLength/at_the_limit_stored_as_too_large", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),

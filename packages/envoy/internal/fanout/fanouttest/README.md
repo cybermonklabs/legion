@@ -192,8 +192,8 @@ Without members, `-log-nats-server`, or `-log-server-archive` with `-log-server-
 The member starts such a server on a thread with a seccomp filter, which the server inherits. The kernel then asks the member about each `fsync` and `fdatasync` and each opening of a file for synced writes, and the member answers after the wait. The member's timed writes on that disk run under the same filter from the start, so they show what the server's own writes meet, in the window too.
 The member's container needs Linux 5.19, and a seccomp profile that allows the calls `seccomp` and `prctl` and has no listener of its own. It needs no capability, no privileged container and no root. On another kernel, such as gVisor's, the run ends at once with exit code 3 and the reason, before it starts a server.
 
-- `TestOnlyTheSyncedWritesOfASlowedServerWait` fails under `faults/slowed-servers-do-not-wait.patch`.
-- `TestAMessageWaitsForASlowedServerOfEachMajority` shows it on three real servers. Both show the refusal alone on a kernel that cannot hold a call.
+- `TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy` shows on any machine how long each held write waits. It fails under `faults/slowed-servers-do-not-wait.patch`.
+- `TestOnlyTheSyncedWritesOfASlowedServerWait` shows on the machine's own kernel which writes are held, and `TestAMessageWaitsForASlowedServerOfEachMajority` shows the effect on three real servers. Where the kernel can't hold a write, both are skipped, the first after it has seen the refusal.
 
 ## Filled stores
 

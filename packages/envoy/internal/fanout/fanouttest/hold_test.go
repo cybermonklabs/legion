@@ -2,12 +2,60 @@ package fanouttest
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+type writesOnAClock struct {
+	asked chan uint64
+	began time.Time
+	mu    sync.Mutex
+	ran   map[uint64]time.Duration
+}
+
+func (w *writesOnAClock) next() (uint64, bool) {
+	call, more := <-w.asked
+	return call, more
+}
+
+func (w *writesOnAClock) letRun(call uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ran[call] = time.Since(w.began)
+}
+
+func TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const by = 100 * time.Millisecond
+		h, w := new(syncHold), &writesOnAClock{asked: make(chan uint64), began: time.Now(), ran: map[uint64]time.Duration{}}
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			h.answer(w)
+		}()
+		ask := func(call uint64, slowedBy time.Duration) {
+			h.wait.Store(int64(slowedBy))
+			w.asked <- call
+			synctest.Wait()
+		}
+		ask(1, 0)
+		ask(2, by)
+		time.Sleep(by / 2)
+		ask(3, by)
+		ask(4, 0)
+		close(w.asked)
+		<-ended
+		if want := map[uint64]time.Duration{1: 0, 2: by, 3: by/2 + by, 4: by / 2}; !maps.Equal(w.ran, want) {
+			t.Errorf("the held writes ran after %v, want %v: each waits by itself, for as long as its server is slowed by when it comes", w.ran, want)
+		}
+	})
+}
 
 func holdsHere(t *testing.T) bool {
 	t.Helper()
@@ -18,9 +66,10 @@ func holdsHere(t *testing.T) bool {
 	if !strings.Contains(err.Error(), "Linux 5.19") {
 		t.Fatal(err)
 	}
-	t.Logf("this kernel holds no synced write, and a run that asks for it is told so: %v", err)
 	return false
 }
+
+const noHold = "the machine lacks a kernel that holds a process's synced writes: a slowed server's writes wait in it"
 
 // inMemory is a directory off the machine's disk, which can stall for longer than a server is slowed by.
 func inMemory(t *testing.T) string {
@@ -50,7 +99,7 @@ func TestOnlyTheSyncedWritesOfASlowedServerWait(t *testing.T) {
 		if err := r.Slow(t.Context(), 0); err == nil || !strings.Contains(err.Error(), "the member of n2") {
 			t.Errorf("a server to be slowed on a kernel that holds no write, asked without a write: %v, want n2 named", err)
 		}
-		return
+		t.Skip(noHold)
 	}
 	if err != nil || before[1].Median >= by.Seconds() {
 		t.Fatalf("the disks before a server is slowed: %+v, %v; want none as slow as %s", before, err, by)

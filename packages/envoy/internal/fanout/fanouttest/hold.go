@@ -2,7 +2,9 @@ package fanouttest
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // syncHold makes each synced write wait before it starts: those of the functions that it runs, and those of
@@ -24,4 +26,26 @@ func (h *syncHold) run(do func() error) error {
 		done <- err
 	}()
 	return <-done
+}
+
+// heldWrites are the synced writes that a kernel holds. next says false once no process is left whose writes
+// it holds.
+type heldWrites interface {
+	next() (call uint64, more bool)
+	letRun(call uint64)
+}
+
+func (h *syncHold) answer(writes heldWrites) {
+	var held sync.WaitGroup
+	defer held.Wait()
+	for {
+		call, more := writes.next()
+		if !more {
+			return
+		}
+		held.Go(func() {
+			time.Sleep(time.Duration(h.wait.Load()))
+			writes.letRun(call)
+		})
+	}
 }

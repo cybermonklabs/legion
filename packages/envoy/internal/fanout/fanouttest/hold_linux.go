@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"sync"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -71,33 +69,34 @@ func (h *syncHold) take() error {
 	if errno != 0 {
 		return fmt.Errorf("hold the synced writes with seccomp, which needs Linux 5.19 and a container that allows the call: %w", errno)
 	}
-	go h.answer(int(listener))
+	go func() {
+		h.answer(kernelWrites(listener))
+		_ = unix.Close(int(listener))
+	}()
 	return nil
 }
 
-func (h *syncHold) answer(listener int) {
-	var held sync.WaitGroup
-	defer func() {
-		held.Wait()
-		_ = unix.Close(listener)
-	}()
+type kernelWrites int
+
+func (w kernelWrites) next() (uint64, bool) {
 	for {
-		ready := []unix.PollFd{{Fd: int32(listener), Events: unix.POLLIN}}
+		ready := []unix.PollFd{{Fd: int32(w), Events: unix.POLLIN}}
 		if _, err := unix.Poll(ready, -1); errors.Is(err, unix.EINTR) {
 			continue
 		} else if err != nil || ready[0].Revents&unix.POLLIN == 0 {
-			return
+			return 0, false
 		}
 		var call heldCall
-		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(listener), askHeldCall, uintptr(unsafe.Pointer(&call))); errno == unix.EINTR || errno == unix.ENOENT {
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(w), askHeldCall, uintptr(unsafe.Pointer(&call))); errno == unix.EINTR || errno == unix.ENOENT {
 			continue
 		} else if errno != 0 {
-			return
+			return 0, false
 		}
-		held.Go(func() {
-			time.Sleep(time.Duration(h.wait.Load()))
-			answer := heldAnswer{id: call.id, flags: letItRun}
-			_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(listener), answerHeldCall, uintptr(unsafe.Pointer(&answer)))
-		})
+		return call.id, true
 	}
+}
+
+func (w kernelWrites) letRun(call uint64) {
+	answer := heldAnswer{id: call, flags: letItRun}
+	_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(w), answerHeldCall, uintptr(unsafe.Pointer(&answer)))
 }
