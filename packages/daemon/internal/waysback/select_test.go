@@ -222,6 +222,10 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 		{plantedMigration(39, "0039_between", "delete from outbox where issue between 'A' and 'Z' and project = '<PROJECT>';"), true},
 		{plantedMigration(40, "0040_escape_string", `delete from outbox where project = '<PROJECT>' and kind = E'\\';`), true},
 		{plantedMigration(41, "0041_unicode_string", `delete from outbox where project = '<PROJECT>' and kind = U&'\0041';`), true},
+		// SET col = DEFAULT runs the column's default, which can call a function that writes the rows
+		// of every project; a constant runs nothing.
+		{plantedMigration(42, "0042_column_default", "update review_control set counter = default where project = '<PROJECT>';"), true},
+		{plantedMigration(43, "0043_constant", "update review_control set counter = 1 where project = '<PROJECT>';"), false},
 	} {
 		s := stepOf(tc.migration, Kept)
 		if s.Shared != tc.shared {

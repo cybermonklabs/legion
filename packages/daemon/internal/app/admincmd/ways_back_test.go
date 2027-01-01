@@ -66,6 +66,24 @@ func TestWaysBackHelpListsOutcomeAsTheStagingGateReadsIt(t *testing.T) {
 	t.Fatalf("legiond ways-back --help prints no line on stdout that agent-infra's staging gate reads as --outcome:\n%s", out)
 }
 
+// TestWaysBackHelpSetsTheRunnersSearchPathInTheCommandByHand reads the psql command that legiond
+// ways-back --help gives for a rollback by hand. It sets the search path that the runner pins on
+// its own transaction (the store's schema, then pg_temp;
+// TestTheRunnerPinsTheSearchPathOfItsSession in internal/store reads the runner's), so a way back
+// run by hand resolves each name as the runner read it, whatever search path the operator's session
+// starts with.
+func TestWaysBackHelpSetsTheRunnersSearchPathInTheCommandByHand(t *testing.T) {
+	t.Parallel()
+	code, out, stderr := legionRun(t, "ways-back", "--help")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
+	}
+	const command = `psql -X -v ON_ERROR_STOP=1 -c 'set search_path = public, pg_temp' -f FILE`
+	if help := strings.Join(strings.Fields(out), " "); !strings.Contains(help, command) {
+		t.Fatalf("legiond ways-back --help does not give the command %q for a rollback by hand:\n%s", command, out)
+	}
+}
+
 // TestWaysBackOutcomeExitsFourWhereItCannotReadTheConfig gives --outcome a legion.yaml it cannot
 // read, so it cannot ask the store. Exit 1 says that the transaction did not commit, and
 // agent-infra's staging gate then takes the run as one that wrote nothing and lets the daemon go
