@@ -209,7 +209,7 @@ func TestTheCodeGraphIndexWaitsForTheConversationAndNothingWaitsForIt(t *testing
 	m.cfg.launcherExecutable = standInForTheLauncher(t, aCodegraphBuild)
 	asked := filepath.Join(command.Agent.Directory, "asked")
 	opened := make(chan time.Duration, 1)
-	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, _ agentrun.Dispatch) error {
 		if run, want := shimwire.EnvValue(settings.Environment, shimwire.AgentRunEnv), runName(m.role, command.Generation); run != want {
 			t.Errorf("the agent has the run %q in its environment, want %q: the builds of its working copies name it", run, want)
 		}

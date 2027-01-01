@@ -61,7 +61,7 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       </div>
       <ChoiceChips
         choices={CHOICES.map((value) => ({ label: value, value }))}
-        data-row="small choices"
+        marks={{ "data-row": "small choices" }}
         onChange={setChoice}
         smallOnPhone
         value={choice}
@@ -69,7 +69,7 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className="w-28">
         <ChoiceChips
           choices={CHOICES.map((value) => ({ label: value, value }))}
-          data-row="wrapped choices"
+          marks={{ "data-row": "wrapped choices" }}
           onChange={setChoice}
           value={choice}
         />
