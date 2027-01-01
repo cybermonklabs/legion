@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -175,6 +176,74 @@ func TestAWalkSendsTheNameOfTheCaseThatAValueChooses(t *testing.T) {
 			testserver.AtPublicAddress(walk, table, table[0].Entries[at].Route, target, body)
 			if !strings.HasSuffix(walk.said, ", and the walk asks for part") {
 				t.Errorf("a request that names the case whole itself: the walk says %q, want it to fail", walk.said)
+			}
+		})
+	}
+}
+
+// A path value of an entry that the route reads in the body is sent there as its type asks: where the
+// body has a whole number, the server refuses the digits as a text. The choice reads them as a text.
+func TestAWalkSendsAWholeNumberOfTheBodyAsANumber(t *testing.T) {
+	t.Parallel()
+	entry := func(name string) core.Case {
+		return core.Case{Path: map[string]string{"key": "issue", "attempt": "attempt"},
+			Entry: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/issues/{key}/made-up-turns/{attempt}/" + name, Versions: core.OnlyV2ForAPI}}
+	}
+	table := requestkit.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodPatch, Pattern: "/made-up-turns", Versions: core.OnlyV2ForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
+			Issue   string `json:"issue"`
+			Attempt *int   `json:"attempt"`
+		}{}},
+		By: core.CaseChoice{Fields: []string{"attempt"}, Names: []string{"first", "later"}, Pick: func(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
+			if sent.Text("attempt") == "1" {
+				return "first", nil
+			}
+			return "later", nil
+		}},
+		Cases: core.Cases{"first": entry("first"), "later": entry("later")},
+	})
+	for at, attempt := range []string{"1", "12"} {
+		route := table[0].Entries[at].Route
+		asked := testserver.AtPublicAddress(t, table, route, strings.NewReplacer("{key}", "7", "{attempt}", attempt).Replace(route.Pattern), nil)
+		if body, err := json.Marshal(asked.Body); err != nil || string(body) != `{"attempt":`+attempt+`,"issue":"7"}` {
+			t.Errorf("the walk sends the body %s (%v) for the attempt %s, want the attempt as a number and the issue as a text", body, err, attempt)
+		}
+	}
+}
+
+var _ = apitest.AddRows(testserver.AddressValues, "AddressValues", map[string]func(string, map[string]string) map[string]string{
+	"PATCH /api/v2/made-up-deliveries/{id}": func(caseName string, entry map[string]string) map[string]string {
+		return map[string]string{"id": caseName + "~" + entry["id"] + "~" + entry["session_id"]}
+	},
+})
+
+// A choice may take the id of the address apart, or find the values of its entry by one, so the Path
+// of its cases gives the walk nothing to send there. Then the values come from the address's row of
+// AddressValues, and without one the walk fails before it sends the name of a wildcard as an id.
+func TestAWalkTakesTheValuesThatNoPathGivesFromTheirRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, pattern, field, target, says string }{
+		{name: "an id with a row", pattern: "/made-up-deliveries/{id}", field: "id", target: "/api/v2/made-up-deliveries/comment~7~s1"},
+		{name: "an id without one", pattern: "/made-up-receipts/{id}", field: "id",
+			says: "nothing gives id, which PATCH /api/v2/made-up-receipts/{id} reads, for its case comment: state it in a row of testserver.AddressValues"},
+		{name: "a member of the body without one", pattern: "/made-up-receipts", field: "receipt",
+			says: "nothing gives receipt, which PATCH /api/v2/made-up-receipts reads, for its case comment: state it in a row of testserver.AddressValues"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			served := requestkit.MountRowForTest(core.RouteRowForTest{
+				Method: http.MethodPatch, Pattern: row.pattern, Versions: core.OnlyV2ForAPI,
+				By: core.CaseChoice{Fields: []string{row.field}, Names: []string{"comment"}, Finds: []string{"comment", "session"},
+					Pick: func(*http.Request, *core.CaseFields, func() (model.Viewer, error)) (string, error) {
+						return "comment", nil
+					}},
+				Cases: core.Cases{"comment": {Path: map[string]string{"id": "comment", "session_id": "session"},
+					Entry: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/comments/{id}/made-up-deliveries/{session_id}", Versions: core.OnlyV2ForAPI}}},
+			})[0]
+			walk := &walkOfACase{TB: t}
+			asked, members := testserver.AtCase(walk, served, served.Entries[0], "/api/v2/comments/7/made-up-deliveries/s1")
+			if walk.said != row.says || asked.Target != row.target || len(members) > 0 {
+				t.Errorf("the walk says %q and asks %q with %v, want it to say %q and to ask %q", walk.said, asked.Target, members, row.says, row.target)
 			}
 		})
 	}
