@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  At `DISPATCH_SESSION_DELIVERY=envoy`, a message that an earlier try stored is a repeat at the next try, as
+  it is at `listener`. Where the acknowledgement of the first try was lost and the session stopped before the
+  next one, a Legion agent got the message twice, the second time through its daemon, and a command for a
+  running session, such as `/model`, was recorded as failed though the session could still get it. The
+  listener's endpoint `sends_resolve` now asks the stream for the message first, and its answer says `stored`.
+
+  Update the auth service before the listener beside Dispatch: that listener now reads the presence records,
+  and the auth service gives it the right to.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-9354
