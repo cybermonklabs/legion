@@ -291,6 +291,52 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
+  test("a person's removal that the listener takes at last leaves no debt of a later unfollow of its topic that was refused before", async () => {
+    const sessionID = "ses_rows_paid_with_a_repeat"
+    const topic = "notifications.dispatch.issue.INFRA-34"
+    const listener = createListenerModel()
+    const { scheduler, start, saved } = scheduledClaude(listener, { seed: 66, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    let isDown = true
+    listener.holdEvery(removes(topic), "before-apply", (hold) =>
+      isDown ? hold.fail(503) : hold.release(),
+    )
+    const debt = () => saved(sessionID).state?.unfollowed ?? []
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([topic]))
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(claude, sessionID, "removal", claude.process.now(), [topic]),
+      )
+      await takeFrame(scheduler, claude)
+      const { pending: following } = await act(scheduler, claude, "follow-again", () =>
+        session.follow([topic]),
+      )
+      const { pending: removing } = await act(scheduler, claude, "unfollow", () =>
+        session.unfollow([topic]),
+      )
+      const [, { registration_error: error }] = await scheduler.drive(
+        "p1's follow and unfollow",
+        Promise.all([following, removing]),
+        ({ kind, process }) => kind === "advance" || (kind === "timer" && process === "p1"),
+      )
+      const owed = debt()
+      isDown = false
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+
+      expect({ isRefused: error !== undefined, owed, left: debt() }).toEqual({
+        isRefused: true,
+        owed: [topic],
+        left: [],
+      })
+      expect(listener.row(sessionID)?.topics).not.toContain(topic)
+    } finally {
+      isDown = false
+      await stopped(scheduler, claude, session)
+    }
+  })
+
   test("an unfollow that the listener applies after the client gave it up and the topic was followed again takes the topic off the row only until the next heartbeat", async () => {
     const sessionID = "ses_rows_late_unfollow"
     const topic = "notifications.team.rows-late-unfollow"

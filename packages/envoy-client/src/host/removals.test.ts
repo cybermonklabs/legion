@@ -435,9 +435,9 @@ describe("an unsubscribe request", () => {
         return await claim(...asked);
       },
     });
+    f.turns.remove([TOPIC]);
     const unsubscribing = removeTopics(f.turns, {
       topics: [TOPIC],
-      turn: f.turns.remove([TOPIC]),
       isFollowed: (topic) => f.followed.has(topic),
       send: () => answer.promise,
       cleared: f.host.cleared,
@@ -670,6 +670,23 @@ describe("an unsubscribe request", () => {
     answer.resolve("committed");
     await settled();
     expect([...f.owed]).toEqual([TOPIC]);
+    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
+  test("whose repeat is answered clears the debt of an unfollow from before that repeat", async () => {
+    const f = removalHost();
+    f.answers.unfollow = async () => "unanswered";
+    f.follow(TOPIC);
+    await createRemovals(f.host).carryOut(REQUEST);
+    await settled();
+    f.follow(TOPIC);
+    f.turns.remove([TOPIC]);
+    f.followed.delete(TOPIC);
+    f.owed.add(TOPIC);
+    f.answers.unfollow = async () => "committed";
+    f.pauses[0]?.end();
+    await settled();
+    expect([...f.owed]).toEqual([]);
     expect(reports(f.steps)).toEqual(["report dispatch-7"]);
   });
 
@@ -1029,10 +1046,10 @@ describe("a session's own removal", () => {
     const sent: (readonly string[])[] = [];
     const cleared: (readonly string[])[] = [];
     const answer = Promise.withResolvers<UnfollowAnswer>();
-    const ask = (shortKeys?: readonly string[]) =>
-      removeTopics(turns, {
+    const ask = (shortKeys?: readonly string[]) => {
+      turns.remove(topics);
+      return removeTopics(turns, {
         topics,
-        turn: turns.remove(topics),
         ...(shortKeys === undefined ? {} : { shortKeys }),
         isFollowed: (topic) => followed.has(topic),
         send: (left) => {
@@ -1043,6 +1060,7 @@ describe("a session's own removal", () => {
           cleared.push(left);
         },
       });
+    };
     return { followed, sent, cleared, answer, ask };
   }
 
@@ -1163,7 +1181,7 @@ test.each([
       if (at === 0) turns.remove([TEAM]);
     }
     clock.now = ASKED + MINUTE_MS;
-    expect(turns.returned([TEAM]).topics).toEqual(named);
+    expect(turns.returned([TEAM])).toEqual(named);
   }
 );
 
@@ -1173,11 +1191,12 @@ test("a removed topic that the row holds again is named once, when no call from 
   const row = [ISSUE, TEAM, "notifications.team.never-removed", "notifications.role.reviewer"];
   turns.expectLateCall("", row);
   turns.remove([OTHER_ISSUE, TEAM, "notifications.role.reviewer"]);
-  const early = turns.returned(row).topics;
+  const early = turns.returned(row);
   turns.follow([TEAM], ASKED);
   clock.now += 20_000;
-  const { topics, turn } = turns.returned(row);
-  expect({ early, topics, again: turns.returned(row).topics }).toEqual({
+  const topics = turns.returned(row);
+  const turn = turns.newest();
+  expect({ early, topics, again: turns.returned(row) }).toEqual({
     early: [],
     topics: [ISSUE],
     again: [],
@@ -1532,7 +1551,8 @@ describe("a follow that waits for its answer", () => {
     const turns = createTopicTurns();
     turns.follow([topic, TEAM]);
     const waiting = turns.wait([topic], 1);
-    const turn = turns.removeUnawaited([topic, TEAM]);
+    turns.removeUnawaited([topic, TEAM]);
+    const turn = turns.newest();
     expect(waiting.isOvertaken(topic)).toBe(false);
     expect(turns.isFollowedSince(TEAM, turn)).toBe(false);
     const team = turns.wait([TEAM], 2);
@@ -1568,9 +1588,9 @@ describe("what a process keeps for each session that it opens", () => {
     turns.moveTo("ses_b", false);
     turns.expectLateCall("ses_a", [TOPIC]);
     clock.now += MINUTE_MS;
-    const inOther = turns.returned([TEAM, TOPIC]).topics;
+    const inOther = turns.returned([TEAM, TOPIC]);
     turns.moveTo("ses_a", false);
-    expect({ inOther, back: turns.returned([TEAM, TOPIC]).topics }).toEqual({
+    expect({ inOther, back: turns.returned([TEAM, TOPIC]) }).toEqual({
       inOther: [],
       back: [TEAM, TOPIC],
     });
@@ -1584,7 +1604,7 @@ describe("what a process keeps for each session that it opens", () => {
     turns.follow([TEAM]);
     turns.moveTo("ses_a", false);
     clock.now += MINUTE_MS;
-    expect(turns.returned([TEAM]).topics).toEqual([TEAM]);
+    expect(turns.returned([TEAM])).toEqual([TEAM]);
   });
 
   test("a follow that still waits in the session that was left is awaited there alone, and a removal that was asked there overtakes it", () => {
@@ -1652,7 +1672,7 @@ describe("the time of a follow", () => {
     now += 60_000;
 
     turns.forgetFollowTimes();
-    expect(turns.returned([left, again])).toMatchObject({ topics: [left] });
+    expect(turns.returned([left, again])).toEqual([left]);
     expect(turns.isFollowedAfter(TOPIC, 0)).toBe(false);
     expect([left, again].map((topic) => turns.isFollowedSince(topic, before))).toEqual([
       false,

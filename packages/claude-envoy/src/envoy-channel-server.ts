@@ -3625,7 +3625,7 @@ function installRelay(
     exactShortKeys: readonly string[] = [],
   ): Promise<void> {
     dropFromTopics(topics)
-    const turn = topicTurns.remove(topics)
+    topicTurns.remove(topics)
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
     return serialized(() => {
@@ -3636,7 +3636,7 @@ function installRelay(
       const released = noLongerFollowed(expandSubscriptionTopics(unregistered), (topic) =>
         followed.has(topic),
       )
-      return releaseAtListener(released, turn, exactShortKeys)
+      return releaseAtListener(released, exactShortKeys)
     })
   }
 
@@ -3661,14 +3661,12 @@ function installRelay(
 
   async function releaseAtListener(
     topics: readonly string[],
-    turn: number,
     exactShortKeys: readonly string[] = [],
     settledShortKeys = exactShortKeys,
   ): Promise<void> {
     const { answer } = await removeTopics(topicTurns, {
       topics,
       shortKeys: exactShortKeys,
-      turn,
       isFollowed: (topic) => userTopics.has(topic),
       send: (left) => unsubscribeExactly(left, exactShortKeys),
       cleared: (left) => refusalOf(ledger.released(left)),
@@ -4153,11 +4151,11 @@ function installDeliveryOpening(
       topicTurns.follow([topic], 0)
     }
     void ledger.rowTaken()
-    const turn = topicTurns.remove(
+    topicTurns.remove(
       released.filter((topic) => !topicForms(topic).some((form) => userTopics.has(form))),
     )
     try {
-      await releaseAtListener(released, turn, exactShortKeys, state.unreleasedShortKeys)
+      await releaseAtListener(released, exactShortKeys, state.unreleasedShortKeys)
     } catch (error) {
       process.stderr.write(
         `envoy-channel: could not release the topics this session unfollowed (${messageFor(error)}); the next heartbeat releases them\n`,
@@ -5098,10 +5096,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const { drifted, state, exactShortKeys, shortReleases } = registered
     const released = releasedOnResume(shortReleases, state, userTopics)
     const gone = [...drifted, ...released]
-    const turn = topicTurns.remove(
+    topicTurns.remove(
       gone.filter((topic) => !topicForms(topic).some((form) => userTopics.has(form))),
     )
-    await releaseAtListener(gone, turn, exactShortKeys, state.unreleasedShortKeys)
+    await releaseAtListener(gone, exactShortKeys, state.unreleasedShortKeys)
   }
 
   let heartbeatInFlight = false

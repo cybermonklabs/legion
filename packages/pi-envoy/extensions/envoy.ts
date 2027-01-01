@@ -978,7 +978,7 @@ if (serviceRequesterUnnamed !== undefined) {
 }
 
 interface FollowRelease
-  extends Pick<OwnRemoval, "topics" | "turn">,
+  extends Pick<OwnRemoval, "topics">,
     Partial<Pick<OwnRemoval, "shortKeys" | "isFollowed" | "cleared">> {
   readonly warnings?: { readonly failed: string; readonly what: string };
 }
@@ -5274,7 +5274,7 @@ function installDelivery(
     const returned = topicTurns.returned(row);
     const isFollowed = (topic: string): boolean =>
       childTopicHeld(topic) || parentTopicHeld(topic, registrationFollows());
-    if (returned.topics.every(isFollowed)) return;
+    if (returned.every(isFollowed)) return;
     const warnings = {
       failed:
         "envoy: could not take out topics that came back after the session left them; the next resume takes them out",
@@ -5282,11 +5282,11 @@ function installDelivery(
     };
     later
       .inTopicTurns(
-        returned.topics,
+        returned,
         async () => {
           await later.registrations.onWire(id);
           if (vars.shuttingDown || !sessionOpen(id)) return;
-          await releaseFollows(id, { ...returned, isFollowed, warnings });
+          await releaseFollows(id, { topics: returned, isFollowed, warnings });
         },
         later.sharedInterestTurns
       )
@@ -8039,13 +8039,12 @@ function installRegistration(
           : closed.filter((subject) => !roleTopics.names(subject));
       for (const subject of closed) dropFollow(subject);
       if (subjects.length === 0 || id === "") return;
-      const turn = topicTurns.removeUnawaited(subjects);
+      topicTurns.removeUnawaited(subjects);
       void inTopicTurns(
         subjects,
         () =>
           releaseFollows(id, {
             topics: subjects,
-            turn,
             warnings: {
               failed:
                 "envoy: a role's notice subjects or topics were not taken out of the registry",
@@ -8611,14 +8610,13 @@ function installReconcile(
         await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
       };
       topicTurns.expectLateCall(id, topics);
-      const turn = topicTurns.removeUnawaited(topics);
+      topicTurns.removeUnawaited(topics);
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],
         async () => {
           handle.check();
           const { went } = await releaseFollows(id, {
             topics,
-            turn,
             shortKeys: exactShortKeys,
             isFollowed,
             cleared: settled,
@@ -8700,14 +8698,13 @@ function installReconcile(
     subjects: readonly string[]
   ): Promise<void> => {
     for (const subject of subjects) dropFollow(subject);
-    const turn = topicTurns.removeUnawaited(subjects);
+    topicTurns.removeUnawaited(subjects);
     await inTopicTurns(
       subjects,
       async () => {
         handle.check();
         await releaseFollows(host, {
           topics: subjects,
-          turn,
           warnings: {
             failed:
               "envoy: could not unregister the role topics of a role this session does not hold",
@@ -10034,9 +10031,9 @@ function installSubagentRelays(
       childTopicHeld(topic) ||
       topicTurns.isAwaited(topic);
     const owed = topics.filter((topic) => pendingSubagentRemovals.has(topic));
+    topicTurns.remove(owed.filter((topic) => !isFollowed(topic)));
     const { stayed, error } = await releaseFollows(parentID, {
       topics: owed,
-      turn: topicTurns.remove(owed.filter((topic) => !isFollowed(topic))),
       isFollowed,
       cleared: async (released) => {
         if (vars.shuttingDown || !sessionOpen(parentID)) return;
@@ -11370,7 +11367,7 @@ function installEnvoyToolExecute(
                     throw new LoggableError("the session changed before unsubscribing");
                   const sent = await releaseFollows(
                     target,
-                    { topics: registryRemoved, shortKeys: exactShortKeys, turn },
+                    { topics: registryRemoved, shortKeys: exactShortKeys },
                     saves
                   );
                   if (sent.error !== undefined) throw sent.error;
