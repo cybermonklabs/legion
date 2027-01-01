@@ -35,6 +35,8 @@ type subjectsPage struct {
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Created time.Time              `json:"created"`
+	At      time.Time              `json:"ts"`
 }
 
 const (
