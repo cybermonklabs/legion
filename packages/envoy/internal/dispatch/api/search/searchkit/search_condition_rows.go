@@ -19,6 +19,7 @@ const (
 	searchConditionDocumentsShare = 8
 	searchConditionMetShare       = 5
 	searchConditionRowsName       = "condition_rows"
+	searchNamedKinds              = SearchKinds(1<<searchIssueKind | 1<<searchDocumentKind)
 )
 
 var searchConditionScan, searchConditionScanReset = func() (set, reset []string) {
