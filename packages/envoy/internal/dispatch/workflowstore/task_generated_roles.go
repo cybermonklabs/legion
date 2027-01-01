@@ -318,6 +318,17 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
+// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
+// the report of the producer whose result binds that pull request (MergeProducer): the head is the
+// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
+// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
+// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
+// no report, no head is approved.
+func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
+	producer := w.MergeProducer(place.Repository, place.PullRequest)
+	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
 	return pull != nil && receipt != nil && receipt.Commit != "" &&
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
@@ -452,7 +463,7 @@ func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *Ta
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
-	if attempt.Report.Commit != "" || !PlanTask(attempt.Definition).Checking() {
+	if checkedCommit(attempt) != "" || !PlanTask(attempt.Definition).Checking() {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {

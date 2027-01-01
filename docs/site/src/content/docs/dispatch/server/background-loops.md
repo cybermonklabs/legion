@@ -7,11 +7,13 @@ title: Background loops
 Do not block in a handler or callback of a process's shared PostgreSQL listener.
 The goroutine that runs them also reads and pings the listener's connection, so a wait in a handler or in the callback of a new connection delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
 
-Each process reads every 50 ms how far the event log has come, and wakes its own readers of the log.
+Each process reads every 125 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
+The shared listener sends no `LISTEN` for that channel, though the insert triggers still notify it: with both, each commit would wake each reader twice, once for the notification and once for the read.
+A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
-The wake also repeats with nothing new to read, for as long as an open write holds that horizon back or the search queue holds a row, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
+The wake also repeats with nothing new to read, for as long as an open write holds that horizon back, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
 
 A transaction takes an event's id before it commits, so events do not become visible in the order of their ids.
@@ -85,9 +87,7 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 ## Documents
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
-A read that a block-schema install overtakes runs again under the installed schema.
 A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
-So is one whose read fails, or does not match the stored text, where an install landed during the pass.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
@@ -148,7 +148,6 @@ Messages about one pull request or one workflow run are handled one after the ot
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
 The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
@@ -177,8 +176,6 @@ An event that it cannot keep goes back without a limit, unless PostgreSQL refuse
 A failure is only logged where other work makes the same thing again:
 
 - the write of `last_event_at`: the next event
-
-- the read of a CI-results run: its own repair
 
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 

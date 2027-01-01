@@ -14,32 +14,26 @@ import (
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestACarriedResultTwoInstallsOvertakeCopiesItsEvidenceOnce(t *testing.T) {
+func TestACarriedResultCommitsNoCopiedEvidenceAfterTwoSchemaMoves(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	rig := testserver.NewCarryRig(t, apitest.TwoChecks)
 	rig.CarrySourceResult(t, apitest.FormerA, "pass")
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
-	stored := func() (rows, carried, events int) {
-		t.Helper()
-		if err := rig.Database.Pool.QueryRow(context.Background(), `select
-			(select count(*) from check_results where issue_key = $1),
-			(select count(*) from check_results where issue_key = $1 and carried_from is not null),
-			(select count(*) from events where issue_key = $1 and type = 'result.recorded')`, apitest.CarryIssue).Scan(&rows, &carried, &events); err != nil {
-			t.Fatal(err)
-		}
-		return rows, carried, events
+	before := apitest.LastEventID(t, rig.Database)
+	var rowsBefore int
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*) from check_results where issue_key = $1`, apitest.CarryIssue).Scan(&rowsBefore); err != nil {
+		t.Fatal(err)
 	}
-	rows, _, events := stored()
-	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+	apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 	response := apitest.BearerRequest(t, rig.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
-	if response.Code != http.StatusCreated {
-		t.Fatalf("carry=%d %s, want 201", response.Code, response.Body.String())
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("carry=%d %s, want 503", response.Code, response.Body.String())
 	}
-	if got := checks.Load(); got < 3 {
-		t.Fatalf("the carry reached %d commit checks, want a third attempt after its second install", got)
+	var rowsAfter, carried int
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*), count(*) filter (where carried_from is not null) from check_results where issue_key = $1`, apitest.CarryIssue).Scan(&rowsAfter, &carried); err != nil {
+		t.Fatal(err)
 	}
-	if gotRows, carried, gotEvents := stored(); gotRows != rows+1 || carried != 1 || gotEvents != events+1 {
-		t.Fatalf("carry left rows=%d carried=%d events=%d, want one more row and event than %d and %d, and one carried", gotRows, carried, gotEvents, rows, events)
+	if rowsAfter != rowsBefore || carried != 0 || apitest.LastEventID(t, rig.Database) != before {
+		t.Fatalf("carry stored rows=%d before=%d carried=%d or an event", rowsAfter, rowsBefore, carried)
 	}
-	requireCarryAt(t, rig.Handler, apitest.FormerB, apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID)
 }

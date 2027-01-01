@@ -342,9 +342,7 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 			run.Moved = append(run.Moved, *written.Moved)
 		}
 		run.pointed = run.pointed || claim != nil
-		if s.StatusChangeAfterStep != nil {
-			s.StatusChangeAfterStep(ctx, index)
-		}
+		s.Hooks.RunAfterStatusChangeStep(ctx, index)
 	}
 	return ran, nil
 }
@@ -358,6 +356,7 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 	if err == nil {
 		err = run.finish(issue)
 	}
+	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
 	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
 		run.sweep()
 	}

@@ -92,18 +92,23 @@ const IndexBuildOverdueEvery = time.Hour
 
 // RunIndexBuildOverdueCheck reads the store's owed set (store.OwedIndexes) and the declarations of
 // every build (store.DeclaredIndexes) at once and then every every, until ctx ends, in every
-// process, whether or not it runs the job. At each read it writes indexBuildOverdueLine at ERROR,
+// process, whether or not it runs the job. Before each read it settles the first tries of the
+// search and meaning-vector builds (store.SettleFirstTries), and logs a failure of that at ERROR and
+// reads all the same. At each read it writes indexBuildOverdueLine at ERROR,
 // the contract with the deployment's alert, once for each index of either read owed longer than
 // after, on the database's clock, with the index and its table as schema.name, owed_since and
 // whether a build of it is in progress; an index both read, owed by this build's set and declared,
-// gets one line. A read that failed is logged at ERROR, the lines of the other read and of what the
-// failed one still answered are written, and the check reads again every later.
+// gets one line. A read that failed is logged at ERROR, the lines of the other read are written, and
+// the check reads again every later.
 func RunIndexBuildOverdueCheck(ctx context.Context, database *store.Store, every, after time.Duration) {
-	runIndexBuildOverdueCheckOn(ctx, clock.Real(), owedIndexBuildReads(database), every, after)
+	runIndexBuildOverdueCheckOn(ctx, clock.Real(), database.SettleFirstTries, owedIndexBuildReads(database), every, after)
 }
 
-func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) {
+func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, settle func(context.Context) error, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) {
 	for {
+		if err := settle(ctx); err != nil && ctx.Err() == nil {
+			slog.Error(firstTriesUnsettledLine, "error", err)
+		}
 		var owed []store.OwedIndex
 		for _, read := range reads {
 			indexes, err := read(ctx)
@@ -143,4 +148,5 @@ const (
 	owedIndexBuildRetryLine = "dispatch: an owed index build did not finish; trying again later"
 	indexBuildOverdueLine   = "dispatch: an index build is overdue"
 	owedIndexReadFailedLine = "dispatch: reading the owed index builds failed"
+	firstTriesUnsettledLine = "dispatch: clearing the first tries of settled index builds failed"
 )

@@ -23,8 +23,9 @@ func (s *Server) ResultsNow() time.Time {
 	return time.Now()
 }
 
-// branchWrite is what a writer's results read records a repository's default branch through. The
-// server holds the pool and the broker for the process; its Branches cache holds neither.
+// branchWrite is what a writer's results read records a repository's default branch and GitHub id
+// through. The server holds the pool and the broker for the process; its Branches cache holds
+// neither.
 func (s *Server) BranchWrite() *delivery.BranchWrite {
 	if s.Deps.Store == nil {
 		return nil
@@ -36,6 +37,7 @@ type ComparisonReader struct {
 	facts             checkFacts
 	asked             *closeKeySet
 	words             CheckWordsMemo
+	resultBases       bool
 	at                string
 	repos             map[string]RepositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -50,9 +52,9 @@ type ComparisonReader struct {
 	afterMerges       map[[2]string]afterMergeSelection
 	ContainingMerges  map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
 	landingSets       map[[2]string]mergeSet
-	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]holdRead
 	readThroughs      map[[3]string]struct{}
+	recordedBranches  map[[2]string]recordedBranchHead
 	commits           map[[3]string]delivery.BranchAnswer
 	ExactCommits      map[[3]string]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
@@ -146,7 +148,6 @@ func newReader(at string, facts checkFacts, repos map[string]RepositoryAnswer) *
 		mergeSets:    map[[2]string]mergeSet{},
 		afterMerges:  map[[2]string]afterMergeSelection{},
 		landingSets:  map[[2]string]mergeSet{},
-		merges:       map[[3]string]mergeAnswer{},
 		holdAnswers:  map[[3]string]holdRead{},
 		readThroughs: map[[3]string]struct{}{},
 		commits:      map[[3]string]delivery.BranchAnswer{},
@@ -237,7 +238,6 @@ func (c *ComparisonReader) clearHeadComparisons() {
 	clear(c.mergeSets)
 	clear(c.afterMerges)
 	clear(c.landingSets)
-	clear(c.merges)
 	c.headGeneration = c.fills.generation
 }
 
@@ -383,7 +383,7 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		merge.state = mergeNotAsked
 	case len(set.pulls) == 0:
 	default:
-		merge = c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
+		merge = c.defaultBranchMerge(ctx, check.IssueKey, repo, defaultBranch, linked, set.pulls)
 	}
 	compared := branchComparison(defaultBranch, merge)
 	if linked {

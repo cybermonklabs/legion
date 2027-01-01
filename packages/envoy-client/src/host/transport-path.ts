@@ -74,7 +74,7 @@ export type DeliveryModes =
 export interface TransportConnection {
   close(): Promise<void>;
   sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void): void;
+  onOrder(take: (order: Uint8Array) => void | Promise<void>): void;
 }
 
 export interface TransportBroker extends NatsTokenFunctions {
@@ -121,7 +121,7 @@ export interface TransportPathController {
   setDeliveryModes(modes: DeliveryModes): Promise<void>;
   status(): TransportPathStatus;
   sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void): void;
+  onOrder(take: (order: Uint8Array) => void | Promise<void>): void;
   close(): Promise<void>;
 }
 
@@ -190,7 +190,7 @@ export function createTransportPath<Context>(
   let closing: Promise<void> | undefined;
   let cancelRetry: (() => void) | undefined;
   let failures = 0;
-  let takeOrder: ((order: Uint8Array) => void) | undefined;
+  let takeOrder: ((order: Uint8Array) => void | Promise<void>) | undefined;
   let downSince: number | undefined;
   let silence: TransportSilence | undefined;
   const life = new AbortController();

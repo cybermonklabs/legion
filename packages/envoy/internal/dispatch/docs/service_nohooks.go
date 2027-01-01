@@ -67,7 +67,7 @@ func (*serviceSeams) runBeforeIndexCheck(string) {}
 
 func (*serviceSeams) runAfterLiveChange() {}
 
-func (*serviceSeams) runAfterDocumentRead(string) {}
+func (*serviceSeams) runAfterAskedRead(string) {}
 
 func (*serviceSeams) runBeforeSettleCommit(string) {}
 
@@ -92,6 +92,8 @@ func (*serviceSeams) runAfterRoomClosePinned(string) {}
 func (*serviceSeams) runAfterRoomClosed(string) {}
 
 func (*serviceSeams) runBeforeFailedEviction(string) {}
+
+func (*serviceSeams) runAfterCommitFailed(string) {}
 
 func (*serviceSeams) runAwaitingCloseFrames(string) {}
 

@@ -4,7 +4,6 @@ package apitest
 
 import (
 	"encoding/json"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -13,33 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func InstallAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) *atomic.Int32 {
+func InstallAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) *int {
 	t.Helper()
-	return installAtChecks(t, docs.OnTransactionSchemaCheckForTest, "the transaction commit", schemas)
-}
-
-func InstallAtDocumentCheck(t *testing.T, service *docs.Service, schemas ...pmdoc.BlockSchema) *atomic.Int32 {
-	t.Helper()
-	return installAtChecks(t, service.OnWriteSchemaCheckForTest, "the check of a document step", schemas)
-}
-
-func InstallAtSchemaRun(t *testing.T, schemas ...pmdoc.BlockSchema) *atomic.Int32 {
-	t.Helper()
-	return installAtChecks(t, pmdoc.OnSchemaRunForTest, "a run under one schema", schemas)
-}
-
-func installAtChecks(t *testing.T, onCheck func(func()), at string, schemas []pmdoc.BlockSchema) *atomic.Int32 {
-	t.Helper()
-	checks := new(atomic.Int32)
-	onCheck(func() {
-		if check := int(checks.Add(1)); check <= len(schemas) {
-			if err := pmdoc.Install(schemas[check-1]); err != nil {
-				t.Errorf("install schema at %s: %v", at, err)
+	checks := 0
+	docs.OnTransactionSchemaCheckForTest(func() {
+		if checks < len(schemas) {
+			if err := pmdoc.Install(schemas[checks]); err != nil {
+				t.Errorf("install schema at the transaction commit: %v", err)
 			}
 		}
+		checks++
 	})
-	testcleanup.Add(t, func() { onCheck(nil) })
-	return checks
+	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
+	return &checks
 }
 
 func UseServedBlockSchema(t *testing.T) {

@@ -115,76 +115,58 @@ func directStoredCounts(t *testing.T, database *store.Store) directCounts {
 	return counts
 }
 
-// Each direct write of an ask that two installs overtake answers and stores what the same write
-// made after both installs does.
-//
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestDirectAskKindsTwoInstallsOvertakeStoreWhatOneJudgmentAfterThemStores(t *testing.T) {
-	type written struct {
-		status           int
-		before, after    directCounts
-		asks             int
-		state, question  string
-		answered, closed bool
-	}
-	write := func(t *testing.T, kind string, installs ...pmdoc.BlockSchema) (written, int32) {
-		t.Helper()
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-		issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An unanchored ask", "Plain spec.")
-		create := map[string]any{"question": "Which option?", "options": []map[string]any{{"label": "Ship"}, {"label": "Hold"}}}
-		path, method, input := "/api/v1/issues/"+issue.Key+"/asks", http.MethodPost, create
-		var ask model.Ask
-		if kind != "open" {
-			response := apitest.DispatchRequest(t, handler, method, path, create, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("seed ask=%d %s", response.Code, response.Body.String())
-			}
-			ask = apitest.DecodeBody[model.Ask](t, response)
-			path = "/api/v1/asks/" + ask.ID
-			switch kind {
-			case "reword":
-				method, input = http.MethodPatch, map[string]any{"question": "Which option now?"}
-			case "answer":
-				path, input = path+"/answer", map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}
-			case "resolve":
-				path, input = path+"/resolve", map[string]any{"kind": "resolved", "reason": "The issue no longer needs a choice."}
-			case "decline":
-				path, input = path+"/decline", map[string]any{"note": "Not this time."}
-			}
-		}
-		stored := written{before: directStoredCounts(t, database)}
-		checks := apitest.InstallAtDirectCommit(t, installs...)
-		response := apitest.DispatchRequest(t, handler, method, path, input, "alice")
-		docs.OnTransactionSchemaCheckForTest(nil)
-		if response.Code >= http.StatusBadRequest {
-			t.Fatalf("%s after %d installs=%d %s, want it taken", kind, len(installs), response.Code, response.Body.String())
-		}
-		stored.status, stored.after = response.Code, directStoredCounts(t, database)
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks`).Scan(&stored.asks); err != nil {
-			t.Fatal(err)
-		}
-		if kind == "open" {
-			ask = apitest.DecodeBody[model.Ask](t, response)
-		}
-		shown := singleAsk(t, handler, ask.ID)
-		stored.state, stored.question = shown.State, shown.Question
-		stored.answered, stored.closed = shown.Answer != nil, shown.Resolution != nil
-		return stored, checks.Load()
-	}
+func TestDirectAskKindsStoreNothingWhenTwoInstallsOvertakeTheirJudgments(t *testing.T) {
 	for _, kind := range []string{"open", "reword", "answer", "resolve", "decline"} {
 		t.Run(kind, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-			overtaken, checks := write(t, kind, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
-			if checks < 3 {
-				t.Fatalf("%s reached %d commit checks, want a third attempt after its second install", kind, checks)
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+			issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An unanchored ask", "Plain spec.")
+			create := map[string]any{"question": "Which option?", "options": []map[string]any{{"label": "Ship"}, {"label": "Hold"}}}
+			path, method, input := "/api/v1/issues/"+issue.Key+"/asks", http.MethodPost, create
+			var ask model.Ask
+			if kind != "open" {
+				response := apitest.DispatchRequest(t, handler, method, path, create, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("seed ask=%d %s", response.Code, response.Body.String())
+				}
+				ask = apitest.DecodeBody[model.Ask](t, response)
+				path = "/api/v1/asks/" + ask.ID
+				switch kind {
+				case "reword":
+					method, input = http.MethodPatch, map[string]any{"question": "Which option now?"}
+				case "answer":
+					path, input = path+"/answer", map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}
+				case "resolve":
+					path, input = path+"/resolve", map[string]any{"kind": "resolved", "reason": "The issue no longer needs a choice."}
+				case "decline":
+					path, input = path+"/decline", map[string]any{"note": "Not this time."}
+				}
 			}
-			undisturbed, _ := write(t, kind)
-			if undisturbed.asks != 1 || undisturbed.after.events == undisturbed.before.events {
-				t.Fatalf("%s after the installs stored %+v, want one ask and an event", kind, undisturbed)
+			before := directStoredCounts(t, database)
+			var asksBefore int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks`).Scan(&asksBefore); err != nil {
+				t.Fatal(err)
 			}
-			if overtaken != undisturbed {
-				t.Fatalf("%s two installs overtook answered and stored\n  %+v\nwant what the write after them does\n  %+v", kind, overtaken, undisturbed)
+			apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+			response := apitest.DispatchRequest(t, handler, method, path, input, "alice")
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s=%d %s, want retryable 503", kind, response.Code, response.Body.String())
 			}
+			var asksAfter int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks`).Scan(&asksAfter); err != nil {
+				t.Fatal(err)
+			}
+			if after := directStoredCounts(t, database); after != before || asksAfter != asksBefore {
+				t.Fatalf("%s stored partial rows: counts=%+v before=%+v asks=%d before=%d", kind, after, before, asksAfter, asksBefore)
+			}
+			if kind != "open" {
+				stored := singleAsk(t, handler, ask.ID)
+				if stored.State != "open" || stored.Question != ask.Question || stored.Answer != nil {
+					t.Fatalf("%s changed the ask to %+v", kind, stored)
+				}
+			}
+			docs.OnTransactionSchemaCheckForTest(nil)
 		})
 	}
 }

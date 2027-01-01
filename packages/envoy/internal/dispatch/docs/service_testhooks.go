@@ -127,10 +127,11 @@ type serviceSeams struct {
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
-	afterDocumentRead           func(artifactID string)
+	afterAskedRead              func(artifactID string)
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
+	afterCommitFailed           func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
@@ -240,9 +241,7 @@ func (h *serviceSeams) runAfterLiveChange() {
 	}
 }
 
-func (h *serviceSeams) runAfterDocumentRead(artifactID string) {
-	runHook(h.afterDocumentRead, artifactID)
-}
+func (h *serviceSeams) runAfterAskedRead(artifactID string) { runHook(h.afterAskedRead, artifactID) }
 
 func (h *serviceSeams) runBeforeSettleCommit(room string) { runHook(h.beforeSettleCommit, room) }
 
@@ -271,6 +270,8 @@ func (h *serviceSeams) runAfterRoomClosePinned(room string) { runHook(h.afterRoo
 func (h *serviceSeams) runAfterRoomClosed(room string) { runHook(h.afterRoomClosed, room) }
 
 func (h *serviceSeams) runBeforeFailedEviction(room string) { runHook(h.beforeFailedEviction, room) }
+
+func (h *serviceSeams) runAfterCommitFailed(room string) { runHook(h.afterCommitFailed, room) }
 
 func (h *serviceSeams) runAwaitingCloseFrames(room string) { runHook(h.awaitingCloseFrames, room) }
 

@@ -34,11 +34,6 @@ func (e *WriteCredentialRefusal) Error() string { return e.Err.Error() }
 
 func (e *WriteCredentialRefusal) Unwrap() error { return e.Err }
 
-// EndsWrite keeps docs.UnderTransactionSchema from running the write again after an install of the
-// block schema. The refusal has already dropped the answer that the write's idempotency key would
-// keep, so a second run that stored the write would leave the key without one.
-func (e *WriteCredentialRefusal) EndsWrite() bool { return true }
-
 func WriteCredentialOf(ctx context.Context) *WriteCredential {
 	held, _ := ctx.Value(WriteCredentialKey{}).(*WriteCredential)
 	return held
@@ -68,14 +63,16 @@ func (held *WriteCredential) Committed() {
 
 // ForgetEndedCaller takes out of a late refusal what the answer says about the caller that the
 // request was admitted as, where refusal says that its credential has ended. The credential's next
-// request is admitted as nobody, and both must get one answer. An outage ends no credential, so
-// its refusal keeps them.
+// request is admitted as nobody, and both must get one answer, so the fence's refusal of an earlier
+// transaction, which names the daemon's project, does not replace this one (FenceRefusal). An
+// outage ends no credential, so its refusal keeps them.
 func ForgetEndedCaller(ctx context.Context, header http.Header, refusal error) {
 	if !credentialEnded(refusal) {
 		return
 	}
 	header.Del(TokenExpiresHeader)
 	ForgetCaller(ctx)
+	forgetFenceRefusal(ctx)
 }
 
 func credentialEnded(refusal error) bool {

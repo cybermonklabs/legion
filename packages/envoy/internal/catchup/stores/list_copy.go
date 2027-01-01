@@ -1,6 +1,7 @@
 package stores
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,17 @@ import (
 )
 
 // FinishedList binds one finished logical writing to its physical and first log numbers.
+// FirstWrite is the id of the first writing: Write itself, except where the list repeats an older one.
+// LoggedAt is when the log took this entry, in Unix milliseconds. The time of the key does not say that, since a try
+// that fails writes the key too.
 type FinishedList struct {
-	Seq      uint64          `json:"seq"`
-	FirstSeq uint64          `json:"first_seq"`
-	Write    string          `json:"write"`
-	Count    uint64          `json:"count"`
-	List     json.RawMessage `json:"list"`
+	Seq        uint64          `json:"seq"`
+	FirstSeq   uint64          `json:"first_seq"`
+	Write      string          `json:"write"`
+	FirstWrite string          `json:"first_write"`
+	Count      uint64          `json:"count"`
+	LoggedAt   int64           `json:"logged_at,omitempty"`
+	List       json.RawMessage `json:"list"`
 
 	fields Fields
 }
@@ -106,11 +112,17 @@ func (l *FinishedList) check() error {
 	if l == nil {
 		return nil
 	}
-	if !inRange(l.Seq) || !inRange(l.FirstSeq) || !inRange(l.Count) || !listentry.ValidWrite(l.Write) {
+	if !inRange(l.Seq) || !inRange(l.FirstSeq) || !inRange(l.Count) || l.LoggedAt < 0 || !listentry.ValidWrite(l.Write) {
 		return errors.New("stores: finished list copy is malformed")
 	}
-	_, err := listentry.DecodeList(l.List)
-	return err
+	list, err := listentry.DecodeList(l.List)
+	if err != nil {
+		return err
+	}
+	if l.FirstWrite != cmp.Or(list.FirstWrite, l.Write) {
+		return errors.New("stores: finished list copy names another first writing than its list")
+	}
+	return nil
 }
 
 func (l *WritingList) check() error {
@@ -161,6 +173,8 @@ func EncodeListCopy(value ListCopy) ([]byte, error) {
 }
 
 // ReadListCopy reads the copy, including an unfinished writing, without deciding which entry counts.
+// Where the copy does not say when the log took an entry, LoggedAt is the time of the copy itself. The entry can only be
+// older than that.
 func (s *Store) ReadListCopy(ctx context.Context, session string) (Record, ListCopy, error) {
 	key, err := recordKey("list", session)
 	if err != nil {
@@ -171,6 +185,11 @@ func (s *Store) ReadListCopy(ctx context.Context, session string) (Record, ListC
 		return record, ListCopy{}, err
 	}
 	value, err := DecodeListCopy(record.Value.Data)
+	for _, entry := range []*FinishedList{value.Newest, value.Before} {
+		if entry != nil && entry.LoggedAt == 0 {
+			entry.LoggedAt = record.Value.StoredAt.UnixMilli()
+		}
+	}
 	return record, value, err
 }
 

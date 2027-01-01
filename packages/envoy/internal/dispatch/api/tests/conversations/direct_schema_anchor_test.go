@@ -57,8 +57,8 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	if response.Code != http.StatusCreated {
 		t.Fatalf("comment=%d %s", response.Code, response.Body.String())
 	}
-	if got := checks.Load(); got != 2 {
-		t.Fatalf("the anchored comment reached %d commit checks, want both attempts", got)
+	if *checks != 2 {
+		t.Fatalf("the anchored comment reached %d commit checks, want both attempts", *checks)
 	}
 	var comments int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&comments); err != nil {

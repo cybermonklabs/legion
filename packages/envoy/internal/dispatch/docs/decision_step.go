@@ -242,12 +242,12 @@ func (c *stepConn) lock(ctx context.Context, lock *stepLock, wait bool) (bool, e
 }
 
 // kept for one release: decisions-step
-func (c *stepConn) release(logger *slog.Logger) {
+func (c *stepConn) release(ctx context.Context, logger *slog.Logger) {
 	if c.held == nil {
-		c.conn.Release()
+		store.ReleaseAsNew(ctx, c.conn)
 		return
 	}
-	err := duty.FreeSessionUnlock(c.conn, c.held.take(advisorystore.Exclusive).Unlock())
+	err := store.FreeUnlockAsNew(ctx, c.conn, c.held.take(advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -284,7 +284,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
@@ -322,7 +322,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	locked, err := conn.lock(ctx, &stepPhasesLock, false)
 	if err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
@@ -523,14 +523,21 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 			return nil
 		}
 	}
-	owed, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) (DecisionStepOwed, error) {
-		return countDecisionStepOwed(ctx, s.database.Pool)
+	type counted struct {
+		owed   DecisionStepOwed
+		schema pmdoc.Schema
+	}
+	made, err := UnderTransactionSchema(ctx, func(ctx context.Context) (counted, error) {
+		schema := pmdoc.ServedSchema()
+		owed, err := countDecisionStepOwed(ctx, s.database.Pool)
+		return counted{owed: owed, schema: schema}, err
 	})
 	if err != nil {
 		return err
 	}
+	owed := made.owed
 	s.owed.Store(&owed)
-	s.countedSchema = schema
+	s.countedSchema = made.schema
 	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,

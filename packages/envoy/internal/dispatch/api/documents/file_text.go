@@ -28,8 +28,8 @@ const (
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
 // listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
-// events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
-// Membership on processes.MembershipChannel.
+// events.SearchQueueChannel, which events.LogWaker signals while the queue row of a version that owes
+// its text stands, and Membership on processes.MembershipChannel.
 type FileTextWakes struct {
 	Fresh, Backlog <-chan struct{}
 	// kept for one release: file-search-roll-repair
@@ -75,7 +75,7 @@ type FileTextWakes struct {
 func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
 	// kept for one release: file-search-roll-repair
 	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
-	var lanes sync.WaitGroup
+	var lanes duty.Work
 	// kept for one release: file-search-roll-repair
 	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
 		lanes.Go(func() { duty.RunWoken(ctx, lane) })

@@ -110,8 +110,8 @@ func TestTheExcerptWorkerRetriesAnOvertakenOnlyDocumentWithoutAnotherWake(t *tes
 				t.Fatalf("the overtaken only document's worker retry deadline = %+v, want a deadline at %v without another wake", report, retry)
 			}
 			requireOvertakenExcerptUncounted(t, service, id, logs)
-			if stage == "during_read" && builds != 3 {
-				t.Fatalf("the overtaken read built %d times, want its read and one more after each of two installs", builds)
+			if stage == "during_read" && builds != 2 {
+				t.Fatalf("the overtaken read built %d times, want its read and one retry", builds)
 			}
 			service.OnResidentBuildForTest(nil)
 			served := pmdoc.ServedSchema()

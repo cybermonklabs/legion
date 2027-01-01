@@ -10,14 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -236,6 +235,7 @@ type liveFacts struct {
 	eventsArrive      *bool
 	Observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	branchRows        map[delivery.CloseBranchQuery]bool
+	reused            map[[3]string]bool
 	holdRows          map[[3]string]delivery.HoldAnswer
 	predicates        map[[2]string]predicateAnswer
 	unstored          map[[2]string]bool
@@ -273,9 +273,7 @@ func (f *liveFacts) Discovers() bool {
 
 func (f *liveFacts) Prepare(ctx context.Context, checks []displaymodel.CheckBlock) bool {
 	f.fetched = f.prefetchCommitPulls(ctx, checks)
-	if f.server.ResultsPrefetched != nil {
-		f.server.ResultsPrefetched()
-	}
+	f.server.Hooks.afterResultsPrefetch()
 	return len(f.fetched) > 0
 }
 
@@ -328,9 +326,7 @@ func (f *liveFacts) unstore(repo, sha string, pulls delivery.CommitPulls) {
 
 func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
 	s := f.server
-	if s.ResultsReadingThrough != nil {
-		s.ResultsReadingThrough(ctx, repo, sha)
-	}
+	s.Hooks.beforeResultsReadThrough(ctx, repo, sha)
 	stored, unattributed, err := f.headStoredAt(ctx, repo, sha, issue)
 	switch {
 	case err != nil:
@@ -345,9 +341,7 @@ func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) pred
 		}
 		return predicateAnswer{failed: failed || len(unattributed) > 0}
 	}
-	if s.ResultsClaiming != nil {
-		s.ResultsClaiming(ctx, repo, sha)
-	}
+	s.Hooks.beforeResultsClaim(ctx, repo, sha)
 	discovered := f.discover(ctx, repo, sha, issue, f.fetched[pair])
 	if discovered.cancelled {
 		return predicateAnswer{}
@@ -387,6 +381,9 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	}
 	if observed.Stored {
 		f.requestOf(ctx).storedShared = true
+	}
+	if observed.Reused {
+		keepAnswer(&f.reused, key, true)
 	}
 	f.unreadBranch(ctx, answer, observed, key)
 	return answer
@@ -674,7 +671,7 @@ func (f *liveFacts) storePullForClose(ctx context.Context, issue string, pulls d
 	}
 	head.Expected = f.revision
 	pulls.Heads = []delivery.PullRequestHead{head}
-	written, err := delivery.StoreAcceptedCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
+	written, err := delivery.StoreCommitPullsForClose(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	if written > 0 {
 		f.requestOf(ctx).storedShared = true
 	}
@@ -860,8 +857,7 @@ func (f *liveFacts) Deploys(ctx context.Context, repo string) currentDeploysAnsw
 }
 
 func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(resultsReadConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, resultsReadConcurrency)
 	for index := range count {
 		if groupCtx.Err() != nil {
 			break
@@ -950,7 +946,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 			if s.CommitPulls.Refuses(repo, result.CommitSHA, s.ResultsNow()) || f.answeredElsewhereHolds(ctx, repo, result.CommitSHA) {
 				continue
 			}
-			stored, unattributed, err := delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+			stored, unattributed, err := delivery.HeadStoredAt(s.Hooks.beforeStoredHeadsRead(ctx, repo, result.CommitSHA),
 				s.Deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, f.answers)
 			if err == nil && (!stored || len(unattributed) > 0) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
@@ -976,8 +972,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 		case delivery.CommitPullCompleted, delivery.CommitPullFailed:
 			return
 		}
-		read.pulls, read.err = s.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, read.repo, read.sha, s.ResultsNow())
+		read.pulls, read.err = f.readCommitPulls(fetchCtx, read.repo, read.sha, s.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	for _, index := range fetch {
@@ -1035,9 +1030,7 @@ func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read 
 	s := f.server
 	now := s.ResultsNow()
 	if !f.readOnly && s.CommitPulls.Claim(repo, sha, now) {
-		if s.ResultsClaimed != nil {
-			s.ResultsClaimed(ctx, repo, sha)
-		}
+		s.Hooks.afterResultsClaim(ctx, repo, sha)
 		return f.storeClaimed(ctx, nil, repo, sha, issue, now, read)
 	}
 	hold, failure := s.CommitPulls.HeldWithFailure(ctx, repo, sha, now)
@@ -1059,14 +1052,21 @@ func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time
 		request := f.requestOf(ctx)
 		held, answered := request.pullsAt(repo, sha)
 		if !answered {
-			s := f.server
-			held.pulls, held.err = s.Deps.Attributor.ReadCommitPulls(
-				ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, repo, sha, now)
+			held.pulls, held.err = f.readCommitPulls(ctx, repo, sha, now)
 			request.keepPulls(repo, sha, held)
 		}
 		read.pulls, read.err = held.pulls, held.err
 	}
 	return read.pulls, read.err
+}
+
+func (f *liveFacts) readCommitPulls(ctx context.Context, repo, sha string, now time.Time) (delivery.CommitPulls, error) {
+	s := f.server
+	read := s.Deps.Attributor.ReadCommitPullsForWrite
+	if f.readOnly {
+		read = s.Deps.Attributor.ReadCommitPulls
+	}
+	return read(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.requestOf(ctx).messages, repo, sha, now)
 }
 
 func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
@@ -1085,9 +1085,7 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
-	if storeErr == nil && s.ResultsStored != nil {
-		s.ResultsStored(ctx, repo, sha)
-	}
+	s.Hooks.afterResultsStore(ctx, repo, sha, storeErr)
 	failure := f.discoveryFailure(context.WithoutCancel(ctx), repo, sha, issue, pulls, readErr)
 	switch {
 	case storeErr != nil:
@@ -1216,7 +1214,7 @@ func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) []delive
 
 func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored bool, unattributed []delivery.UnattributedHead, err error) {
 	s := f.server
-	stored, unattributed, err = delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, sha), s.Deps.Store.Pool, repo, sha, issueKey, f.answers)
+	stored, unattributed, err = delivery.HeadStoredAt(s.Hooks.beforeStoredHeadsRead(ctx, repo, sha), s.Deps.Store.Pool, repo, sha, issueKey, f.answers)
 	f.unread(ctx, "the stored pull request heads of a commit", err, "repo", strings.ToLower(repo), "commit", sha)
 	return stored, unattributed, err
 }

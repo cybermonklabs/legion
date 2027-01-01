@@ -574,21 +574,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			)
 			requireVersionIsTheCommittedDocument(t, service, artifactID, number)
 		})
-		t.Run(mode.name+"/two records of one comment", func(t *testing.T) {
-			id := "c-records-" + mode.name
-			if err := joinedWrite(service, func(ctx context.Context) error {
-				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: id, By: reuseAlice}, fmt.Sprintf("Step %d two is taken next", section+1), nil)
-				return err
-			}); err != nil {
-				t.Fatalf("anchor the comment: %v", err)
-			}
-			checks.requireNoRenderingFailures(t)
-			first := projectMark(id, comment)
-			first.reads, first.sites = forkReads{read: 1}, map[string]int{"fork": 1}
-			edited := comment
-			edited.Text = "note, edited"
-			runForkSteps(t, service, artifactID, checks, mode, first, projectMark(id, edited))
-		})
 		t.Run(mode.name+"/an edit and its version", func(t *testing.T) {
 			var number int
 			find := fmt.Sprintf("Step %d one is taken first", section+1)

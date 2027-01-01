@@ -234,7 +234,6 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	var credentialRefusal *WriteCredentialRefusal
 	if errors.As(err, &credentialRefusal) {
-		docs.EndWrite(r.Context())
 		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
 		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
 		return
@@ -259,7 +258,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
 	var staleEpoch *legion.StaleEpochError
 	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
-		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		WriteError(w, r, apicode.StaleEpoch, staleTransactionMessage(staleEpoch))
 		return
 	}
 	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
@@ -309,6 +308,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeNodeRefusal(w, r, nodeRefusal)
 		return
 	}
+	var wordsChanged *refs.WordsChanged
+	if errors.As(err, &wordsChanged) {
+		WriteBody(w, r, apicode.NodeChanged, 0, func(name string) any {
+			return WordsChangedBody{Code: name, Error: wordsChanged.Error(), Node: wordsChanged.Node, CurrentWordsRevision: wordsChanged.Current}
+		})
+		return
+	}
 	var deleted *ArtifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -317,6 +323,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
@@ -325,7 +332,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if docs.IsTransactionSchemaChanged(err) {
-		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
+		writeSchemaOvertook(w, r, docs.ErrSchemaChangedDuringWrite)
 		return
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
@@ -333,9 +340,18 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
+		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
+	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
+		for _, changed := range []error{docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite} {
+			if errors.Is(err, changed) {
+				writeSchemaOvertook(w, r, changed)
+				return
+			}
+		}
 		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
@@ -525,6 +541,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
 		return
 	}
+	var notRead *docs.DeleteCountNotReadError
+	if errors.As(err, &notRead) {
+		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Message())
+		return
+	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
 		WriteError(w, r, apicode.DocumentDeletedSinceRead, docs.DocumentDeletedSinceReadMessage)
 		return
@@ -571,6 +592,7 @@ func init() {
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
 		writeSignInUnavailable,
+		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,
@@ -607,6 +629,13 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 		return refusal.Error(), true
 	}
 	return sentinel.Error(), true
+}
+
+func writeSchemaOvertook(w http.ResponseWriter, r *http.Request, changed error) {
+	if r != nil {
+		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
+	}
+	WriteError(w, r, apicode.DocServiceUnavailable, changed.Error())
 }
 
 type ErrorAnswer struct {
@@ -668,7 +697,8 @@ func unreadableDocumentWords(err error) string {
 		return outside.Error()
 	}
 	for _, own := range []error{
-		docs.ErrServiceUnavailable, docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema,
+		docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite, docs.ErrServiceUnavailable,
+		docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema, pmdoc.ErrSchemaChangedTwice,
 	} {
 		if errors.Is(err, own) {
 			return own.Error()

@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -220,8 +220,9 @@ type SearchTrace struct {
 	total                   *int
 	broadened               bool
 	status                  string
-	TotalUS                 int64 `json:"-" dispatch:"private"`
-	HttpStatus              *int  `json:"-" dispatch:"private"`
+	TotalUS                 int64             `json:"-" dispatch:"private"`
+	HttpStatus              *int              `json:"-" dispatch:"private"`
+	Record                  *duty.Reservation `json:"-" dispatch:"private"`
 }
 
 func NewSearchTrace() *SearchTrace {
@@ -351,6 +352,12 @@ func (t *SearchTrace) noteEmbedding(us int64, reason string) {
 	t.embedUS = &us
 	if t.fallback != SearchFallbackMeaningTimeout {
 		t.fallback = reason
+	}
+}
+
+func (t *SearchTrace) noteUncollectedEmbedding(us int64, reason string) {
+	if t != nil && t.fallback == "" {
+		t.noteEmbedding(us, reason)
 	}
 }
 
@@ -521,14 +528,26 @@ const searchRecordInsert = `
 
 func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	if !trace.origin.Valid() {
+		if trace.Record != nil {
+			trace.Record.Release()
+		}
 		return
 	}
 	if trace.degraded != "" && trace.status == SearchOutcomeOK && !trace.vectorArms {
 		s.SearchDegraded.Inc(SearchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
+	record, admitted := trace.Record, trace.Record != nil
+	if !admitted {
+		record, admitted = s.Detached.Reserve()
+	}
+	if !admitted {
+		s.SearchRecordFailures.Inc()
+		slog.Warn(searchRecordFailureMessage, "search", trace.id, "source", trace.origin.Source(), "error", ErrShuttingDown)
+		return
+	}
 	storing := poolguard.ForConcurrentWorker(DetachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.SearchPipeline
-	s.Detached.Go(func() {
+	record.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, SearchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

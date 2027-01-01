@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -898,8 +898,7 @@ func ciRunsAt(ctx context.Context, source ciSource, heads []delivery.NewestHead,
 func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, fetch []int, listings []ciListing) {
 	ctx, cancel := s.CiReadBound(ctx)
 	defer cancel()
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(ciHeadReadConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, ciHeadReadConcurrency)
 	for _, index := range fetch {
 		group.Go(func() error {
 			listings[index] = s.ReadCIRuns(groupCtx, heads[index])

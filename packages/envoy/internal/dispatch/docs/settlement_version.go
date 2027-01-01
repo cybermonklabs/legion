@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
+func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
@@ -27,39 +27,42 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	}
 	var staged stagedVersion
 	if err == nil {
-		staged, err = s.stageVersion(ctx, room, renderedTree{
-			tree: st.versioned, markdown: markdown, offsets: offsets, schema: ledger.schemaOf(room),
-			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
-		}, nil)
+		staged, err = s.stageVersion(ctx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, nil)
+	}
+	if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
+		staged, err = st.stageVersionReadAgain(ctx)
+	}
+	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
+		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(err))
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
-			return settleOutcome{}
+			return settleDone, settleOutcome{}
 		}
-		return st.abandon(err)
+		return settleDone, st.abandon(err)
 	}
-	st.staged = staged
+	st.staged, ledger.fixed = staged, true
 
 	if st.roomRefusedUpdate() {
-		return st.endOnRefusedUpdate()
+		return settleDone, st.endOnRefusedUpdate()
 	}
 	state.mu.Lock()
 	if s.stopping.Load() || state.failed != nil || (state.roomGeneration != st.generation && len(st.slots) == 0) {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
-		return settleOutcome{}
+		return settleDone, settleOutcome{}
 	}
 	s.unlockState(room, state)
 
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
 		if len(st.slots) == 0 && errors.Is(err, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, err) {
-			return settleOutcome{}
+			return settleDone, settleOutcome{}
 		}
-		return st.abandon(err)
+		return settleDone, st.abandon(err)
 	}
 	if err := ledger.writes.Send(ctx); err != nil {
-		return st.abandon(err)
+		return settleDone, st.abandon(err)
 	}
 	st.published = ledger.events
 	committed := authorCapture{state: state}
@@ -75,7 +78,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 			state.settleFailures = 0
 		}
 	}); err != nil {
-		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
+		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
 	st.letClose()
@@ -89,15 +92,18 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	if !st.issueClosed {
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
-	return settleOutcome{}
+	return settleDone, settleOutcome{}
 }
 
-func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
-	if err := st.readVersion(ctx, true); err != nil {
-		return renderedTree{}, err
+func (st *settlement) stageVersionReadAgain(ctx context.Context) (stagedVersion, error) {
+	if err := st.readVersion(ctx); err != nil {
+		return stagedVersion{}, err
 	}
 	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
-	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, schema: st.ledger.schemaOf(st.room)}, err
+	if err != nil {
+		return stagedVersion{}, err
+	}
+	return st.service.stageVersion(ctx, st.room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, nil)
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
@@ -151,6 +157,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			settled:          &st.reconciliation.sources,
 			closedIssue:      st.issueClosed,
 			settlement:       true,
+			places:           st.places,
 			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
 			staged:           &st.staged,
@@ -182,7 +189,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !versioning {
-		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+		if err := s.endWithoutVersion(ctx, tx, room, st.versioned, st.credit.versionActor(), &st.places); err != nil {
 			return false, err
 		}
 	}

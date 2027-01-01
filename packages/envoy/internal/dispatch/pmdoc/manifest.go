@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // elementVersions is what the manifest says of one element: from which schema version a build
@@ -101,10 +104,11 @@ type compiledManifest struct {
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
-	json   []byte
-	source []byte
-	serial uint64
-	digest string
+	json          []byte
+	source        []byte
+	serial        uint64
+	digest        string
+	defaultsMoved uint64
 }
 
 // active holds the installed manifest, the one this process reads and writes by: the embedded
@@ -132,8 +136,33 @@ func (m *compiledManifest) install() {
 	active.Store(m)
 }
 
+func (m *compiledManifest) succeed() {
+	served := active.Load()
+	m.defaultsMoved = served.defaultsMoved
+	if !m.keepsDefaultsOf(served) {
+		m.defaultsMoved = m.serial
+	}
+	m.install()
+}
+
 func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
 	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
+}
+
+func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
+	for name, typ := range earlier.types {
+		kept := m.types[name].Attributes
+		for _, attr := range typ.Attributes {
+			if !earlier.writesDefault(name, attr) {
+				continue
+			}
+			now := BlockAttribute{Name: attr.Name, BlockAttributeSchema: kept.Get(attr.Name)}
+			if !m.writesDefault(name, now) || !reflect.DeepEqual(now.Default, attr.Default) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Install makes value, read from the node store, the installed manifest. The store holds the
@@ -169,7 +198,7 @@ func Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
 	}
-	compiled.install()
+	compiled.succeed()
 	return nil
 }
 
@@ -418,7 +447,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
 		if versions.CreatableSince > value.Version {
 			compiled.uncreatable[element] = true
-		} else {
+		} else if countsAsCreatable(element) {
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -673,10 +702,16 @@ func AdmitDeclared(declared int, text string) error {
 		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
-// SchemaCreatable returns R, the highest since among the elements this build may create: a build
-// whose SchemaVersion is R or more reads everything this build writes.
+// SchemaCreatable returns R, the highest since among the elements this build may create, but for
+// the link around a picture and its title (contracts.UncountedImageAttributes): a build whose
+// SchemaVersion is R or more reads everything else that this build writes, and one that does not
+// know those two reads the picture without them.
 func SchemaCreatable() int {
 	return active.Load().creatable
+}
+
+func countsAsCreatable(element Element) bool {
+	return element.Kind != NodeAttributeElement || element.Block != "image" || !slices.Contains(contracts.UncountedImageAttributes, element.Name)
 }
 
 func creatable(element Element) bool {
@@ -684,20 +719,10 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest), or a
-// picture's link alone (CreateImageLinksForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
+	return creatable(element) || createsStaged()
 }
-
-func isImageLink(element Element) bool {
-	return element == imageLinkElement || element == imageLinkTitleElement
-}
-
-var (
-	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
-	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
-)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -715,32 +740,13 @@ func bridgesMinutes(element Element) bool {
 // element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
 // attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
-	held := elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
-	return max(held, active.Load().writtenDefaultsSince(doc))
-}
-
-func (m *compiledManifest) writtenDefaultsSince(doc *Node) int {
-	highest := 0
-	Walk(doc, func(node *Node) bool {
-		typ := m.types[node.Type]
-		for _, declared := range typ.Attributes {
-			if _, held := node.Attrs.Block[declared.Name]; held || !m.writesDefault(typ.Name, declared) {
-				continue
-			}
-			eachAttributeElement(typ, declared.Name, declared.Default, func(element Element) bool {
-				highest = max(highest, m.versions[element].Since)
-				return true
-			})
-		}
-		return true
-	})
-	return highest
+	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
 }
 
 // LiveDocumentSince returns D, the highest since among the declared elements doc holds, each
 // versioned attribute a node holds a value for among them: a client whose schema version is D or
-// more can represent all of doc in its copy of the live document. An attribute that a typed block
-// lacks counts for nothing here, since the live document does not hold its default.
+// more can represent all of doc in its copy of the live document. It is DocumentSince where no
+// node holds such an attribute.
 func LiveDocumentSince(doc *Node) int {
 	return elementsSince(doc, func(Element) bool { return true })
 }
@@ -764,9 +770,9 @@ func elementsSince(doc *Node, counts func(Element) bool) int {
 }
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
-// returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// each versioned attribute a node holds a value for, and each enum attribute's value. It reports
-// whether yield never returned false.
+// returns false: each node, mark and typed block, each attribute a typed block holds a value for or
+// the writer gives its default, each versioned attribute a node holds a value for, and each enum
+// attribute's value. It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -776,8 +782,27 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
+			attribute := func(name string, value any) bool {
+				if value == nil {
+					return true
+				}
+				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
+					return false
+				}
+				choice, ok := value.(string)
+				return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
+					yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice})
+			}
 			for name, value := range node.Attrs.Block {
-				if !eachAttributeElement(typ, name, value, yield) {
+				if !attribute(name, value) {
+					return false
+				}
+			}
+			for _, declared := range typ.Attributes {
+				if _, held := node.Attrs.Block[declared.Name]; held {
+					continue
+				}
+				if value, written := writtenDefault(typ, declared); written && !attribute(declared.Name, value) {
 					return false
 				}
 			}
@@ -801,18 +826,6 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 		}
 	}
 	return true
-}
-
-func eachAttributeElement(typ BlockTypeSchema, name string, value any, yield func(Element) bool) bool {
-	if value == nil {
-		return true
-	}
-	if !yield(Element{Kind: AttributeElement, Block: typ.Name, Name: name}) {
-		return false
-	}
-	choice, ok := value.(string)
-	return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
-		yield(Element{Kind: ChoiceElement, Block: typ.Name, Attribute: name, Name: choice})
 }
 
 func holdsNodeAttribute(node *Node, name string) bool {
@@ -896,7 +909,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -911,9 +924,6 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
 				if seen[element] {
 					present[element] = true
-				}
-				if element == imageLinkElement {
-					present[imageLinkTitleElement] = true
 				}
 				return true
 			})

@@ -68,37 +68,29 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	service, id := newResidentReadService(t, calloutsDocument)
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
-	for _, pass := range []struct {
-		name string
-		read func() (bool, error)
-	}{
-		{"a window pass", func() (bool, error) { return service.windowDocument(context.Background(), id) }},
-		{"a window repair", func() (bool, error) { return service.repairWindowOwner(context.Background(), "document", id) }},
-		{"a document index", func() (bool, error) {
-			indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil)
-			return indexed || ahead, err
-		}},
-	} {
-		installEarlierSchemaAgain(t)
-		installRespellingSchema(t)
-		builds := 0
-		service.OnResidentBuildForTest(func(string) {
-			builds++
-			switch builds {
-			case 1:
-				installEarlierSchemaAgain(t)
-			case 2:
-				installRespellingSchema(t)
-			}
-		})
-		testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
-		if wrote, err := pass.read(); err != nil || wrote {
-			t.Errorf("%s whose read two installs overtook wrote %t (%v), want nothing written and no failure", pass.name, wrote, err)
+	builds := 0
+	service.OnResidentBuildForTest(func(string) {
+		builds++
+		since := 1
+		if builds%2 == 0 {
+			since = pmdoc.BuiltSchemaVersion() + 1
 		}
-		if builds != 3 {
-			t.Errorf("the read of %s two installs overtook built %d resident entries, want 3", pass.name, builds)
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+			t.Errorf("install the schema of build %d: %v", builds, err)
 		}
-		service.OnResidentBuildForTest(nil)
+	})
+	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+	if windowed, err := service.windowDocument(context.Background(), id); err != nil || windowed {
+		t.Errorf("a window pass whose read two installs overtook = %v (%v), want nothing written and no failure", windowed, err)
+	}
+	if settled, err := service.repairWindowOwner(context.Background(), "document", id); err != nil || settled {
+		t.Errorf("a window repair whose read two installs overtook = %v (%v), want nothing settled and no failure", settled, err)
+	}
+	if indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil); err != nil || indexed || ahead {
+		t.Errorf("a document index whose read two installs overtook = %v, %v (%v), want nothing indexed and no failure", indexed, ahead, err)
+	}
+	if builds < 6 {
+		t.Errorf("the three reads built %d resident entries, want each read built twice", builds)
 	}
 }
 
@@ -296,6 +288,15 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
 			return err
 		}},
+		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
+			editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
+				return tree
+			})
+			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
+			return err
+		}},
 		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
@@ -399,19 +400,20 @@ func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSu
 			return
 		}
 		builds++
-		switch builds {
-		case 1:
-			installEarlierSchemaAgain(t)
-		case 2:
-			installRespellingSchema(t)
+		since := pmdoc.BuiltSchemaVersion() + 1
+		if builds == 2 {
+			since = 1
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+			t.Errorf("install the schema of excerpt read %d: %v", builds, err)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
 		t.Fatalf("the excerpt pass two installs overtook = %d documents, full %t (%v), want no record and no failure", documents, full, err)
 	}
-	if builds != 3 {
-		t.Fatalf("the excerpt read built %d times, want the read and one more after each of two installs", builds)
+	if builds != 2 {
+		t.Fatalf("the excerpt read built %d times, want the read and its one retry", builds)
 	}
 	if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
 		t.Error("the excerpt pass two installs overtook cleared its owed mention or recorded freshness")

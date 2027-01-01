@@ -139,7 +139,7 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 	}
-	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Waiting: c.hooks.Waiting, Pass: c.pass})
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Hooks: c.hooks.Woken, Pass: c.pass})
 }
 
 type checkStatesBacklog struct {
@@ -369,7 +369,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.Rounds {
 			more, err := c.settleRound(ctx, issue)
-			if docs.IsTransactionSchemaChanged(err) {
+			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
 				owed = true
 				return
 			}
@@ -494,9 +494,6 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
-	if err := docs.CheckTransactionSchema(ctx); err != nil {
-		return false, err
-	}
 	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
@@ -1413,7 +1410,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return settled, err
 		}
 		if workflow.Plan.TaskForm() {
-			changed, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
+			changed, closedTests, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
 				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
 			})
 			if err != nil {
@@ -1447,6 +1444,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return settled, err
 			}
 			part = append(part, notices...)
+			closedNotices, err := noticeClosedTests(ctx, tx, c.events, issue, closedTests)
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, closedNotices...)
 		}
 	}
 	for _, payload := range windowWakes {

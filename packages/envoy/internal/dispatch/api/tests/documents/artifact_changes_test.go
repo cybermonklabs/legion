@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -516,7 +517,7 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 	for _, tc := range []struct {
 		name          string
 		before, after string
-		want          []documents.ArtifactBlockChangeForTest
+		want          []documentswire.ArtifactBlockChange
 	}{
 		{
 			name: "a repeated requirement id",
@@ -524,18 +525,18 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 				requirement("r1", "The read is fast."),
 			after: "# Spec\n\n## Requirements\n\n" + requirement("r1", "The read succeeds at once.") +
 				requirement("r1", "The read is fast."),
-			want: []documents.ArtifactBlockChangeForTest{{ID: "r1", Type: "requirement", Change: "changed"}},
+			want: []documentswire.ArtifactBlockChange{{ID: "r1", Type: "requirement", Change: "changed"}},
 		},
 		{
 			name:   "a requirement that shares its id with an ask",
 			before: "# Spec\n\n## Decisions\n\n" + apitest.WaveAsk + "\n" + requirement("wave", "The read succeeds."),
 			after: "# Spec\n\n## Decisions\n\n" + apitest.WaveAsk + "\n" + requirement("wave", "The read succeeds at once.") +
 				requirement("r2", "The read is logged."),
-			want: []documents.ArtifactBlockChangeForTest{{ID: "r2", Type: "requirement", Change: "added"}},
+			want: []documentswire.ArtifactBlockChange{{ID: "r2", Type: "requirement", Change: "added"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := documents.CompareVersionsForTest(t.Context(), versions.Stored{Text: tc.before}, versions.Stored{Text: tc.after}, nil)
+			changes, err := documents.CompareVersionsForTest(versions.Stored{Text: tc.before}, versions.Stored{Text: tc.after}, nil)
 			if err != nil {
 				t.Fatalf("compare the two versions: %v", err)
 			}

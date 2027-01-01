@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -147,7 +148,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 			t.Fatalf("parse version %d: %v", number, err)
 		}
 		_, save, err := versionInsert(artifactID, source, author, number, time.Now(), false, nil, 0,
-			renderStampOf(nil, artifactID, tree, pmdoc.ServedSchema()), pmdoc.DocumentSince(tree), nil)
+			renderStampOf(nil, artifactID, tree), pmdoc.DocumentSince(tree), nil)
 		if err != nil {
 			t.Fatalf("prepare version %d: %v", number, err)
 		}
@@ -247,7 +248,7 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 		t.Fatalf("begin the index of version %d: %v", number, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
+	_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
 		rendered, blockOffsetsOf(blocks), nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)

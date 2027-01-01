@@ -28,6 +28,7 @@ const IssueAskRepairLease = "issue-ask-repair"
 func RunIssueAskRepair(ctx context.Context, deps core.Deps, leases duty.Leases, retry, interval time.Duration) {
 	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &Server{Server: &core.Server{Deps: deps}}
+	defer s.Detached.Close()
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {
@@ -122,6 +123,10 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			break
 		}
 		repair, err := s.RepairIssueAsksOf(ctx, issueKey, nil)
+		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
+			unrepaired = append(unrepaired, issueKey)
+			continue
+		}
 		if err != nil {
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))

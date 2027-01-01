@@ -230,6 +230,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var number int
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
+	overtaken := false
 	for {
 		tx, err = s.Begin(r.Context())
 		if err != nil {
@@ -351,7 +352,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// The create's read phase: the spec's parse, render and encoding (SeedText), its
+		// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
 		// task count, its reference index and the advice all run here, before the update of the
 		// project's next_number - the create's first write, which every later statement follows - so
 		// none of that work holds the transaction's id. The read above took the next number
@@ -400,14 +401,15 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		specWrite, err = docs.WriteDocumentText(seedCtx, s.Deps.Docs, artifactID, markdown, actor, nil, true, nil)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
-			if err := r.Context().Err(); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
 			if err := tx.Rollback(r.Context()); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+			if overtaken {
+				s.WriteHandlerError(w, r, docs.ErrSchemaChangedDuringWrite)
+				return
+			}
+			overtaken = true
 			gate()
 			if refuseNearCopy() {
 				return
@@ -770,9 +772,7 @@ type nearCopyOutcome struct {
 func (s *Server) runNearCopyGate(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	if s.NearCopyGateRun != nil {
-		s.NearCopyGateRun()
-	}
+	s.Hooks.beforeNearCopyGate()
 	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
@@ -830,7 +830,7 @@ func externalIssueForImport(ctx context.Context, q Queryer, ref, project, repo, 
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
-	key, err := oneIssueRefKey(ref, keys)
+	key, err := importedIssueKey(ctx, ref, keys)
 	if err != nil {
 		return "", err
 	}
@@ -847,7 +847,7 @@ func externalProjectRefusal(ctx context.Context, q Queryer, ref, key, project st
 	}
 	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
-		linked = "an issue of another project"
+		linked = hiddenLinkHolder
 	}
 	return Errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }

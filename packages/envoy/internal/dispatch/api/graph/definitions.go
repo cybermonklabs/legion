@@ -46,7 +46,8 @@ var (
 )
 
 func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.createDefinition) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.createDefinition)
 		return
 	}
 	started := s.Clock().Now()
@@ -109,6 +110,12 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.Subject.Writer
 		}
 	}
+	run, admitted := s.Detached.Reserve()
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return
+	}
+	defer run.Release()
 	inputs := recordInputs(record)
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -156,7 +163,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Agent: agent, Calls: []core.ReviewerCall{}, CreatedAt: created,
 	}
 	core.WriteJSON(w, http.StatusCreated, read)
-	s.Detached.Go(func() {
+	run.Go(func() {
 		s.RunDefinition(core.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
 	})
 }

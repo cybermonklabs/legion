@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -31,6 +30,7 @@ const (
 	statesMakerIntake     = "dispatch-api-client"
 	statesMakerDaemon     = "daemon"
 	statesMakerNobody     = "unattributed"
+	statesMakerLegacyCI   = "legacy-ci-reconcile"
 )
 
 const (
@@ -50,8 +50,6 @@ var statesInstallationGrant = map[string]string{
 }
 
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
-
-var statesCIResultsWorkflow = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml$`)
 
 var statesCIEvidence = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(commits/[^/]+/(check-runs|check-suites|status|statuses)|statuses/[^/]+|check-runs/[^/]+|check-suites/[^/]+(/check-runs)?)$`)
 
@@ -121,15 +119,15 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu       sync.Mutex
-	logged   []statesGitHubRequest
-	minted   int
-	listings []time.Time
-	runs     map[string][]statesRun
-	pulls    map[statesPullKey]statesPull
-	branches map[string]string
-	window   *rankWindowGitHub
-	land     *statesLandGitHub
+	mu           sync.Mutex
+	logged       []statesGitHubRequest
+	minted       int
+	runs         map[string][]statesRun
+	pulls        map[statesPullKey]statesPull
+	branches     map[string]string
+	window       *rankWindowGitHub
+	land         *statesLandGitHub
+	legacyCIHead string
 }
 
 func startStatesGitHub(t *testing.T) *statesGitHub {
@@ -144,6 +142,12 @@ func (g *statesGitHub) holds(head string, runs ...statesRun) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[head] = slices.Clone(runs)
+}
+
+func (g *statesGitHub) allowLegacyCIHead(head string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.legacyCIHead = head
 }
 
 func (g *statesGitHub) pull(pull statesPull) {
@@ -190,7 +194,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&
 		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
 			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
-		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesCIResultsWorkflow.MatchString(path)
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path)
 	if !handled && windowRequest {
 		recorder := httptest.NewRecorder()
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -243,26 +247,13 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	case !strings.HasPrefix(token, statesMintPrefix):
 		return statesMakerNobody
 	case statesCIResultsListing.MatchString(path):
-		g.listings = append(g.listings, time.Now())
 		return statesMakerReconcile
-	case statesCIResultsWorkflow.MatchString(path):
-		return statesMakerReconcile
+	case g.legacyCIHead != "" && strings.HasPrefix(path, "/repos/"+liveRepo+"/commits/"+g.legacyCIHead+"/"):
+		return statesMakerLegacyCI
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
 	}
 	return statesMakerIntake
-}
-
-func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
-	g.t.Helper()
-	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		return slices.ContainsFunc(g.listings, func(at time.Time) bool { return !at.Before(since) })
-	}) {
-		g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results repair has run: %s",
-			within, g.summary(since))
-	}
 }
 
 func (g *statesGitHub) since(from time.Time) []statesLoggedRequest {
@@ -353,7 +344,7 @@ func (g *statesGitHub) answer(maker, token, method, path string, query url.Value
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
 		return g.appAnswer(method, path, body)
-	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake:
+	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake, maker == statesMakerLegacyCI:
 		return g.installationAnswer(method, path, query)
 	case maker == statesMakerDaemon:
 		return g.daemonAnswer(method, path)
@@ -428,9 +419,6 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		core := map[string]any{"limit": statesRateLimit, "remaining": statesRateLimit - 1, "used": 1,
 			"reset": time.Now().Add(time.Hour).Unix()}
 		return http.StatusOK, map[string]any{"resources": map[string]any{"core": core}, "rate": core}
-	}
-	if statesCIResultsWorkflow.MatchString(path) {
-		return http.StatusOK, map[string]any{"state": "active"}
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}

@@ -481,7 +481,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		level *int
 		pass  bool
 	}{
-		{"at-the-needed-level", new(1), true}, {"below-the-needed-level", new(0), false}, {"without-a-level", nil, false},
+		{"at-the-needed-level", new(hubLevel), true}, {"below-the-needed-level", new(hubLevel - 1), false}, {"without-a-level", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)

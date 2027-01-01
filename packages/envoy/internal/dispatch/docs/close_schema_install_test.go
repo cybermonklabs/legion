@@ -173,64 +173,53 @@ func TestACloseAcrossAnInstallStoresWhatACloseAfterItStores(t *testing.T) {
 	}
 }
 
-// A close whose step two installs overtake runs that step a third time, and stores what the same
-// close stores after both installs. The second install takes back the spelling of the first, so a
-// close that stopped at its second run would store the first one's.
+// A close whose step two installs overtake answers that the caller may send it again, stores
+// nothing, and leaves the document to a close that then takes it.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestACloseThatTwoInstallsOvertakeStoresWhatACloseAfterThemStores(t *testing.T) {
-	const before = 0
-	write := func(t *testing.T, step int) closeRecord {
-		t.Helper()
-		useCalloutKindUncreatable(t)
-		service, id := newResidentReadService(t, calloutsDocument)
-		peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-		typeUnstampedBlock(t, peer, askTypedOnAPage)
-		waitForLandedAppends(t, service, id)
-		installed, steps := 0, 0
-		install := func() {
-			installed++
-			if installed == 2 {
-				installThirdSpellingSchema(t)
-				return
-			}
-			installRespellingSchema(t)
-		}
-		if step == before {
-			install()
-			install()
-		}
-		service.OnWriteStepForTest(func(*Ledger) { steps++ })
-		service.OnWriteSchemaCheckForTest(func() {
-			if steps == step && installed < 2 {
-				install()
-			}
-		})
-		testcleanup.Add(t, func() {
-			service.OnWriteStepForTest(nil)
-			service.OnWriteSchemaCheckForTest(nil)
-		})
-		shown, err := closeIssue(t, service, id)
-		if err != nil {
-			t.Fatalf("the close answered %v, want it taken", err)
-		}
-		if installed != 2 {
-			t.Fatalf("%d installs landed, want two", installed)
-		}
-		record := readCloseRecord(t, service, id)
-		record.shown = mintedAskID.ReplaceAllString(shown, ":::ask{#minted")
-		return record
-	}
-	var later closeRecord
-	closed := false
-	t.Run("the close follows both installs", func(t *testing.T) { later, closed = write(t, before), true })
-	if !closed {
-		return
-	}
+func TestACloseThatTwoInstallsOvertakeStoresNothing(t *testing.T) {
 	for step := 1; step <= 2; step++ {
 		t.Run(fmt.Sprintf("during step %d", step), func(t *testing.T) {
-			if record := write(t, step); record != later {
-				t.Errorf("the overtaken close left\n  %+v\nwant what the close after both installs leaves\n  %+v", record, later)
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, calloutsDocument)
+			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+			typeUnstampedBlock(t, peer, askTypedOnAPage)
+			waitForLandedAppends(t, service, id)
+			before := readCloseRecord(t, service, id)
+			steps, installs := 0, 0
+			service.OnWriteStepForTest(func(*Ledger) { steps++ })
+			service.OnWriteSchemaCheckForTest(func() {
+				if steps != step {
+					return
+				}
+				since := 1
+				if installs++; installs%2 == 0 {
+					since = pmdoc.BuiltSchemaVersion() + 1
+				}
+				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+					t.Errorf("install the schema that makes callout's kind creatable from %d: %v", since, err)
+				}
+			})
+			clearHooks := func() {
+				service.OnWriteStepForTest(nil)
+				service.OnWriteSchemaCheckForTest(nil)
+			}
+			testcleanup.Add(t, clearHooks)
+			if _, err := closeIssue(t, service, id); !errors.Is(err, ErrSchemaChangedDuringWrite) || !errors.Is(err, ErrServiceUnavailable) {
+				t.Fatalf("the close two installs overtook answered %v, want %v", err, ErrSchemaChangedDuringWrite)
+			}
+			clearHooks()
+			if installs != 2 {
+				t.Errorf("%d installs landed in the close's step, want 2: the step and its one run again", installs)
+			}
+			if after := readCloseRecord(t, service, id); after != before {
+				t.Errorf("the refused close left\n  %+v\nwant what stood before it\n  %+v", after, before)
+			}
+			if _, err := closeIssue(t, service, id); err != nil {
+				t.Fatalf("the close sent again answered %v, want it taken", err)
+			}
+			if asked := asksOn(t, service, id); asked != 1 {
+				t.Errorf("the close sent again opened %d asks, want the typed one", asked)
 			}
 		})
 	}

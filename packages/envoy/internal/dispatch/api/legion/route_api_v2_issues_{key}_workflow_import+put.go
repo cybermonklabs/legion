@@ -42,7 +42,6 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
 		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
-			dependencies = core.PlanDependencies{}
 			if !writer.ProvesProjectDaemon(project) {
 				return nil
 			}
@@ -185,7 +184,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	before, failed := workflow.TaskNoticeBasis(), false
+	before, failed, waiting := workflow.TaskNoticeBasis(), false, false
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
@@ -210,7 +209,8 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if !valid {
 				continue
 			}
-			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks); err != nil {
+			// The converted return decides this failure, not check states, so it names no tested checks.
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks, workflowstore.TestingResult{}); err != nil {
 				return nil, err
 			}
 			failed = true
@@ -245,16 +245,17 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			facts.ReturnTo = nil
 		}
-		decision, serial, failedTasks, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		result, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
 		}
-		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failedTasks); err != nil {
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested); err != nil {
 			return nil, err
 		}
-		failed = failed || decision == report.TaskFail
+		failed = failed || result.Decision == report.TaskFail
+		waiting = waiting || result.Decision == report.TaskWaiting
 	}
-	if !failed {
+	if !failed && !waiting {
 		return nil, nil
 	}
 	after, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
@@ -265,7 +266,12 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, messages)
+	// An imported failure that traces to no attested input waits; the architect hears of it once.
+	untraced, err := apiMoveCore.TaskUntracedTestNotices(ctx, tx, issue, after)
+	if err != nil {
+		return nil, err
+	}
+	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {
@@ -356,13 +362,13 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	decision, serial, failed, err := core.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
-	if err != nil || decision != "pass" {
+	result, err := core.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	if err != nil || result.Decision != "pass" {
 		return err
 	}
 	if err := settleImportedReceipt(ctx, tx, receipt, report.Applied); err != nil {
 		return err
 	}
 	receipt.Status = report.Applied
-	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed)
+	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested)
 }

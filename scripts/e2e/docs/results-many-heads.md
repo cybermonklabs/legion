@@ -49,8 +49,8 @@ Each item below names an input and its default, then what it means.
 
 - `DATABASE_URL` — required
 
-  a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
-  The run creates two databases of its own there, `results_many_heads_<tag>_seed` and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops both when it passes; a failed run keeps those it created and names them.
+  a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` (`lib/loopback-dsn.py` asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
+  The run creates two databases of its own there, `results_many_heads_<tag>_seed` and `results_many_heads_<tag>_cell`, through `lib/loopback-dsn.sh`'s `run_database_url`, and drops both when it passes; a failed run keeps those it created and names them.
 
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
@@ -64,8 +64,8 @@ Each item below names an input and its default, then what it means.
 
 - `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT` and `RESULTS_MANY_HEADS_GITHUB_PORT` — unset: the run holds them
 
-  Unset, every stack's server serves on one port a [`lib/held-port.py`](lib/held-port.md) keeper holds for the whole run (`DISPATCH_LISTEN_FD`), so the seed's and each cell's server have the same URL, and each stack's proxy, fake Envoy and fake GitHub bind port 0 and report the port they got ([`lib/report-port.sh`](lib/report-port.md)); `stack.json` names them.
-  Set, a port is used as given, refused when something already answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md); a gVisor pod's is 16000–65535), where a client socket of the run itself can hold it, and the ports given must differ.
+  Unset, every stack's server serves on one port a `lib/held-port.py` keeper holds for the whole run (`DISPATCH_LISTEN_FD`), so the seed's and each cell's server have the same URL, and each stack's proxy, fake Envoy and fake GitHub bind port 0 and report the port they got (`lib/report-port.sh`); `stack.json` names them.
+  Set, a port is used as given, refused when something already answers on it or when it lies inside the machine's ephemeral port range (`lib/port-range.sh`; a gVisor pod's is 16000–65535), where a client socket of the run itself can hold it, and the ports given must differ.
 
 ## The processes
 
@@ -73,12 +73,12 @@ The servers are the real `envoy-dispatch`: the head, built from the checkout, an
 The run prints each one's commit and SHA-256.
 
 The clients are the packaged `dispatch` command, each run from its own package's `bin/dispatch` and never from `bin/dispatch.ts`:
-`head`, this checkout packed as the release packs it ([`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) `pi-envoy`);
+`head`, this checkout packed as the release packs it (`lib/pack-plugin.sh` `pi-envoy`);
 and `latest`, `21.93.0`, `21.56.0` and `21.104.0`, the released `@sjawhar/pi-envoy` of the npm registry, each tarball held to its `dist.integrity`.
 `latest` is whatever the registry names when the run starts, 21.93.0 is the client most reads of the route came from, and 21.56.0 is the oldest client that read it; cell 4 reads those three.
 21.104.0 is the client cell 5h reads beside the head's.
 The run prints each version it took.
-Each run of a client gets a home of its own, the run's session, the proxy's URL and the agent token, and nothing else of the caller's (`runDispatchCommand`, [`lib/dispatch-results-rig.ts`](./lib/dispatch-results-rig.md#libdispatch-results-rigts)).
+Each run of a client gets a home of its own, the run's session, the proxy's URL and the agent token, and nothing else of the caller's (`runDispatchCommand`, `lib/dispatch-results-rig.ts`).
 The driver also supplies the harness-only preload and its logical-read and receipt-file settings ([`lib/results-many-heads-consumed.ts`](lib/results-many-heads-consumed.md)).
 
 The capturing proxy, `results-many-heads-proxy.ts`, sits between the client and the server.
@@ -162,7 +162,7 @@ The fake's commit-pulls answers do not name #3001, so the webhook alone brings i
 "Equal to the oracle" means the two answers are equal as JSON after this normalization, applied to both (`normalizeAnswer` in `results-many-heads-answers.ts`):
 every UUID wherever it stands in a string becomes `<id:n>`, numbered in the order a walk of the answer with sorted keys meets them;
 every RFC 3339 time becomes `<time>`;
-every URL that has a query becomes `<url …>` with its query's parameters sorted by name, each value decoded and encoded again, so two spellings of one value (`:` and `%3A`, `%20` and `+`) compare equal and a different value still differs ([`lib/url-query.ts`](lib/url-query.md));
+every URL that has a query becomes `<url …>` with its query's parameters sorted by name, each value decoded and encoded again, so two spellings of one value (`:` and `%3A`, `%20` and `+`) compare equal and a different value still differs (`lib/url-query.ts`);
 each fake GitHub origin the run's stacks recorded (the `github_url` of the seed's and every cell's `stack.json`) becomes `<fake-github>`, where it stands as a whole origin, since each stack's fake GitHub listens on a port the kernel chose and a CI detail names the URL it failed on; another host or port still compares;
 and object keys are sorted.
 Before that, two fields the head adds are taken off the answer under test, each only where the answer it is held to lacks it at the same place and it holds the one value the run knows (`withoutKnownAdditions`):
@@ -189,7 +189,7 @@ every check in the document's order, each `before_merge` check comparing with th
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
-The `Cases:` field above names these cells, `c1` to `c7` and `c9`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+The `Cases:` field above names these cells, `c1` to `c7` and `c9`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to.
 It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
 Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
@@ -306,7 +306,7 @@ Cell 6's GitHub counts are recorded and not gated.
 
 Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
-- `cell.json`: the server's label, commit and binary SHA-256, each logical read's id, client with its version and integrity, command, exit status, wall time, consumed-response receipts, every physical answer (exchange number, status, bytes, whether each ended), the server's access-log lines paired by exchange (`elapsed_ms`, `db_calls`, `bytes`, read by name in either form the server writes the line, [`lib/dispatch-request-line.ts`](lib/dispatch-request-line.md)), any uncorrelated exchanges or access lines, GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
+- `cell.json`: the server's label, commit and binary SHA-256, each logical read's id, client with its version and integrity, command, exit status, wall time, consumed-response receipts, every physical answer (exchange number, status, bytes, whether each ended), the server's access-log lines paired by exchange (`elapsed_ms`, `db_calls`, `bytes`, read by name in either form the server writes the line, `lib/dispatch-request-line.ts`), any uncorrelated exchanges or access lines, GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
 
 - `<read>.stdout` and `<read>.stderr`, whole
 
