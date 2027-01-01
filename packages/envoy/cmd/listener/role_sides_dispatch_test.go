@@ -112,12 +112,12 @@ func TestARegistrationSucceedsBesideARoleThatTheSessionMayNoLongerHoldAndTheList
 			}
 			rig.makePrivate(t, "PRIV")
 			at := rig.streams(t)
-			rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			refused := rig.claimRole(t, token, "/v1/interests/subscribe", map[string]any{
 				"session_id": sidesHolder, "client_instance_id": "epoch-1", "self_subscribed": true, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
 				"topics": []string{"notifications.dispatch.issue.PRIV.PRIV-2.comment.created"},
 			})
 			requireStatus(t, refused, http.StatusForbidden, "a registration for a topic of the private project")
+			rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			if now := rig.streams(t); now.claims != at.claims || now.leases != at.leases {
 				t.Errorf("the registration moved the claims and the leases from %+v to %+v, want neither written", at, now)
 			}

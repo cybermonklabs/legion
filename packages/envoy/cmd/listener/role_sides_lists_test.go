@@ -190,20 +190,16 @@ func TestAListShowsNoRoleOfAProjectThatItsReaderMayNotSee(t *testing.T) {
 func TestARefusalNamesTheRolesOfTheSameNameOnWhicheverSideTheyAreHeld(t *testing.T) {
 	t.Parallel()
 	rig := newSidesRig(t, onListener(sidesSmall), onListener())
-	holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	holder := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	refused := func(held string) {
 		t.Helper()
-		message := noSessionPublish("reviewer", "please review")
-		if rig.deps.sides.of("reviewer").listener() {
-			message = strings.TrimSuffix(message, "}") + `,"keep":false}`
-		}
-		requireBareRoleRefusal(t, rig.call(t, http.MethodPost, sender, "/v1/messages/publish", message), held)
+		requireBareRoleRefusal(t, rig.daemonSends(t, "reviewer", map[string]any{"keep": false}), held)
 	}
 	const named = "; a role of this name is held as notifications.role." + sidesRole
 	refused("")
 	rig.takes(t, holder, sidesHolder, sidesRole)
 	refused(named)
-	rig.serve(t, onListener(sidesSmall), onService())
+	rig.serveAtOnce(t, onListener(sidesSmall), onService())
 	refused("")
 	rig.takes(t, holder, sidesHolder, sidesRole)
 	refused(named)
