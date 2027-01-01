@@ -1,0 +1,93 @@
+//go:build testhooks
+
+package delivery_test
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The listener of these rows knows no holder, as it does of each role that the role service serves.
+func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
+	t.Parallel()
+	forbidden := rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode}
+	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	delivered := rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder}
+	takes := func(modes ...string) func() (listenerwire.ResolvedSession, error) {
+		return func() (listenerwire.ResolvedSession, error) {
+			return listenerwire.ResolvedSession{SessionID: roleHolder, State: listenerwire.ResolvedLive, Title: "Holder", Capabilities: modes}, nil
+		}
+	}
+	unread := func() (listenerwire.ResolvedSession, error) {
+		return listenerwire.ResolvedSession{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
+	}
+	type try struct {
+		holder func() (listenerwire.ResolvedSession, error)
+		answer rolesend.Answer
+	}
+	for _, row := range []struct {
+		name           string
+		tries          []try
+		state, failure string
+		held           string
+		epoch          int64
+	}{
+		{"the holder lacks the mode", []try{{takes("aside"), forbidden}}, model.DeliveryStateFailed, "session " + roleHolder + " (Holder) does not advertise steer", roleHolder, 7},
+		{"what the holder takes cannot be read", []try{{unread, delivered}}, model.DeliveryStateSent, "", "", 0},
+		{"the holder lacks the mode since the answer of a stored post was lost", []try{{takes("steer"), lost}, {takes("aside"), delivered}}, model.DeliveryStateSent, "", roleHolder, 7},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				var holder atomic.Pointer[func() (listenerwire.ResolvedSession, error)]
+				sessions := &apitest.EnvoySessions{Found: func(string) (listenerwire.ResolvedSession, error) { return (*holder.Load())() }}
+				caller, err := envoy.NewRoleCaller("test-machine")
+				if err != nil {
+					t.Fatal(err)
+				}
+				roles := envoy.NewRoleReader(caller, apitest.EnvoyRoles(func(role string) (native.RoleLeaseRead, error) {
+					if role != servedRole {
+						return native.RoleLeaseRead{}, fmt.Errorf("the role service was asked about %q, want %q", role, servedRole)
+					}
+					return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: roleHolder, HolderState: native.HolderLive}}, nil
+				}), clock.Real(), slog.New(slog.DiscardHandler))
+				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
+					input.EnvoyDirectory = testserver.Direct(sessions, &apitest.EnvoyPublisher{}, roles)
+				})
+				post := rig.seed(t, kind)
+				for _, one := range row.tries {
+					holder.Store(&one.holder)
+					rig.sender.tell(one.answer)
+					requireRelayed(t, rig.server, post.ID)
+					if sends := len(rig.sender.requests()); sends != 1 {
+						t.Fatalf("the relay made %d sends in one try, want one", sends)
+					}
+				}
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != row.state || got.failure != row.failure {
+					t.Errorf("the attempt is %s with the failure %q, want %s with %q", got.state, got.failure, row.state, row.failure)
+				}
+				var held string
+				var epoch int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(holder_at_send, ''), coalesce(holder_epoch_at_send, 0) from delivery_intents where post_id = $1`, post.ID).Scan(&held, &epoch); err != nil {
+					t.Fatalf("read who held the role at the send: %v", err)
+				}
+				if held != row.held || epoch != row.epoch {
+					t.Errorf("the intent says that %q held the role under the epoch %d, want %q under %d (empty for not known)", held, epoch, row.held, row.epoch)
+				}
+			})
+		}
+	}
+}
