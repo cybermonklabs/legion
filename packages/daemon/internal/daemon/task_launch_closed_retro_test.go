@@ -705,6 +705,9 @@ func newOldProductionRig(t *testing.T, root string) *pacedLaunchRig {
 	if root != "" {
 		p.asChildOf(root)
 	}
+	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, cmp.Or(root, p.issue), treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
 	worker, err := claim.AgentToken(p.project, p.issue, "task-worker")
 	if err != nil {
 		t.Fatal(err)
