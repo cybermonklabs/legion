@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -420,6 +421,109 @@ func TestPlain(t *testing.T) {}
 	h.write("lib/lib.go", strings.ReplaceAll(files["lib/lib.go"], `"made"`, `"made anew"`))
 	h.expect("an edit of what only the maker ran", "program m/first", "program m/uses/a", "maker m/first", "m/uses/a TestUses")
 	h.expect("no edit, once more")
+}
+
+// TestAllThatAProcessUsesCountsFromItsFirstStatementToItsLast has a package for each way to use something outside of the tests themselves. The
+// list that package testing keeps of files and variables begins with the first test and ends with the last one.
+func TestAllThatAProcessUsesCountsFromItsFirstStatementToItsLast(t *testing.T) {
+	const says = "\n\nfunc TestSays(t *testing.T) { t.Log(text) }\n"
+	sources := map[string]string{
+		"before": `import ("os"; "testing")
+
+var text string
+
+func TestMain(m *testing.M) {
+	word, err := os.ReadFile("word.txt")
+	if err != nil {
+		panic(err)
+	}
+	text = string(word)
+	os.Exit(m.Run())
+}` + says,
+		"after": `import ("os"; "testing")
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if word, err := os.ReadFile("word.txt"); err != nil || string(word) != "one" {
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func TestSays(t *testing.T) {}
+`,
+		"initreads":  "import (\"os\"; \"testing\")\n\nvar text string\n\nfunc init() {\n\tword, _ := os.ReadFile(\"word.txt\")\n\ttext = string(word)\n}" + says,
+		"firstvalue": "import (\"os\"; \"testing\")\n\nvar word, _ = os.ReadFile(\"word.txt\")\nvar text = string(word)" + says,
+		"lists":      "import (\"fmt\"; \"os\"; \"testing\")\n\nvar text string\n\nfunc init() {\n\tall, _ := os.ReadDir(\"dir\")\n\ttext = fmt.Sprint(len(all))\n}" + says,
+		"link":       "import (\"os\"; \"testing\")\n\nvar text, _ = os.Readlink(\"link\")" + says,
+		"moved": `import ("os"; "testing")
+
+func TestMain(m *testing.M) {
+	if err := os.Chdir("dir"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+func TestSays(t *testing.T) {
+	word, err := os.ReadFile("deep.txt")
+	t.Log(string(word), err)
+}
+`,
+		"variable":  "import (\"os\"; \"testing\")\n\nvar text = os.Getenv(\"WORD\")" + says,
+		"variable2": "import (\"syscall\"; \"testing\")\n\nvar text, _ = syscall.Getenv(\"WORD\")" + says,
+		"starts":    "import (\"os/exec\"; \"testing\")\n\nvar word, _ = exec.Command(\"echo\", \"one\").Output()\nvar text = string(word)" + says,
+	}
+	files := map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n"}
+	all := []string{}
+	for name, source := range sources {
+		files[name+"/x_test.go"] = "package " + name + "\n\n" + source
+		files[name+"/word.txt"] = "one"
+		files[name+"/dir/deep.txt"] = "one"
+		all = append(all, "m/"+name+" TestSays")
+	}
+	h := newHost(t, files)
+	h.pattern = "./..."
+	link := func(to string) {
+		name := filepath.Join(h.root, "link", "link")
+		if err := errors.Join(os.RemoveAll(name), os.Symlink(to, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("one")
+	h.run()
+	h.expect("no edit")
+	for _, name := range []string{"before", "after", "initreads", "firstvalue", "starts"} {
+		unit := "m/" + name + " TestSays"
+		h.write(name+"/word.txt", "two")
+		switch name {
+		case "after":
+			h.expect("an edit of a file that TestMain reads after the tests", "failed "+unit)
+			h.write(name+"/word.txt", "one")
+			h.expect("that edit was taken back")
+		case "starts":
+			h.expect("an edit of a file that nobody reads")
+		default:
+			h.expect("an edit of a file that "+name+" reads", unit)
+		}
+	}
+	h.write("lists/dir/more.txt", "")
+	h.expect("a new file in a directory that an init function lists", "m/lists TestSays")
+	link("two")
+	h.expect("a link that leads to another place", "m/link TestSays")
+	h.write("moved/deep.txt", "two")
+	h.expect("a file in the directory where the process began")
+	h.write("moved/dir/deep.txt", "two")
+	h.expect("an edit of a file in the directory to which TestMain went", "m/moved TestSays")
+	// Nobody hears what a started program uses, so its process rests on the built program, which holds line numbers.
+	for _, name := range []string{"before", "starts"} {
+		h.write(name+"/x_test.go", strings.Replace(files[name+"/x_test.go"], "\nfunc TestSays", "\n// A comment.\nfunc TestSays", 1))
+	}
+	h.expect("a comment", "program m/before", "program m/starts", "m/starts TestSays")
+	h.env = append(h.env, "WORD=two")
+	h.expect("another value of a variable", "m/variable TestSays", "m/variable2 TestSays")
+	h.env = append(h.env, "GOGC=50")
+	h.expect("another value of a variable by which the runtime goes", all...)
 }
 
 // A person reads which changed code a kept test can reach without having run it, and from which commit its result is.

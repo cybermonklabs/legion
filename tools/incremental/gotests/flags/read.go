@@ -19,16 +19,17 @@ var ErrNothing = errors.New("no process left a record")
 // could not write into dir left nothing at all.
 func (t *Tables) Read(dir string) (*Said, error) {
 	if t.Deaf != "" {
-		return nil, fmt.Errorf("nobody hears which lines the program is told: %s", t.Deaf)
+		return nil, fmt.Errorf("nobody hears what the program is told and asks for: %s", t.Deaf)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	said := &Said{}
-	if said.Told, said.Anything, err = told(dir); err != nil {
+	h, err := hear(dir)
+	if err != nil {
 		return nil, err
 	}
+	said := &Said{Told: h.places, Anything: h.anything, Started: h.started}
 	ran := slices.Clone(t.Unmarked)
 	for _, e := range entries {
 		if e.Name() == toldFile {

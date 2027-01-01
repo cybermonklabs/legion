@@ -5,8 +5,9 @@
 // in an overlay for the go command, and every line keeps its number. Nothing is asked of the program beyond that: no order of its
 // tests, no goroutine, no hook in the testing package.
 //
-// Go's runtime has a copy too. A program can ask in which line its code stands and how a function is called, and the runtime is the one
-// place that all such questions come to, also those of other modules. There it is written down what the program was told (told.go.txt).
+// Three packages of Go's own have copies too. A program can ask in which line its code stands and how a function is called, and the runtime is
+// the one place that all such questions come to, also those of other modules. There it is written down what the program was told
+// (told.go.txt). In the same way syscall and internal/testlog hear which files and variables it asks for and which programs it starts.
 package flags
 
 import (
@@ -52,10 +53,18 @@ const DirVariable = "LEGION_RAN_DIR"
 type Tables struct {
 	IDs      map[string][]string `json:"ids"`
 	Unmarked []string            `json:"unmarked"`
-	// Starters are the declarations that can start another program: nobody here hears what that one uses.
-	Starters []string `json:"starters"`
-	// Deaf says why nobody hears which lines the program was told, where this Go has another runtime than the plug-in knows.
+	// Deaf says why nobody hears what the program is told and asks for, where this Go has other packages of its own than the plug-in knows.
 	Deaf string `json:"deaf,omitempty"`
+	// Root is the name by which the go command that builds the program has to know its Go.
+	Root string `json:"root,omitempty"`
+}
+
+// Go is the go command that builds the program with the overlay, and the variables that it needs beside those of this process.
+func (t *Tables) Go() (name string, env []string) {
+	if t.Root == "" {
+		return "go", nil
+	}
+	return filepath.Join(t.Root, "bin", "go"), []string{"GOROOT=" + t.Root, "GOTOOLCHAIN=local"}
 }
 
 // group is one set of files that are always compiled together, with the variable that holds their bytes.
@@ -124,7 +133,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			made, ids, unmarked, starters, err := rewrite(filepath.Join(out, strconv.Itoa(n)), module+"/"+packageName, g, files[g], cgo)
+			made, ids, unmarked, err := rewrite(filepath.Join(out, strconv.Itoa(n)), module+"/"+packageName, g, files[g], cgo)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -134,7 +143,6 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 			maps.Copy(replace, made)
 			tables.IDs[fileOf(g, ids)] = ids
 			tables.Unmarked = append(tables.Unmarked, unmarked...)
-			tables.Starters = append(tables.Starters, starters...)
 		})
 	}
 	wg.Wait()
@@ -142,11 +150,11 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 		return "", nil, failed
 	}
 	slices.Sort(tables.Unmarked)
-	slices.Sort(tables.Starters)
-	if made, err := hears(filepath.Join(out, "runtime"), b); err != nil {
+	if made, root, err := hears(filepath.Join(out, "go"), b); err != nil {
 		tables.Deaf = err.Error()
 	} else {
 		maps.Copy(replace, made)
+		tables.Root = root
 	}
 	overlay = filepath.Join(out, overlayFile)
 	for name, v := range map[string]any{overlay: map[string]any{"Replace": replace}, filepath.Join(out, tablesFile): tables} {
@@ -172,27 +180,26 @@ func ReadTables(out string) (*Tables, error) {
 }
 
 // rewrite makes the copies of one group's files and the file with their bytes, and gives for each place in the tree its copy.
-func rewrite(out, ran string, g group, paths []string, cgo map[string]bool) (made map[string]string, ids, unmarked, starters []string, err error) {
+func rewrite(out, ran string, g group, paths []string, cgo map[string]bool) (made map[string]string, ids, unmarked []string, err error) {
 	if err := os.MkdirAll(out, 0o755); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	fset := token.NewFileSet()
 	var sources []*source
 	for _, path := range paths {
 		src, err := os.ReadFile(path)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		file, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		sources = append(sources, &source{path: path, base: filepath.Base(path), src: src, file: file, at: fset.File(file.FileStart), cgo: cgo[path]})
 	}
 	linknamed := linknames(sources)
 	made = map[string]string{}
 	for _, s := range sources {
-		starters = append(starters, startersIn(s, g.path)...)
 		var marks []mark
 		for _, d := range codedDecls(s, g.path, linknamed) {
 			if d.refused != "" || s.cgo {
@@ -210,19 +217,19 @@ func rewrite(out, ran string, g group, paths []string, cgo map[string]bool) (mad
 		marks = append(marks, mark{s.at.Offset(s.file.Name.End()), "; import __legionran " + strconv.Quote(ran)})
 		to := filepath.Join(out, s.base)
 		if err := os.WriteFile(to, insert(s.src, marks), 0o644); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		made[s.path] = to
 	}
 	if len(ids) == 0 {
-		return made, nil, unmarked, starters, nil
+		return made, nil, unmarked, nil
 	}
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%spackage %s\n\nimport __legionran %q\n\nvar %[4]s [%[5]d]byte\n\nvar %[4]sTable = __legionran.Table{Flags: &%[4]s[0], Len: %[5]d, File: %[6]q}\n",
 		generated, g.pkg, ran, g.variable, len(ids), fileOf(g, ids))
 	to := filepath.Join(out, "zz_legion_ran.txt")
 	made[filepath.Join(g.dir, g.file)] = to
-	return made, ids, unmarked, starters, os.WriteFile(to, b.Bytes(), 0o644)
+	return made, ids, unmarked, os.WriteFile(to, b.Bytes(), 0o644)
 }
 
 // mark is text that goes into a source at an offset.

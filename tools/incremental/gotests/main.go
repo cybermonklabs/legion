@@ -563,8 +563,14 @@ func (p *plugin) binary(ctx context.Context, of listed) (*binary, error) {
 }
 
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
+	return commandWith(ctx, nil, dir, name, args...)
+}
+
+// commandWith gives the command these variables too.
+func commandWith(ctx context.Context, env []string, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
 	endsWithAll(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

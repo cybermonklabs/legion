@@ -3,9 +3,11 @@ package groups_test
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -18,7 +20,10 @@ var outside = map[string]string{
 	"go.mod": "module example.org/outside\n\ngo 1.26\n",
 	"outside.go": `package outside
 
-import "runtime"
+import (
+	"os/exec"
+	"runtime"
+)
 
 // Line is the line of its caller.
 func Line() int {
@@ -30,6 +35,9 @@ func Line() int {
 
 // Calls calls what it gets and asks nothing.
 func Calls(f func() any) any { return f() }
+
+// Starts starts another program.
+func Starts() error { return exec.Command("true").Run() }
 `,
 }
 
@@ -190,36 +198,92 @@ func TestOnlyThePlacesThatAProcessWasToldCount(t *testing.T) {
 	})
 }
 
-// TestWhatWasToldIsReadOrCountsAsAnything gives the reader files that processes can leave behind.
-func TestWhatWasToldIsReadOrCountsAsAnything(t *testing.T) {
-	head := func(size int, text string) []byte {
-		return append([]byte{byte(size), byte(size >> 8), byte(size >> 16), 0, 0, 0, 0, 0}, text...)
+// TestEachStartedProgramIsHeard starts programs in ways that the source of the test does not show, and has one that only could.
+func TestEachStartedProgramIsHeard(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	serveOutside(t)
+	dir, store := t.TempDir(), t.TempDir()
+	type program struct {
+		files  map[string]string
+		starts bool
 	}
+	code := func(imports, text string) map[string]string {
+		return map[string]string{"go.mod": needsOutside, "c.go": "package c\n\nimport (" + imports + ")\n\n" + text}
+	}
+	each(map[string]program{
+		"a first value":             {code(`"example.org/outside"; "os/exec"`, "var out, _ = exec.Command(\"true\").Output()\n\nfunc Says() any { return outside.Line() > 0 }\n"), true},
+		"code of another module":    {code(`"example.org/outside"`, "func Says() any { return outside.Starts() == nil }\n"), true},
+		"without os/exec":           {code(`"example.org/outside"; "syscall"`, "func Says() any {\n\t_, err := syscall.ForkExec(\"/bin/true\", []string{\"true\"}, nil)\n\treturn err == nil && outside.Line() > 0\n}\n"), true},
+		"one that it does not find": {code(`"example.org/outside"; "os/exec"`, "func Says() any { return exec.Command(\"no-such-program\").Run() != nil && outside.Line() > 0 }\n"), false},
+		"one that only could":       {code(`"example.org/outside"`, "func Says() any { return outside.Line() > 0 || outside.Starts() == nil }\n"), false},
+	}, func(name string, c program) {
+		w := &startWorld{dir: filepath.Join(dir, strings.ReplaceAll(name, " ", "-"), "c"), store: store}
+		_, said, says := seen(t, w, name, c.files)
+		if said == nil {
+			return
+		}
+		if strings.TrimSpace(says) != "says true" {
+			t.Errorf("%s: the test said %q", name, says)
+		}
+		if (said.Started != "") != c.starts {
+			t.Errorf("%s: it started %q", name, said.Started)
+		}
+	})
+}
+
+// TestWhatAProcessLeftIsReadOrCountsAsAnything gives the reader files that processes can leave behind.
+func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
+	const much = 1 << 27
 	for name, c := range map[string]struct {
-		held     []byte
-		told     int
-		anything bool
-		fails    bool
+		text string
+		size int
+		said *flags.Said
+		// asked is what they asked for, and lost where that is not known.
+		asked string
+		lost  bool
 	}{
-		"nobody began":             {head(0, ""), 0, false, true},
-		"one began":                {head(2, "B\n"), 0, false, false},
-		"two, and two places":      {head(22, "B\nL/c.go:7\nB\nN/c.go:3\n"), 2, false, false},
-		"what nobody can read":     {head(9, "B\n?x:1:0\n"), 0, true, false},
-		"a place without a line":   {head(8, "B\nL/c.g\n"), 0, true, false},
-		"a process was killed":     {head(11, "B\nL/c.\x00\x00\x00\x00\x00"), 0, true, false},
-		"more than the file holds": {head(1<<21, "B\n"), 0, true, false},
+		"nobody began":             {"", 0, nil, "", true},
+		"one began":                {"B:7\n", 0, &flags.Said{}, "", false},
+		"two, and two places":      {"B:7\nL/c.go:7\nB:8\nN/c.go:3\n", 0, &flags.Said{Told: []flags.At{{File: "/c.go", Line: 7}, {File: "/c.go", Line: 3, Name: true}}}, "", false},
+		"what nobody can read":     {"B:7\n?x:1:0\n", 0, &flags.Said{Anything: "?"}, "", false},
+		"a place without a line":   {"B:7\nL/c.g\n", 0, &flags.Said{Anything: "?"}, "", false},
+		"a process was killed":     {"B:7\nL/c.\x00\x00\x00\x00\x00", 0, &flags.Said{Anything: "?"}, "", true},
+		"a line with a hole":       {"B:7\nO/a\x00\x00\x00O/b:7\n", 0, &flags.Said{Anything: "?"}, "", true},
+		"more than the file holds": {"B:7\n", much, &flags.Said{Anything: "?"}, "", true},
+		"files and variables":      {"B:7\nEHOME\nO/a:7\nSb:c:7\nC/d:7\nOe:7\n", 0, &flags.Said{}, "getenv HOME, open /a, stat b:c, chdir /d, open e", false},
+		"a file without a process": {"B:7\nO/a\n", 0, &flags.Said{Anything: "?"}, "", true},
+		"a name with a line's end": {"B:7\nX\n", 0, &flags.Said{}, "", true},
+		"a child stands elsewhere": {"B:7\nC/d:7\nP/bin/x\nB:8\nC/e:8\nOf:8\nO/g:8\nOh:7\n", 0, &flags.Said{Started: "/bin/x"}, "chdir /d, open /g, open h", false},
+		"it became another one":    {"B:7\nPx\nB:7\nOh:7\n", 0, &flags.Said{Started: "x"}, "open h", false},
 	} {
 		dir := t.TempDir()
 		f := filepath.Join(dir, "told")
-		if err := errors.Join(flags.Ready(dir), os.WriteFile(f, c.held, 0o644), os.Truncate(f, 1<<20)); err != nil {
+		head := binary.LittleEndian.AppendUint64(nil, uint64(max(c.size, len(c.text))))
+		if err := errors.Join(flags.Ready(dir), os.WriteFile(f, append(head, c.text...), 0o644), os.Truncate(f, much)); err != nil {
 			t.Fatal(err)
 		}
 		said, err := (&flags.Tables{}).Read(dir)
-		if (err != nil) != c.fails {
+		if (err == nil) != (c.said != nil) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if err == nil && (len(said.Told) != c.told || (said.Anything != "") != c.anything) {
-			t.Errorf("%s: read %+v", name, said)
+		if err == nil {
+			if said.Anything != "" {
+				said.Anything = "?"
+			}
+			if !reflect.DeepEqual(said, c.said) {
+				t.Errorf("%s: read %+v, want %+v", name, said, c.said)
+			}
+		}
+		all, err := flags.Asked(dir)
+		if (err != nil) != c.lost {
+			t.Errorf("%s: the files and variables: %v", name, err)
+		}
+		var asked []string
+		for _, one := range all {
+			asked = append(asked, one.Verb+" "+one.Name)
+		}
+		if got := strings.Join(asked, ", "); err == nil && got != c.asked {
+			t.Errorf("%s: asked for %q, want %q", name, got, c.asked)
 		}
 	}
 	if _, err := (&flags.Tables{Deaf: "another runtime"}).Read(t.TempDir()); err == nil || !strings.Contains(err.Error(), "another runtime") {

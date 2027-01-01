@@ -30,9 +30,7 @@ type binary struct {
 	tables *flags.Tables
 	// content is the digest of the file (contentOf).
 	content string
-	// starters are the numbers of the declarations that can start another program.
-	starters map[string]bool
-	doubt    string
+	doubt   string
 }
 
 // errUnbuilt is how the unit of a program ends that was not built. What the compiler said is shown before.
@@ -74,7 +72,6 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
 	b.doubt = changedSince(a.source, p.began)
-	b.starters = startersOf(a, b.tables.Starters)
 	return b, nil
 }
 
@@ -91,14 +88,15 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		return nil, err
 	}
 	b := &binary{file: filepath.Join(at, path.Base(of.Path)+".test"), tables: tables}
-	test := func(more ...string) error {
+	test := func(env []string, program string, more ...string) error {
 		args := slices.Concat([]string{"test", "-c", "-vet=off", "-buildvcs=false", "-o", b.file}, more, p.options.args(), []string{of.Path})
-		_, err := command(ctx, p.root, "go", args...)
+		_, err := commandWith(ctx, env, p.root, program, args...)
 		return err
 	}
-	if err := test("-overlay=" + overlay); err != nil {
+	program, env := tables.Go()
+	if err := test(env, program, "-overlay="+overlay); err != nil {
 		// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
-		if plain := test(); plain != nil {
+		if plain := test(nil, "go"); plain != nil {
 			err = plain
 		} else {
 			err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
@@ -126,36 +124,6 @@ func contentOf(ctx context.Context, dir, file string) (string, error) {
 	return "", fmt.Errorf("the program %s has the build ID %q, which says nothing of its content", file, id)
 }
 
-// startersOf adds to these declarations each one that reaches one of them through variables alone. A variable can hold the function that
-// starts a program, and nothing says that somebody called it there.
-func startersOf(a *program, ids []string) map[string]bool {
-	out, at := map[string]bool{}, map[string]int{}
-	users := make([][]int, len(a.source.Uses))
-	for i, u := range a.source.Uses {
-		at[u.ID] = i
-		for _, j := range u.Refs {
-			users[j] = append(users[j], i)
-		}
-	}
-	todo := slices.Clone(ids)
-	for len(todo) > 0 {
-		id := todo[len(todo)-1]
-		todo = todo[:len(todo)-1]
-		i, known := at[id]
-		if out[id] {
-			continue
-		}
-		out[id] = true
-		if !known || a.source.Uses[i].Kind != "var" {
-			continue
-		}
-		for _, j := range users[i] {
-			todo = append(todo, a.source.Uses[j].ID)
-		}
-	}
-	return out
-}
-
 // runTests runs the tests of a unit in one process and says what it used.
 func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	b, err := p.binary(ctx, w.of)
@@ -175,8 +143,7 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		return err
 	}
 	defer removeAll(said)
-	log, flagged := filepath.Join(said, "log"), filepath.Join(said, "ran")
-	if err := errors.Join(os.Mkdir(flagged, 0o755), flags.Ready(flagged)); err != nil {
+	if err := flags.Ready(said); err != nil {
 		return err
 	}
 	quoted := make([]string, len(w.tests))
@@ -192,13 +159,13 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	defer stop()
 	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
 	cmd := exec.CommandContext(limited, b.file, "-test.paniconexit0", "-test.v=test2json", "-test.count=1", "-test.run="+pattern,
-		"-test.timeout="+p.time.String(), "-test.parallel="+strconv.Itoa(p.parallel), "-test.testlogfile="+log)
+		"-test.timeout="+p.time.String(), "-test.parallel="+strconv.Itoa(p.parallel))
 	endsWithAll(cmd)
 	cmd.Dir = b.dir
 	// As with go test, a program that a test left running may hold the output for a while (testWaitDelay in cmd/go/internal/test).
 	cmd.WaitDelay = max(5*time.Second, p.time/10)
 	programs := filepath.Join(b.settings["GOROOT"], "bin")
-	cmd.Env = append(os.Environ(), "TMPDIR="+temp, "PWD="+b.dir, "PATH="+programs+string(filepath.ListSeparator)+os.Getenv("PATH"), flags.DirVariable+"="+flagged)
+	cmd.Env = append(os.Environ(), "TMPDIR="+temp, "PWD="+b.dir, "PATH="+programs+string(filepath.ListSeparator)+os.Getenv("PATH"), flags.DirVariable+"="+said)
 	var out, shown bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	var before look
@@ -227,12 +194,13 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	if skipped > 0 {
 		r.Outputs = map[string]output{"word": {"text": fmt.Sprintf("%d of %d skipped", skipped, len(w.tests))}}
 	}
-	return p.record(ctx, b, w, r, log, flagged, temp, before)
+	return p.record(ctx, b, w, r, said, temp, before)
 }
 
-// record says what a process used that ended well. What it ran is in its keys. Where nobody can say all that it used, as where it can have started
-// another program, it rests on the built program as a whole, as each result of go test does. before is what makers had made when it began.
-func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, log, flagged, temp string, before look) error {
+// record says what a process used that ended well, which it left in the directory said. What it ran is in its keys. Where nobody can say all
+// that it used, as where it started another program, it rests on the built program as a whole, as each result of go test does. before is what
+// makers had made when it began.
+func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, temp string, before look) error {
 	name := w.of.Name
 	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}}
 	if w.kind == aGroup {
@@ -255,19 +223,14 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, log, fla
 		}
 		r.Asked = append(r.Asked, fact{own(kindSteps, t.label), made.Steps})
 	}
-	text, err := os.ReadFile(log)
+	asked, err := flags.Asked(said)
 	if err != nil {
-		r.Complete = err.Error()
+		r.Complete = cmp.Or(b.tables.Deaf, err.Error())
 		return nil
 	}
-	asked, err := p.logged(string(text), b, temp)
-	if err != nil {
-		r.Complete = err.Error()
-		return nil
-	}
-	r.Asked = append(r.Asked, asked...)
+	r.Asked = append(r.Asked, p.questions(asked, b, temp)...)
 	says := "the program " + b.content
-	record, err := p.whatRan(b, w, flagged)
+	record, err := p.whatRan(b, w, said)
 	if err == nil {
 		by, rests, unknown := p.whoMade(ctx, b.code, w, record, before)
 		r.Asked = append(r.Asked, rests...)
@@ -317,22 +280,16 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, log, fla
 }
 
 // whatRan is the record of a process, or says why there is none that holds all that it used.
-func (p *plugin) whatRan(b *binary, w work, flagged string) (*groups.Record, error) {
-	said, err := b.tables.Read(flagged)
+func (p *plugin) whatRan(b *binary, w work, dir string) (*groups.Record, error) {
+	said, err := b.tables.Read(dir)
 	if err != nil {
 		return nil, err
+	}
+	if said.Started != "" {
+		return nil, fmt.Errorf("it started %s, and nobody hears what that one used", said.Started)
 	}
 	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
-	record, err := b.code.Record(w.tests, said)
-	if err != nil {
-		return nil, err
-	}
-	for id := range record.Ran {
-		if b.starters[id] {
-			return nil, fmt.Errorf("%s ran in it, which can start another program, and nobody hears what that one uses", id)
-		}
-	}
-	return record, nil
+	return b.code.Record(w.tests, said)
 }
 
 // saysOf is a digest of all that a process ran, with what it is made of, and of what it was told.
@@ -351,13 +308,9 @@ func saysOf(r *groups.Record) string {
 	return digest(all...)
 }
 
-// logged gives the questions that a process asked of the file system and of its variables, as the testing package wrote them down. What is
-// in the process' own directory for temporary files is its own doing.
-func (p *plugin) logged(log string, b *binary, temp string) (asked []any, err error) {
-	rest, ok := strings.CutPrefix(log, "# test log\n")
-	if !ok || rest != "" && !strings.HasSuffix(rest, "\n") {
-		return nil, errors.New("the test log is not whole")
-	}
+// questions are those that what a process asked of the file system and of its variables comes to. What is in the process' own directory for
+// temporary files is its own doing.
+func (p *plugin) questions(all []flags.Ask, b *binary, temp string) (asked []any) {
 	seen := map[question]bool{}
 	ask := func(q question) {
 		if !seen[q] {
@@ -366,11 +319,8 @@ func (p *plugin) logged(log string, b *binary, temp string) (asked []any, err er
 		}
 	}
 	at := b.dir
-	for line := range strings.Lines(rest) {
-		verb, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if !ok {
-			return nil, fmt.Errorf("the test log holds the line %q", line)
-		}
+	for _, one := range all {
+		verb, name := one.Verb, one.Name
 		if verb == "getenv" {
 			switch {
 			case name == "PWD":
@@ -397,15 +347,13 @@ func (p *plugin) logged(log string, b *binary, temp string) (asked []any, err er
 			ask(question{kind: "link", of: of})
 		}
 		switch info, err := os.Stat(name); {
-		case verb != "open" && verb != "stat":
-			return nil, fmt.Errorf("the test log holds the word %q", verb)
 		case verb == "open" && err == nil && info.IsDir():
 			ask(question{kind: "dir", of: of})
 		default:
 			ask(question{kind: "file", of: of})
 		}
 	}
-	return asked, nil
+	return asked
 }
 
 // removeAll removes a directory also where a test took the right to write away from one in it.

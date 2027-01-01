@@ -329,8 +329,10 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	if len(b.tags) > 0 {
 		args = append(args, "-tags="+strings.Join(b.tags, ","))
 	}
-	cmd := exec.CommandContext(ctx, "go", append(args, b.pkg)...)
+	name, env := tables.Go()
+	cmd := exec.CommandContext(ctx, name, append(args, b.pkg)...)
 	cmd.Dir = tree
+	cmd.Env = append(cmd.Environ(), env...)
 	text, err := cmd.CombinedOutput()
 	return tables, strings.TrimSpace(string(text)), err
 }

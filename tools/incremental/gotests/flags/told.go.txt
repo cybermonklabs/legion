@@ -9,17 +9,24 @@ import (
 
 // This file goes into the copy of Go's runtime that a program with flags is linked with. There the few functions that tell a program in which
 // file and line its code stands, and what a function is called, say here what they told. Package testing asks for lines too, for the text that
-// it prints itself, and that counts for nothing.
+// it prints itself, and that counts for nothing. Packages syscall and internal/testlog say here which files and variables the program asked
+// for, and which programs it started. All of it counts from the first statement of the process to its last: the list that package testing
+// keeps of files and variables lacks what an init function or a TestMain does before or after it runs the tests.
 //
 // What was told goes into a file that the process has mapped, as what ran does (package legionran). The file is there before the process
 // begins. Its first eight bytes count the bytes that processes wanted behind them, so a count above the file's size says that something is
 // missing. A line is a letter and what it is about: B for a process that began, L for a line that was told and N for a name, with
-// the place of the function's first code. A lone question mark is what nobody here could read.
+// the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at, C for the directory
+// that the process went to, E for a variable and P for a program that it started. Behind B, O, S and C stands the number of the process,
+// because a process and its children can share the file, and a name can mean another file in each. A question mark is a place that
+// nobody here could read, and X a name that does not fit into a line.
 
-const legionSize = 1 << 20
+// The file has holes, and takes up only what is written.
+const legionSize = 1 << 26
 
 var (
 	legionAt   uintptr
+	legionPid  int
 	legionSeen [1 << 13]uintptr
 )
 
@@ -40,8 +47,37 @@ func legionBegin() {
 	if failed != 0 {
 		return
 	}
+	legionPid = getpid()
 	atomic.Storeuintptr(&legionAt, uintptr(at))
-	legionSay("B", "", -1)
+	legionSay("B", "", legionPid)
+	// The runtime itself goes by these, and has read them by now.
+	for _, name := range [...]string{"GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"} {
+		legionHears("E", name)
+	}
+}
+
+// legionHears is how packages syscall and internal/testlog say what the program wants from outside.
+//
+//go:linkname legionHears
+func legionHears(kind, name string) {
+	if legionAt == 0 || name == "" {
+		return
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] == '\n' || name[i] == 0 {
+			kind, name = "X", ""
+			break
+		}
+	}
+	of := legionPid
+	if kind != "O" && kind != "S" && kind != "C" {
+		of = -1
+	}
+	// A name that does not begin at the root means another file once the process has gone to another directory.
+	if (of < 0 || name[0] == '/' && kind != "C") && legionKnown(legionKey(kind[0], name, 0), true) {
+		return
+	}
+	legionSay(kind, name, of)
 }
 
 // legionSay adds a line. line is left out where it is below zero.

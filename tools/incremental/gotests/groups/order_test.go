@@ -653,8 +653,10 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 		return nil, nil, "", err
 	}
 	program := filepath.Join(out, "s.test")
-	cmd := exec.Command("go", "test", "-c", "-vet=off", "-overlay="+overlay, "-o", program, ".")
+	name, env := tables.Go()
+	cmd := exec.Command(name, "test", "-c", "-vet=off", "-overlay="+overlay, "-o", program, ".")
 	cmd.Dir = w.dir
+	cmd.Env = append(cmd.Environ(), env...)
 	if text, err := cmd.CombinedOutput(); err != nil {
 		return nil, nil, "", fmt.Errorf("%w\n%s", err, text)
 	}

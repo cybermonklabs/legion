@@ -176,8 +176,10 @@ func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *fl
 	if race {
 		args = append(args, "-race")
 	}
-	cmd := exec.Command("go", append(args, ".")...)
+	name, env := tables.Go()
+	cmd := exec.Command(name, append(args, ".")...)
 	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}

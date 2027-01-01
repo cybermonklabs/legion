@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
@@ -112,29 +113,8 @@ func each[T any](all map[string]T, do func(name string, one T)) {
 func seer(t *testing.T, dir, store, name string) func(map[string]string) (*groups.Program, *groups.Record, string) {
 	w := &startWorld{dir: filepath.Join(dir, strings.ReplaceAll(name, " ", "-"), "c"), store: store}
 	return func(files map[string]string) (*groups.Program, *groups.Record, string) {
-		if files["go.mod"] == "" {
-			files["go.mod"] = "module example.com/c\n\ngo 1.26\n"
-		}
-		if files["c_test.go"] == "" {
-			files["c_test.go"] = "package c\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestSays(t *testing.T) { fmt.Println(\"says\", Says()) }\n"
-		}
-		if err := w.write(files); err != nil {
-			t.Errorf("%s: %v", name, err)
-			return nil, nil, ""
-		}
-		p, tables, program, err := w.build()
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			return nil, nil, ""
-		}
-		says, at, err := w.sees(program, "TestSays")
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			return nil, nil, ""
-		}
-		ran, err := tables.Read(at)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
+		p, ran, says := seen(t, w, name, files)
+		if p == nil {
 			return nil, nil, ""
 		}
 		r, err := p.Record([]string{"TestSays"}, ran)
@@ -143,6 +123,36 @@ func seer(t *testing.T, dir, store, name string) func(map[string]string) (*group
 		}
 		return p, r, says
 	}
+}
+
+// seen builds and runs a program, and gives what its process said and what its test prints.
+func seen(t *testing.T, w *startWorld, name string, files map[string]string) (*groups.Program, *flags.Said, string) {
+	if files["go.mod"] == "" {
+		files["go.mod"] = "module example.com/c\n\ngo 1.26\n"
+	}
+	if files["c_test.go"] == "" {
+		files["c_test.go"] = "package c\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestSays(t *testing.T) { fmt.Println(\"says\", Says()) }\n"
+	}
+	if err := w.write(files); err != nil {
+		t.Errorf("%s: %v", name, err)
+		return nil, nil, ""
+	}
+	p, tables, program, err := w.build()
+	if err != nil {
+		t.Errorf("%s: %v", name, err)
+		return nil, nil, ""
+	}
+	says, at, err := w.sees(program, "TestSays")
+	if err != nil {
+		t.Errorf("%s: %v", name, err)
+		return nil, nil, ""
+	}
+	ran, err := tables.Read(at)
+	if err != nil {
+		t.Errorf("%s: %v", name, err)
+		return nil, nil, ""
+	}
+	return p, ran, says
 }
 
 func TestAProcessThatSeesAnotherStartRunsAgain(t *testing.T) {
