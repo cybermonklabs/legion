@@ -148,15 +148,18 @@ func FilterHiddenReferences(tasks []*PlanTask, owners map[string]string, sees fu
 	if err != nil {
 		return false, err
 	}
+	if !slices.ContainsFunc(issues, func(issue string) bool { return !visible(issue) }) {
+		return false, nil
+	}
+	hidden := func(input TaskDependencyResult) bool {
+		owner := owners[input.Evidence]
+		return owner != "" && !visible(owner)
+	}
 	changed := false
 	for _, task := range tasks {
 		changed = task.FilterReferenceIssues(visible) || changed
-		inputs := slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
-			owner := owners[input.Evidence]
-			return owner != "" && !visible(owner)
-		})
-		if len(inputs) != len(task.DependencyInputs) {
-			task.DependencyInputs, changed = inputs, true
+		if slices.ContainsFunc(task.DependencyInputs, hidden) {
+			task.DependencyInputs, changed = slices.DeleteFunc(slices.Clone(task.DependencyInputs), hidden), true
 		}
 	}
 	return changed, nil
