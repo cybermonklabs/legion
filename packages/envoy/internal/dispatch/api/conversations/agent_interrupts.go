@@ -190,6 +190,13 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
+	s.answerIfSeen(ctx, w, r, sessionID, noStopResponder, answer)
+}
+
+// answerIfSeen gives an answer that waited for the agent only to a caller who still sees the agent: their
+// projects are read again after the wait, and a caller who lost the agent meanwhile gets the answer for an
+// unseen agent, unseen.
+func (s *Server) answerIfSeen(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID, unseen string, answer func()) {
 	ctx, _, err := s.ViewerAfterWait(ctx)
 	var seen bool
 	if err == nil {
@@ -199,7 +206,7 @@ func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case !seen:
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
+		writeAgentInterruptNoAnswer(w, r, unseen, "no_responder")
 	default:
 		answer()
 	}

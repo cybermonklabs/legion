@@ -401,8 +401,10 @@ func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
 		stayed = append(stayed, open(t.Context()))
 	}
 	leave()
-	if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, context.Canceled) {
-		t.Errorf("the viewer that left got %.300s, %v, want its own cancel", got.frame, got.err)
+	// The viewer that left stops waiting and is told the session is still being connected to; the join goes on
+	// for the viewers that stayed.
+	if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, agentstream.ErrConnecting) {
+		t.Errorf("the viewer that left got %.300s, %v, want the answer that the join goes on", got.frame, got.err)
 	}
 	close(held)
 	for _, answers := range stayed {
@@ -410,8 +412,8 @@ func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
 			t.Errorf("a viewer that stayed got %.300s, %v, want the conversation", got.frame, got.err)
 		}
 	}
-	// A viewer that found no connection just before the join ended makes this call.
-	if err := source.view(dispatchSession).connect(); err != nil {
+	// A viewer that comes once the join has ended finds its connection and dials nothing.
+	if err := source.view(dispatchSession).join(t.Context()); err != nil {
 		t.Errorf("a join beside a standing connection: %v", err)
 	}
 	if n := dials.Load(); n != 1 {

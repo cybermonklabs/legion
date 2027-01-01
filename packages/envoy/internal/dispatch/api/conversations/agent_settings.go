@@ -135,13 +135,15 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 		}
 		outcome = answer.Outcome
 		conversationkit.PartialWriteRecipients(r.Context())
-		core.WriteJSON(w, http.StatusOK, answer)
+		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() { core.WriteJSON(w, http.StatusOK, answer) })
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
 		writeAgentInterruptNoAnswer(w, r, noSettingResponder, cause)
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
-		writeAgentInterruptNoAnswer(w, r, "the session did not answer the change in time. The setting may still change.", cause)
+		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() {
+			writeAgentInterruptNoAnswer(w, r, "the session did not answer the change in time. The setting may still change.", cause)
+		})
 	case errors.Is(err, agentstream.ErrTooManyViews):
 		cause = "too_many_views"
 		core.WriteError(w, r, apicode.StreamUnavailable, core.TooManyAgentViews)
