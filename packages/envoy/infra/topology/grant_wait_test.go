@@ -187,6 +187,33 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 	require.Equal(t, grantRetry, r.elapsed)
 }
 
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
+	full := natsgrant.Topology()
+	short := withoutOwnLogin(lacking(full, webhookHandledStream))
+	h, file := startGrantHub(t, calloutBinary(t), short)
+	previous := applyWithin(t, h.args("apply"), time.Minute, 0, nil, nil)
+	require.Equal(t, madeLines(), lines(previous.stdout))
+	require.Empty(t, previous.refused)
+	require.Empty(t, previous.waits)
+	h.settle(t, webhookHandledStream)
+
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Empty(t, stdout.String())
+	require.Empty(t, stderr.String())
+
+	infoSubject := "$JS.API.STREAM.INFO." + webhookHandledStream
+	withIntake := applyWithin(t, h.args("apply", "--webhook-intake"), time.Minute, 0, nil, func(attempt int) {
+		if attempt == 1 {
+			require.NoError(t, file.write(full))
+		}
+	})
+	require.Equal(t, []refusedLine{{0, infoSubject}}, withIntake.refused)
+	require.Equal(t, []time.Duration{grantRetry}, withIntake.waits)
+	require.Equal(t, []string{"made stream " + webhookHandledStream}, lines(withIntake.stdout))
+}
+
 // A grant that never comes ends apply in exit 1 at --admit-wait, naming the last refused subject,
 // with the changes its attempts made, each once.
 //

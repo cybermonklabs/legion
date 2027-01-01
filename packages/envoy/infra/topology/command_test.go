@@ -51,6 +51,11 @@ const (
 
 const serverAuthorizationRefusal = "nats: Authorization Violation"
 
+const (
+	webhookHandledStream       = "KV_envoy_webhook_handled"
+	webhookHandledBytes  int64 = 25 << 30
+)
+
 type commandHub struct {
 	url, tokenFile, unlistedFile, seedFile, seed string
 	adminConn                                    *nats.Conn
@@ -238,7 +243,7 @@ func TestTopologyApplyMakesNoLogReaderWithoutTheNotificationStream(t *testing.T)
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Equal(t, rows, lines(stdout.String()))
 	require.Contains(t, stderr.String(), "made no reader on stream ENVOY_NOTIFICATIONS")
-	h.settleRows(t)
+	h.settleRows(t, webhookHandledStream)
 	stdout.Reset()
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
 	var missing []string
@@ -265,17 +270,45 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	h.settle(t)
+	noHandledBucket := func(t *testing.T) {
+		t.Helper()
+		_, err := h.admin.StreamInfo(webhookHandledStream, nats.Context(testwait.Context(t)))
+		require.ErrorIs(t, err, nats.ErrStreamNotFound)
+	}
+	noHandledBucket(t)
+	h.settle(t, webhookHandledStream)
 	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
+
+	t.Run("webhook_intake", func(t *testing.T) {
+		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check", "--webhook-intake"), &stdout, &stderr), stderr.String())
+		require.Equal(t, "stream "+webhookHandledStream+" is missing\n", stdout.String())
+		require.Empty(t, stderr.String())
+		require.Empty(t, watch.take(t), "opted-in check must send no writes")
+		noHandledBucket(t)
+
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply", "--webhook-intake"), &stdout, &stderr), stderr.String())
+		require.Equal(t, "made stream "+webhookHandledStream+"\n", stdout.String())
+		info := testnats.AwaitStreamCopies(t, h.admin, webhookHandledStream, 3)
+		require.EqualValues(t, webhookHandledBytes, info.Config.MaxBytes)
+		require.Equal(t, 72*time.Hour, info.Config.MaxAge)
+		require.Equal(t, nats.FileStorage, info.Config.Storage)
+		require.Equal(t, nats.DiscardNew, info.Config.Discard)
+		require.Equal(t, []string{"$JS.API.STREAM.CREATE." + webhookHandledStream}, watch.take(t))
+
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check", "--webhook-intake"), &stdout, &stderr), stderr.String())
+		require.Empty(t, stdout.String())
+		require.Empty(t, stderr.String())
+		require.Empty(t, watch.take(t))
+	})
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
@@ -284,7 +317,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	require.Equal(t, madeLines(), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
-	h.settle(t)
+	h.settle(t, webhookHandledStream)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
@@ -349,7 +382,7 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
 	require.Contains(t, stderr.String(), "no space left on device")
-	h.settle(t)
+	h.settle(t, webhookHandledStream)
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
 	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
@@ -495,7 +528,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
-						h.settle(t)
+						h.settle(t, webhookHandledStream)
 						require.Len(t, watch.take(t), len(madeLines()))
 					} else {
 						require.Empty(t, stdout.String())
@@ -518,7 +551,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
 			require.Equal(t, madeLines(), lines(stdout.String()))
-			h.settle(t)
+			h.settle(t, webhookHandledStream)
 		} else {
 			require.Empty(t, stdout.String())
 		}
@@ -601,6 +634,26 @@ func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
 		require.Equal(t, 2, command.Command(t.Context(), args, &stdout, &stderr))
 		require.Contains(t, stderr.String(), "--servers is required")
 	})
+}
+
+func TestTopologyRejectsInvalidWebhookIntakeValue(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"list", "check", "apply"} {
+		t.Run(word, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{word, "--webhook-intake=maybe"}
+			if word == "list" {
+				args = append(args, "--json")
+			} else {
+				url, finish := connectionProbe(t)
+				args = append(args, "--servers", url, "--token-file", "unread-token")
+				defer finish()
+			}
+			require.Equal(t, 2, command.Command(t.Context(), args, &stdout, &stderr))
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), "[--webhook-intake]")
+		})
+	}
 }
 
 func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {

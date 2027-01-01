@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -19,22 +20,41 @@ import (
 )
 
 type listing struct {
-	FileStore int64 `json:"fileStore"`
-	Stores    []struct {
-		Name      string   `json:"name"`
-		Kind      string   `json:"kind"`
-		Owner     string   `json:"owner"`
-		MaxBytes  int64    `json:"maxBytes"`
-		MaxMsgs   int64    `json:"maxMsgs"`
-		MaxAge    string   `json:"maxAge"`
-		Replicas  int      `json:"replicas"`
-		Consumers []string `json:"consumers"`
-		Subjects  []string `json:"subjects"`
-	} `json:"stores"`
-	Readers []struct {
+	FileStore int64         `json:"fileStore"`
+	Stores    []listedStore `json:"stores"`
+	Readers   []struct {
 		Stream    string   `json:"stream"`
 		Consumers []string `json:"consumers"`
 	} `json:"readers"`
+}
+
+type listedStore struct {
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Owner     string   `json:"owner"`
+	MaxBytes  int64    `json:"maxBytes"`
+	MaxMsgs   int64    `json:"maxMsgs"`
+	MaxAge    string   `json:"maxAge"`
+	Replicas  int      `json:"replicas"`
+	Consumers []string `json:"consumers"`
+	Subjects  []string `json:"subjects"`
+}
+
+func reportedFileStore(stores []listedStore) int64 {
+	var limits int64
+	for _, store := range stores {
+		limits += max(store.MaxBytes, 0)
+	}
+	return limits + (limits+9)/10
+}
+
+func listTopology(t *testing.T, extra ...string) listing {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(t.Context(), append([]string{"list", "--json"}, extra...), &stdout, &stderr), stderr.String())
+	var got listing
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got), stdout.String())
+	return got
 }
 
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
@@ -47,15 +67,17 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &keys))
 	require.NotContains(t, keys, "version")
 	require.NotContains(t, keys, "inputsDigest")
-	declared := topology.Declared()
-	require.Equal(t, reconcile.FileStore(declared), listed.FileStore)
+	declared := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
+		return store.Name() == webhookHandledStream
+	})
+	require.Equal(t, reportedFileStore(listed.Stores), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
 		require.Equal(t, store.Config().Subjects, listed.Stores[i].Subjects, store.Name())
 		switch listed.Stores[i].Name {
-		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS":
+		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS", webhookHandledStream:
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
 	}
@@ -131,6 +153,32 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "bucket", listed.Stores[0].Kind)
 }
 
+func TestTopologyListReservesWebhookIntakeOnlyOnOptIn(t *testing.T) {
+	t.Parallel()
+	previous := listTopology(t)
+	for _, store := range previous.Stores {
+		require.NotEqual(t, webhookHandledStream, store.Name)
+	}
+	require.Equal(t, previous, listTopology(t, "--webhook-intake=false"))
+	withIntake := listTopology(t, "--webhook-intake")
+	require.Len(t, withIntake.Stores, len(previous.Stores)+1)
+	index := slices.IndexFunc(withIntake.Stores, func(store listedStore) bool {
+		return store.Name == webhookHandledStream
+	})
+	require.Greater(t, index, 0, "the bucket belongs after webhook redelivery")
+	require.Less(t, index, len(withIntake.Stores)-1, "the bucket belongs before presence")
+	require.Equal(t, "KV_envoy_webhook_redelivery", withIntake.Stores[index-1].Name)
+	require.Equal(t, "KV_envoy_presence", withIntake.Stores[index+1].Name)
+	handled := withIntake.Stores[index]
+	require.Equal(t, []string{"$KV.envoy_webhook_handled.>"}, handled.Subjects)
+	age, err := time.ParseDuration(handled.MaxAge)
+	require.NoError(t, err)
+	require.Equal(t, 72*time.Hour, age, "handled delivery IDs are retained for 72 hours")
+	require.EqualValues(t, webhookHandledBytes, handled.MaxBytes, "the operator budgets 25 GiB per replica")
+	require.Equal(t, previous.Stores, slices.Delete(withIntake.Stores, index, index+1))
+	require.EqualValues(t, webhookHandledBytes+webhookHandledBytes/10, withIntake.FileStore-previous.FileStore)
+}
+
 func TestTopologyListIncludesIntake(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
@@ -203,20 +251,12 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 
 func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
-	var listed listing
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
+	listed := listTopology(t)
 	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
-	jobsAlone := topology.Declared()
-	for _, row := range jobsAlone {
-		if row.Name() == "ENVOY_CI_EVENTS" {
-			row.Stream.MaxBytes = 106_184_048_640
-		}
-	}
-	require.Equal(t, int64(31_517_573_120), listed.FileStore-reconcile.FileStore(jobsAlone))
+	listed.Stores[5].MaxBytes = 106_184_048_640
+	require.Equal(t, int64(31_517_573_120), listed.FileStore-reportedFileStore(listed.Stores))
 }
 
 func TestTopologyListRequiresJSON(t *testing.T) {

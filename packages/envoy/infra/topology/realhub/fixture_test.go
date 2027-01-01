@@ -37,16 +37,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
 )
 
 var (
-	serverPath   = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
-	infraPath    = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
-	calloutPath  = flag.String("calloutd", "", "Bazel data path of calloutd")
-	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
+	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
+	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
+	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
 
 // TestMain lets each envoy-infra that a test starts make every store in $G, the one account of these hubs.
@@ -736,10 +734,41 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-func webhookCreates() bool {
-	grant := natsgrant.WebhookListener(webhookHost, natslayout.StoreAccountWords())
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
-	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
+func (p *probe) streamNames(t *testing.T) []string {
+	t.Helper()
+	var inventory struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	p.api(t, jsAPI+"STREAM.NAMES", nil, &inventory)
+	require.Len(t, inventory.Streams, inventory.Total)
+	return inventory.Streams
+}
+
+var defaultDurables = map[string][]string{
+	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
+	"ENVOY_CI_COPIES":   {"dispatch-ci"},
+	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	intakeStream:        {githubDurable, slackDurable},
+	"KV_envoy_fanout": {
+		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
+		"fanout-rows-4", "fanout-rows-5", "fanout-rows-6", "fanout-rows-7",
+	},
+}
+
+func (h *hub) settle(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	names := admin.streamNames(t)
+	require.NotEmpty(t, names, "apply left no streams to settle")
+	for _, name := range names {
+		testnats.AwaitStreamCopies(t, js, name, len(h.members))
+		for _, durable := range defaultDurables[name] {
+			testnats.AwaitConsumerCopies(t, js, name, durable, len(h.members))
+		}
+	}
 }
 
 func cleanEnvironment() []string {

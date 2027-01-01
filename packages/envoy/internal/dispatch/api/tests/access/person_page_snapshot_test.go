@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 )
@@ -62,7 +63,7 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 		t.Fatalf("%s reads %s's page as %d %s, want 200: the route decides before the write, in a snapshot in which %s may see her comment %s",
 			reader, person, answered.Code, answered.Body.String(), reader, comment)
 	}
-	read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answered)
+	read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, answered)
 	if len(read.Items) == 0 {
 		t.Fatalf("%s reads %s's page as 200 with no rows (%s): the route decided on one snapshot that %s holds a node %s may see, and listed her rows on another, in which the write reserving her comment %s for her had committed",
 			reader, person, answered.Body.String(), person, reader, comment)
@@ -73,7 +74,7 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 	}
 
 	after := apitest.DispatchRequest(t, handler, http.MethodGet, page, nil, reader)
-	if listed := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, after); after.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
+	if listed := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, after); after.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
 		t.Fatalf("once the write has committed, %s reads %s's page as %d %s, want 200 with no row: the write did not take her comment %s out of his view, so the read before it proved nothing",
 			reader, person, after.Code, after.Body.String(), comment)
 	}
