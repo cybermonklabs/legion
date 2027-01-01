@@ -318,8 +318,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   const viewport = useRef<ViewportAnchor>(null);
   const [, setReleased] = useState(0);
   const release = useCallback(() => setReleased((count) => count + 1), []);
-  const renders = useRef(0);
-  renders.current += 1;
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
   const { indexOf: undrawnIndex, window: rowWindow, windowed } = undrawn;
   const drawUndrawnRow = useCallback(
@@ -401,7 +399,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     presented: drawn,
     readsAdopted,
     release,
-    renders,
     retained: paneSelection.retained,
     shownId: split ? paneSelection.paneId : undefined,
     threads: candidates.filter((row) => row.kind !== "ask"),

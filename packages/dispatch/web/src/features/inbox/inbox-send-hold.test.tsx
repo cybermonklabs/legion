@@ -84,8 +84,6 @@ function OwnSendHold({
   viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const [, setReleased] = useState(0);
-  const renders = useRef(0);
-  renders.current += 1;
   const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
     idOf: rowId,
@@ -93,7 +91,6 @@ function OwnSendHold({
     presented,
     readsAdopted: true,
     release: () => setReleased((count) => count + 1),
-    renders,
     retained: () => subject,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
@@ -1183,8 +1180,6 @@ function KeptHostInbox({
   subject: InboxListRow;
 }): ReactNode {
   const [, setReleased] = useState(0);
-  const renders = useRef(0);
-  renders.current += 1;
   const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
     idOf: rowId,
@@ -1192,7 +1187,6 @@ function KeptHostInbox({
     presented,
     readsAdopted: true,
     release: () => setReleased((count) => count + 1),
-    renders,
     retained: () => subject,
     shownId: rowId(subject),
     threads: [],

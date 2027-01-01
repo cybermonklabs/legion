@@ -1,5 +1,13 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import { type Context, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
+import {
+  type Context,
+  type RefObject,
+  useContext,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useReadBound } from "../../api/read-bound";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../../features/conversation/held-sends";
@@ -107,7 +115,6 @@ export function useInboxOwnSend<Row extends ListRow>({
   presented,
   readsAdopted,
   release,
-  renders,
   retained,
   shownId,
   threads,
@@ -118,7 +125,6 @@ export function useInboxOwnSend<Row extends ListRow>({
   presented: RefObject<readonly PlacedRow<Row>[]>;
   readsAdopted: boolean;
   release: () => void;
-  renders: RefObject<number>;
   retained: () => Row | undefined;
   shownId: string | undefined;
   threads: readonly Row[];
@@ -132,7 +138,12 @@ export function useInboxOwnSend<Row extends ListRow>({
   const heldPastRead = useRef(new Set<string>());
   const reviewedHere = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
-  const thisRender = renders.current;
+  /** Which commit of the list's this is, counted as each commit begins: a mark settled after one
+   *  commit is dropped at a later one (`afterSelection`). */
+  const commits = useRef(0);
+  useInsertionEffect(() => {
+    commits.current += 1;
+  });
   const renderedHost = useRef<InboxOwnSend | null>(null);
   const committedHost = useRef<InboxOwnSend | null>(null);
   useLayoutEffect(() => {
@@ -187,7 +198,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     sentHere.current.set(id, mark);
     const settled = () => {
       if (sentHere.current.get(id) !== mark) return;
-      mark.settledAt = renders.current;
+      mark.settledAt = commits.current;
       release();
     };
     void readBack.then(settled, settled);
@@ -347,7 +358,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     markOtherAnswer: (id: string) => {
       sentHere.current.set(id, {
         ask: markAsk(id),
-        settledAt: renders.current,
+        settledAt: commits.current,
         takesRow: true,
       });
       release();
@@ -428,7 +439,11 @@ export function useInboxOwnSend<Row extends ListRow>({
     },
     afterSelection: () => {
       for (const [id, mark] of sentHere.current) {
-        if (mark.settledAt !== undefined && mark.settledAt < thisRender && !keepsSend(id, mark)) {
+        if (
+          mark.settledAt !== undefined &&
+          mark.settledAt < commits.current &&
+          !keepsSend(id, mark)
+        ) {
           sentHere.current.delete(id);
         }
       }
