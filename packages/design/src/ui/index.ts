@@ -111,6 +111,7 @@ export {
   isPopupStop,
   NOTICE_LAYER,
   POPUP_IN_MODAL,
+  PopupContainer,
   type RestoreFocus,
   usePopupLayer,
 } from "./layers";
