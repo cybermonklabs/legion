@@ -184,7 +184,7 @@ test("an older-page fetch does not lose a new comment announced during the first
   }
 });
 
-test("a refresh during a search timeout does not repeat the meaning statement", async () => {
+test("a refresh during a search timeout does not repeat the search", async () => {
   const starts: Record<string, readonly number[]> = {};
   const refused = (code: string) => () =>
     Promise.reject(new ApiError(503, { code, error: "the search was refused" }));
@@ -192,6 +192,9 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
     ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
     ["DATABASE_BUSY", refused("DATABASE_BUSY")],
     ["meaning_timeout", () => ({ degraded: "meaning_timeout", items: [{ id: "ACME-1" }] })],
+    ["count_timeout", () => ({ reachable: 101, total: 101, total_capped: true })],
+    ["count_past_its_cap", () => ({ reachable: 101, total: 1_001, total_capped: true })],
+    ["count_that_ended", () => ({ reachable: 101, total: 101 })],
   ] as const;
   for (const [name, respond] of cases) {
     const queryClient = newClient();
@@ -208,6 +211,9 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
   expect(starts).toEqual({
     DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
     SEARCH_TIMEOUT: [0],
+    count_past_its_cap: [0, MIN_REFETCH_INTERVAL_MS],
+    count_that_ended: [0, MIN_REFETCH_INTERVAL_MS],
+    count_timeout: [0],
     meaning_timeout: [0],
   });
 });

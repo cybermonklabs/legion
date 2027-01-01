@@ -93,6 +93,8 @@ var Rows = []Row{
 	{Case: "an issue whose route does not parse", Type: "comment.created"},
 	{Case: "a route change between the commit and the publish", Type: "comment.created"},
 	{Case: "a write that appends two events", Type: "issue.closed"},
+	{Case: "a close and its reason in one write", Type: "issue.closed"},
+	{Case: "a close that opens and withdraws a question of its unsettled spec", Type: "ask.resolved"},
 	{Case: "a program reports that it ended its subscription", Type: "subscription.removed"},
 	{Case: "the route session follows the ask and is mentioned", Type: "comment.created"},
 	{Case: "a comment mentions a session no static route names", Type: "comment.created"},

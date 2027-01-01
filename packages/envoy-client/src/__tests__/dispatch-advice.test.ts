@@ -131,7 +131,7 @@ async function executeWrite(
       });
     }
 
-    if (target.pathname === "/api/v1/issues" && method === "POST") {
+    if (target.pathname === "/api/v2/issues" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -298,7 +298,7 @@ async function executeWrite(
     if (target.pathname === "/api/v1/artifacts/artifact-42/edits" && method === "POST") {
       return response(withAdvice({ applied: 1, version: null, token: "sha256:edited" }, advice));
     }
-    if (target.pathname === "/api/v1/issues/DSP-42" && method === "PATCH") {
+    if (target.pathname === "/api/v2/issues/DSP-42" && method === "PATCH") {
       return response(
         withAdvice(
           {
@@ -1034,7 +1034,7 @@ describe("the related-item check", () => {
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
-        if (target.pathname === "/api/v1/issues" && method === "POST") {
+        if (target.pathname === "/api/v2/issues" && method === "POST") {
           return response({
             key: "DSP-42",
             title: "External issue",
