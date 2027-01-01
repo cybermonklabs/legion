@@ -55,7 +55,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream}
+	streams := []string{leasesStream, groupsStream, copyStream, presenceStream, projectsStream}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000
@@ -223,7 +223,7 @@ func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
 	r := start(t)
 	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
 	member.Answers(func(bool) bool { return true })
-	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
 	if err == nil {
 		end()
 	}

@@ -5,6 +5,7 @@ package searchkit
 import (
 	"context"
 	apicontext "context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	apistore "github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -156,7 +158,7 @@ const (
 )
 
 func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists core.SearchKeywordLists) (reads, keywordPages, meaningPages []string) {
-	set := kinds.statementsAround(missing, builtin, lists)
+	set := SearchParameters{Kinds: kinds, missingIndexes: missing, builtin: builtin, lists: lists}.statements()
 	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
 	}
@@ -184,10 +186,6 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
-var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
-
-var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
-
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
@@ -204,8 +202,6 @@ var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
 var SearchAsOfVersionThenForTest = searchAsOfVersionThen
 
-var SearchAsOfVersionsForTest = searchAsOfVersions
-
 var SearchAsOfVisibleItemForTest = searchAsOfVisibleItem
 
 var SearchBM25CandidatesOfForTest = searchBM25CandidatesOf
@@ -219,8 +215,6 @@ const SearchBM25ConditionCandidatesNameForTest = searchBM25ConditionCandidatesNa
 var SearchBM25ConditionWordsQueryForTest = searchBM25ConditionWordsQuery
 
 const SearchBM25CountIndexForTest = searchBM25CountIndex
-
-var SearchBM25CountSQLForTest = searchBM25CountSQL
 
 func SearchBM25DepthsCandidatesForTest(v *searchBM25Depths) *int { return &v.candidates }
 
@@ -245,12 +239,6 @@ const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
 
 var SearchBM25OwnerFilterOfForTest = searchBM25OwnerFilterOf
-
-func SearchBM25ParamsCountForTest(v *searchBM25Params) int { return v.count }
-
-var SearchBM25ParamsForForTest = searchBM25ParamsFor
-
-type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
@@ -540,7 +528,7 @@ const SearchStepAsksAtCutForTest = searchStepAsksAtCut
 
 const SearchStepDisplayForTest = searchStepDisplay
 
-var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (apidisplaymodel.SearchResponse, error) {
+var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (SearchPageForTest, error) {
 	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
 }
 
@@ -566,6 +554,14 @@ var SearchTraceStartForTest = (*SearchTrace).start
 
 var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 
+// SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
+// SearchAsOfWordsQueryForTest's text.
+func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
+	var words core.RankedWords
+	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
+	return words.Encoded(), err
+}
+
 func SearchTraceStatementForTest(v *SearchTrace) *searchStepClock { return &v.statement }
 
 func SearchTraceStepsForTest(v *SearchTrace) []SearchStep { return v.steps }
@@ -585,8 +581,6 @@ const SearchViewerForTest = searchViewer
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
-
-const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
 
@@ -669,8 +663,6 @@ func PageItemsAsksForTest(results []displaymodel.SearchResult) []string {
 func RelatedMatchesIdsForTest(v *RelatedMatches) *[]string { return &v.ids }
 
 func RelatedMatchesKindsForTest(v *RelatedMatches) *[]string { return &v.kinds }
-
-func RelatedMatchesRanksForTest(v *RelatedMatches) *[]float64 { return &v.ranks }
 
 func RelatedRecordReasonForTest(v *RelatedRecord) *string { return &v.Reason }
 
@@ -981,6 +973,8 @@ var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
+const MeaningArmsExportFailedLineForTest = meaningArmsExportFailedLine
+
 const MeaningArmsLockWaitForTest = meaningArmsLockWait
 
 var MeaningArmsUnreadSQLForTest = meaningArmsUnreadSQL
@@ -1116,6 +1110,37 @@ const SearchStepSlowestExactForTest = searchStepSlowestExact
 const SearchStepSlowestWalkForTest = searchStepSlowestWalk
 
 type SearchWindowForTest = searchWindow
+
+const SearchStepRerankForTest = searchStepRerank
+
+type SearchPageForTest = searchPage
+
+type SearchPageFieldsForTest struct {
+	SearchResponse displaymodel.SearchResponse
+	Inputs         []rerank.Input
+	PassageIDs     []string
+	Leads          int
+}
+
+func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
+	return &searchPage{SearchResponse: f.SearchResponse, inputs: f.Inputs, passageIDs: f.PassageIDs, leads: f.Leads}
+}
+
+func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
+
+func SearchRerankingFinishPageForTest(r core.SearchReranking, ctx context.Context, params SearchParameters, page *searchPage) error {
+	return searchReranking(r).finishPage(ctx, params, page)
+}
+
+var (
+	BestRerankPassageForTest             = bestRerankPassage
+	RerankOpeningForTest                 = rerankOpening
+	RerankPassagesForTest                = rerankPassages
+	RerankTermsForTest                   = rerankTerms
+	SearchPageExcerptRerankInputsForTest = (*searchPage).excerptRerankInputs
+)
+
+var SearchKeyProjectsAloneForTest = searchKeyProjectsAlone
 
 func NewSearchExactNumberSourceForTest(fields core.SearchExactNumberSourceFieldsForTest) *searchExactNumberSource {
 	return &searchExactNumberSource{fields: fields.Fields, id: fields.Id, kind: fields.Kind}

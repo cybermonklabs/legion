@@ -5,6 +5,7 @@ export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
+export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -71,6 +72,7 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export { DragHandle, type DragHandleProps } from "./DragHandle";
 export type { DialogPlacement } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
@@ -94,6 +96,8 @@ export {
   Listbox,
   ListboxAction,
   type ListboxActionProps,
+  ListboxGroup,
+  type ListboxGroupProps,
   type ListboxMark,
   ListboxOption,
   type ListboxOptionProps,
@@ -107,6 +111,7 @@ export {
   isPopupStop,
   NOTICE_LAYER,
   POPUP_IN_MODAL,
+  PopupContainer,
   type RestoreFocus,
   usePopupLayer,
 } from "./layers";

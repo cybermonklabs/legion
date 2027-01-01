@@ -15,6 +15,7 @@ import (
 )
 
 func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name               string
 		resumed            bool
@@ -27,6 +28,7 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 		{name: "when the tester returned work to acceptance", returnToAcceptance: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPreparedPlacementFixture(t)
 			plan := f.body["plan"].(map[string]any)
 			tasks := plan["tasks"].([]map[string]any)

@@ -657,6 +657,7 @@ Dispatch read them, delete the files, then install every App from
   - `sandboxes`: create, get, list, watch, patch, delete; `sandboxes/status`: get;
   - `secrets`: create, delete, update, get (never list);
   - `pods`: get, list, watch; `pods/log`: get;
+  - `pods/eviction`: create, so a due image update evicts a worker pod by its UID;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
   - `events`: list, and create for the `KeptVolumeLimitReached` Event that
@@ -666,7 +667,9 @@ Dispatch read them, delete the files, then install every App from
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
-  both.
+  both. An eviction goes through the pod's disruption budgets and admission; an admission policy
+  in the namespace must refuse an eviction of a pod of another project
+  (`docs/kubernetes/rbac-the-go-daemon-needs.md` in the repository, "An eviction stays in its project").
 - **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
   block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
   `model-gateway-callers`, in the cluster where the model gateway reads it. It has no create, no
@@ -918,6 +921,10 @@ What each part is for:
   `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
+  Arrange `default_steps` so a later task checks each implementation in the generated plan.
+  `legion config check` reports a missing check.
+  At startup Legion logs the same warning and continues work on plans it has already selected.
+  It tells an issue's architect why it cannot select an unchecked default plan.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
   One opened from a pull request gets only its owner's acceptance, which merges that pull request.
   Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
@@ -1049,7 +1056,7 @@ What each part is for:
   The line contains no command or key.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
   No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
-  A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
+  Dispatch reads those approvals itself, so nothing registers a step.
   The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
   A list naming one step twice, and any other word, is refused at load.
   A list naming `decisions` is refused too: that step is gone, decisions are nodes of the spec, and the spec step holds them.
@@ -1308,9 +1315,11 @@ What each part is for:
   set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
   `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
   production check, which only an earlier release opened.
-- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
-  waits for its roles; decimals are allowed.
-  A repository cache that is not ready can keep the pod past that bound.
+- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
+  waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
+  It does not end the release's wait for a started agent whose task is unfinished, which has no
+  time limit.
+  Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
@@ -1332,9 +1341,10 @@ What each part is for:
   move into `merging` in that run takes it, so only that move's start of the merger is marked. The
   daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
   or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
-  the start or the claim is over. A daemon restart or a project pause can keep the merger in the first queue.
-  The start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
-  that start's work. A sign-off an earlier release made counts only where the store's records
+  the start or the claim is over.
+  A daemon restart or a project pause can keep the merger in the first queue.
+  The launch keeps that priority only while the issue stands in `merging` on the work that called for it.
+  A sign-off an earlier release made counts only where the store's records
   prove it outstanding; where they prove neither that nor its use, the merger's start gets no
   sign-off priority, though a waiting message or a charged death still puts it first, and the log
   names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
@@ -1371,7 +1381,7 @@ What each part is for:
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
   turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
-  also names its original join time (`joinedAt`). A restored launch also names `KeptPlace`.
+  also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
   A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
   one stands; a restored first-queue position whose old reason cleared names none.
 
@@ -1944,10 +1954,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    role at the start of its phase.
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
-   When an issue leaves the workflow (a move to `backlog` or `icebox`), when a claim moves to
-   another tree, at a project pause
-   and at a root agent's exit, the daemon ends the session and keeps it; when the desired state
-   wants the agent again, it starts it, resuming its saved conversation where one is kept.
+   The daemon ends and keeps the session when an issue leaves the workflow, a claim moves to another tree, or a root agent exits.
+   When the desired state wants the agent again, the daemon starts it and resumes its saved conversation where one is kept.
    A boot session-name conflict fails the claim.
    A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
    A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
@@ -2295,11 +2303,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   made none),
   `designGate` (`currentVersion`, `approvedVersion`) with `gatedSteps` beside it
   (one entry per gated step: `step`, `artifactId`, `currentVersion`, `approvedVersion`, `status`
-  — `unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-  `pending_on_basis` — `changesReason`, and on the last two words `basis`: the ancestor `issue`,
-  its `artifactId`, the `version`, and `approver` and `approvedAt` for an approval or `askId` for a
-  request; `open_on_basis` is a step open on a person's approval of an ancestor's document, and its
-  `approvedVersion` is the root's version that its architect registered, which no person approved;
+  — `unregistered`, `waiting`, `approved`, `changes_requested`, and, recorded before this release
+  only, `open_on_basis` or `pending_on_basis` — `changesReason`, and on the last two words `basis`:
+  the ancestor `issue`, its `artifactId`, the `version`, and `approver` and `approvedAt` for an
+  approval or `askId` for a request; `open_on_basis` is a step open on a person's approval of an
+  ancestor's document, and its `approvedVersion` is the root's version that the step was recorded
+  at, which no person approved;
   `pending_on_basis` is a step closed until a person approves the ancestor's version that the open
   request names; a pod whose plugin is older than these fields gets no `treeRuns`, and no
   `gatedSteps` on an issue with a step on a basis), for a root in `awaiting_person`
@@ -2522,9 +2531,9 @@ The daemon keeps no pod because no reader can read its workspace.
 It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
 When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod unless a hold stands, such as a paused project or a role in a turn.
 That close ends the issue's sessions and deletes the issue's Sandbox, and the pod and its disk go with it.
-`legion project release` still reads each pod, and it also deletes a pod whose read failed or could not be made (`deleted_read_refused` or `deleted_unread`).
+`legion project release` reads no workspace either, and deletes each pod of the project with its disk.
 So work that only the pod's disk holds goes with the pod.
-If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow.
+If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow or its project is released.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
 
 ## Replay or discard a message the intake gave up

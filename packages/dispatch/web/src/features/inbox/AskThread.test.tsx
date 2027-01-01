@@ -14,21 +14,27 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
   answerStoppedRolePicker,
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
@@ -56,6 +62,7 @@ import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
+import { askCommentRequest } from "./ask-comment";
 import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
 
@@ -548,6 +555,29 @@ test("a reply goes as written and its landing empties the box, and whitespace al
   }
 });
 
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Dispatch answers FORBIDDEN", status: 403 },
+  { code: "ISSUE_CLOSED", offered: 1, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+  { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
+])(
+  "a reply that Dispatch refuses with $code offers $offered Retry, beside the box and in Pending changes",
+  async ({ code, offered, said, status }) => {
+    answerIssueComments().mockImplementation(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    const client = signedInClient();
+    const view = render(replyPage(client));
+    try {
+      await pressReply(view, "Shipped on Friday.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(said);
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+    }
+  }
+);
+
 test("Reply stays held for a picture that still uploads after the reader left the question and came back", async () => {
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
@@ -864,6 +894,36 @@ test("a thread row read again with its issue unchanged draws none of the thread'
     drawnReplies.mockRestore();
   }
 });
+
+test.each([...KEPT_ORDERS])(
+  "a reply kept over a reload says in its thread what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Reply on “Which way round?”",
+      request: askCommentRequest(answeredAsk, "Shipped on Friday."),
+      subject: `reply:${answeredAsk.id}`,
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(replyPage(client));
+    try {
+      const note = await screen.findByText(S3_REPLY);
+      const line = note.closest("section, article, form") ?? view.container;
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed your reply: it may have been posted.",
+          place: () => line as HTMLElement,
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
+  }
+);
 
 for (const second of SECOND_PRESSES) {
   test(`Ctrl+Enter pressed twice ${second} in the Reply box sends one reply, and a refusal gives its words back once`, async () => {

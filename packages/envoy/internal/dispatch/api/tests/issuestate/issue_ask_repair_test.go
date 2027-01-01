@@ -321,6 +321,59 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	}
 }
 
+func TestARepairOfAnIssuesAsksWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Repaired while it is busy", "A spec.\n")
+	ask := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+	testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+	closer := apitest.RepairActor("session-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	published, unsubscribe := f.Deps.Events.Subscribe()
+	defer unsubscribe()
+	storetest.RequireWaitWithoutConnection(t, f.Database, store.IssueOwner(issue.Key), "the repair", func(ctx context.Context) error {
+		repair, err := testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		if err == nil && repair.Withdrawn != 1 {
+			err = fmt.Errorf("the repair answered %+v, want one ask withdrawn", repair)
+		}
+		return err
+	})
+	testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
+	if count := apitest.AskEventCount(t, f.Database, ask, "ask.resolved"); count != 1 {
+		t.Errorf("the ask has %d ask.resolved events, want 1", count)
+	}
+	resolved := 0
+	for len(published) > 0 {
+		if event := <-published; event.Type == "ask.resolved" {
+			resolved++
+		}
+	}
+	if resolved != 1 {
+		t.Errorf("the broker's subscriber got %d ask.resolved events, want 1", resolved)
+	}
+}
+
+func TestAPassOfTheRepairLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	closer := apitest.RepairActor("session-closer")
+	issues := make([]string, 3)
+	for index, project := range []string{"BUSYA", "BUSYB", "FREE"} {
+		issue := apitest.CreateInteractionIssue(t, f.Handler, project, "Repaired after two busy ones", "A spec.\n")
+		apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+		testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+		closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+		issues[index] = issue.Key
+	}
+	storetest.RequireOneTimeToGiveWay(t, f.Database, store.IssueOwner(issues[0]), store.IssueOwner(issues[1]), func(ctx context.Context) error {
+		repair, err := testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		if err == nil && repair.Withdrawn != len(issues) {
+			err = fmt.Errorf("the repair answered %+v, want %d asks withdrawn", repair, len(issues))
+		}
+		return err
+	})
+}
+
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)

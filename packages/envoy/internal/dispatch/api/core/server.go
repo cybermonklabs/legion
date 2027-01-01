@@ -1498,7 +1498,7 @@ func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
 }
 
-// decodeJSONWithin is decodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
+// DecodeJSONWithin is DecodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
 // past limit bytes is tooLarge, the 413 that route answers one with.
 func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) error {
 	body, err := ReadJSONBody(r, value, limit, tooLarge)
@@ -1678,10 +1678,17 @@ func (s *Server) AppendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // stores nothing, and loses no tree by it: such an event carries a text its own write already
 // stored.
 func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
+	s.PublishUnnamed(ctx, committed...)
+	events.ObserveCommitted(ctx, committed...)
+}
+
+// publishUnnamed is publish for events that the write's answer does not name: write_recipients
+// lists neither their ids nor whom they reach. A reply publishes so the receipt of the attempt it
+// answers, since its answer names whom the reply itself reaches.
+func (s *Server) PublishUnnamed(ctx context.Context, committed ...model.Event) {
 	for _, event := range committed {
 		s.Deps.Events.Publish(event)
 	}
-	events.ObserveCommitted(ctx, committed...)
 	s.StoreEventDisplayTrees(ctx, committed)
 }
 

@@ -19,7 +19,7 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in its place among the ways back of a rollback to a release that does not hold
+-- database stopped, in a rollback to a release that does not hold
 -- this migration. This way back deletes
 -- only this migration's schema_version row, so the roll forward applies this file again: a cleared
 -- snapshot is not restored, and that loses nothing, because the release before reads a stacked

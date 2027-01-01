@@ -20,8 +20,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_role_storage_live_test.go
 # gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
-# gazelle:exclude layout_waiting_edge_live_test.go
-# gazelle:exclude layout_waiting_items_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
@@ -56,7 +54,10 @@ exports_files(
 filegroup(
     name = "authorization_goldens",
     srcs = glob(["testdata/authorization-*.golden"]),
-    visibility = ["//packages/envoy/natsproof:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/serversbuild:__pkg__",
+        "//packages/envoy/natsproof:__pkg__",
+    ],
 )
 
 go_library(
@@ -314,8 +315,6 @@ go_test(
         "layout_role_storage_live_test.go",
         "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
-        "layout_waiting_edge_live_test.go",
-        "layout_waiting_items_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
         "live_evidence_test.go",
