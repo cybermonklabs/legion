@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -83,9 +84,9 @@ var natsSettings = declareSettingGroup(settingGroup{
 
 const (
 	machineIDSetting       = "ENVOY_MACHINE_ID"
-	deliveryListener       = "listener"
-	roleDeliverySetting    = "DISPATCH_ROLE_DELIVERY"
-	roleDeliveryService    = "service"
+	deliveryListener       = envconf.DeliveryListener
+	roleDeliverySetting    = envconf.RoleDeliverySetting
+	roleDeliveryService    = envconf.RoleDeliveryService
 	sessionDeliverySetting = "DISPATCH_SESSION_DELIVERY"
 	sessionDeliveryEnvoy   = "envoy"
 )

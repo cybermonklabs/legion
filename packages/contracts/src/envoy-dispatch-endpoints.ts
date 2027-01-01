@@ -254,7 +254,7 @@ export const SessionsSuccessorsAnswerSchema = /* @__PURE__ */ lazySchema(
 );
 
 export const SessionRolesSchema = /* @__PURE__ */ lazySchema("SessionRolesSchema", () =>
-  z.object({ session_id: text(), roles: z.array(text()) })
+  z.object({ session_id: text(), roles: z.array(text()).min(1) })
 );
 
 export const UnregisteredSessionSchema = /* @__PURE__ */ lazySchema(
@@ -265,7 +265,6 @@ export const UnregisteredSessionSchema = /* @__PURE__ */ lazySchema(
       title: z.string(),
       capabilities: z.array(z.string()),
       last_seen: z.number().int().min(0),
-      roles: z.array(text()),
     })
 );
 
@@ -274,7 +273,7 @@ export const SessionsRolesAnswerSchema = /* @__PURE__ */ lazySchema(
   () =>
     z.discriminatedUnion("outcome", [
       answered("roles", {
-        registered: z.array(SessionRolesSchema),
+        sessions: z.array(SessionRolesSchema),
         unregistered: z.array(UnregisteredSessionSchema),
       }),
       DispatchBadRequestSchema,

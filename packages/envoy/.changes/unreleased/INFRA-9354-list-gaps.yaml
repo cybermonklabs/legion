@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  While a listener fills its copy of the known sessions again after a lost connection, it no longer hides
-  an agent that works without a registration. `GET /v1/sessions?include=unresponsive` left such an agent
-  out, and a read of it or a send to it answered "no live session". All three answer 503 now until the copy
-  is filled, so Dispatch tries again.
-time: 2027-01-01T09:45:00Z
-custom:
-  Issue: INFRA-9354

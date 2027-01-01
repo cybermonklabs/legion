@@ -86,7 +86,7 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, session := range answer.(listenerwire.SessionsRolesAnswer).Registered {
+			for _, session := range answer.(listenerwire.SessionsRolesAnswer).Sessions {
 				byEndpoint[session.SessionID] = slices.Sorted(slices.Values(session.Roles))
 			}
 			if !maps.EqualFunc(byEndpoint, want, slices.Equal) {

@@ -14,7 +14,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -196,14 +195,11 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if state != session.Gone {
 			continue
 		}
-		record, shown, err := d.recordOf(id)
-		if shown {
-			shown, _, err = hold.showsRecord(d.known, id, entry, record, true)
-		}
+		record, recorded, _, err := hold.stoppedRecord(d.known, id, entry, true)
 		if err != nil {
 			return nil, err
 		}
-		if !shown {
+		if !recorded {
 			if query.IDs != nil && hold.blind() {
 				return nil, errPrivateProjectsUnknown
 			}
@@ -318,10 +314,6 @@ func writeListedWithoutEntryError(w http.ResponseWriter, err error) {
 		probeUnread(w, unread.sessionID, unread.err)
 		return
 	}
-	if errors.Is(err, kvwatch.ErrRefilling) {
-		writeListRefilling(w)
-		return
-	}
 	writePrivateHoldError(w, err)
 }
 
@@ -330,10 +322,7 @@ type soughtSession struct {
 	state    session.State
 	known    session.KnownSession
 	recorded bool
-	// recordErr is why nobody knows whether the session has a record. An answer that rests on the record
-	// must not say "not found" then.
-	recordErr error
-	unseen    error
+	unseen   error
 }
 
 func unseenSession(why error) soughtSession {
@@ -389,17 +378,6 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 	return read, readState, err
 }
 
-// recordOf is the record of sessionID that a route answers from. A store that never opened gives a route no
-// record, as the WARN of its open says. While the copy of an opened one fills again, nobody knows which
-// sessions have a record, so that is an error.
-func (d *listenerDeps) recordOf(sessionID string) (session.KnownSession, bool, error) {
-	record, recorded, err := d.known.Lookup(sessionID)
-	if !errors.Is(err, kvwatch.ErrRefilling) {
-		err = nil
-	}
-	return record, recorded, err
-}
-
 func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
 	if err == nil {
 		unseen := hold.unseen(sessionID, entryScope(entry))
@@ -414,8 +392,7 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	known, recorded, recordErr := d.recordOf(sessionID)
-	shown, hidden, hideErr := hold.showsRecord(d.known, sessionID, entry, known, recorded)
+	known, recorded, hidden, hideErr := hold.stoppedRecord(d.known, sessionID, entry, false)
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err
@@ -423,8 +400,6 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return unseenSession(hideErr), err
 	case hideErr != nil:
 		return soughtSession{}, hideErr
-	case !shown:
-		known = session.KnownSession{}
 	}
-	return soughtSession{entry: entry, state: state, known: known, recorded: shown, recordErr: recordErr}, err
+	return soughtSession{entry: entry, state: state, known: known, recorded: recorded}, err
 }
