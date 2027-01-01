@@ -38,7 +38,7 @@ import (
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
-// recorded (model.Actor.Recorded), or the person actingPerson answers. What a caller may see is
+// recorded (model.Actor.Recorded), or the person ActingPerson answers. What a caller may see is
 // read off the request's credential - its list of projects, and whether the broker proved its
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
@@ -56,11 +56,13 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // Resolve answers its list as Viewer.Lists. Its parameters are $1 the person (null for a credential that names
 // none), $2 whether the credential is a broker token, whose person reads as a full member when no
 // people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
-// an agent credential rather than a browser, $4 its list of projects (null or empty for none), and
-// $5 whether it listed projects and may reach none of them any more.
+// an agent credential rather than a browser, $4 its list of projects (null or empty for none),
+// $5 whether it listed projects and may reach none of them any more, and $6 the project of a Legion
+// daemon's own token (DaemonProject), null for every other credential.
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
-// has no person's limit) and the credential's list covers it. A browser is covered everywhere. For
+// has no person's limit) and the credential's list covers it. A daemon's own project passes whoever
+// the person of its token is: the token acts for the project. A browser is covered everywhere. For
 // every other caller this is CredentialCovers in SQL: a restricted member's credential that lists
 // projects, for those alone, and for none where it lost its whole list; and every other credential
 // for each public project and each private one it lists. TestTheListRuleIsOneInGoAndSQL holds the
@@ -75,8 +77,8 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // present projects. Resolve's other access tables have no shadows.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
-		from (values ($1::text, $2::boolean, $3::boolean, $4::text[], $5::boolean))
-			as credential(person, broker, agent, listed, lost)
+		from (values ($1::text, $2::boolean, $3::boolean, $4::text[], $5::boolean, $6::text))
+			as credential(person, broker, agent, listed, lost, own)
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
 
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
@@ -101,7 +103,7 @@ var visibleProjectsForCredential = `
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
-				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
+				(viewer.person is null or p.key = credential.own or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
 				and ((viewer.person is not null and not credential.agent)
 					or case when viewer.restricted and (viewer.listed or viewer.lost)
 						then p.key = any(credential.listed)
@@ -123,7 +125,7 @@ func ResolveArgumentSQL(parameter string) string {
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
 		'issued', credential.issued)
 		from jsonb_to_record(` + parameter + `::jsonb)
-			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, issued text[])
+			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, own text, issued text[])
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
 			as resolved(sees, restricted, private, keep_list))`
 }
@@ -141,6 +143,7 @@ type visibilityCredential struct {
 	Agent   bool     `json:"agent"`
 	Listed  []string `json:"listed"`
 	Lost    bool     `json:"lost"`
+	Own     *string  `json:"own"`
 	Issued  []string `json:"issued"`
 }
 
@@ -521,7 +524,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
 // every party is a session, and every session party passes both SessionClause and
 // SessionContentClause. A party "reader:session:<id>" excuses that session from seeing the others
-// (MessagePartiesSQL); it is no party itself, and the session's person is not excused.
+// (DirectMessageClause); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
@@ -605,16 +608,19 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 	if actor.Kind == "session" && actor.ID != "" {
 		credential.Session = &actor.ID
 	}
+	if project, daemon := DaemonProject(actor.Credential); daemon {
+		credential.Own = &project
+	}
 	return credential, nil
 }
 
 // Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
-// caller as optionalActor resolved it, with its credential: one that carries none is refused with
+// caller as OptionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser when it is a person at their own sign-in: one
 // acting with no agent, or a run of the command bar started there, which no token, session or list
-// bounds. A person-scope token acting for its person (actingPerson) is a user that carries an act,
+// bounds. A person-scope token acting for its person (ActingPerson) is a user that carries an act,
 // and it sees what its own list lets it see, never everything its person sees.
 //
 // A list decides what its credential reads (CredentialCovers): for a restricted member's
@@ -646,7 +652,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Lost).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Lost, credential.Own).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
@@ -677,16 +683,20 @@ func Span(ctx context.Context) (end func()) {
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
-// (model.Actor.SameCredential), a credential on both or on neither, the same list, the same
-// lost projects, a broker's session on both or on neither, and a browser, as Resolve tells one
-// from an agent, on both or on neither.
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, the same lost
+// projects, a broker's session on both or on neither, the same project of a Legion daemon or none
+// (DaemonProject), and a browser, as Resolve tells one from an agent, on both or on neither.
 func ResolvesAlike(a, b model.Actor) bool {
 	if !a.SameCredential(b) || readsAsAgent(a) != readsAsAgent(b) || (a.Credential == nil) != (b.Credential == nil) {
 		return false
 	}
-	return a.Credential == nil ||
-		slices.Equal(a.Credential.Projects, b.Credential.Projects) && slices.Equal(a.Credential.LostProjects, b.Credential.LostProjects) &&
-			(a.Credential.Session == "") == (b.Credential.Session == "")
+	if a.Credential == nil {
+		return true
+	}
+	ofA, _ := DaemonProject(a.Credential)
+	ofB, _ := DaemonProject(b.Credential)
+	return slices.Equal(a.Credential.Projects, b.Credential.Projects) && slices.Equal(a.Credential.LostProjects, b.Credential.LostProjects) &&
+		(a.Credential.Session == "") == (b.Credential.Session == "") && ofA == ofB
 }
 
 // CallerKey is a text that two callers share only where Resolve reads them as one caller (ResolvesAlike).
@@ -731,7 +741,7 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 		viewer.Session = recorded.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil), false).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil), false, nil).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
