@@ -46,7 +46,7 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				}
 				subject, err := native.DispatchEndpointSubject(endpoint, dispatchIdentity)
 				require.NoError(t, err)
-				heard := make(chan struct{}, 1)
+				heard := make(chan struct{}, 2)
 				require.NoError(t, client.AwaitReplies(testwait.Context(t)))
 				ctx := testwait.Context(t)
 				if cause == "timeout" {
@@ -94,6 +94,10 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 					require.Empty(t, heard)
 				} else {
 					testwait.Receive(t, "the endpoint to hear the request", heard)
+					if cause == "busy" {
+						testwait.Receive(t, "the busy endpoint to hear the request again", heard)
+					}
+					require.Empty(t, heard, "a request goes out again after the answer busy alone")
 				}
 				switch cause {
 				case "timeout":
@@ -125,6 +129,29 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 			})
 		}
 	}
+	t.Run("busy once", func(t *testing.T) {
+		t.Parallel()
+		hub := testnats.StartGranted(t)
+		client, service := connectSessions(t, hub.AdminURL, ""), testnats.Connect(t, hub.AdminURL)
+		subject, err := native.DispatchEndpointSubject(native.DispatchEndpointInterestsList, dispatchIdentity)
+		require.NoError(t, err)
+		asked := 0
+		_, err = service.Subscribe(subject, func(request *nats.Msg) {
+			asked++
+			answer := map[string]any{"request_id": listenerwire.ReadDispatchRequestNames(request.Data).RequestID}
+			if asked == 1 {
+				answer["outcome"], answer["reason"], answer["error"], answer["retry_after_ms"] = "unavailable", "busy", "too many requests", 1
+			} else {
+				answer["outcome"], answer["interests"] = "interests", []any{}
+			}
+			body, _ := json.Marshal(answer)
+			_ = request.Respond(body)
+		})
+		require.NoError(t, err)
+		require.NoError(t, service.Flush())
+		_, err = client.Follows(testwait.Context(t), "notifications.example")
+		require.NoError(t, err)
+	})
 	t.Run("no presence bucket", func(t *testing.T) {
 		t.Parallel()
 		hub := testnats.StartGranted(t)

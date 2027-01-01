@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -140,9 +141,23 @@ func dispatchAnswerError(id, echoed, outcome, reason, words string, retry int64)
 	return nil
 }
 
-func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {
+// callDispatch asks once more where the endpoint was busy. It did nothing for the first request, and a
+// burst of requests is over, or another pod answers, by the time that it names.
+func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchCallWindow)
 	defer cancel()
+	answer, err := askDispatch(ctx, s, endpoint, request, acts, decode, verdict)
+	var unavailable *ErrUnavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != listenerwire.DispatchUnavailableBusy {
+		return answer, err
+	}
+	if clock.Real().Sleep(ctx, unavailable.RetryAfter) != nil {
+		return answer, err
+	}
+	return askDispatch(ctx, s, endpoint, request, acts, decode, verdict)
+}
+
+func askDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return answer, &ErrBadRequest{Words: err.Error()}
