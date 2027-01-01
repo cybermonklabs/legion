@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -63,7 +64,7 @@ type IssueStream struct {
 	issues         []displaymodel.IssueSummary
 	gzipped        bool
 	parts          []issueStreamPart
-	member         *core.GzipMember
+	member         *wirekit.GzipMember
 	origins        *core.StreamOrigins
 	began, flushed bool
 	written        int
@@ -217,7 +218,7 @@ func (stream *IssueStream) encode(issues []displaymodel.IssueSummary, last bool)
 	if stream.parts == nil {
 		stream.parts = make([]issueStreamPart, min(max(len(issues)/issueStreamPartMinimum, 1), issueStreamParts))
 		if stream.gzipped && len(stream.parts) > 1 {
-			stream.member = &core.GzipMember{}
+			stream.member = &wirekit.GzipMember{}
 		}
 	}
 	count := len(stream.parts)
@@ -260,8 +261,8 @@ func (part *issueStreamPart) encode(issues []displaymodel.IssueSummary, opens, c
 
 func (part *issueStreamPart) deflate(closes bool) {
 	part.deflated.Reset()
-	writer := core.AcquireDeflater(&part.deflated)
-	defer core.ReleaseDeflater(writer)
+	writer := wirekit.AcquireDeflater(&part.deflated)
+	defer wirekit.ReleaseDeflater(writer)
 	_, _ = writer.Write(part.text.out)
 	if closes {
 		_ = writer.Close()

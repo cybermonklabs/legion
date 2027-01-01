@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -362,8 +363,8 @@ func newCommentList(stamp core.CommentListStamp, createdAt time.Time, rows []*co
 func compressCommentListPiece(rows []*core.CommentListRow, first bool, textLen int) core.CommentListPiece {
 	var deflated bytes.Buffer
 	deflated.Grow(textLen/8 + 64)
-	writer := core.AcquireDeflater(&deflated)
-	defer core.ReleaseDeflater(writer)
+	writer := wirekit.AcquireDeflater(&deflated)
+	defer wirekit.ReleaseDeflater(writer)
 	core.WriteCommentListText(writer, rows, first)
 	_ = writer.Flush()
 	return core.CommentListPiece{Rows: rows, First: first, TextLen: textLen, Deflated: deflated.Bytes()}
