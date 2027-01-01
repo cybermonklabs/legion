@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -91,7 +92,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
+	routing.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
 }
 
 func authorizeTaskWait(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, writer core.IssueWriter, proof report.TaskWaitProof, declaring bool) error {

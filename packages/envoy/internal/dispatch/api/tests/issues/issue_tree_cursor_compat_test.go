@@ -371,7 +371,7 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 			otherRef := apitest.QmArtifactRefKey(t, database, other.ID)
 			var want []string
 			for range 51 {
-				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the long document", created, http.StatusCreated)
@@ -456,7 +456,7 @@ func TestTreeCheckpointAnswersAHiddenDocumentAsAnAbsentOne(t *testing.T) {
 	for _, name := range []string{"reserved", "retired", "deleted"} {
 		ids[name] = testserver.CreateIssueDocument(t, handler, issue, name+".md", "The "+name+" document.\n").ID
 	}
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
 		map[string]any{"on": "dispatch://" + issue, "kind": "trade-off"}, "alice")
 	apitest.RequireTaken(t, "invoke a lens on the issue", invoked, http.StatusCreated)
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked).ID

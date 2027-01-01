@@ -14,7 +14,7 @@ type askRewriteStreamQuery struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "GET /api/v2/asks/{id}/rewrite accepting text/event-stream takes the place of this route. " +

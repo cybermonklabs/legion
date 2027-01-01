@@ -416,8 +416,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+			if _, err := tx.Exec(ctx, windowFactsInsert, source.repo, number, sha); err != nil {
 				return err
 			}
 		}

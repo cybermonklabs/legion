@@ -118,7 +118,7 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 	fixture := readFixture[map[string]any](t, "verdict-time", "pass")
 	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
 	var byEnded atomic.Int64
-	standIn := verdictTimeStandIn(t, fixture, (standInShape{}).beforeLabelWriter(), &byEnded)
+	standIn := verdictTimeStandIn(t, fixture, (standInShape{}).withoutLabelJournal(), &byEnded)
 	defer standIn.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -150,8 +150,8 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 	defer func() { requestClock = previous }()
 	record := filepath.Join(t.TempDir(), "record.json")
 	var stdout, stderr bytes.Buffer
-	code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", gateway.URL,
-		"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, &stdout, &stderr)
+	code := run(ctx, append([]string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", gateway.URL,
+		"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 	mu.Lock()
 	reads, most := 0, 0
 	for _, n := range refused {

@@ -13,6 +13,9 @@
     },
     "repository": {
       "type": "string"
+    },
+    "result_id": {
+      "type": "string"
     }
   },
   "required": [

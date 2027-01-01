@@ -42,7 +42,7 @@ func TestABootedCommandClaimDropsAnOldRelaunchWithoutALivingProcess(t *testing.T
 	}
 	defer release()
 	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(ctx, st, []supervise.Claim{m.Claim()}, registry); err != nil {
+	if err := restoreAgentRuns(ctx, st, []supervise.Claim{m.Claim()}, registry, newTaskwayRuns()); err != nil {
 		t.Fatal(err)
 	}
 	if _, held := registry.AgentRun(worker); held {

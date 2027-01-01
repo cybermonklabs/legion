@@ -93,11 +93,11 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	(*api.ServerBrokerRoutesForTest(served)) = api.ServerMountBrokerReplaysForTest(served, routes)
 	legacy, modern, unrelated = routes[0], routes[1], routes[2]
 	for _, route := range []core.ApiRouteForTest{legacy, modern} {
-		if !(*api.ServerBrokerRoutesForTest(served))[route.Method+" "+route.Pattern] || route.Replay == nil {
+		if !(*api.ServerBrokerRoutesForTest(served))[route.Method+" "+route.Pattern] || core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&route.Recovery)) == nil {
 			t.Fatalf("%s %s has no broker replay derived from its v2 declaration", route.Method, route.Pattern)
 		}
 	}
-	if (*api.ServerBrokerRoutesForTest(served))[unrelated.Method+" "+unrelated.Pattern] || unrelated.Replay != nil {
+	if (*api.ServerBrokerRoutesForTest(served))[unrelated.Method+" "+unrelated.Pattern] || core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&unrelated.Recovery)) != nil {
 		t.Fatal("a successor with another method acquired the broker replay")
 	}
 	runs := 0

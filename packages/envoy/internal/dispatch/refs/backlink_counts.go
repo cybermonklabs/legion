@@ -297,8 +297,8 @@ func blockRefCarries(fromKind, alias string) string {
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
 // store adds its kinds here, so the arm and the announcement read one list; a relation the view
 // answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
-// alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
-// there and then in storeArmPlacements (graph.go). A kind with no pointer
+// alone, which storeArmPointers (edge_statement.go) reads from graphstore.PointerKinds, and a placement
+// there and then in storeArmPlacements (edge_statement.go). A kind with no pointer
 // rule, such as changed_by_run, goes into storeArmPointers itself.
 //
 // The announcement names a kind alone, and part_of in it is no claim about every part_of the store
@@ -307,8 +307,8 @@ func blockRefCarries(fromKind, alias string) string {
 // and a block's membership of its document stays in_document.
 func TupleKinds() []string {
 	kinds := slices.Concat([]string{
-		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
-		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
+		graphstore.TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
+		graphstore.TupleFollowedBy, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
 	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
@@ -794,16 +794,14 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
 	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)), then the blocks table's primary key for the join. The
-	// join keeps the view's position filter (itemBlockLinks, itemBlockCurrent): a link a block
-	// holds is listed while that block is one of the item's current ones, and the count copies
-	// the view's answer rather than correcting it.
+	// (to_kind, to_id, (<item>::text)).
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
-		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
+		tables, _ := item.tables()
+		arms = append(arms, arm(tables.refs+` r`, `true`,
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
@@ -856,7 +854,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
-		`t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`t.kind <> '`+graphstore.TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
 		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
@@ -866,7 +864,7 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
+	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+graphstore.TupleShaped+`'`, "")
 }
 
 // carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a

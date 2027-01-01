@@ -946,18 +946,30 @@ func ProofFrontier(projects []string) (Permissions, error) {
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
 // StepDown moves a leader and does nothing else, for a person who repairs a hub on which a stream or a
-// reader stands still. Fan-out's liveness store has no reader of its own.
+// reader stands still: the leader of the notification stream, of each store of the native message path, and of
+// the readers of those that have durable ones. Fan-out's liveness store has no reader of its own. It is one
+// grant for every server: where a store does not stand, its entry reaches nothing.
 func StepDown() Permissions {
-	return built(Permissions{
-		Publish: []string{
-			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
-			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
-			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + native.FanoutBucket,
-			jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
-			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + topology.FanoutLivenessBucket,
-		},
-		Subscribe: []string{StepDownInbox + ".>"},
-	})
+	publish := []string{
+		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
+	}
+	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
+	for _, bucket := range []string{
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket,
+		native.FanoutBucket, topology.FanoutLivenessBucket,
+	} {
+		streams = append(streams, kvStream+bucket)
+	}
+	for _, stream := range streams {
+		publish = append(publish, jsAPI+"STREAM.LEADER.STEPDOWN."+stream)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{StepDownInbox + ".>"}})
 }
 
 const OSSVFindInbox = "_INBOX_ossv_find"
@@ -1098,8 +1110,9 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
 // consumer's info there, a session's selection record with the info of its store
 // (consumernames.SessionBucket), its interests and its known-session record. Each read is the
-// leader's, since a move is decided on what the stream holds now. It holds no consumer create,
-// delete, pull or ack, no mailbox, no direct get and no publish on a notification topic.
+// leader's, since a move is decided on what the stream holds now. It asks the read service to end
+// the list of any session (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull
+// or ack, no mailbox, no direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
@@ -1111,6 +1124,7 @@ func SessionMove() Permissions {
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
 	}
+	publish = append(publish, catchupMoveEnds)
 	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
 }
 
@@ -1136,6 +1150,16 @@ const CalloutUserLife = natscred.LoginLife
 // account that serves the request.
 const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
+// AuditAccountSubjects are the names under which the audit events reach their reader where several accounts
+// have stores, one for each of them (AuditAccountSubject). An account may take one name from one other account
+// alone, and each account with stores publishes AuditSubject.
+const AuditAccountSubjects = "envoy.audit.*"
+
+// AuditAccountSubject is the name of the events of the store account with this word.
+func AuditAccountSubject(word string) string {
+	return strings.TrimSuffix(AuditAccountSubjects, "*") + word
+}
+
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
 // AccountInfo is the subject of the request for an account's JetStream usage. It changes nothing, and
@@ -1147,7 +1171,7 @@ const AccountInfo = jsAPI + "INFO"
 // project. The one request that it may make is AccountInfo, which has a hub that nobody else asks
 // publish an audit event. The reader names no reply subject with it, and may subscribe to none.
 func AuditRead() Permissions {
-	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject, AuditAccountSubjects}}
 }
 
 // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
@@ -1175,6 +1199,7 @@ const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
+// It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1186,7 +1211,7 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream)
+	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}
@@ -1265,8 +1290,8 @@ var streamConfigurationCalls = []string{
 // stream: a create or an update carries a configuration of the caller's choosing, and a source or a
 // republish in it reads every stream of the account, since nats-server checks a republish
 // destination only against the stream's own subjects. The topology service keeps Topology whole,
-// the create and update of each stream of topology.Declared by name and no delete, since the
-// topology Job makes those streams from that table; so its account can read every stream that way,
+// the create and update of each stream of topology.Declared by name, the update of the log and no delete, since the
+// topology Job makes those streams from that table and adds lanes to the log; so its account can read every stream that way,
 // and a deployment runs it only in that Job. The operator's grant holds stream calls only while the
 // writer hold is held (Operator), and every other start beside the auth service reads its streams
 // and makes none (bus.StreamsOperatorMadeEnvVar).
@@ -1359,6 +1384,7 @@ func operatorReleased() []string {
 	for _, bucket := range copiedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
+	publish = append(publish, CatchupOperatorCalls()...)
 	return append(publish,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		bus.StreamConsumerNamesSubject,

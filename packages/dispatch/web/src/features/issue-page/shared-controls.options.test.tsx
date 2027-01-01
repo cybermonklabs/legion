@@ -1,5 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
-import type { ArtifactRebuildReport } from "@legion/contracts";
+import type {
+  Actor,
+  AnswerAskInput,
+  ArchitectureSource,
+  Artifact,
+  ArtifactRebuildReport,
+  ArtifactReview,
+  Ask,
+  AskRead,
+  ClaimHolderLiveness,
+  Comment,
+  Issue,
+  IssueClaim,
+  IssueComponents,
+  IssueDetails,
+  UserIssueState,
+} from "@legion/contracts";
 import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -29,22 +45,6 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  AnswerAskInput,
-  ArchitectureSource,
-  Artifact,
-  ArtifactReview,
-  Ask,
-  AskRead,
-  ClaimHolderLiveness,
-  Comment,
-  Issue,
-  IssueClaim,
-  IssueComponents,
-  IssueDetails,
-  UserIssueState,
-} from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";

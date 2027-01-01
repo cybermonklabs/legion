@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -624,7 +625,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && runtime.Of(spec.Backend) != runtime.BackendClaude &&
+		!r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
@@ -788,10 +790,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}
-	if len(l.codexArms.notCarried) > 0 {
+	if len(l.codexArms.NotCarried) > 0 {
 		r.log.Warn("sandbox runtime: Codex starts without the Oh My Pi overlays its assigned experiment arms require",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
-			"leftOut", l.codexArms.leftOut, "notCarried", l.codexArms.notCarried)
+			"leftOut", l.codexArms.LeftOut, "notCarried", l.codexArms.NotCarried)
 	} else if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
@@ -979,7 +981,7 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 		tell(entry)
 	}
 	for _, variant := range l.spec.Variants {
-		field, whole := armOverlaysField(variant), true
+		field, whole := rolestart.ArmOverlaysField(variant), true
 		for _, file := range variant.ConfigFiles {
 			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
 		}
@@ -994,13 +996,6 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 			leave(entry, overlayNotRecorded)
 		}
 	}
-}
-
-func armOverlaysField(variant runtime.Variant) string {
-	if variant.MemoryBlock {
-		return memoryOverlayField
-	}
-	return variant.ConfigFilesField
 }
 
 func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {

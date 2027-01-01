@@ -24,7 +24,6 @@ function fake(
   return running;
 }
 
-/** A write as the page sends it: from the fake's own origin. */
 function write(running: Fake, path: string, init: RequestInit): Promise<Response> {
   return fetch(`${running.url}${path}`, {
     ...init,
@@ -68,6 +67,7 @@ test("a request no endpoint models gets 501 and joins the unanswered list", asyn
   const report = await fetch(`${running.url}/__fake/report`);
   expect(await report.json()).toEqual({
     checked: 0,
+    hidden: [],
     offContract: [],
     unanswered: ["GET /api/v1/issues/CORE-1/handoffs?limit=5: no endpoint takes this request"],
   });
@@ -345,6 +345,36 @@ test("the live socket answers a heartbeat and opens a subscribed view", async ()
   expect(live.frames[1]).toMatchObject({ sub: "s1" });
 });
 
+test("the live socket replays a scenario's agent frames after the opening of an agent view, and only there", async () => {
+  const turn = {
+    kind: "turn",
+    running: true,
+    seq: 1,
+    stoppable: true,
+    turnId: "turn-1",
+    v: 1,
+  } as const;
+  const running = startFake({ agentFrames: [turn], endpoints: [], log: () => {}, world: world() });
+  started.push(running);
+  const live = openLive(`${running.url.replace("http", "ws")}/ws/live?web_build=test`, running.url);
+  await live.opened;
+
+  live.send({ sub: "s1", type: "subscribe", view: { kind: "events" } });
+  await live.next(1);
+  live.send({ sub: "s2", type: "subscribe", view: { kind: "agent", session_id: "s" } });
+  await live.next(3);
+  live.close();
+
+  expect(live.frames[1]).toMatchObject({ event: "responder", sub: "s2", type: "agent" });
+  expect(live.frames[2]).toEqual({
+    data: { frames: [turn] },
+    event: "replay",
+    sub: "s2",
+    type: "agent",
+  });
+  expect(live.frames).toHaveLength(3);
+});
+
 test("the live socket refuses another origin, as Dispatch does", async () => {
   const running = fake();
 
@@ -387,7 +417,6 @@ test("a refusal under /api/v2 is a problem in Go's form, and the report reads it
 
   expect(refused.status).toBe(403);
   expect(refused.headers.get("content-type")).toBe("application/problem+json");
-  // The body the local real Dispatch sent for this request on 2027-01-01.
   expect(await refused.text()).toBe(
     '{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused","title":"Forbidden","status":403,"detail":"invalid request origin","code":"ORIGIN_REFUSED","error":"invalid request origin"}'
   );
@@ -400,6 +429,21 @@ test("a refusal under /api/v2 is a problem in Go's form, and the report reads it
     checked: number;
   };
   expect(report.checked).toBe(2);
+});
+
+test("a refusal under a percent-escaped /api/v2 root takes the same problem form, and the report finds it on the contract", async () => {
+  const running = fake();
+
+  const refused = await fetch(`${running.url}/%61pi/v2/issues`, {
+    body: "{}",
+    headers: { "content-type": "application/json", origin: "http://other.test" },
+    method: "POST",
+  });
+
+  expect(refused.status).toBe(403);
+  expect(refused.headers.get("content-type")).toBe("application/problem+json");
+  expect(running.checked()).toBe(1);
+  expect(running.offContract).toEqual([]);
 });
 
 test("the report reads the bytes the page gets, not the value the endpoint returned", async () => {
@@ -569,6 +613,7 @@ test("the shell scenario keeps a thread's read mark, and the Inbox counts it rea
   >;
   expect(report).toEqual({
     checked: 3,
+    hidden: [],
     offContract: [],
     unanswered: [`PUT /api/v1/me/threads/${thread?.id}/unread: no endpoint takes this request`],
   });
@@ -628,6 +673,7 @@ test("the shell scenario answers a search from the texts it holds, with or witho
   expect(refused.map(({ status }) => status)).toEqual([501, 501]);
   expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
     checked: 5,
+    hidden: [],
     offContract: [],
     unanswered: [
       "GET /api/v2/search-results?q=-mirror: a search of anything but plain words is not modelled",

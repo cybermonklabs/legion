@@ -39,7 +39,7 @@ func (h *windowHooks) hearReadinessRests(loop *duty.WokenLoop, c clock.Clock) {
 		}
 		return next
 	}
-	loop.Waiting = func(at time.Time, ok bool) {
+	loop.Hooks.Waiting = func(at time.Time, ok bool) {
 		if !ok || !rest.IsZero() && at.Equal(rest) {
 			h.waitingReadiness()
 		}

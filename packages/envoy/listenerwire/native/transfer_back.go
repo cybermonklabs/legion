@@ -57,6 +57,33 @@ type TransferPlaces struct {
 	Until time.Time
 }
 
+// MissingSince gives the two times by which one letter about a move back to the old side differs from another:
+// since when mail of the session can be missing, and since when its mail went to another session. A comparison of
+// places that is still owed counts for the first. Each is zero where the start names none.
+func (s *TransferStart) MissingSince() (lost, wentTo time.Time) {
+	if len(s.Lost) > 0 {
+		lost = s.Lost[0].Since
+	}
+	if s.Back == nil {
+		return lost, wentTo
+	}
+	if places := s.Back.Places; places != nil && (lost.IsZero() || places.Since.Before(lost)) {
+		lost = places.Since
+	}
+	if s.Back.WentTo != nil {
+		wentTo = s.Back.WentTo.Since
+	}
+	return lost, wentTo
+}
+
+// TellsMore reports whether the start names mail that a letter with the times lost and wentTo did not tell of: a
+// time that the letter did not have, or an earlier one.
+func (s *TransferStart) TellsMore(lost, wentTo time.Time) bool {
+	nowLost, nowWentTo := s.MissingSince()
+	more := func(now, told time.Time) bool { return !now.IsZero() && (told.IsZero() || now.Before(told)) }
+	return more(nowLost, lost) || more(nowWentTo, wentTo)
+}
+
 type transferBackWire struct {
 	EndOwed     *transferEndOwedWire `json:"end_owed,omitempty"`
 	UnreadSince string               `json:"unread_since,omitempty"`

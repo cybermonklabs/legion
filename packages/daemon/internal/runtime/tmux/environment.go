@@ -164,7 +164,10 @@ func PaneEnvironment(environ []string, stateDir string) map[string]string {
 	return env
 }
 
-var daemonAccountNames = []string{"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"}
+var daemonAccountNames = []string{
+	"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
+	"GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+}
 
 const xdgPrefix = "XDG_"
 

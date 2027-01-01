@@ -15,9 +15,9 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -176,7 +176,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-whose-admission-waits"
 	answer := apitest.LiveNamedTokenAt(caller.Jkt, opened)
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says(token, answer)
 	rig.CreateSpec(t)
 	if _, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); err != nil {
@@ -300,7 +300,7 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			if socket.document {
 				rig.CreateSpec(t)
 				if socket.withCookie {
-					answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+					answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 					if err := rig.Sessions.RevokeSessions(context.Background(), apitest.DocumentSocketPerson); err != nil {
 						t.Fatalf("sign out: %v", err)
 					}
@@ -382,7 +382,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = func() time.Time {
 			beats := fake.Now().Sub(opened) / heartbeat
-			return from.Add(beats * (oauthwire.MaxValidFor + time.Second))
+			return from.Add(beats * (cipheroauth.MaxValidFor + time.Second))
 		}
 	}))
 	rig.CreateSpec(t)

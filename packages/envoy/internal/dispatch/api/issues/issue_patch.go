@@ -21,13 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request) {
+func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
 	var input core.UpdateIssueInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input})
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input, Admission: recovery})
 }
 
 func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {

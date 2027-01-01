@@ -1,5 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import { fixture, taskFormNearFixtures } from "../../__tests__/pmdoc-fixtures";
-import type { DisplayTree } from "../../api/types";
 
 export const COMMENT = "<!-- -->";
 

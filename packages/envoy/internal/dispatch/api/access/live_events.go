@@ -53,6 +53,7 @@ func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveSt
 }
 
 func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
+	subscribedAt := s.Clock().Now()
 	replacedFrom := int64(-1)
 	var subscription events.RelaySubscription
 	var subscribed bool
@@ -129,6 +130,9 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		server: s.Server, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
 		toldHidings: losses.Hidings,
 	}
+	for i := range replay.events {
+		replay.events[i].Subscribed = subscribedAt
+	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}
@@ -148,6 +152,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
+				event.Subscribed = subscribedAt
 				if !delivery.sendPage(ctx, after, []events.RelayedEvent{event}) {
 					return
 				}
@@ -172,6 +177,9 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		}
 		subscription.Cancel()
 		subscription = next
+		for i := range caughtUp.events {
+			caughtUp.events[i].Subscribed = subscribedAt
+		}
 		if !delivery.sendPage(ctx, after, caughtUp.events) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
@@ -375,7 +383,11 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	if person, judged := directConversationEventVisibleSQL(caller, &arguments); judged {
 		visible += ` and ` + person
 	}
-	rows, err := d.server.Deps.Store.Pool.Query(d.ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
+	ctx, pool := d.ctx, d.server.Deps.Store.Pool
+	if !seesAll {
+		ctx, pool = store.WithViewer(ctx, core.StoreViewerOf(d.viewer)), d.server.Deps.Requests.Pool
+	}
+	rows, err := pool.Query(ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
 		from unnest($1::bigint[], $2::timestamptz[]) as asked(id, created_at)
 		join events e on e.id = asked.id and e.created_at = asked.created_at
 	`, arguments...)
@@ -384,17 +396,26 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	}
 	var id int64
 	var seen bool
-	read, err := pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+	judged := make([]int64, 0, len(asked))
+	if _, err := pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+		judged = append(judged, id)
 		if !seen {
 			hidden = append(hidden, id)
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
-	if read.RowsAffected() != int64(len(asked)) {
-		return nil, errSocketEventLogChanged
+	if len(judged) != len(asked) {
+		if !pool.IsRequest() {
+			return nil, errSocketEventLogChanged
+		}
+		slices.Sort(judged)
+		for _, id := range asked {
+			if _, found := slices.BinarySearch(judged, id); !found {
+				hidden = append(hidden, id)
+			}
+		}
 	}
 	slices.Sort(hidden)
 	return hidden, nil
@@ -817,9 +838,10 @@ func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
 
 func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
 	return core.QueuedLiveEvent{
-		Wire:      liveEventFrame(sub, event),
-		Epoch:     epoch,
-		Position:  event.Event.ID,
-		CreatedAt: event.Event.CreatedAt,
+		Wire:       liveEventFrame(sub, event),
+		Epoch:      epoch,
+		Position:   event.Event.ID,
+		CreatedAt:  event.Event.CreatedAt,
+		Subscribed: event.Subscribed,
 	}
 }

@@ -87,11 +87,11 @@ export function IssueQueryTable({
   readonly stateKey: string;
 }): ReactNode {
   const start = useMemo(() => issueQueryStart(query), [query]);
-  const { view, setFilters, setPagination, setSorting } = useTableView(
+  const { view, setFilters, setPagination, setSorting } = useTableView({
+    sorting: SERVER_ORDER,
+    start,
     stateKey,
-    SERVER_ORDER,
-    start
-  );
+  });
   const { filters } = view;
   const [openFilter, setOpenFilter] = useState<string>();
   const statusFilter = filters.find(({ id }) => id === "status")?.value;

@@ -48,6 +48,8 @@ func (*openHooks) configure(*pgxpool.Config) {}
 
 func (*openHooks) forStore() storeHooks { return storeHooks{} }
 
+type GeneratorMarks struct{}
+
 type storeHooks struct{}
 
 func (*storeHooks) largeTable(bound int64) int64 { return bound }
@@ -89,3 +91,5 @@ func afterUndeclaredRule(context.Context, string, ownerrule.Rule) {}
 func sessionStepRows(_ context.Context, rows int) int { return rows }
 
 func afterSessionStep(context.Context, SessionTuplesState) error { return nil }
+
+func keepEntryBeforeDirectPosts(string, RowSecurityTable) {}
