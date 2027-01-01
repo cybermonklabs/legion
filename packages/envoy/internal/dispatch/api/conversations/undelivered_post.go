@@ -81,8 +81,9 @@ func intentFailure(intent model.DeliveryIntent, outcome SendOutcome) string {
 }
 
 // undeliveredOnAnswer is what the comment about intent's end tells, or nil where there is none. A refusal
-// of the listener has no comment and stands on the attempt's own line, except after a try of which the
-// role service may have taken the post: then the refused session may have it, or another one.
+// of the listener has no comment and stands on the attempt's own line, except after a try whose post the
+// role service may have taken, or that a stop cut off at either way of sending: then the refused session may
+// have it, or another one.
 func undeliveredOnAnswer(intent model.DeliveryIntent, outcome SendOutcome) *rolesend.Account {
 	earlier := rolesend.EarlierCause(intent)
 	if outcome.failure == "" || outcome.answer == nil && !waitsForItsLimit(outcome) && earlier != rolesend.UnconfirmedCause {

@@ -91,10 +91,11 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var renewed time.Time
 	var firstTried *time.Time
+	var lastError *string
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
 		`message_id = $1 and attempt = $2 and state = 'pending'
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
-		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
+		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried, &lastError); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held message attempt has no claim time")
@@ -108,7 +109,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	state := relayAttemptState{
-		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
 		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
 	}
 	if deleted {
@@ -415,7 +416,7 @@ func renewMessageIntentClaimTx(
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID, pending.resolved.namesExactly,
-	).Scan(&claimedAt, &sessionID, nil)
+	).Scan(&claimedAt, &sessionID, nil, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
