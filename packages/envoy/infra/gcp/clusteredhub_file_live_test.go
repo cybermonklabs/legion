@@ -3,6 +3,7 @@
 package gcp_test
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -108,7 +109,8 @@ type fileServer struct {
 	Files           map[string]string
 }
 
-func (p *filePod) read() (fileServer, error) {
+func (p *filePod) read(t *testing.T) (fileServer, error) {
+	t.Helper()
 	var varz struct {
 		Start    string            `json:"start"`
 		Loaded   string            `json:"config_load_time"`
@@ -134,16 +136,15 @@ func (p *filePod) read() (fileServer, error) {
 	}
 	s.Volume, s.Files = filepath.Base(dir), map[string]string{}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "..") {
-			continue
+		if !strings.HasPrefix(entry.Name(), "..") {
+			s.Files[entry.Name()] = fileSHA256(t, filepath.Join(dir, entry.Name()))
 		}
-		text, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return fileServer{}, err
-		}
-		s.Files[entry.Name()] = string(text)
 	}
 	return s, nil
+}
+
+func textSHA256(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 }
 
 type fileHub struct {
@@ -332,7 +333,7 @@ func (h *fileHub) servers(t *testing.T) []fileServer {
 	for i, pod := range h.pods {
 		within(t, pod.name+" to answer", func() (err error) {
 			pod.restartExited(t)
-			servers[i], err = pod.read()
+			servers[i], err = pod.read(t)
 			return err
 		})
 	}
@@ -408,13 +409,13 @@ func TestHubFileReload(t *testing.T) {
 		require.Equal(t, first[i].Pid, server.Pid, "server %d does not restart for it", i)
 		require.Equal(t, first[i].Started, server.Started, "server %d does not restart for it", i)
 		require.Empty(t, server.Names, "server %d reports no name of a file without accounts", i)
-		require.Equal(t, more.authConf, server.Files[clusteredHubAuthConfKey])
+		require.Equal(t, textSHA256(more.authConf), server.Files[clusteredHubAuthConfKey])
 	}
 
 	h.deploy(t, accounts, 2)
-	testwait.Span(t, 3*took, "a reloader that does nothing says nothing, and each of these took at most a third of this for a changed file")
+	testwait.Span(t, 2*time.Second+3*took, "a reloader that does nothing says nothing, and one that acts does so at a change or at its second look at the files, one second later")
 	after := h.servers(t)
-	require.Equal(t, accounts.authConf, after[2].Files[clusteredHubAuthConfKey], "the deploy brings its file to one server")
+	require.Equal(t, textSHA256(accounts.authConf), after[2].Files[clusteredHubAuthConfKey], "the deploy brings its file to one server")
 	require.Equal(t, reloaded[:2], after[:2], "a server whose file does not change neither restarts nor reloads")
 }
 
@@ -434,8 +435,8 @@ func TestHubFileAccounts(t *testing.T) {
 	require.NotEmpty(t, declared.Accounts)
 	require.Subset(t, rolled.Accounts, slices.Collect(maps.Keys(declared.Accounts)), "the server has each account of its file")
 	require.Equal(t, hubfile.OwnVolume, rolled.Volume)
-	require.Equal(t, accounts.authConf, rolled.Files[clusteredHubAuthConfKey])
-	entry, err := natslayout.FileEntryOf([]byte(rolled.Files[clusteredHubAuthConfKey]))
+	require.Equal(t, textSHA256(accounts.authConf), rolled.Files[clusteredHubAuthConfKey])
+	entry, err := natslayout.FileEntryOf([]byte(accounts.authConf))
 	require.NoError(t, err)
 	require.Equal(t, entry, rolled.Names, "the server reports the name of its file")
 
