@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
-import { answerAskStates } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerAskStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import type { Ask } from "../../api/types";
@@ -75,6 +75,42 @@ test("the Change answer form offers Take back answer, which opens the ask again 
     );
     await waitFor(() => expect(ended).toBe(1));
   } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("while Take back answer is out, the Change answer form holds Save answer and sends no answer", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const result = Promise.withResolvers<Result<"/api/v2/asks/{id}/state", "put">>();
+  answerAskStates().mockReturnValue(result.promise);
+  const answers = answerAskAnswers();
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const { view } = renderCard(
+    <AskCard ask={before} initialThread={thread(before)} mode="change" />
+  );
+  try {
+    await view.findByRole("button", { name: "Save answer" });
+    await user.click(view.getByRole("radio", { name: "Hold" }));
+    await user.click(view.getByRole("button", { name: "Take back answer" }));
+    await view.findByRole("button", { name: /Taking back/ });
+
+    const save = view.getByRole("button", { name: "Save answer" });
+    await user.click(save);
+    expect(answers).not.toHaveBeenCalled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
+
+    result.resolve(reopenedWrite(reopened));
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Save answer" })).not.toBeInTheDocument()
+    );
+    expect(answers).not.toHaveBeenCalled();
+  } finally {
+    result.resolve(reopenedWrite(reopened));
     view.unmount();
     reads.mockRestore();
   }

@@ -44,7 +44,11 @@ export function useTakeBackAnswer({
   readonly answers: readonly AskAnswer[];
   readonly ask: Ask;
   readonly onTakenBack: (press: TakeBackPress, focus: boolean) => void;
-}): { control: AnswerTakeBackControl | undefined; failure: string | null } {
+}): {
+  control: AnswerTakeBackControl | undefined;
+  failure: string | null;
+  pending: boolean;
+} {
   const queryClient = useQueryClient();
   const pressed = useRef(false);
   const restored = useRef<TakeBackPress | undefined>(undefined);
@@ -108,10 +112,11 @@ export function useTakeBackAnswer({
     write.isError && write.variables?.ask.id === ask.id && write.variables !== restored.current
       ? takeBackFailure({ error: write.error, method: write.method }).message
       : null;
-  if (answer === null) return { control: undefined, failure };
+  const pending = write.isPending;
+  if (answer === null) return { control: undefined, failure, pending };
   return {
     control: {
-      pending: write.isPending,
+      pending,
       press: (event) => {
         if (pressed.current || write.isPending) return;
         pressed.current = true;
@@ -125,5 +130,6 @@ export function useTakeBackAnswer({
       },
     },
     failure,
+    pending,
   };
 }

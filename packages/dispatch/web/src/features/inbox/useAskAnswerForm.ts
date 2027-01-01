@@ -699,7 +699,11 @@ export function useAskAnswerForm({
     takenBackFocus.current = false;
     return owed;
   }, []);
-  const { control: takeBack, failure: takeBackFailure } = useTakeBackAnswer({
+  const {
+    control: takeBack,
+    failure: takeBackFailure,
+    pending: takingBack,
+  } = useTakeBackAnswer({
     answer: canChangeAnswer ? (recordedAsk?.answer ?? null) : null,
     answers,
     ask: recordedAsk ?? displayedAsk,
@@ -803,7 +807,7 @@ export function useAskAnswerForm({
   useHeldThroughAnswer(mutation.keptPending, keptRetryPress.current);
   const answerOut = answerWriting || mutation.keptPending;
   const questionBackOut = clarification.isPending || clarification.keptPending;
-  const isSubmitting = answerPending || mutation.keptPending || questionBackOut;
+  const isSubmitting = answerPending || mutation.keptPending || questionBackOut || takingBack;
   const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
   const reasonRequiredFor = selected.find(requiresReason);
   const reasonRequired = reasonRequiredFor !== undefined;
