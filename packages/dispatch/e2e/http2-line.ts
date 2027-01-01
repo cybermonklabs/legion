@@ -15,9 +15,8 @@ const OF_ONE_CONNECTION = new Set(["connection", "keep-alive", "transfer-encodin
 
 export interface Http2Line {
   readonly origin: string;
-  waiting(): number;
   slowTo(bytesPerSecond: number): void;
-  cut(): void;
+  cutPast(waitingBytes: number): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -73,9 +72,10 @@ export async function openHttp2Line(): Promise<Http2Line> {
   const frontPort = await listen(front);
 
   const sockets = new Set<Socket>();
-  const waitingOn = new Map<Socket, number>();
   let bytesPerSecond = Number.POSITIVE_INFINITY;
   let isCut = false;
+  let cutPastBytes = Number.POSITIVE_INFINITY;
+  const { promise: cutAt, resolve: cutNow } = Promise.withResolvers<number>();
   const line = createServer((browser) => {
     const server = connect(frontPort, HOST);
     const queue: Buffer[] = [];
@@ -83,7 +83,10 @@ export async function openHttp2Line(): Promise<Http2Line> {
     let sentAt = performance.now();
     const count = (bytes: number) => {
       waiting += bytes;
-      waitingOn.set(browser, waiting);
+      if (waiting > cutPastBytes) {
+        isCut = true;
+        cutNow(performance.now());
+      }
       if (waiting >= LINE_HOLDS_BYTES) browser.pause();
       else browser.resume();
     };
@@ -118,7 +121,6 @@ export async function openHttp2Line(): Promise<Http2Line> {
       socket.on("error", () => socket.destroy());
       socket.on("close", () => {
         clearInterval(passing);
-        waitingOn.delete(browser);
         sockets.delete(socket);
         if (!isCut) other.destroy();
       });
@@ -133,13 +135,13 @@ export async function openHttp2Line(): Promise<Http2Line> {
         [line, front].map((server) => new Promise((resolve) => server.close(resolve)))
       );
     },
-    cut: () => {
-      isCut = true;
+    cutPast: (waitingBytes) => {
+      cutPastBytes = waitingBytes;
+      return cutAt;
     },
     origin,
     slowTo: (speed) => {
       bytesPerSecond = speed;
     },
-    waiting: () => [...waitingOn.values()].reduce((sum, bytes) => sum + bytes, 0),
   };
 }

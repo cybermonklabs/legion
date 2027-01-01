@@ -82,14 +82,13 @@ test("an upload cut off in its last part over HTTP/2 is given up after the state
 }) => {
   test.setTimeout(60_000);
   await onHttp2Line(browser, async ({ attempts, line, page, upload }) => {
+    const cut = line.cutPast(600 * KIB);
     await upload("cut-http2.bin", 700 * KIB, 64);
-    await expect.poll(() => line.waiting()).toBeGreaterThan(600 * KIB);
-    line.cut();
-    const cut = performance.now();
+    const cutAt = await cut;
     await expect(pendingWrites(page)).toContainText("Uploading…");
 
     await expect.poll(async () => (await attempts())[0]?.ended, { timeout: 30_000 }).toBe("abort");
-    const gaveUpMs = performance.now() - cut;
+    const gaveUpMs = performance.now() - cutAt;
     await expect(pendingWrites(page)).toContainText("still trying", { timeout: 15_000 });
     expect(gaveUpMs).toBeGreaterThan(20_000);
     expect(gaveUpMs).toBeLessThan(26_000);

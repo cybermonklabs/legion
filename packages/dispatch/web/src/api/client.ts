@@ -54,7 +54,6 @@ import {
   putOrDeleteReadsKey,
   REFERENCE_TARGETS_MAX,
   readAgentInterruptNoAnswerCause,
-  retriesUnderKey,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -276,7 +275,7 @@ export { REFERENCE_TARGETS_MAX };
 export const REFERENCE_TARGETS_MAX_QUERY_CHARS = 12_000;
 
 export function requestTimeoutMessage(deadlineMs: number): string {
-  return `Dispatch did not answer within ${deadlineMs / 1000} seconds`;
+  return `Dispatch did not answer within ${Math.round(deadlineMs / 1_000)} seconds`;
 }
 
 export class RequestTimeoutError extends Error {
@@ -1207,28 +1206,25 @@ function uploadSilence(limit: number, waitedBefore: number | undefined) {
   return {
     moved(part: UploadProgress | undefined) {
       const now = performance.now();
-      heardAt = undefined;
       if (part === undefined) sentFrom = now;
-      if (part === undefined || part.loaded < part.total) lastPartWait = undefined;
-      else {
+      if (part === undefined || part.loaded < part.total) {
+        lastPartWait = undefined;
+        heardAt = undefined;
+      } else {
         lastPartWait ??= Math.min(
           Math.max(limit, lastPartWaitMs(part.total, now - sentFrom), 2 * (waitedBefore ?? 0)),
           LAST_PART_WAIT_MAX_MS
         );
       }
     },
-    heard(): boolean {
-      if (lastPartWait === undefined || heardAt !== undefined) return false;
-      heardAt = performance.now();
-      return true;
+    heard() {
+      if (lastPartWait !== undefined) heardAt ??= performance.now();
     },
-    lastPartWait: () => (heardAt === undefined ? lastPartWait : undefined),
+    lastPartWait: () => lastPartWait,
     endsAt(movedAt: number): number {
       if (lastPartWait === undefined) return movedAt + limit;
       if (heardAt === undefined) return movedAt + lastPartWait;
-      return heardAt < movedAt + limit
-        ? movedAt + limit
-        : Math.min(movedAt + lastPartWait, heardAt + limit);
+      return Math.max(movedAt, heardAt) + limit;
     },
   };
 }
@@ -1314,11 +1310,11 @@ export class DispatchApiClient {
     const caller = init.signal ?? undefined;
     const quiet = () => clearTimeout(timer);
     let movedAt = performance.now();
+    const endsAt = () => silence?.endsAt(movedAt) ?? movedAt + limit;
     const watch = () => {
       quiet();
       if (!deadline.signal.aborted && caller?.aborted !== true) {
-        const endsAt = silence?.endsAt(movedAt) ?? movedAt + limit;
-        timer = setTimeout(() => deadline.abort(), Math.max(0, endsAt - performance.now()));
+        timer = setTimeout(() => deadline.abort(), Math.max(0, endsAt() - performance.now()));
       }
     };
     const moved = (at = performance.now()) => {
@@ -1338,7 +1334,8 @@ export class DispatchApiClient {
             () => movedAt,
             moved,
             () => {
-              if (silence?.heard() === true) watch();
+              silence?.heard();
+              watch();
             }
           );
     try {
@@ -1366,16 +1363,9 @@ export class DispatchApiClient {
       timing?.failed();
       if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
         unreachable(routeOf(init.method, path));
-        const waited = silence?.lastPartWait();
-        if (key !== null && waited !== undefined) this.#lastPartWaits.set(key, waited);
-        throw new RequestTimeoutError(path, waited ?? limit);
-      }
-      if (
-        key !== null &&
-        (error instanceof AnswerNotKeptError ||
-          (error instanceof ApiError && !retriesUnderKey(error.status, error.code)))
-      ) {
-        this.#lastPartWaits.delete(key);
+        const lastPartWait = silence?.lastPartWait();
+        if (key !== null && lastPartWait !== undefined) this.#lastPartWaits.set(key, lastPartWait);
+        throw new RequestTimeoutError(path, endsAt() - movedAt);
       }
       throw error;
     } finally {
