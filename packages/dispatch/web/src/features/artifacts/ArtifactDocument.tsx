@@ -56,6 +56,7 @@ export function ArtifactDocument({
   askId,
   commentId,
   firstTextTiming,
+  onEditorHandle,
   onFirstText,
   highlightTerm,
   isClosed,
@@ -71,6 +72,7 @@ export function ArtifactDocument({
   askId?: string;
   commentId?: string;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
+  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
@@ -153,6 +155,7 @@ export function ArtifactDocument({
       <ProofDocument
         artifact={artifact}
         firstTextTiming={firstTextTiming}
+        onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
