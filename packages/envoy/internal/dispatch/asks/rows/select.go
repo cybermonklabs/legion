@@ -51,12 +51,10 @@ const (
 	// AnsweredBy and AnsweredAt are who gave the graph's answer and when, and null where it has none.
 	AnsweredBy Column = "answered_by"
 	AnsweredAt Column = "answered_at"
-	// RowState, RowAnswer and RowResolution are what the ask's row says, and NodeAnswer every fact
-	// that its node holds of its answer. asks.ReadAnswer reads the row's and the node's together.
-	RowState      Column = "row_state"
-	RowAnswer     Column = "row_answer"
-	RowResolution Column = "row_resolution"
-	NodeAnswer    Column = "node_answer"
+	// RowState is the state that the ask's row says, and NodeAnswer every fact that its node holds of
+	// its answer. asks.ReadAnswer reads the two together.
+	RowState   Column = "row_state"
+	NodeAnswer Column = "node_answer"
 	// Held is the ask's answer and its resolution in one value (HeldOf), and PastHeld the same for a
 	// statement that takes NodeAnswer and that a read at a past time can reach (PastHeldOf).
 	Held     Column = "held"
@@ -276,8 +274,6 @@ var definitions = map[Column]definition{
 	AnswerText:          {sql: nodeAnswerTextOf(`a`)},
 	Resolution:          {sql: NodeResolutionOf(`a`)},
 	RowState:            {sql: `a.state`},
-	RowAnswer:           {sql: `a.answer`},
-	RowResolution:       {sql: `a.resolution`},
 	NodeAnswer:          {sql: NodeAnswerColumn(`a`)},
 	Named:               {sql: `a.node_kind is not null and a.node_address is not null`},
 	FoundText:           {sql: foundText},
