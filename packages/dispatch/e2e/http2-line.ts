@@ -1,4 +1,4 @@
-import { request as requestTo } from "node:http";
+import { type IncomingHttpHeaders, request as requestTo } from "node:http";
 import { createSecureServer, type Http2ServerRequest, type Http2ServerResponse } from "node:http2";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
 
@@ -9,7 +9,7 @@ const HOST = "127.0.0.1";
 const MIB = 1024 * 1024;
 const TICK_MS = 20;
 
-/** More than one stream's window, so that the browser hands over the last part before it goes out. */
+/** More than a stream's window, so that the browser hands over the last part before it goes out. */
 const LINE_HOLDS_BYTES = 4 * MIB;
 
 const OF_ONE_CONNECTION = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade"]);
@@ -32,30 +32,33 @@ async function listen(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-function passOn(request: Http2ServerRequest, response: Http2ServerResponse, ownOrigin: string) {
-  const ofThePage = !request.url.startsWith("/api/");
-  const headers = Object.fromEntries(
-    Object.entries(request.headers)
+function readdressed(
+  headers: IncomingHttpHeaders,
+  from: string,
+  to: string
+): Record<string, string | string[] | undefined> {
+  return Object.fromEntries(
+    Object.entries(headers)
       .filter(([name]) => !name.startsWith(":") && !OF_ONE_CONNECTION.has(name))
       .map(([name, value]) => [
         name,
-        typeof value === "string" && (name === "origin" || name === "referer")
-          ? value.replace(ownOrigin, new URL(baseUrl).origin)
-          : value,
+        typeof value === "string" ? value.replaceAll(from, to) : value,
       ])
   );
-  // The server writes its own address into the policy of a page, and checks that of a write.
-  const host = new URL(ofThePage ? ownOrigin : baseUrl).host;
+}
+
+function passOn(request: Http2ServerRequest, response: Http2ServerResponse, ownOrigin: string) {
+  const server = new URL(baseUrl);
   const passed = requestTo(
     new URL(request.url, baseUrl),
-    { headers: { ...headers, host }, method: request.method },
+    {
+      headers: { ...readdressed(request.headers, ownOrigin, server.origin), host: server.host },
+      method: request.method,
+    },
     (answer) => {
-      response.writeHead(
-        answer.statusCode ?? 502,
-        Object.fromEntries(
-          Object.entries(answer.headers).filter(([name]) => !OF_ONE_CONNECTION.has(name))
-        )
-      );
+      // The server writes its own address into a page's policy, and refuses a page under another.
+      const headers = readdressed(answer.headers, server.host, new URL(ownOrigin).host);
+      response.writeHead(answer.statusCode ?? 502, headers);
       answer.pipe(response);
     }
   );
