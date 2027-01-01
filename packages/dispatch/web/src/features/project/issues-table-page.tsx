@@ -425,11 +425,13 @@ export function IssueTableSelection({
       barRef={barRef}
       count={selectedKeys.length}
       countAction={
-        allIn && selectedKeys.length < leafCount ? (
-          <StepButton onClick={() => table.toggleAllRowsSelected(true)} pending={busy}>
-            {`Select all ${leafCount} matching`}
-          </StepButton>
-        ) : undefined
+        allIn && selectedKeys.length < leafCount
+          ? {
+              label: `Select all ${leafCount} matching`,
+              pending: busy,
+              run: () => table.toggleAllRowsSelected(true),
+            }
+          : undefined
       }
       label="Selected issues"
       marked={marked}

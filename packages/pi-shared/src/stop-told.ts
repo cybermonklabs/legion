@@ -61,6 +61,28 @@ export class StopUnreadError extends Error {
   }
 }
 
+function causeKind(cause: Error): string {
+  return cause instanceof DispatchServiceError ? `${cause.status} ${cause.code}` : cause.name;
+}
+
+export function returnsLog(log: (line: string) => void): (sessionId: string, error: Error) => void {
+  const logged = new Set<string>();
+  return (sessionId, error) => {
+    const { cause } = error;
+    const [kind, why] =
+      cause instanceof Error
+        ? [causeKind(cause), `Dispatch did not answer: ${messageFor(cause)}`]
+        : [error.name, error.message];
+    const key = JSON.stringify([sessionId, kind]);
+    if (logged.has(key)) return;
+    logged.add(key);
+    log(
+      `a person's message of session ${sessionId} went back to the listener, since ${why}. ` +
+        "Later messages that go back for this cause get no line."
+    );
+  };
+}
+
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
 type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
 
@@ -258,13 +280,16 @@ export function untoldWithdrawals(
   const open = new Set(
     view.completions.flatMap((saved) => {
       const { person } = saved.identity;
+      if (
+        saved.outcome.kind !== "withdrawn" ||
+        saved.outcome.knownToDispatch === true ||
+        !(now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS) ||
+        !isTargetedPost(person)
+      ) {
+        return [];
+      }
       const key = wordsKey(saved.identity);
-      return saved.outcome.kind === "withdrawn" &&
-        saved.outcome.knownToDispatch !== true &&
-        now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
-        isTargetedPost(person) &&
-        key !== undefined &&
-        view.completionByAttempt.get(key) === saved
+      return key !== undefined && view.completionByAttempt.get(key) === saved
         ? [{ identity: saved.identity, person }]
         : [];
     })

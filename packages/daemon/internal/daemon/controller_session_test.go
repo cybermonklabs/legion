@@ -294,8 +294,8 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		dies := func() { controllerDies(t, sup, false) }
 		dies()
 		dies()
-		if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_fresh" {
-			t.Fatalf("the controller is %s on %q after two ends, want failed on ses_fresh kept", c.State, c.Session)
+		if c := m.Claim(); c.State != supervise.StateExhausted || c.Session != "ses_fresh" {
+			t.Fatalf("the controller is %s on %q after two ends, want exhausted on ses_fresh kept", c.State, c.Session)
 		}
 		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits")
 		if len(lines) != 1 || lines[0]["level"] != "ERROR" {

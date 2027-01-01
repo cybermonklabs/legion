@@ -1,0 +1,15 @@
+# nats-visible-untold-project-counts-as-public: a quote whose project the event leaves empty counts as one of a public project.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/quote-that-names-an-empty-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -318,9 +318,6 @@
+ }
+ 
+ func (r Reader) seesMentioned(project string, private PrivateList) sight {
+-	if project == "" {
+-		return hidden
+-	}
+ 	return r.sees(project, private)
+ }
+ 

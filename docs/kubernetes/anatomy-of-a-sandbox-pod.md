@@ -117,7 +117,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      - Role-init exits 0 when it has seen that, and 1 (`launcher.RoleLeftExit`) when it could not look or could not end what it found.
 
      - After any exit the launcher looks for itself, by the user namespaces of the role and of each command it ran for the role, until two looks in a row find nothing (`endSpaces`).
-       Where that look fails too and role-init did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
+       Where that look fails too, and the role-init of the role or of one of those commands did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
        It then answers a stop with an error that says it cannot yet tell, and starts no other generation of the role.
        It looks again every second until it has seen that nothing is left (`endScopeUntilSeen`, `internal/launcher/launcher.go`).
 
@@ -299,13 +299,14 @@ An install gives the roles of that App its token for the account, and the contro
 The account joins the owners later launches are told in their addressing.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
 An uninstall opens no round and replaces no pod:
-the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
+the next bundle built from a read of the installations holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
+The daemon reads them again at most five minutes after its last read, whether it mints with its own App key or through `token_command`, so that bundle comes within about six minutes of the uninstall.
 The one exception is the account that holds the role's own issue repository:
 that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner;
 from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
-The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
+The controller's default owner is refused once `ControllerCredential` reads the installations without it: within about six minutes, when the kept list ends.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
 The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
 
@@ -682,6 +683,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
+A program that the launcher starts itself has no shim, so there the role makes the same six directories, and the links to the image's `gh` extensions, by a command (`podsafety.VolumeCommand`), before any other command of the role runs.
 A review role's role-init, the reviewer's or that of each role of type `review` that the issue's plan defines, makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
@@ -878,7 +880,7 @@ done
 
 A roll forward puts the marks back at its boot without needing any manual step.
 Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
-To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped.
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql`, with every daemon of the database stopped.
 
 ## Provision step times
 

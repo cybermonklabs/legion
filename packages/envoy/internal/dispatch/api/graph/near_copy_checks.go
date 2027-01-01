@@ -114,28 +114,6 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, page)
 }
 
-func (s *Server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
-	if !core.RequireUUIDPath(w, r, "near_copy_check", apicode.NearCopyCheckIDInput) {
-		return
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	id := r.PathValue("id")
-	check, err := readNearCopyCheck(r.Context(), pool, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteError(w, r, apicode.NearCopyCheckNotFound, "near-copy check "+id+" not found")
-		return
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, check)
-}
-
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck
 	err := core.ScanNearCopyCheck(q.QueryRow(ctx, `

@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -35,6 +34,7 @@ import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
 import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
@@ -283,10 +283,10 @@ export function PlanFilterBody({
         </div>
       ))}
       {/* The one control: the chart of time, or the ordered steps. A plan with no row has
-          nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
-          and below, as the prototype's `.plan` is: the issue's column already stands 10 px
-          under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. */}
+          nothing to switch between. The box is 24 px under the view row, and 12 px at 760 px
+          and below: the issue's column already stands 12 px under the row (`pt-3` of
+          `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
+          below. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
@@ -295,22 +295,22 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Button
+          <PageButton
             aria-pressed={!steps}
             data-plan-view="chart"
             onClick={() => show(false)}
             variant={steps ? "secondary" : "primary"}
           >
             {PLAN_WORDS.chart}
-          </Button>
-          <Button
+          </PageButton>
+          <PageButton
             aria-pressed={steps}
             data-plan-view="steps"
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
             {PLAN_WORDS.tasks}
-          </Button>
+          </PageButton>
         </div>
       )}
       {empty ? (
@@ -356,31 +356,38 @@ export function PlanFilterBody({
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
-          renderCycle={(rows) => (
-            <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-          )}
-          renderFacts={(row) => {
-            const task = tasks.get(row.key);
-            return task === undefined ? (
-              <EstimateWords minutes={row.estimate} />
-            ) : (
-              <TaskFacts row={row} task={task} tasks={tasks} />
-            );
-          }}
-          renderLabel={label}
           reveal={revealed}
           rowMarks={rowMarks}
-          third={{
-            heading: PLAN_WORDS.serves,
-            render: (row) => {
-              const task = tasks.get(row.key);
-              return task === undefined ? null : (
-                <TaskServes readings={published.readings} task={task} />
-              );
-            },
-          }}
+          thirdHeading={PLAN_WORDS.serves}
           timeZone={timeZone}
-        />
+        >
+          {(part) => {
+            switch (part.kind) {
+              case "cycle":
+                return (
+                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+                );
+              case "facts": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? (
+                  <EstimateWords minutes={part.row.estimate} />
+                ) : (
+                  <TaskFacts row={part.row} task={task} tasks={tasks} />
+                );
+              }
+              case "label":
+                return label(part.row);
+              case "third": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? null : (
+                  <TaskServes readings={published.readings} task={task} />
+                );
+              }
+              default:
+                return part satisfies never;
+            }
+          }}
+        </PlanChart>
       )}
       {children?.(steps)}
     </div>
@@ -479,7 +486,7 @@ function CycleLine({
 }): ReactNode {
   return (
     <p
-      className={`mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 ${pageMutedText}`}
+      className={`mb-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm ${pageMutedText}`}
       data-plan-cycle=""
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
@@ -612,12 +619,12 @@ function TaskServes({
     // The chip is a box of its own, `data-plan-serve` for either kind, which draws its border and
     // padding and wraps a long first word inside the column rather than run past it. A linked
     // chip's link inside it draws none: below 1280 px a `dispatch-inline-link` takes 6 px of
-    // padding above and below (`styles.css`), which an inline link inside the box's 18 px line
+    // padding above and below (`styles.css`), which an inline link inside the box's 16 px line
     // takes without growing the box. The chip draws a border and padding around its link, so the
     // link is stretched over the whole box, its border included (the link's `::after`, laid over
     // the box it is `relative` to): a press anywhere on the chip opens the statement, where a
     // press on its edge would land on the row and give the row the focus.
-    const look = `min-w-0 rounded-[5px] border px-1.5 text-xs leading-[18px] font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
+    const look = `min-w-0 rounded-md border px-2 py-px text-xs font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
     return href === undefined ? (
       <span className={look} data-plan-serve="" key={one.key} {...authorText}>
         {one.line}

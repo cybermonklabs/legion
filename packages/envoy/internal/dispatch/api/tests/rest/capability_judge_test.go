@@ -95,6 +95,11 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	owner := callerOf("the private project's owner", apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, nil, "", ""), apitest.BrokerTestPerson))
 	hiddenScoped := callerOf("a token naming the private project for a person who does not read it",
 		rig.Caller.Presenting(t, http.MethodPost, path, rig.NamingTokenOf("bob"), nil))
+	const daemonToken = "the private project's daemon's token, acting for a person who does not read it"
+	daemonAnswer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	daemonAnswer.Person = "bob"
+	rig.Broker.Says(daemonToken, daemonAnswer)
+	hiddenDaemon := callerOf(daemonToken, rig.Caller.Presenting(t, http.MethodPost, path, daemonToken, nil))
 
 	judge := &stubJudge{}
 	verdictOf := func(what string, caller core.RuleCallerForTest, step api.PlannedStepForTest) core.CapabilityStepAnswerForTest {
@@ -182,14 +187,21 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		t.Errorf("the route's judge ran %d times behind the sight gate, want none", judge.calls)
 	}
 	judge.reads = false
-	expect("a scoped-list write preserves a handler refusal before its unreadable row read",
-		verdictOf("scoped judge refuses before reading", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
+	expect("a token that names the private project for a person who does not read it",
+		verdictOf("scoped unlisted", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
+		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
+			Message: fmt.Sprintf("this request's credential names project %s, and this write resolves to no project", apitest.PrivateTestProject)})))
+	if judge.calls != 0 {
+		t.Errorf("the route's judge ran %d times for a token whose person does not read the private project, want none", judge.calls)
+	}
+	expect("a daemon's write by its list preserves a handler refusal before its unreadable row read",
+		verdictOf("daemon judge refuses before reading", hiddenDaemon, planned(patch, core.StepPathForTest{"key": private}, title)),
 		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ActorSessionMismatch.Name(), Message: "the actor names another session"})))
 	judge.reads = true
-	expect("a scoped-list write's unreadable row precedes a later handler refusal",
-		verdictOf("scoped judge reads first", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
+	expect("a daemon's write by its list on an unreadable row precedes a later handler refusal",
+		verdictOf("daemon judge reads first", hiddenDaemon, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
 	if judge.calls != 2 {
-		t.Errorf("the scoped-list write ran its route's judge %d times, want twice", judge.calls)
+		t.Errorf("the daemon's write ran its route's judge %d times, want twice", judge.calls)
 	}
 	judge.calls, judge.refusal, judge.reads = 0, nil, false
 

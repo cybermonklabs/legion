@@ -42,7 +42,7 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 		{"a genuine coded 400", &Error{Status: 400, Code: "BAD_REQUEST", Message: "malformed"}, false},
 		{"a TransientError wrapping a dial refusal", &TransientError{Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}, true},
 		{"a decode error on a 2xx response: not Dispatch answering, not a transport failure — a schema mismatch",
-			errors.New("decode Dispatch GET /api/v1/issues response: unexpected end of JSON input"), false},
+			errors.New("decode Dispatch GET /api/v2/issues response: unexpected end of JSON input"), false},
 		{"a TLS alert on one read joined with a TransientError of another: the refusal wins over the outage",
 			errors.Join(&TransientError{Err: context.DeadlineExceeded}, fmt.Errorf("read Dispatch GET /api/v2/issues/ACME-1/events: %w",
 				&net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")})), false},

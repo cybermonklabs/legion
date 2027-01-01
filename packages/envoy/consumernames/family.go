@@ -68,7 +68,9 @@ func DaemonConsumerName(project string, kind DaemonConsumerKind) string {
 // DaemonHandoffName uses the normalized project token, not the full project key.
 func DaemonHandoffName(token string) string { return daemonDurablePrefix + token + "-answers" }
 
-// DaemonDurables names every durable that a project's daemon can open.
+// DaemonDurables names every durable that a project's daemon opens, and each that only an earlier
+// release opened. The protected inventory reads this list, so a name that leaves it is open to every
+// login whose grant names consumers by wildcard, while a reader of that name can still stand.
 func DaemonDurables(project string) []string {
 	names := make([]string, 0, len(daemonKinds)+1)
 	for kind := range daemonKinds {

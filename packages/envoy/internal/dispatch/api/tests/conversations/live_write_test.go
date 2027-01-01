@@ -128,7 +128,7 @@ func TestCommentQueuedBehindAHeldEditAnchorsOnlyCommittedText(t *testing.T) {
 	waitForPostApply(t, f.failure)
 	comments := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		comments <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
+		comments <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue.Key+"/comments", map[string]any{
 			"body": "on the edit", "anchor": map[string]any{"artifact": "spec", "quote": "after"}, "actor": apitest.SessionActor(),
 		})
 	}()
@@ -149,14 +149,14 @@ func TestSuggestionAcceptRollbackNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	f := newHeldWriteFixture(t, 50*time.Millisecond)
 	f.connectPlainSocket(t)
-	earlierResponse := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
+	earlierResponse := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue.Key+"/comments", map[string]any{
 		"body": "earlier", "anchor": map[string]any{"artifact": "spec", "quote": "before"}, "actor": apitest.SessionActor(),
 	})
 	if earlierResponse.Code != http.StatusCreated {
 		t.Fatalf("create earlier anchored comment: status=%d body=%s", earlierResponse.Code, earlierResponse.Body.String())
 	}
 	earlier := apitest.DecodeBody[model.Comment](t, earlierResponse)
-	suggestion := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
+	suggestion := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue.Key+"/comments", map[string]any{
 		"body":       "replace it",
 		"anchor":     map[string]any{"artifact": "spec", "quote": "before"},
 		"suggestion": map[string]string{"replace_with": "after"},
@@ -170,7 +170,7 @@ func TestSuggestionAcceptRollbackNeverReachesTheRoom(t *testing.T) {
 	apitest.CloseTestGate(f.failure.releaseBeforeApply)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
+		responses <- apitest.PutCommentState(t, f.handler, comment.ID, "accepted", "alice")
 	}()
 	waitForPostApply(t, f.failure)
 	waitForDocumentUpdate(t, f.persistence)
@@ -179,13 +179,11 @@ func TestSuggestionAcceptRollbackNeverReachesTheRoom(t *testing.T) {
 	if response := apitest.AwaitResponse(t, responses); response.Code != http.StatusInternalServerError {
 		t.Fatalf("accept with forced post-apply failure: status=%d body=%s", response.Code, response.Body.String())
 	}
-	reloaded := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/comments/"+earlier.ID, nil, "alice")
+	reloaded := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/comments/"+earlier.ID, nil, "alice")
 	if reloaded.Code != http.StatusOK {
 		t.Fatalf("read earlier comment after rollback: status=%d body=%s", reloaded.Code, reloaded.Body.String())
 	}
-	if comment := apitest.DecodeBody[struct {
-		Comment model.Comment `json:"comment"`
-	}](t, reloaded).Comment; comment.Anchor == nil || comment.Anchor.Orphaned {
+	if comment := apitest.DecodeBody[model.Comment](t, reloaded); comment.Anchor == nil || comment.Anchor.Orphaned {
 		t.Fatalf("earlier comment after rollback = %#v, want its original anchor", comment)
 	}
 	events := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+f.issue.Key+"/events", nil, "alice")
@@ -206,7 +204,7 @@ func TestCommentProjectionFailureNeverReachesTheRoom(t *testing.T) {
 				failure.projectMarkPasses = 1
 			})
 			peer := f.connectPeer(t)
-			rootResponse := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
+			rootResponse := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue.Key+"/comments", map[string]any{
 				"body": "root", "anchor": map[string]any{"artifact": "spec", "quote": "before"}, "actor": apitest.SessionActor(),
 			})
 			if rootResponse.Code != http.StatusCreated {
@@ -218,12 +216,12 @@ func TestCommentProjectionFailureNeverReachesTheRoom(t *testing.T) {
 			responses := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				if action == "reply" {
-					responses <- apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue.Key+"/comments", map[string]any{
+					responses <- apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue.Key+"/comments", map[string]any{
 						"body": "reply", "reply_to": root.ID,
 					}, "alice")
 					return
 				}
-				responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", map[string]any{"actor": apitest.SessionActor()})
+				responses <- apitest.PutCommentState(t, f.handler, root.ID, "resolved", "")
 			}()
 			waitForPostApply(t, f.failure)
 			peer.Barrier(t)

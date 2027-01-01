@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -34,26 +35,8 @@ import (
 )
 
 type CommentInput struct {
-	Body         string             `json:"body"`
-	Anchor       *model.AnchorInput `json:"anchor"`
-	ReplyTo      *string            `json:"reply_to"`
-	ReplyToBlock *string            `json:"reply_to_block"`
-	Quote        *string            `json:"quote"`
-	Occurrence   *int               `json:"occurrence"`
-	AskID        *string            `json:"ask_id"`
-	Mentions     []struct {
-		Target string `json:"target" required:"true"`
-	} `json:"mentions"`
-	Delivery   *string `json:"delivery"`
-	Turn       *string `json:"turn"`
-	Suggestion *struct {
-		ReplaceWith string `json:"replace_with"`
-	} `json:"suggestion"`
-	Visibility string       `json:"visibility" enum:"project,author"`
-	Under      *string      `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
-	After      *string      `json:"after" description:"With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it."`
-	RespondsTo *string      `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this comment, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this comment responds to. Without under the comment is written under that same node, and without after it stands after that row and the rows that respond to it."`
-	Actor      *model.Actor `json:"actor"`
+	posts.CommentCreate
+	Actor *model.Actor `json:"actor"`
 }
 
 type storedSuggestion struct {
@@ -476,17 +459,43 @@ func (s *Server) readCommentRoutes(ctx context.Context, owner Owner, askID *stri
 	return route, sessionRoutes, nil
 }
 
-func (s *Server) beginCommentWrite(ctx context.Context, owner Owner, resolved CommentResolution, write closedWrite) (commentWrite, error) {
+func (s *Server) beginCommentWrite(
+	ctx context.Context, owner Owner, resolved CommentResolution, write closedWrite, place func(context.Context, pgx.Tx) error,
+) (commentWrite, error) {
 	var lock store.OwnerLock
 	var status *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
-		return err
+		if lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
+			return err
+		}
+		return place(ctx, tx)
 	})
 	if err != nil {
 		return commentWrite{}, err
 	}
 	return commentWrite{tx: tx, lock: lock, status: status, CommentResolution: resolved}, nil
+}
+
+type commentPlace struct {
+	responds *respondsTo
+	thread   CommentThreadTarget
+	repair   refs.ItemRepair
+}
+
+func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader model.Actor, owner Owner, input CommentInput) (commentPlace, error) {
+	under, responds, err := commentTreePlace(ctx, tx, reader, owner, input)
+	if err != nil {
+		return commentPlace{}, err
+	}
+	place := commentPlace{responds: responds}
+	if place.thread, place.repair, err = s.normalizeCommentThreadTarget(ctx, tx, actor, owner, input); err != nil {
+		return commentPlace{}, err
+	}
+	place.thread.Under = under
+	if root := place.thread.ReplyRoot; root != nil {
+		return place, ClaimCommented(tx, *root)
+	}
+	return place, s.claimAnchorDocument(ctx, tx, owner, input.Anchor)
 }
 
 func (s *Server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner Owner, route commentRoute, write closedWrite) (store.OwnerLock, *string, error) {
@@ -575,10 +584,14 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		if reader, ok = s.underReader(w, r); !ok {
 			return
 		}
-	}
-	if input, err = s.commentRespondsTo(r.Context(), reader, owner, input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		pool, err := s.ReadyPool()
+		if err == nil {
+			input, err = commentRespondsTo(r.Context(), pool, reader, owner, input)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins)
 	delivery, parties, err := ValidateCommentMentions(input, bodyParties)
@@ -604,7 +617,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	isSuggestion := input.Suggestion != nil
 	write := commentClosedWrite(input)
 	if len(mentionTargets) > 0 {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), owner, write); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -614,12 +627,16 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			return
 		}
 	}
+	var place commentPlace
 	start, err := ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write)
+			return s.beginCommentWrite(ctx, owner, resolved, write, func(ctx context.Context, tx pgx.Tx) (err error) {
+				place, err = s.commentPlaceOf(ctx, tx, actor, validated.Reader, owner, input)
+				return err
+			})
 		},
 		Errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
@@ -636,25 +653,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	place, err := commentUnderPlace(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.Under)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	responds, err := readRespondsTo(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
-	if err == nil {
-		err = responds.refuseUnder(Deref(input.Under))
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	threadTarget, repair, err := s.normalizeCommentThreadTarget(r.Context(), tx, actor, owner, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	threadTarget.Under = place
+	responds, threadTarget, repair := place.responds, place.thread, place.repair
 	if repair.Owed() {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			repair.Queue(b)
@@ -905,17 +904,9 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			events = append(events, refreshEvent)
 		}
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-			return s.BeforeDeliveryCommit(r.Context(), tx, DeliveryWrite{
-				PostKind:  model.IntentPostComment,
-				PostID:    comment.ID,
-				IntentIDs: intentIDs,
-			})
-		}); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := GoingMutation(r.Context()); mutation != nil {

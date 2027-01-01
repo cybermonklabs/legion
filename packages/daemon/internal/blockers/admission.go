@@ -40,7 +40,7 @@ func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, pro
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}
 	own := record.OwnSlots(issues, slots)
-	rows, facts, line, dropped, err := JudgeLine(ctx, tx, store, project, issues, own, facts, nil, now)
+	rows, facts, line, dropped, err := judgeLine(ctx, tx, store, project, issues, own, facts, nil, now, nil, true)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}

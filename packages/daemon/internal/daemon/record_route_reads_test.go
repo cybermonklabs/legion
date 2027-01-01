@@ -142,7 +142,7 @@ func rowsScanned(t *testing.T, plan json.RawMessage) float64 {
 	t.Helper()
 	var rows float64
 	for _, node := range pgplan.Nodes(t, plan) {
-		if node.Relation != "" && node.Relation != "slots" && node.Type != "Bitmap Index Scan" {
+		if node.Relation != "" && node.Type != "Bitmap Index Scan" {
 			rows += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
 		}
 	}
@@ -187,7 +187,7 @@ func (r *observedRig) recordReads(t *testing.T, keys ...string) routeReads {
 					return fmt.Errorf("explain %s: %w", statement.SQL, err)
 				}
 				of := reads.issue
-				if slices.ContainsFunc(statement.Callers, func(frame string) bool { return strings.HasSuffix(frame, "/blockers.JudgeAdmissionUnder") }) {
+				if slices.ContainsFunc(statement.Callers, func(frame string) bool { return strings.HasSuffix(frame, "/projection.(*stateRows).judge") }) {
 					of = reads.admission
 				}
 				of[key+": "+strings.Join(strings.Fields(statement.SQL), " ")] += rowsScanned(t, pgplan.OnePlan(t, raw))

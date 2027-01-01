@@ -33,7 +33,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type CapturedParse, parsedText, ReplayDocumentReads } from "./replay-document-reads";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
-import { jsonPage, jsonRead, type ServedRead } from "./stand-in-answers";
+import { jsonRead, type ServedRead } from "./stand-in-answers";
 import { NotCaptured } from "./write-route";
 
 export type AnsweredWorld = {
@@ -203,6 +203,7 @@ export class RunMemory {
     const listed = Array.isArray(base.artifacts) ? base.artifacts.filter(isJson) : [];
     const children = Array.isArray(base.children) ? base.children : [];
     const openAsks = Array.isArray(base.open_asks) ? base.open_asks : [];
+    const comments = Number(base.comment_count ?? 0) + (state?.comments.length ?? 0);
     return {
       ...base,
       ...state?.patch,
@@ -215,9 +216,7 @@ export class RunMemory {
           .map((ask) => ({ ...ask, last_reply: null })) ?? []),
       ],
       ...(filedChildren.length === 0 ? {} : { progress: progressWith(key, base, filedChildren) }),
-      ...(typeof base.comment_count === "number"
-        ? { comment_count: base.comment_count + (state?.comments.length ?? 0) }
-        : {}),
+      ...(comments === 0 ? {} : { comment_count: comments }),
     };
   }
 
@@ -623,13 +622,8 @@ export class RunMemory {
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
     if (segments === undefined) return undefined;
-    const [api, version, kind, id, sub, name, part, ...rest] = segments;
-    if (api !== "api" || id === undefined || rest.length > 0) return undefined;
-    if (version === "v2") {
-      const filed = kind === "issues" && this.#issues.get(id)?.filed !== undefined;
-      return filed && sub === "handoffs" && name === undefined ? jsonPage([], query) : undefined;
-    }
-    if (version !== "v1") return undefined;
+    const [api, v1, kind, id, sub, name, part, ...rest] = segments;
+    if (api !== "api" || v1 !== "v1" || id === undefined || rest.length > 0) return undefined;
     if (kind === "issues") {
       const state = this.#issues.get(id);
       const filed = state?.filed !== undefined;
