@@ -1,0 +1,1 @@
+[["hidden_node.kind = 'comment_block' and hidden_node.id = r.from_node", "hidden_node.kind = 'comment_block' and hidden_node.id = 'comment/' || r.comment_id::text || '#' || r.block_id"]]

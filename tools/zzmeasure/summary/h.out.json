@@ -1,0 +1,1 @@
+[["from ask_block_refs r left join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id", "from ask_block_refs r"], ["\n\t\t\t\t       b.position is not null and not exists (", "\n\t\t\t\t       not exists ("]]

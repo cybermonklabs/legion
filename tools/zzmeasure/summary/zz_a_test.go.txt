@@ -1,0 +1,68 @@
+package refs
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestZZDeliberate(t *testing.T) {
+	ctx := context.Background()
+	connection, err := pgx.Connect(ctx, os.Getenv("ZZ_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close(ctx)
+	statement := map[string]func() string{
+		"in": deliberateLinksInQuery, "out": deliberateLinksOutQuery, "whole_in": timedLinksInQuery, "whole_out": timedLinksOutQuery,
+	}[os.Getenv("ZZ_STATEMENT")]()
+	if path := os.Getenv("ZZ_REPLACE"); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pairs [][2]string
+		if err := json.Unmarshal(raw, &pairs); err != nil {
+			t.Fatal(err)
+		}
+		for _, pair := range pairs {
+			n := strings.Count(statement, pair[0])
+			t.Logf("REPLACED %d of %.60q", n, pair[0])
+			if n == 0 {
+				t.Fatal("the statement does not hold it")
+			}
+			statement = strings.ReplaceAll(statement, pair[0], pair[1])
+		}
+	}
+	arguments := closureArgs(os.Getenv("ZZ_ISSUE"), recordedReader(t, connection, edgeReaders[0]))
+	if err := os.WriteFile(os.Getenv("ZZ_OUT")+".sql", []byte(statement), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0; set jit = off`); err != nil {
+		t.Fatal(err)
+	}
+	for _, pass := range []string{"cold", "warm"} {
+		if pass == "cold" {
+			if _, err := connection.Exec(ctx, `select pg_buffercache_evict_all()`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var raw []byte
+		if err := connection.QueryRow(ctx, `explain (analyze, buffers, format json) `+statement, arguments...).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("ZZ_OUT")+"."+pass+".json", raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rows int
+	var sum string
+	if err := connection.QueryRow(ctx, `select count(*), md5(string_agg(z::text, E'\n' order by z::text)) from (`+statement+`) z`, arguments...).Scan(&rows, &sum); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("ANSWER %d rows %s", rows, sum)
+}
