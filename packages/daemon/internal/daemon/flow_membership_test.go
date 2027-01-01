@@ -759,6 +759,9 @@ func (f *flowTaskFront) grant(w http.ResponseWriter, req *http.Request, issue st
 }
 
 func (f *flowTaskFront) confirm(w http.ResponseWriter, req *http.Request, issue string) {
+	f.mu.Lock()
+	f.takes = append(f.takes, dispatch.TaskTake{RequestID: uuid.NewString(), ReadinessRevision: 2})
+	f.mu.Unlock()
 	var binding report.Binding
 	if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
 		f.t.Errorf("decode the launch binding of %s: %v", issue, err)
