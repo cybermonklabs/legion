@@ -257,6 +257,11 @@ type singleNodeRun struct {
 func newSingleNodeRun(r *deliveryRig, label, spec, plan, verification string) singleNodeRun {
 	r.t.Helper()
 	run := singleNodeRun{r: r, dir: filepath.Join(r.evidence, "runs", label)}
+	// The runner makes its own directory but not the parent, which the script made with its
+	// evidence directories.
+	if err := os.MkdirAll(filepath.Dir(run.dir), 0o700); err != nil {
+		r.t.Fatalf("make the staging runner directories' parent: %v", err)
+	}
 	args := []string{"--case", label}
 	for _, input := range []struct{ name, markdown string }{{"spec", spec}, {"plan", plan}, {"verification", verification}} {
 		if input.markdown != "" {
@@ -283,7 +288,11 @@ func (run singleNodeRun) runner(ctx context.Context, command string, args ...str
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("staging runner %s for %s: %w: %s", command, run.issue, err, strings.TrimSpace(stderr.String()))
+		name := run.issue
+		if name == "" {
+			name = filepath.Base(run.dir)
+		}
+		return out, fmt.Errorf("staging runner %s for %s: %w: %s", command, name, err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }
