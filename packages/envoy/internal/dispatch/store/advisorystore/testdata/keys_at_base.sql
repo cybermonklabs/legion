@@ -220,16 +220,6 @@ select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
 select 'project-copies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/docs/decision_step.go:124,158
-select pg_advisory_lock(0x4444454349534E53) \g /dev/null
-select 'decision-step', 'exclusive', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
--- internal/dispatch/docs/decision_step.go:124,164
-select pg_try_advisory_lock(0x4444454349534E53) \g /dev/null
-select 'decision-step', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
 -- internal/dispatch/docs/new_document.go:78
 begin;
 select pg_advisory_xact_lock(hashtext('project-artifacts:' || :'project')) \g /dev/null
@@ -346,18 +336,6 @@ select priority_members_lock_shared() \g /dev/null
 select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- e8ab7618 internal/dispatch/docs/decision_step.go:242,276,433
-select pg_advisory_lock(0x44524553544F5245) \g /dev/null
-\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,276)'
-select 'decision-restore', 'exclusive', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
--- e8ab7618 internal/dispatch/docs/decision_step.go:242,282,433
-select pg_try_advisory_lock(0x44524553544F5245) \g /dev/null
-\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,282)'
-select 'decision-restore', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
 -- 87ea56b8 internal/dispatch/delivery/deploys.go:78, the deploy lock of one program
 \set program renderer
 begin;
@@ -444,15 +422,6 @@ begin;
 execute fixture_staging_start(:'repo') \g /dev/null
 \echo '# captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)'
 select 'merge-bot-staging-start', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
-rollback;
-
--- a3763285 internal/dispatch/delivery/ci_merged_heads.go:101, the lock of a merged head's kept
--- CI runs
-\set sha 0123456789abcdef0123456789abcdef01234567
-begin;
-select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower(:'repo') || ':' || :'sha')) \g /dev/null
-\echo '# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)'
-select 'ci-merged-head', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
 rollback;
 
 -- 23442222 internal/dispatch/hnswfreeze/freeze.go:35,140, the try of a freeze pass's work guard

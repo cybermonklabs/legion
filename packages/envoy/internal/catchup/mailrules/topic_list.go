@@ -1,8 +1,12 @@
 package mailrules
 
-import "slices"
+import (
+	"slices"
 
-const topicListMaxBytes = 64000
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const topicListMaxBytes = native.ListedTopicsMaxBytes
 
 // TopicRefusal preserves each reason until the host acknowledges the topic.
 type TopicRefusal struct {
@@ -50,30 +54,13 @@ func TakeOff(standing TopicList, verdicts []TopicVerdict) TopicList {
 func topicBytes(list TopicList) int {
 	total := len("[")
 	for _, topic := range list.Topics {
-		total += listedBytes(topic)
+		total += native.ListedTopicSize(topic)
 	}
 	for _, refusal := range list.TakenOff {
-		total += listedBytes(refusal.Topic)
+		total += native.ListedTopicSize(refusal.Topic)
 	}
 	for _, waiting := range list.Waiting {
-		total += listedBytes(waiting.Topic)
+		total += native.ListedTopicSize(waiting.Topic)
 	}
 	return max(total, len("[]"))
-}
-
-func listedBytes(topic string) int {
-	total := len(`"",`)
-	for i := range len(topic) {
-		switch c := topic[i]; c {
-		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
-			total += 2
-		default:
-			if c < 0x20 {
-				total += 6
-			} else {
-				total++
-			}
-		}
-	}
-	return total
 }

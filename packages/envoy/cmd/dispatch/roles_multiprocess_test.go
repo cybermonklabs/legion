@@ -158,8 +158,8 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
 	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
+	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -558,8 +558,6 @@ var workerAloneWork = []workerAloneRow{
 	}},
 	{job: jobEditNotices, seed: (*workerAloneRig).seedEditNotice, check: (*workerAloneRig).checkEditNotice},
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
-	{job: jobDecisionStep, wait: 2 * docs.BlockIndexReconcileInterval, seed: (*workerAloneRig).seedDecisionStep,
-		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
@@ -621,10 +619,9 @@ var workerAloneWork = []workerAloneRow{
 		exists (select from schema_migrations where version = 20261222175305)
 		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
 			and indisvalid and indisready and indislive)`)},
-	{job: jobBootRepairs, seed: (*workerAloneRig).seedLegacyReview, check: workerAloneSQL(`select exists (
-		select from artifact_reviews r join artifacts a on a.id = r.artifact_id
-		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
-			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
+	{job: jobBootRepairs, seed: (*workerAloneRig).seedStoredDocument, check: workerAloneSQL(`select exists (
+		select from artifact_version_forms f join artifact_versions v on v.id = f.version_id join artifacts a on a.id = v.artifact_id
+		where a.slug = 'stored-document' and f.task_run_starts is not null)`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{
@@ -698,8 +695,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, r.serveAccessLosses())
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
-		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
-		"DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
+		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	} {
 		env[name] = "2s"
 	}

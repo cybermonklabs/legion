@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -475,7 +475,7 @@ func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown st
 	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
 		t.Fatal(err)
 	}
-	r.b.Results = apiMoveDelivery.NewGateReader(core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+	r.b.Results = apidelivery.NewGateReader(core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor()}, nil).ResultsAt
 	r.b.GroupTargets = r.s.GroupTargetReports
 	return head, verification.ID
 }

@@ -13,6 +13,8 @@ import {
   page,
   Rig,
   reconnect,
+  STORED,
+  saveAll,
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence, openCalls } from "../native/session";
@@ -148,6 +150,48 @@ describe("RD13: the answer to a read of a mailbox that was left changes nothing"
     expect(rig.last("mail").request.request).toMatchObject({ mailbox_id: "m2" });
     rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
     expect(messages(rig)).toEqual(["m1"]);
+    expect(notices(rig)).toEqual([]);
+  });
+
+  test.each(["bad_request", "no_list"])(
+    "%s after two reads that found no list leaves no pause to the read of the new mailbox",
+    (code) => {
+      const rig = idle();
+      saveAll(rig);
+      beat(rig, known(1n));
+      const readIsOut = () => {
+        while (!rig.state.attempts.some(({ kind }) => kind === "mail"))
+          rig.advance(rig.now + 1_000);
+        return rig.last("mail");
+      };
+      for (let nth = 0; nth < 2; nth += 1) {
+        answerTo(rig, readIsOut(), { refusal: { code: "no_list" } });
+        rig.event({ kind: "whole", words: [] }).run();
+        rig.answer("list", STORED);
+        saveAll(rig);
+      }
+      const old = readIsOut();
+      beat(rig, { ...known(1n), mailbox_id: "m2" });
+      answerTo(rig, old, { refusal: { code } });
+      const isListLost = code === "no_list";
+      if (isListLost) rig.event({ kind: "whole", words: [] }).run().answer("list", STORED);
+      saveAll(rig);
+      expect(rig.last("mail").call).toBeGreaterThan(old.call);
+      expect(rig.last("mail").request.request).toMatchObject({ mailbox_id: "m2" });
+      expect(notices(rig)).toEqual([]);
+    }
+  );
+
+  test("bad_request to its receipt is not told, and the receipt for the new mailbox goes at once", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, copy(1)).word("m1", "handled");
+    const old = rig.last("receipt");
+    beat(rig, { ...known(1n), mailbox_id: "m2" });
+    answerTo(rig, old, { refusal });
+    rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+    expect(rig.last("receipt").call).toBeGreaterThan(old.call);
+    expect(currentReceipt(rig)).toMatchObject({ mailbox_id: "m2" });
     expect(notices(rig)).toEqual([]);
   });
 

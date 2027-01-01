@@ -64,16 +64,16 @@ const IssueProgressLateral = `
 var IssueProgressLateralAtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + IssueCandidateChildren(`i.key`, `c.status`, `c`) + `
+		from ` + IssueCandidateChildren(`i.key`, `c.status`, `c`, ``) + `
 	) progress on true`
 
 func IssueCandidates(candidates string) string {
 	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
 }
 
-func IssueCandidateChildren(parent, columns, alias string) string {
+func IssueCandidateChildren(parent, columns, alias, seen string) string {
 	return IssueCandidates(asof.IssuesNamingParent(parent)) + `
-		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + seen + ` offset 0) ` + alias
 }
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
@@ -299,6 +299,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		credential := *src.Credential
 		credential.Scopes = slices.Clone(src.Credential.Scopes)
 		credential.Projects = slices.Clone(src.Credential.Projects)
+		credential.LostProjects = slices.Clone(src.Credential.LostProjects)
 		if src.Credential.CI != nil {
 			run := *src.Credential.CI
 			credential.CI = &run
@@ -309,6 +310,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer := *src.Viewer
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		viewer.Issued = slices.Clone(src.Viewer.Issued)
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor

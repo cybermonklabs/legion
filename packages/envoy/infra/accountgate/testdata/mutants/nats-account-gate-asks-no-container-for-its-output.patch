@@ -1,0 +1,14 @@
+# nats-account-gate-asks-no-container-for-its-output: the output is read from a pod and not from the comparison's container, so a cluster that adds a container to each pod fails every deploy.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged
+--- a/packages/envoy/infra/accountgate/job.go
++++ b/packages/envoy/infra/accountgate/job.go
+@@ -144,7 +144,7 @@
+ 	if len(pods) > 1 {
+ 		return "", errors.New("the Job has more than one pod")
+ 	}
+-	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
++	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{}).Stream(ctx)
+ 	if err != nil {
+ 		return "", kubeclient.WithoutAddress(err)
+ 	}

@@ -16,10 +16,10 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import PairedHeader, RunRefused, read_saved_run, run_paired_set, run_set
+from quality_run import PairedHeader, RunRefused, parse_time, read_saved_run, run_paired_set, run_set
 from quality_score import score_runs
-from quality_set import Query, QuerySet
-from quality_set_test import json_lines
+from quality_set import Query, QuerySet, SetRefused, format_diagnostic
+from quality_set_test import agent as agent_row, context, data, header, json_lines, sourced
 from stand_in_dispatch import QuietHandler, refusal, serving
 
 DOC = "00000000-0000-0000-0000-000000000001"
@@ -58,6 +58,13 @@ class SearchHandler(QuietHandler):
         self.respond(status, body, location="/unexpected" if status == 302 else None)
 
 
+def search_server(test, answers, handler=SearchHandler):
+    """Serve handler, SearchHandler unless named, on 127.0.0.1 with answers until test ends."""
+    server = HTTPServer(("127.0.0.1", 0), handler)
+    server.requests, server.answers = [], answers
+    return serving(test, server)
+
+
 class HeaderHandler(SearchHandler):
     def do_GET(self):
         self.server.arms.append(self.headers.get(ARMS))
@@ -67,21 +74,26 @@ class HeaderHandler(SearchHandler):
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = HTTPServer(("127.0.0.1", 0), HeaderHandler)
+        self.server = search_server(self, [], HeaderHandler)
         self.server.arms = []
-        self.server.requests = []
-        self.server.answers = []
-        serving(self, self.server)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.set_path, self.out = self.directory / "set.gz", self.directory / "run.gz"
         self.bearer = self.directory / "bearer"
         self.bearer.write_text("stand-in-token\n", encoding="utf-8")
-        self.meta = {"meta": {"version": 2}}
-        self.a = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
-        self.b = {"id": "Q2", "text": "a box", "filters": {}}
+        self.a = self.row("Q1", "find a parcel", {"project": "ACME"})
+        self.b = self.row("Q2", "a box", {})
+
+    @staticmethod
+    def row(qid, text, filters):
+        return agent_row(qid, text=text, filters=filters, context=context())
+
+    def write_set(self, *rows, version=2):
+        """Write rows as a canonical set of version that is not frozen, so a few queries make a whole set."""
+        rows = [sourced(row) for row in rows] if version >= 3 else rows
+        self.set_path.write_bytes(data(*rows, meta=header(version, frozen=False)))
 
     def test_retry_pace_saved_shape_and_scores(self):
-        write_rows(self.set_path, self.meta, self.a, self.b)
+        self.write_set(self.a, self.b)
         self.server.answers = [
             (500, {"error": "find a parcel", "items": [{"id": "ACME-9", "kind": "issue"}]}),
             (200, {"items": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
@@ -91,15 +103,9 @@ class RunnerTest(unittest.TestCase):
                     "rerank_fallback": "timed_out"}),
             (200, {"items": [], "took_ms": 9}),
         ]
-        clock = FakeClock()
-        origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
-
-        def now():
-            return (origin + timedelta(seconds=clock.now)).isoformat().replace("+00:00", "Z")
-
-        with patch("quality_run.time", clock), patch("quality_run._now", now):
-            live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
-                           commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+        self.fake_time()
+        live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
+                       commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
         self.assertEqual(read_saved_run(self.out), live)
         with gzip.open(self.out, "rt", encoding="utf-8") as stream:
             raw = stream.read()
@@ -163,8 +169,8 @@ class RunnerTest(unittest.TestCase):
 
     def test_the_author_and_since_filters_go_to_the_search_and_another_filter_is_refused(self):
         since = "2026-11-01T00:00:00Z"
-        filtered = {"id": "Q3", "text": "a label", "filters": {"author": "someone@example.invalid", "since": since}}
-        write_rows(self.set_path, self.meta, self.a, filtered)
+        filtered = self.row("Q3", "a label", {"author": "someone@example.invalid", "since": since})
+        self.write_set(self.a, filtered)
         self.server.answers = [(200, {"items": []}), (200, {"items": []})]
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
         self.assertEqual([[row["status"] for row in line["requests"]] for line in run.lines], [[200], [200]])
@@ -176,7 +182,7 @@ class RunnerTest(unittest.TestCase):
                                  ({"author": 7}, "query Q3: expected a string for the author filter"),
                                  ({"since": ["x"]}, "query Q3: expected a string for the since filter")):
             with self.subTest(filters=filters):
-                write_rows(self.set_path, self.meta, self.a, filtered | {"filters": filters})
+                self.write_set(self.a, filtered | {"filters": filters})
                 with self.assertRaisesRegex(RunRefused, re.escape(problem)):
                     run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.directory / "refused.gz")
         self.assertEqual(len(self.server.requests), 2)
@@ -185,7 +191,7 @@ class RunnerTest(unittest.TestCase):
         ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
                "01234567-89ab-4def-89ab-0123456789ab", "record_2026.12-26"]
         wording = "synthetic query wording mistaken for a block ID"
-        write_rows(self.set_path, {"meta": {"version": 3}}, *(self.a | {"id": qid} for qid in ids))
+        self.write_set(*(self.row(qid, "find a parcel", {"project": "ACME"}) for qid in ids), version=3)
         results = [{"kind": "document", "id": DOC, "owner": {"project": "ACME"}, "block_id": wording}]
         self.server.answers = [(200, {"items": results}) for _ in ids]
         run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
@@ -197,7 +203,7 @@ class RunnerTest(unittest.TestCase):
                          [hashlib.sha256(wording.encode()).hexdigest()] * len(ids))
 
     def test_v3_capture_keeps_only_checked_headers_and_request_values(self):
-        write_rows(self.set_path, {"meta": {"version": 3}}, self.a)
+        self.write_set(self.a, version=3)
         marker = "synthetic private capture wording"
         for field in ("label", "settings", "degraded", "rerank_fallback", "took_ms"):
             with self.subTest(field=field):
@@ -218,8 +224,27 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(receipt["degraded"], True if field == "degraded" else "meaning_timeout")
                 self.assertEqual(receipt["rerank_fallback"], True if field == "rerank_fallback" else "timed_out")
 
+    def test_a_set_of_bare_queries_is_refused_before_any_search(self):
+        bare = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
+        write_rows(self.set_path, {"meta": {"version": 2}}, bare)
+        with self.assertRaisesRegex(SetRefused, "header: missing judge_model"):
+            run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests, [])
+        self.assertFalse(self.out.exists())
+
+    def test_a_set_the_runner_cannot_read_is_named_in_protected_output(self):
+        version_zero = data(self.a, meta=header(2, frozen=False) | {"version": 0})
+        for content, shown in ((b"not gzip", "set: invalid gzipped JSON Lines"),
+                               (version_zero, "set row 1: invalid header")):
+            with self.subTest(shown=shown):
+                self.set_path.write_bytes(content)
+                with self.assertRaises(SetRefused) as refused:
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(format_diagnostic(refused.exception, blind=True, source="run"), shown)
+                self.assertEqual(self.server.requests, [])
+
     def test_a_redirect_is_recorded_and_not_followed(self):
-        write_rows(self.set_path, self.meta, self.a)
+        self.write_set(self.a)
         self.server.answers = [(302, {}), (200, {"items": []})]
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v2/search-results"] * 2)
@@ -227,8 +252,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_blank_project_filter_is_left_out_of_the_search(self):
         blanks = ("", "  ", None)
-        write_rows(self.set_path, self.meta,
-                   *(self.b | {"id": f"Q{row}", "filters": {"project": blank}} for row, blank in enumerate(blanks)))
+        self.write_set(*(self.row(f"Q{row}", "a box", {"project": blank}) for row, blank in enumerate(blanks)))
         self.server.answers = [(200, {"items": []}) for _ in blanks]
         run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([query for _, _, query, *_ in self.server.requests],
@@ -253,10 +277,10 @@ class RunnerTest(unittest.TestCase):
 
     @staticmethod
     def started(request):
-        return datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
+        return parse_time(request["at"])
 
     def test_a_failed_search_is_tried_again_and_saved_on_its_own_side_alone(self):
-        write_rows(self.set_path, self.meta, self.a, self.b)
+        self.write_set(self.a, self.b)
         hit = [{"id": "ACME-1", "kind": "issue"}]
         self.server.answers = [(200, {"items": hit}), (500, {}), (500, {}),
                                (503, {}), (200, {"items": hit}), (200, {"items": hit})]
@@ -277,7 +301,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(read_saved_run(self.directory / "with.gz"), arms)
 
     def test_a_paired_header_is_refused_unless_it_is_plain(self):
-        write_rows(self.set_path, self.meta, self.a)
+        self.write_set(self.a)
         for name, value in ((ARMS, "on\r\nX: y"), ("A B", "on"), (ARMS, "")):
             with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                 run_paired_set(self.set_path, self.url, self.bearer, "full", 0, "plain", self.out,

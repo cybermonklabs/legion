@@ -108,13 +108,13 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     GitHub still answers the run's attempt 1 once the artifact is read;
 //   - its Bazel streams, each read to its last whole line, whatever order the job wrote them in:
 //     bep.json, the bazel test invocation, or the bazel build of a run that built first and started
-//     no test (the job then renames build.json to bep.json); build.json, the bazel build; and
-//     test-build.json, the build of the small tests that a pull request's job ran before them and
-//     kept because that build did not succeed. No stream shows a failed or aborted target or a
-//     failed test, and every stream but one finished with success (for bazel test, also with no
-//     eligible test, which ci.yaml passes). That one, the one the limit stopped, has no finished
-//     event and started after each other stream. A build.json with no bep.json is unread: the test
-//     invocation, which runs before a test-first build, left no stream;
+//     no test (ci-build-and-test.sh's record then renames build.json to bep.json); build.json, the
+//     bazel build; and test-build.json, the build of the small tests that a pull request's job ran
+//     before them and kept because that build did not succeed. No stream shows a failed or aborted
+//     target or a failed test, and every stream but one finished with success (for bazel test, also
+//     with no eligible test, which ci.yaml passes). That one, the one the limit stopped, has no
+//     finished event and started after each other stream. A build.json with no bep.json is unread:
+//     the test invocation, which runs before a test-first build, left no stream;
 //   - each stream's optionsParsed holds the comparison kind pull-request and the same base, the
 //     merge base of head with the base commit the event's record names, the base at the event,
 //     not at the read.

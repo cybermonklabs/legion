@@ -35,7 +35,6 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
-import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
@@ -134,11 +133,13 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { useKeyboardFit } from "./hooks/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
+import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
@@ -1262,10 +1263,29 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who !== login) void same(() => askSignInAgain(queryClient));
 }
 
+function shownLogin(queryClient: QueryClient): string | null | undefined {
+  const whoAmI = queryClient.getQueryState(whoAmIQuery().queryKey);
+  return isUnauthorized(whoAmI?.error) ? null : whoAmI?.data?.login;
+}
+
+function followingSignIns(queryClient: QueryClient): (login: string | null) => void {
+  let asked: string | null | undefined;
+  return (login) => {
+    if (login === asked) return;
+    const same = asked === undefined && login === shownLogin(queryClient);
+    asked = login;
+    const ask = () => askSignInAgain(queryClient);
+    void (same ? readingAs(backgroundRead(), ask) : ask()).finally(() => {
+      if (asked === login) asked = undefined;
+    });
+  };
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const login = signedOut ? undefined : whoAmI.data?.login;
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
@@ -1274,16 +1294,18 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        if (person === login) resetQuotes();
         setGitHubSnippetReader("");
         liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
       }),
-    [queryClient]
+    [login, queryClient]
   );
-  const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
   useLayoutEffect(() => {
-    if (known) identifyBrowserUser(login);
+    if (!known) return;
+    resetQuotes();
+    identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
@@ -1303,9 +1325,8 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void readingAs(backgroundRead(), () => askSignInAgain(queryClient)),
-      holderGone: (gone) =>
-        void readingAs(backgroundRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
+      changed: followingSignIns(queryClient),
+      holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);

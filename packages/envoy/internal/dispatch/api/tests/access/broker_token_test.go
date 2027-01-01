@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -997,8 +996,12 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
 	}
 	socket := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
+	socket = socket.WithContext(context.WithValue(socket.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
 	if _, _, err := api.ServerOptionalActorForTest(served, socket); err != nil {
 		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+	if err := api.ServerCallerStillResolvesForTest(served, socket); err != nil {
+		t.Fatalf("the open socket's caller while the broker holds the token live: %v", err)
 	}
 
 	rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
@@ -2022,7 +2025,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 					if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 						t.Fatalf("read the holding backend: %v", err)
 					}
-					if err := accessrule.RecordReachedProjects(t.Context(), hold, []string{apitest.BrokerTestProject}, []string{apitest.BrokerTestPerson}); err != nil {
+					if err := store.ExecLockWait(t.Context(), hold, store.SessionOwnersLock, []string{apitest.BrokerTestPerson}); err != nil {
 						t.Fatalf("take the person's session-owner lock: %v", err)
 					}
 

@@ -174,7 +174,8 @@ type Config struct {
 	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
 	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
 	// reads one of the broker's access tokens back through, the grant-log route a quarterly access
-	// review reads the broker's audit trail through, and the GitHub App operations route —
+	// review reads the broker's audit trail through, the GitHub App operations route, and the group
+	// members route a sync tells the broker every group's members through —
 	// whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
 	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
@@ -200,17 +201,21 @@ type Config struct {
 	// Either token is refused if it lives longer than an hour from its issue, as a service's login
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
-	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
-	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
-	// person's decisions and reads through as well as introspection and every App operation;
+	// asking. The caller's name decides what the account may do, and the broker knows six: dispatch
+	// reaches every one of those routes but the grant log and the group members route, the ten
+	// Dispatch's server relays a person's decisions and reads through as well as introspection and
+	// every App operation;
 	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
 	// no decision, and may say there which session it is about to serve; token-reader reaches
 	// introspection alone too, for every other service that reads a token back; access-review reaches
 	// GET /v1/grant-log alone, which answers every audit row of a closed period, so whoever runs the
 	// quarterly review reads the whole trail and can decide nothing, release no secret value and write
-	// no row; and legion-daemond, the Legion daemons'
+	// no row; legion-daemond, the Legion daemons'
 	// service, reaches the App operations that read the App and its installations alone
-	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that tells the
+	// broker every group's members, reaches PUT /v1/groups alone, where it replaces the set the
+	// broker keeps in its store (no admission check reads that set yet; BROKER_DIRECTORY_ACCOUNT's
+	// reader still decides who is a member). Dispatch's server is deliberately not
 	// given the grant log: it already holds approval authority over every person's secrets, and the
 	// review is a reader, so the two stay
 	// separate names and separate accounts. A name the broker does not know refuses the boot naming
@@ -1262,6 +1267,12 @@ type Config struct {
 	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
+	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
+	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
+	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
+	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
+	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
+	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

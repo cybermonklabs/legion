@@ -187,6 +187,7 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 	fake.direct[7] = windowTestPullAt(7, "main", "head-7")
 	fake.pulls[0]["mergeable"] = "MERGEABLE"
 	fake.direct[7]["mergeable"] = "MERGEABLE"
+	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7")
 	fake.mu.Unlock()
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("the read that answers MERGEABLE at head-7: %v", err)

@@ -210,6 +210,21 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 			})
 			return w.Of(event, map[apitest.AtCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
 		},
+		"assigned sessions check_in.changed": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			event := w.BrokerAppend(t, model.Event{
+				IssueKey: new(key), Type: model.CheckInChanged, Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.CheckInChangedPayload{
+					CheckInID: uuid.NewString(), ThreadID: uuid.NewString(), State: "active", Change: model.CheckInChangeAgent,
+					SessionID: atCommitNamed, PreviousSessionID: atCommitPrevious,
+				},
+			})
+			return w.Of(event, map[apitest.AtCommitAddressee]string{
+				apitest.SessionAddressee(atCommitNamed):    model.RecipientReasonCheckInChange,
+				apitest.SessionAddressee(atCommitPrevious): model.RecipientReasonCheckInChange,
+			})
+		},
 
 		"a reply mentions a session that left the thread":                                     atCommitLeaverMentioned(false),
 		"an edit adds a mention of a session that left the thread":                            atCommitLeaverMentioned(true),
@@ -244,7 +259,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 				testwait.Until(t, fmt.Sprintf("the outbox to publish comment.created event %d", event), func() (bool, bool) {
 					var done bool
 					if err := w.Database.Pool.QueryRow(context.Background(),
-						`select published_at is not null from events where id = $1`, event).Scan(&done); err != nil {
+						`select published_at is not null from event_delivery where id = $1`, event).Scan(&done); err != nil {
 						t.Fatalf("read whether event %d is published: %v", event, err)
 					}
 					return done, done
@@ -272,6 +287,41 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
 					apitest.SessionAddressee(atCommitAsker):          "follower",
 				}},
+			}}
+		},
+		"a close and its reason in one write": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			w.Route(t, key, "session:"+apitest.AtCommitRouted)
+			w.Ask(t, key, atCommitAsker)
+			since := w.Since(t)
+			w.Must(t, http.MethodPut, apitest.IssueStatePath(key), map[string]any{"state": "done", "reason": "The release is out."}, "alice")
+			return testserver.AtCommitCase{World: w, Writes: []apitest.AtCommitWrite{
+				{Event: w.Written(t, "issue.closed", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
+				{Event: w.Written(t, "ask.resolved", since), Want: map[apitest.AtCommitAddressee]string{
+					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
+					apitest.SessionAddressee(atCommitAsker):          "follower",
+				}},
+				{Event: w.Written(t, "message.created", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
+			}}
+		},
+		"a close that opens and withdraws a question of its unsettled spec": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{Settle: time.Hour})
+			key, _ := w.Issue(t)
+			w.Route(t, key, "session:"+apitest.AtCommitRouted)
+			w.Must(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/spec/edits", map[string]any{
+				"ops": []map[string]string{{"op": "insert", "after": "end",
+					"markdown": ":::ask{#unsettled urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::"}},
+				"summary": "a question",
+			}, atCommitAsker)
+			since := w.Since(t)
+			w.Must(t, http.MethodPut, apitest.IssueStatePath(key), map[string]any{"state": "done", "reason": "The release is out."}, "alice")
+			return testserver.AtCommitCase{World: w, Writes: []apitest.AtCommitWrite{
+				{Event: w.Written(t, "ask.resolved", since), Want: map[apitest.AtCommitAddressee]string{
+					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
+					apitest.SessionAddressee(atCommitAsker):          "follower",
+				}},
+				{Event: w.Written(t, "ask.opened", since)},
 			}}
 		},
 		"the route session follows the ask and is mentioned": func(t *testing.T) testserver.AtCommitCase {

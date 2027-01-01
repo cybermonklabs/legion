@@ -12,9 +12,6 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -78,13 +75,23 @@ func (l *liveFrames) read() error {
 		Type  string          `json:"type"`
 		Sub   string          `json:"sub"`
 		Event json.RawMessage `json:"event"`
-		Maps  struct {
-			Titles map[string]string `json:"issue_titles"`
-		} `json:"maps"`
+		Set   struct {
+			Columns []struct {
+				Cards []struct {
+					Key   string `json:"key"`
+					Title string `json:"title"`
+				} `json:"cards"`
+			} `json:"columns"`
+		} `json:"set"`
 	}
 	frame := liveFrame{at: time.Now()}
 	if json.Unmarshal(message, &read) == nil {
-		frame.kind, frame.sub, frame.titles = read.Type, read.Sub, read.Maps.Titles
+		frame.kind, frame.sub, frame.titles = read.Type, read.Sub, map[string]string{}
+		for _, column := range read.Set.Columns {
+			for _, card := range column.Cards {
+				frame.titles[card.Key] = card.Title
+			}
+		}
 		if read.Type == "event" {
 			_ = json.Unmarshal(read.Event, &frame.event)
 		}
@@ -120,22 +127,6 @@ func (l *liveFrames) await(t *testing.T, what string, match func(liveFrame) bool
 		}
 		return last, false
 	})
-}
-
-func timelineOf(from, to time.Time) map[string]any {
-	return map[string]any{"kind": "timeline", "query": "",
-		"window": map[string]string{"from": from.Format(time.RFC3339Nano), "to": to.Format(time.RFC3339Nano)}}
-}
-
-func putDeliverySettings(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("write the delivery settings: %v", err)
-	}
 }
 
 func subscribeViews(t *testing.T, live *liveFrames, views []map[string]any) {

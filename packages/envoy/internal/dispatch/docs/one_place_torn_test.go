@@ -51,7 +51,9 @@ func byAgent(op model.EditOp) tornWrite {
 
 func tearWords() tornWrite { return onPage(splitBlock(1, " sky"), writeParagraph(2, "Between.")) }
 
-func deleteBlockAt(at int) tornWrite { return onPage(cutBlock(at, new(*pmdoc.Node))) }
+func deleteBlockAt(at int) tornWrite {
+	return func(t *testing.T, d *onePlaceDocument) { d.peerEdits(t, cutBlock(at, new(*pmdoc.Node))) }
+}
 
 func joinHalves(_ *testing.T, tree *pmdoc.Node) {
 	tree.Children[1].Children = append(copyOfNode(tree.Children[1]).Children, tree.Children[2].Children...)
@@ -65,6 +67,16 @@ func moveBackIntoTheList(_ *testing.T, tree *pmdoc.Node) {
 	freshBlockID(item)
 	list.Children = append(list.Children, item)
 	tree.Children = append(copyOfNode(tree).Children[:1], append([]*pmdoc.Node{list}, tree.Children[4:]...)...)
+}
+
+func requireTornAccept(t *testing.T, d *onePlaceDocument, want string) {
+	t.Helper()
+	if err := d.accept(tornBob); err != nil {
+		t.Fatalf("accept the suggestion: %v", err)
+	}
+	if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != want {
+		t.Errorf("the accept leaves\n\t%s\nwant\n\t%s", left, want)
+	}
 }
 
 func runTornRows(t *testing.T, rows []tornRow) {
@@ -95,12 +107,7 @@ func runTornRows(t *testing.T, rows []tornRow) {
 				d.requireRefusedAccept(t, tornBob)
 				return
 			}
-			if err := d.accept(tornBob); err != nil {
-				t.Fatalf("accept the suggestion: %v", err)
-			}
-			if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != row.accepted {
-				t.Errorf("the accept leaves\n\t%s\nwant\n\t%s", left, row.accepted)
-			}
+			requireTornAccept(t, d, row.accepted)
 		})
 	}
 }
@@ -382,6 +389,32 @@ func TestAnEditedCopyIsNoPartOfTornWords(t *testing.T) {
 			{[]tornWrite{onPage(moveOutOfTheList(1))}, onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail.", quote: "Check pump", names: "bullet_list"}},
 			{[]tornWrite{onPage(pasteFirstItem)}, onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail. | Check pump", quote: "Check pump", names: "bullet_list"}}}, ""},
 	})
+}
+
+func TestASettlementEndsWhereAMarkOfTornWordsStandsOnFrontMatter(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), "---\ntitle: Demo\n---\n\n"+onePlaceText)
+	for _, kind := range tornAnchors {
+		d.anchorOn(t, "blue sky", kind)
+	}
+	d.settle(t)
+	d.peerEdits(t, splitBlock(2, " sky"), writeParagraph(3, "Between."), func(t *testing.T, tree *pmdoc.Node) {
+		front, torn := tree.Children[0], tree.Children[2].Children
+		if front.Type != "frontmatter" || len(front.Children) != 1 || len(torn[len(torn)-1].Marks) != len(tornAnchors) {
+			t.Fatalf("the document begins with %q of %d runs, and the torn words carry %d marks", front.Type, len(front.Children), len(torn[len(torn)-1].Marks))
+		}
+		front.Children[0].Marks = torn[len(torn)-1].Marks
+	})
+	d.settle(t)
+	d.require(t, tornApart)
+	before := latestVersionNumber(t, d.service, d.artifactID)
+	d.peerEdits(t, cutBlock(3, new(*pmdoc.Node)))
+	d.settle(t)
+	if after := latestVersionNumber(t, d.service, d.artifactID); after <= before {
+		t.Errorf("the settlement of the deleted paragraph left the document at version %d, want one after %d", after, before)
+	}
+	d.require(t, tornWhole)
+	requireTornAccept(t, d, tornAccepted)
 }
 
 func TestAChangeOfTheRecordAloneIsToldInNoEvent(t *testing.T) {

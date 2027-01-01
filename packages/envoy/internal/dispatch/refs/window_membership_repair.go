@@ -111,6 +111,11 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 		&kind, &after, &drained, &done); err != nil {
 		return batch, err
 	}
+	if done {
+		if done, err = windowMembershipStaysComplete(ctx, tx); err != nil {
+			return batch, err
+		}
+	}
 	batch.Done, batch.Seeded = done, kind == len(WindowMembershipRepairKinds)
 	if !done && !batch.Seeded {
 		if !drained {
@@ -149,13 +154,28 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 	return batch, nil
 }
 
+// kept for one release: window-membership-repair
+const windowMembershipUndecided = `(o.reason is null or o.reason in (
+	'a block of the index is not found in the text of its version',
+	'a block of the latest version has no ID in the live text or in the index',
+	'the live text is not the latest version, and no settlement will bring it into one'))`
+
+// kept for one release: window-membership-repair
+func windowMembershipStaysComplete(ctx context.Context, tx pgx.Tx) (bool, error) {
+	reopened, err := tx.Exec(ctx, `update embedding_window_membership_repair set completed_at = null
+		where id and exists (select from embedding_window_membership_owed o where `+windowMembershipUndecided+`)`)
+	return err == nil && reopened.RowsAffected() == 0, err
+}
+
 // WindowMembershipOwners reads the owners still to be settled or refused in key order, so a deferred
-// owner cannot pin a pass.
+// owner cannot pin a pass. An owner is also still to be tried when its reason is one of the three
+// texts that a release before this one stored: that release took the text of an older renderer for
+// a changed one. This release stores other texts, so it tries such an owner once.
 //
 // kept for one release: window-membership-repair
 func WindowMembershipOwners(ctx context.Context, q store.Queryer, kind, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `select o.id::text from embedding_window_membership_owed o
-		where o.kind = $1 and o.id > $2::uuid and o.reason is null order by o.id limit $3`, kind, uuidAfter(after), limit)
+		where o.kind = $1 and o.id > $2::uuid and `+windowMembershipUndecided+` order by o.id limit $3`, kind, uuidAfter(after), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -215,8 +235,9 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 	return true, SettleWindowMembership(ctx, tx, string(kind), id)
 }
 
-// CompleteWindowMembership proves seeded ranges, writer drain and no owner without a stored refusal under
-// the seed lock.
+// CompleteWindowMembership proves seeded ranges, writer drain and no owner still to be tried under
+// the seed lock. It takes back a completion that a release before this one recorded beside such an
+// owner, because a complete repair accepts no change of its list.
 //
 // kept for one release: window-membership-repair
 func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, error) {
@@ -230,8 +251,13 @@ func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, erro
 		completed_at is not null from embedding_window_membership_repair where id for update`, len(WindowMembershipRepairKinds)).Scan(&ready, &done); err != nil {
 		return false, err
 	}
-	if ready && !done {
-		if err := tx.QueryRow(ctx, `select not exists (select from embedding_window_membership_owed where reason is null)`).Scan(&done); err != nil {
+	switch {
+	case done:
+		if done, err = windowMembershipStaysComplete(ctx, tx); err != nil {
+			return false, err
+		}
+	case ready:
+		if err := tx.QueryRow(ctx, `select not exists (select from embedding_window_membership_owed o where `+windowMembershipUndecided+`)`).Scan(&done); err != nil {
 			return false, err
 		}
 		if done {
