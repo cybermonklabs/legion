@@ -195,8 +195,9 @@ func (b *inbox) changesItem(key string, change func(*native.SessionMailCopy, **C
 }
 
 func (b *inbox) leavesUnseen(key string) {
+	isIts := func(i *boxItem) bool { return i.key == key }
 	b.regiven.items = slices.DeleteFunc(b.regiven.items, func(i *givenItem) bool { return i.key == key })
-	b.drops(func(i *boxItem) bool { return i.key == key })
+	b.items, b.kept = slices.DeleteFunc(b.items, isIts), slices.DeleteFunc(b.kept, isIts)
 }
 
 func (l ciLookup) clone() ciLookup {

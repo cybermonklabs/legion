@@ -103,6 +103,36 @@ func TestInbox_CI2_ACopyThatIsNotForTheSessionIsSettledAlone(t *testing.T) {
 	}
 }
 
+func TestInbox_CI2_AnEventThatIsHiddenAfterANotNowHoldsNothingUp(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	comes := func() {
+		p := pageOf(2, 1, 2)
+		p.Copies[0] = asReference(p.Copies[0])
+		w.b.paged(w.b.read.number, &native.SessionCallAnswer[native.SessionMailPage]{RequestID: callID(w.b.read.number), Result: &p}, w.now)
+	}
+	comes()
+	if w.b.next(w.now).lookup == nil {
+		t.Fatal("no lookup goes out")
+	}
+	number := w.b.lookup.number
+	text := native.SessionReadOneResult{Status: native.SessionReadOneStatusMessage, Message: &native.SessionMailCopy{Body: "text"}}
+	w.b.lookedUp(number, &native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: callID(number), Result: &text}, w.now)
+	gives := w.b.next(w.now).gives
+	if len(gives) != 1 {
+		t.Fatalf("the host gets %+v, want the event", gives)
+	}
+	w.b.gave(gives[0].key, gives[0].given, false, w.now)
+	w.b.said(gives[0].key, gives[0].given, boxNotNow, native.SessionRefuseReason{}, w.now)
+	w.b.readsAgain(w.now)
+	w.b.next(w.now)
+	comes()
+	asked, given, places := w.playsLookups(map[string]string{me: native.SessionReadOneStatusNotForYou})
+	if want := []string{me + " " + pageOf(2, 2).Copies[0].Body}; len(asked) != 1 || !slices.Equal(given, want) || places[me] != spotOf(2) {
+		t.Errorf("once the event is hidden %d lookups go out, the host gets %q, and the receipts name %v: want one lookup, %q and both messages", len(asked), given, places, want)
+	}
+}
+
 func TestInbox_CI2_AGivenCopyThatIsNotForTheSessionIsSettledAlone(t *testing.T) {
 	t.Parallel()
 	w := newInboxCase(t, 16)

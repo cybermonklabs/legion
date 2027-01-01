@@ -4361,7 +4361,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only a definite answer ends that, and no new connection does, or a connection that breaks again and again would begin the 30 seconds anew.
   An answer that names the lookup and cannot be read is a definite one, since a single event that no release can read would else look like a store that is silent.
   A copy that is not for the session is settled alone: where another mailbox of the session holds the event too, the library asks for that copy next.
-  An event without any other copy never reaches the host, and no receipt names it as handled: a later session compares its conversation with the last message that the host was given.
+  An event whose copies are all not for the session never reaches the host, and no receipt names it as handled: a later session compares its conversation with the last message that the host was given.
 
 - Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
   The service knows only what receipts say, so without these ids the new session would show such a message once more.
