@@ -4,8 +4,6 @@ import (
 	"slices"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -13,54 +11,46 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestIssueSubjectsRetryOnlyTheDeniedProjectSubject(t *testing.T) {
+func TestAnEventThatAnOlderBuildHalfSentIsFinished(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
 	legacy := contracts.LegacyDispatchIssueSubject("T-1", "issue.updated")
 	canonical := contracts.DispatchIssueSubject("TT", "T-1", "issue.updated")
-	allow := []string{legacy, "_INBOX.>", "$JS.API.>"}
-	client, subscriber, grant := grantedNATS(t, allow...)
-	oldReceived := subscribe(t, subscriber, legacy)
-	newReceived := subscribe(t, subscriber, canonical)
-	write := func() model.Event {
-		return appendEvent(t, database, broker, model.Event{
-			IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.IssueEventPayload{Issue: model.Issue{Project: "QQ"}},
-		})
+	if destinationKey(legacy) != ownerTopicKey || destinationKey(canonical) != ownerTopicKey {
+		t.Errorf("the issue's two names are ordered under %q and %q, want both under %q", destinationKey(legacy), destinationKey(canonical), ownerTopicKey)
 	}
-	first, second := write(), write()
-	outbox := holding(t, Deps{Store: database, Publisher: client, Broker: broker})
-	outbox.scan(ctx, unfenced{})
-	if row := readEventRow(t, database, first.ID); !slices.Equal(row.destinations, []string{legacy}) || row.publishedAt != nil || row.attempts != 1 {
-		t.Fatalf("first attempt = %+v, want the legacy subject recorded and the project subject owed", row)
-	}
-	if row := readEventRow(t, database, second.ID); len(row.destinations) != 0 || row.publishedAt != nil || row.attempts != 0 {
-		t.Fatalf("second event = %+v, want it held behind the first", row)
-	}
-	grant.Grant(t, append(allow, canonical)...)
-	dueNow(t, database, first.ID)
-	dueNow(t, database, second.ID)
-	outbox.scan(ctx, unfenced{})
-	for _, event := range []model.Event{first, second} {
-		if row := readEventRow(t, database, event.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{legacy, canonical}) {
-			t.Fatalf("event %d after retry = %+v, want published once to both subjects", event.ID, row)
-		}
-	}
-	flushSubscriber(t, subscriber)
-	for _, received := range []struct {
-		subject string
-		frames  <-chan *natsgo.Msg
-	}{{legacy, oldReceived}, {canonical, newReceived}} {
-		if len(received.frames) != 2 {
-			t.Fatalf("%s received %d publishes, want one per event, including across the retry", received.subject, len(received.frames))
-		}
-		for _, event := range []model.Event{first, second} {
-			if got := envelopeEventID(t, (<-received.frames).Data); got != event.ID {
-				t.Fatalf("%s received event %d, want %d in owner order", received.subject, got, event.ID)
+	for _, row := range []struct {
+		name, recorded string
+		want           []string
+		sent           uint64
+	}{
+		{"the old name reached", legacy, []string{legacy, canonical}, 1},
+		{"the project's name reached", canonical, []string{canonical}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := testwait.Context(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			client, _, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.IssueEventPayload{Issue: model.Issue{Project: "TT"}},
+			})
+			if _, err := database.Pool.Exec(ctx,
+				`update event_delivery_state set attempt_count = 1, published_destinations = array[$2::text] where id = $1`, event.ID, row.recorded); err != nil {
+				t.Fatalf("record the older build's half of the event: %v", err)
 			}
-		}
+			holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
+			if stored := readEventRow(t, database, event.ID); stored.publishedAt == nil || !slices.Equal(stored.destinations, row.want) {
+				t.Fatalf("the event = %+v, want it published with %q recorded", stored, row.want)
+			}
+			if sent := storedCopies(t, client, canonical); sent != row.sent {
+				t.Fatalf("the stream holds %d copies under the project's name, want %d", sent, row.sent)
+			}
+			if sent := storedCopies(t, client, legacy); sent != 0 {
+				t.Fatalf("the stream holds %d copies under the old name, want none", sent)
+			}
+		})
 	}
 }
