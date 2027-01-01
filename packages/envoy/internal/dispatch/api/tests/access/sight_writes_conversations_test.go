@@ -135,9 +135,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
 				ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+				ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			}
-			ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
-			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 			if first {
 				ask("the question passed on", put, v+"/asks/{id}/asked-of", at+"/asked-of", map[string]any{"asked_of": apitest.SightControl})
