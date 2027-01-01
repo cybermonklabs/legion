@@ -1255,6 +1255,14 @@ Each public list has its own write ID, kept by renewals and recovery, so an equa
 Gaps have independent IDs: joining draws a new one even when the description is unchanged, and a receipt ends only the named IDs.
 Lists retain the rights that returned after an intervening loss, so a later program can hear what was missing even when the newest rights are whole.
 The fixture can name the move that began a stay, and the topics of the old path that its first list takes over (`moves.ts`), without modelling the move's inherited mail.
+A replaced session keeps its own mailbox, and the last entry on its list subject says who gets its direct mail (`handover`).
+Only these entries decide who reads what: the names that a session has stated say no more than where to look for them.
+`handover-view.ts` works out from them which mailboxes a session reads and from which place, which are finished, and how long the own mail waits.
+`handovers.ts` alone writes them, and tells each session that had asked for mail that goes another way.
+A page (`page.ts`) takes the newest predecessor first, an order that the calls leave open.
+The stand-in looks at each call whether a predecessor is gone, and not once a minute as the service does.
+`predecessor` in `service.ts` puts a session into the situation in which its successor finds it.
+Neither the gap for a copy that a reader passed unseen nor mail that an operator gives again is modelled, so a test puts these into an answer by hand.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.

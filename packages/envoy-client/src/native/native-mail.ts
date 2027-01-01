@@ -7,7 +7,7 @@ import { failureText, logLine } from "./mail-log";
 import type { Ended, NativeMailOptions, RoleHolder } from "./mail-options";
 import { MailRoles } from "./mail-roles";
 import { MailWaiters } from "./mail-waiters";
-import { uncovered } from "./mailbox";
+import { uncovered } from "./other-mailboxes";
 import { END_MS, type EndTimes, endTimes, type RoleEvent } from "./role";
 import type { RoleActor } from "./role-actor";
 import {
@@ -203,7 +203,7 @@ export class NativeMail {
     if (this.#session !== undefined && !this.#session.session.end?.forever)
       throw new LoggableError("the stop of this session has finished, so it can no longer end");
     await stopped;
-    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session.mailbox) };
+    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session) };
   }
 
   #stop(kind: "close" | "end", withinMs: number): Promise<void> {
