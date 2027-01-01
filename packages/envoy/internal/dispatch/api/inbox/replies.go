@@ -796,8 +796,8 @@ func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	var project string
 	var issueKey, artifactID *string
 	err := tx.QueryRow(ctx, `
-		select project_key, issue_key, artifact_id::text from user_threads where login = $1 and thread_id = $2
-	`, login, threadID).Scan(&project, &issueKey, &artifactID)
+		select project_key, issue_key, artifact_id::text from user_threads
+		where login = $1 and thread_id = $2 and `+store.ProjectThreadPartSQL("user_threads"), login, threadID).Scan(&project, &issueKey, &artifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

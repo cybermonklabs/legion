@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -55,6 +56,13 @@ func (r *edgeRules) need(project string) {
 		return
 	}
 	r.add(session.ExpiryAccessRule{Project: project})
+}
+
+func edgeLoginRules(asked native.LoginEntry) []session.ExpiryAccessRule {
+	if asked == "" {
+		return nil
+	}
+	return []session.ExpiryAccessRule{{Login: asked, Reason: withheldProjectNotHeld}}
 }
 
 func (r *edgeRules) repository(subject string) {
@@ -125,6 +133,9 @@ func (r *edgeRules) dispatch() {
 	}
 	for _, project := range text.Protected {
 		r.need(project)
+	}
+	for _, rule := range edgeLoginRules(text.Login) {
+		r.add(rule)
 	}
 }
 

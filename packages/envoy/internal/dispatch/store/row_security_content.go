@@ -18,10 +18,33 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
+var droppedTables = RowSecurityList{
+	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+}
+
 var ownerlessEventTypes = []string{
-	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
-	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
-	"references.published", "step.recorded", "user_agent_state.updated",
+	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
+}
+
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+
+func recordParent(types []string) RowSecurityParent {
+	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
+}
+
+const recordIssueOn = " and p.key = t.payload ->> 'issue'"
+
+func withRecordParent(parents from, types []string) from {
+	parents = slices.Clone(parents)
+	for index, parent := range parents {
+		if parent.Table == "issues" && strings.HasSuffix(parent.On, recordIssueOn) {
+			parents[index].On = recordParent(types).On
+		}
+	}
+	return parents
 }
 
 var judgedEventTypes = []string{
@@ -29,7 +52,8 @@ var judgedEventTypes = []string{
 	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
-	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
+	"child.added", "child.removed",
 	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
@@ -45,6 +69,64 @@ var judgedEventTypes = []string{
 	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "thread.follower_added",
 	"thread.follower_removed", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
+}
+
+var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
+
+func beforeCheckIns(classes RowSecurityList) RowSecurityList {
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
+	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
+	classes["events"] = events
+	return classes
+}
+
+func withoutCheckInEvents(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
+}
+
+const checkInTableMigration = "20270101114856_check_ins"
+
+func checkInRowSecuritySQL() (string, error) {
+	const name = "check_ins"
+	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+	statements, err := rowSecuritySQL(classes, []string{name})
+	if err != nil {
+		return "", err
+	}
+	policies, err := rowSecurityPolicySQL(classes, name)
+	if err != nil {
+		return "", err
+	}
+	return statements.Columns[name] + statements.Grants + statements.Stamps + policies, nil
+}
+
+const checkInRowSecurityStart = "-- The stored project of a check-in comes from its issue.\n"
+
+const checkInKeyFillDone = `
+-- Every row is stamped from the first insert, so there is no earlier row for the key fill.
+insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
+`
+
+const checkInEventsMigration = "20270101114857_events_check_in_judged"
+
+// RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
+func RowSecurityCheckInEventsSQL() (string, error) {
+	const head = "-- " + checkInEventsMigration + ".up.sql: the stamp of events judges check_in.changed and check_in.reminded,\n" +
+		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
+		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
+		"-- gave each type that nobody judged to the readers of every project.\n" +
+		"--\n" +
+		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
+		"-- content stages made stay as they are.\n"
+	return eventsStampSQL(head, RowSecurityClasses)
+}
+
+// RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
+func RowSecurityCheckInEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
+		"-- Run it only once no process serves a build that writes check-in events.\n"
+	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
 }
 
 var contentRelations = []string{
@@ -90,7 +172,7 @@ var contentRelations = []string{
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
 	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
-	"word_records_cursor", "writing_check_events",
+	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
@@ -266,8 +348,7 @@ func init() {
 	RowSecurityClasses["request_keys"] = replay
 	heads := RowSecurityClasses["pull_request_heads"]
 	heads.JudgedTriggers = map[string]string{
-		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
-			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_older_read":   "it skips an update of an older read order, and otherwise returns the row as it is",
 		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
 	}
 	RowSecurityClasses["pull_request_heads"] = heads
@@ -295,10 +376,12 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
+	delete(contentMigrationRegistry, "check_ins")
+	maps.Copy(contentMigrationRegistry, droppedTables)
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
@@ -309,7 +392,11 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	maps.Copy(contentInstalledRegistry, droppedTables)
 	markOnePlan(RowSecurityClasses, true)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
 	markPrimaryKeyRead(RowSecurityClasses)
 }
 
@@ -332,7 +419,13 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 }
 
 func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
+	names := slices.Clone(contentRelations)
+	for name, table := range droppedTables {
+		if table.Surface == "content" {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})
 }
