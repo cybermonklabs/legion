@@ -1,11 +1,12 @@
 kind: Fixed
 body: >-
-  The launcher's session peer check, the memory guard's agent rule and the test helpers that read
-  Oh My Pi's embedded natives take an execute-only omp.real behind the agent-session wrapper,
-  which a caller that is not root cannot read, as the program that runs. They hold each omp.real
-  they check without following a link, read its first bytes without waiting on a FIFO, and refuse
-  it when it is replaced while they check it. An omp entry path through a directory that the
-  caller cannot search is refused, as the system refuses it.
+  On Linux, the launcher's session peer check and the memory guard's agent rule take an
+  execute-only omp.real behind the agent-session wrapper, which a caller that is not root cannot
+  read, as the program that runs. The test helpers that read Oh My Pi's embedded natives now find
+  that omp.real too, but reading its bytes still needs read permission. The resolver holds each
+  omp.real it checks without following a link, reads its first bytes without waiting on a FIFO,
+  and refuses it when it is replaced while it checks it. An omp entry path through a directory
+  that the caller cannot search is refused, as the system refuses it.
 time: 2026-12-31T23:08:03Z
 custom:
     Issue: omp-resolver-held-backing
