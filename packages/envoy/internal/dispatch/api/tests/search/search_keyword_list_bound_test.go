@@ -54,6 +54,7 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	options.Clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) })
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
+	withoutListsAndThreads(t, database)
 	apitest.SeedExec(t, database, "comments of one score", `
 		insert into comments (issue_key, author, body, created_at)
 		select 'HOME-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $1::timestamptz + n * interval '1 minute' from generate_series(1, $2::int) n`,
