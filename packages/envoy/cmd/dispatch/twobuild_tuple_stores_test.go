@@ -82,14 +82,12 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 	stores.requireOnePast(t)
 }
 
-// Blocks that reach the store after their document's version are answered alike too: those of a document longer than one
-// request indexes, and those of a document that each build finds without nodes and fills.
+// The blocks of a document longer than one request indexes reach the store after their document's version, and are
+// answered alike too.
 func TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike(t *testing.T) {
 	t.Parallel()
 	stores := openTupleStores(t)
-	stores.writeDocuments(t, func(held *tupleStore) {
-		held.upload(t, held.issues[1], "older.md", ":::requirement{#o1}\nA block that a build before the store wrote.\n:::\n")
-	})
+	stores.writeDocuments(t, func(*tupleStore) {})
 	var long strings.Builder
 	for paragraph := range 2001 {
 		fmt.Fprintf(&long, "Paragraph %d past the bound of one request.\n\n", paragraph)
@@ -100,6 +98,18 @@ func TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike(t *testing.T) {
 		held.upload(t, held.issues[1], "long.md", long.String())
 	})
 	stores.settledStep(t, "its blocks join it later", func(held *tupleStore) { held.release() })
+	stores[1].requireLateBlocksKeepTheirJoins(t, stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t))
+	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
+	stores.requireOnePast(t)
+}
+
+// So are the blocks of a document that each build finds without nodes and fills.
+func TestTwoBuildsAnswerBlocksThatABackfillGivesTheirNodesAlike(t *testing.T) {
+	t.Parallel()
+	stores := openTupleStores(t)
+	stores.writeDocuments(t, func(held *tupleStore) {
+		held.upload(t, held.issues[1], "older.md", ":::requirement{#o1}\nA block that a build before the store wrote.\n:::\n")
+	})
 	stores.step(t, "each build fills the blocks of a document that it finds without nodes", func(held *tupleStore) {
 		held.release = holdExcerptWorkerLeases(t, "the store of the "+held.name, held.builds.database, held.process)
 		for _, statement := range []string{
@@ -113,7 +123,7 @@ func TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike(t *testing.T) {
 		runCurrentCommand(t, held.builds, []int{0}, "backfill-graph-store")
 	})
 	stores.settledStep(t, "the index places those blocks", func(held *tupleStore) { held.release() })
-	stores[1].requireLateBlocksKeepTheirJoins(t, stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t))
+	stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t)
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
 	stores.requireOnePast(t)
 }
