@@ -1336,13 +1336,15 @@ test("a run, a plan, a title or status change, a close or a document change of a
   const seen: Record<string, Record<string, number>> = {};
   for (const [name, event] of cases) seen[name] = await timelineReadsAfter([event]);
   expect(seen).toEqual(
-    Object.fromEntries(
-      cases.map(([name]) => [name, { "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 2 }])
-    )
+    Object.fromEntries(cases.map(([name]) => [name, { "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 2 }]))
   );
   expect(
     await timelineReadsAfter([
-      underTimeline("issue.updated", { ancestors: ["ROOT-1"], changed: ["priority"], key: "CORE-1" }),
+      underTimeline("issue.updated", {
+        ancestors: ["ROOT-1"],
+        changed: ["priority"],
+        key: "CORE-1",
+      }),
     ])
   ).toMatchObject({ "OTHER-1": 1, "ROOT-1": 1 });
 });

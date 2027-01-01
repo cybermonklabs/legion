@@ -3,9 +3,9 @@ import type { TimelineRun, TimelineTask } from "@legion/contracts/dispatch-api-v
 
 import { HOUR, MINUTE } from "../plan-filter/gantt-time";
 import {
+  type AgentsAtOnce,
   agentCount,
   agentsAtOnce,
-  type AgentsAtOnce,
   changedAfter,
   DAY,
   endNotKnown,
@@ -104,9 +104,11 @@ test("a run with no start counts no time, and a run with a result and no end is 
       NOW
     )
   ).toBe(at(-390));
-  expect(
-    agentsAtOnce([timelineTask("t", { runs: [unended] })], at(-400), NOW, NOW)
-  ).toMatchObject({ hours: 0, most: 0, open: 0 });
+  expect(agentsAtOnce([timelineTask("t", { runs: [unended] })], at(-400), NOW, NOW)).toMatchObject({
+    hours: 0,
+    most: 0,
+    open: 0,
+  });
 });
 
 test("a run's span never ends before its start: a running run begun after now, or one ended before it began", () => {

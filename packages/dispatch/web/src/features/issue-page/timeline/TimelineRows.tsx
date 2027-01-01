@@ -40,8 +40,8 @@ import type { GanttAxis } from "../plan-filter/gantt-time";
 import { MINUTE } from "../plan-filter/gantt-time";
 import type { TaskName } from "./task-names";
 import {
-  agentCount,
   type AgentsAtOnce,
+  agentCount,
   DAY,
   endNotKnown,
   expectedMinutes,
@@ -56,15 +56,15 @@ import {
   runLanes,
   runOpen,
   runSpan,
+  type Span,
   sendsBack,
   sentBack,
-  type Span,
   type TaskState,
-  taskState,
   type TimelinePullRequest,
   type TimelineRole,
-  uncovered,
+  taskState,
   type Undated,
+  uncovered,
   type Waits,
 } from "./timeline-arithmetic";
 import {

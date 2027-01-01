@@ -4049,7 +4049,8 @@ test("a child row whose read left out some of its runs says at least before its 
           (line) => line.textContent
         ),
         hours: drawn.querySelector("[data-timeline-hours]")?.textContent,
-        quiet: drawn.querySelectorAll('[data-timeline-track] [aria-label="No step running"]').length,
+        quiet: drawn.querySelectorAll('[data-timeline-track] [aria-label="No step running"]')
+          .length,
       };
     } finally {
       view.unmount();
