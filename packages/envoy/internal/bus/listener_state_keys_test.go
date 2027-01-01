@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// under its durable's ledger, hand-back and standby prefixes (ListenerLedgerPrefix,
+// ListenerHandBackPrefix, ListenerStandbyPrefix),
 func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))

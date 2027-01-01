@@ -17,7 +17,7 @@ func WriteTaskNoticeBatch(ctx context.Context, database *store.Store, broker *ev
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	appended, err := legionkit.AppendTaskNoticeMessagesForTest(ctx, tx, broker, issue, cause, notices)
+	appended, err := legionkit.AppendTaskNoticeMessagesForTest(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, cause, notices)
 	if err != nil {
 		return nil, err
 	}

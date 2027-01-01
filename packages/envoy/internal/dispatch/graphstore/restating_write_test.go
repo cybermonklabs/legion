@@ -24,7 +24,7 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	for _, marked := range []string{StateProposed, StateSettled, StateOvertaken} {
 		t.Run(marked, func(t *testing.T) {
 			restated := Node{
-				Kind: authorOnlyTestKind, ID: "RESTATE-" + marked, Supertag: authorOnlyTestKind,
+				Type: NodeType{kind: authorOnlyTestKind, supertag: authorOnlyTestKind}, ID: "RESTATE-" + marked,
 				Visibility: VisibilityProject, State: StateLive, Project: "CORE",
 				MadeAt: at, MadeBy: who, SourceEvent: NoEvent, Restates: true,
 			}
@@ -75,7 +75,7 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	t.Run("one write restating one node and moving another", func(t *testing.T) {
 		node := func(id string) Node {
 			return Node{
-				Kind: KindIssue, ID: id, Supertag: SupertagIssue,
+				Type: TypeIssue, ID: id,
 				Visibility: VisibilityProject, State: StateProposed, Project: "CORE",
 				MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 			}
@@ -111,7 +111,7 @@ func TestEveryObjectWriterRestatesItsNode(t *testing.T) {
 	} {
 		if !node.Restates {
 			t.Errorf("%s writes a node that does not restate it: a re-write would move a proposed %s back to live",
-				name, node.Kind)
+				name, node.Type.Kind())
 		}
 	}
 }
@@ -123,14 +123,14 @@ func TestARestatingWriteKeepsTheStoredAttributes(t *testing.T) {
 	who := model.Actor{Kind: "user", ID: "alice"}
 
 	stored := Node{
-		Kind: KindSession, ID: "restated-attributes", Supertag: KindSession,
+		Type: TypeSession, ID: "restated-attributes",
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
 	writeNode(t, ctx, database, stored)
 	if _, err := database.Pool.Exec(ctx, `
 		update graph_nodes set attributes = '{"title":"the stored title"}' where kind = $1 and id = $2
-	`, stored.Kind, stored.ID); err != nil {
+	`, stored.Type.Kind(), stored.ID); err != nil {
 		t.Fatal(err)
 	}
 	want := testNodeAttributes{Title: "the stored title"}
@@ -151,9 +151,9 @@ func TestARestatingWriteKeepsTheStoredAttributes(t *testing.T) {
 	gone := restated
 	gone.State, gone.MadeAt = StateGone, at.Add(3*time.Minute)
 	writeNode(t, ctx, database, gone)
-	if row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, gone.Kind, gone.ID); err != nil || !held || row.State != StateGone {
+	if row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, gone.Type.Kind(), gone.ID); err != nil || !held || row.State != StateGone {
 		t.Fatalf("read node %s/%s after a restating write that writes it gone: state %q, held %t, %v; want it gone, so that write updated the row",
-			gone.Kind, gone.ID, row.State, held, err)
+			gone.Type.Kind(), gone.ID, row.State, held, err)
 	}
 	requireNodeAttributes(t, ctx, database, stored, want, "a restating write stating other attributes that writes it gone")
 
@@ -165,13 +165,13 @@ func TestARestatingWriteKeepsTheStoredAttributes(t *testing.T) {
 
 func requireNodeAttributes(t *testing.T, ctx context.Context, database *store.Store, node Node, want testNodeAttributes, after string) {
 	t.Helper()
-	row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID)
+	row, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
 	if err != nil || !held {
-		t.Fatalf("read node %s/%s after %s: held %t, %v", node.Kind, node.ID, after, held, err)
+		t.Fatalf("read node %s/%s after %s: held %t, %v", node.Type.Kind(), node.ID, after, held, err)
 	}
 	if row.Attributes != want {
 		t.Errorf("after %s, node %s/%s's row holds the attributes %v, want %v: a restating write keeps the attributes the row stores, and only a plain write moves them",
-			after, node.Kind, node.ID, row.Attributes, want)
+			after, node.Type.Kind(), node.ID, row.Attributes, want)
 	}
 }
 
@@ -180,13 +180,13 @@ func requireBaseLog(
 	state, visibility string, states, visibilities []string,
 ) {
 	t.Helper()
-	row, held, err := ReadNode[authorOnlyTestAttributes](ctx, database.Pool, node.Kind, node.ID)
+	row, held, err := ReadNode[authorOnlyTestAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
 	if err != nil || !held {
-		t.Fatalf("read node %s/%s: held %t, %v", node.Kind, node.ID, held, err)
+		t.Fatalf("read node %s/%s: held %t, %v", node.Type.Kind(), node.ID, held, err)
 	}
 	if row.State != state || row.Visibility != visibility {
 		t.Errorf("node %s/%s's row reads state %q and visibility %q, want %q and %q",
-			node.Kind, node.ID, row.State, row.Visibility, state, visibility)
+			node.Type.Kind(), node.ID, row.State, row.Visibility, state, visibility)
 	}
 	for _, attribute := range []struct {
 		name, row string
@@ -195,19 +195,19 @@ func requireBaseLog(
 		{AttributeState, row.State, states},
 		{AttributeVisibility, row.Visibility, visibilities},
 	} {
-		current, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute.name)
+		current, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, attribute.name)
 		if err != nil || !held || current != attribute.row {
 			t.Errorf("node %s/%s's row reads %s %q and the log's newest is %q (held %t, %v): the row is not the projection of its tuples",
-				node.Kind, node.ID, attribute.name, attribute.row, current, held, err)
+				node.Type.Kind(), node.ID, attribute.name, attribute.row, current, held, err)
 		}
-		history := historyOf(t, ctx, database, node.Kind, node.ID, attribute.name)
+		history := historyOf(t, ctx, database, node.Type.Kind(), node.ID, attribute.name)
 		stated := make([]string, len(history))
 		for index, tuple := range history {
 			stated[index] = tuple.ToID
 		}
 		if !slices.Equal(stated, attribute.want) {
 			t.Errorf("node %s/%s's log states %s %v, want %v: one tuple for each write that moved it, none for one that kept it",
-				node.Kind, node.ID, attribute.name, stated, attribute.want)
+				node.Type.Kind(), node.ID, attribute.name, stated, attribute.want)
 		}
 	}
 }

@@ -19,7 +19,7 @@ const keptItem = "00000000-0000-4000-8000-0000000000a1"
 var keptDocument = "00000000-0000-4000-8000-0000000000a2"
 
 type keptPoint interface {
-	core.MessageRecovery | core.CommentRecoveryForTest | core.BroadcastRecovery | core.UploadRecoveryForTest | core.DefinitionRecovery |
+	core.MessageRecovery | core.CommentRecovery | core.BroadcastRecovery | core.UploadRecovery | core.DefinitionRecovery |
 		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery |
 		core.NodeOperationsRecovery | core.AskRecovery
 }
@@ -28,7 +28,7 @@ func requireListedPoint[T keptPoint]() {}
 
 func bindPoint[T core.RecoveryPoint](point T) func(context.Context, pgx.Tx) error {
 	requireListedPoint[T]()
-	return func(ctx context.Context, tx pgx.Tx) error { return core.BindRequestKeyRecoveryForTest(ctx, tx, point) }
+	return func(ctx context.Context, tx pgx.Tx) error { return core.RecoveryHandle[T]{}.Bind(ctx, tx, point) }
 }
 
 // TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames: whatever kind of recovery point a request binds to its key, the key
@@ -72,9 +72,9 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		also []string
 	}{
 		{"a message", bindPoint(core.MessageRecovery{MessageID: keptItem}), nil},
-		{"a comment", bindPoint(core.CommentRecoveryForTest{CommentID: keptItem}), nil},
+		{"a comment", bindPoint(core.CommentRecovery{CommentID: keptItem}), nil},
 		{"a broadcast", bindPoint(core.BroadcastRecovery{BroadcastID: keptItem}), nil},
-		{"an uploaded version", bindPoint(core.UploadRecoveryForTest{ArtifactID: keptItem, Version: 1}), nil},
+		{"an uploaded version", bindPoint(core.UploadRecovery{ArtifactID: keptItem, Version: 1}), nil},
 		{"a definition", bindPoint(core.DefinitionRecovery{DefinitionID: keptItem}), nil},
 		{"the end of a change of status", bindPoint(core.StatusChangeRecovery{Finished: true, Issue: &named}), nil},
 		{"a close", bindPoint(core.IssueStateRecovery{Finished: true, Answer: core.StatusChangeAnswer{Issue: named}}), nil},

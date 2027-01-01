@@ -161,8 +161,6 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			s.deliver(value.ID, value)
 		case shimwire.LauncherCompactAnswer:
 			s.deliver(value.ID, value)
-		case shimwire.LauncherStartTask:
-			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
 		case shimwire.LauncherSavedReport:
@@ -456,6 +454,11 @@ func (e StartRefusal) Unwrap() error {
 func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
 		return err
+	}
+	if command.Agent != nil {
+		order := *command.Agent
+		order.CallLimits = d.AgentRuns.CallLimits()
+		command.Agent = &order
 	}
 	answer, _, err := d.RequestSession(ctx, session, command, command.ID)
 	if err != nil {
