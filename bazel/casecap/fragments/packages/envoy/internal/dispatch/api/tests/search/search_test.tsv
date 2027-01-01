@@ -393,6 +393,6 @@
 ["TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText"]	300
 ["TestTheWideReadTestsEachRowsKindFirst"]	300
 ["TestTheWordsFunctionsSettingsHoldForItsStatementAlone"]	300
-["TestTheWorstSearchRecordRowFitsNineThousandBytes"]	300
+["TestTheWorstSearchRecordRowFitsTwelveThousandBytes"]	300
 ["TestUploadRefusesADocumentTooLargeToStore"]	300
 ["TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget"]	300

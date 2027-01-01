@@ -345,36 +345,38 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 	}
 }
 
-// The worst search record fits 9,000 bytes, its index entries left out, as pg_column_size of the
-// whole row counts it. Three rows are measured.
+// The worst search record fits 12,000 bytes, its index entries left out, as pg_column_size of the
+// whole row counts it. Three rows are measured, each with values that do not compress: PostgreSQL
+// compresses a long column in the row, so a value of one repeated letter measures less than the
+// worst row takes.
 //
 // The first is the worst a route search stores, through GET /api/v2/search-results: words of
-// 1,000 UTF-16 units, 999 random characters of three UTF-8 bytes each, which do not compress, and
-// one ASCII space between its two words (the words' own comment says why); a User-Agent and a
-// caller id of 300 bytes, each a three-byte character across byte 256; an author of 320
-// three-byte characters, who wrote every hit; 12 distinct project keys of 10 characters, of which
-// the record keeps 10 and the count; a number_project of 10 characters; a status; four kinds, the
-// most a record names, since all five are every kind, which a record leaves out; a window; and 50
-// hits, comments under long titles with long snippets. The client and the caller id are stored
-// cut to 256 bytes, the words are stored whole and marked whole, and the row holds no title and no
-// snippet.
+// 1,000 UTF-16 units, 999 random characters of three UTF-8 bytes each, and one ASCII space between
+// its two words (the words' own comment says why); a User-Agent and a caller id of 300 random
+// letters and digits; an author of 320 random three-byte characters, who wrote every hit; 12
+// distinct random project keys of 10 characters, of which the record keeps 10 and the count; a
+// random number_project of 10 characters; a status; four kinds, the most a record names, since all
+// five are every kind, which a record leaves out; a window; and 50 hits, comments under long titles
+// with long snippets. The client and the caller id are stored cut to 256 bytes, the words are
+// stored whole and marked whole, and the row holds no title and no snippet.
 //
 // The second is the exact worst case, which no route search can both send and find hits for:
 // words of exactly 1,000 random three-byte characters and no space, stored through the record's
 // own insert as runSearch stores a search it took and answered (newSearchTrace, take, settle,
 // storeSearchRecord), with no statement run; an origin of GET /api/v2/search-results whose client
-// is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
-// first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
-// uuid id, a long title and a long snippet; and every other column at the largest value it takes
-// (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
-// and caller id are stored as the access log cuts them, its words whole and marked whole, and its
-// row holds no title and no snippet.
+// is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id that
+// proved a session of 256 random letters and digits; the first row's filters, with the longest
+// issue status and the cut of a text version; an answer of 50 results, each of one of the four
+// kinds at random, with a uuid id, a long title and a long snippet; and every other column at the
+// largest value it takes (each step, with a time of 19 random digits that do not compress, the
+// longest shape and fallback reason, a vector set, a route's status). Its client and caller id are stored as the access log cuts them, its session
+// whole, its words whole and marked whole, and its row holds no title and no snippet.
 //
 // The third is an answerer search, whose words no route bounds, of 2,000 such characters, its
 // question's client 300 bytes: its record keeps the first 1,000 UTF-16 units of the words, marks
-// them cut, and its row too fits 9,000 bytes.
+// them cut, and its row too fits 12,000 bytes.
 // If this test fails because it is brittle, delete it.
-func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
+func TestTheWorstSearchRecordRowFitsTwelveThousandBytes(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
 	random := rand.New(rand.NewPCG(5536, 9000))
@@ -385,19 +387,35 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		}
 		return text.String()
 	}
+	drawn := func(count int, first, rest string) string {
+		var text strings.Builder
+		for index := range count {
+			from := rest
+			if index == 0 {
+				from = first
+			}
+			text.WriteByte(from[random.IntN(len(from))])
+		}
+		return text.String()
+	}
+	const lower, upper = "abcdefghijklmnopqrstuvwxyz0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	words := threeByte(500) + " " + threeByte(499)
 	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
 	author := threeByte(apiMoveSearch.SearchAuthorMaxForTest)
-	searcher := strings.Repeat("s", 255) + "€" + strings.Repeat("t", 42)
-	agent := strings.Repeat("u", 255) + "€" + strings.Repeat("v", 42)
+	searcher := drawn(300, lower, lower)
+	agent := drawn(300, lower, lower)
 	if len(searcher) != 300 || len(agent) != 300 {
 		t.Fatalf("the caller id and the User-Agent are %d and %d bytes, want 300", len(searcher), len(agent))
 	}
 	projects := make([]string, 12)
 	for index := range projects {
-		projects[index] = fmt.Sprintf("WORSTROW%02d", index+1)
+		projects[index] = drawn(10, upper, upper+"0123456789")
+	}
+	numberProject := drawn(10, upper, upper+"0123456789")
+	if len(slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(projects), numberProject))))) != len(projects)+1 {
+		t.Fatalf("the project keys %v and %s are not all distinct", projects, numberProject)
 	}
 	from := time.Now().UTC().Add(-time.Minute)
 	status := ""
@@ -420,7 +438,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		}
 	}
 	to := time.Now().UTC().Add(time.Minute)
-	query := url.Values{"q": {words}, "project": projects, "number_project": {"NUMBERPROJ"}, "status": {status}, "author": {author},
+	query := url.Values{"q": {words}, "project": projects, "number_project": {numberProject}, "status": {status}, "author": {author},
 		"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}, "kind": {"issue", "document", "comment", "message"}, "limit": {"50"}}
 	response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?"+query.Encode(), searcher, agent))
 	if response.Code != http.StatusOK {
@@ -460,8 +478,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the row holds a hit's own text: %s", row)
 	}
 	t.Logf("the worst search record takes %d bytes (pg_column_size(t.*)), its index entries left out", size)
-	if size > 9000 {
-		t.Fatalf("the worst search record takes %d bytes, past the 9,000 a record may take", size)
+	if size > 12000 {
+		t.Fatalf("the worst search record takes %d bytes, past the 12,000 a record may take", size)
 	}
 
 	exact := threeByte(contracts.SearchQueryMax)
@@ -470,10 +488,11 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
 	}
 	var origin searchorigin.Origin
+	session := drawn(256, lower, lower)
 	sent := httptest.NewRequest(http.MethodGet, searchorigin.V2SearchResults.String(), nil)
 	sent.Header.Set("User-Agent", agent)
 	accesslog.HandlerFunc(searchorigin.V2SearchResults.String(), func(_ http.ResponseWriter, r *http.Request) {
-		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
+		accesslog.NoteBrokerToken(r.Context(), searcher, session, session)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
 	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
@@ -481,7 +500,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatal("the four kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: exact, Projects: projects, NumberProject: "NUMBERPROJ", Status: longestStatus,
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Versions: &store.TextVersions{Cut: time.Now().UTC()}, Text: exact, Projects: projects, NumberProject: numberProject, Status: longestStatus,
 		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
 	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apiMoveSearch.SearchMaxLimitForTest), Total: apiMoveSearch.SearchMaxLimitForTest, Limit: apiMoveSearch.SearchMaxLimitForTest}
 	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
@@ -498,7 +517,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatalf("dense snippet has %d eligible comments, want 200: %v", len(denseOrdinals), err)
 	}
 	for index := range answered.Results {
-		answered.Results[index] = displaymodel.SearchResult{Kind: "document", ID: uuid.NewString(),
+		answered.Results[index] = displaymodel.SearchResult{Kind: []string{"issue", "document", "comment", "message"}[random.IntN(4)], ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
 			Snippet:     core.MarkSnippetForTest(denseCut.Markdown, apitest.MarkStart, apitest.MarkEnd),
@@ -513,6 +532,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		}
 		return text.String()
 	}
+	largest := func() int64 { return math.MaxInt64 - random.Int64N(math.MaxInt64/10) }
 	worstCalls := make([]core.SearchEmbedCallForTest, len(core.ServerQueryEmbeddersForTest(served.Server)))
 	for index := range worstCalls {
 		headers := make(map[string]string, len(embed.CallHeaders))
@@ -523,8 +543,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		for name := range others {
 			others[name] = printable(embed.CallOtherHeaderBytes / embed.CallOtherHeadersMax)
 		}
-		worstCalls[index] = core.SearchEmbedCallForTest{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: core.SearchOutcomeTimedOutForTest, Taken: true,
-			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
+		worstCalls[index] = core.SearchEmbedCallForTest{Deployment: printable(embed.CallDeploymentMax), US: largest(), Outcome: core.SearchOutcomeTimedOutForTest, Taken: true,
+			IdleUS: new(largest()), Headers: headers, OtherHeaders: others}
 	}
 	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWait,
 		core.SearchStepCountForTest, core.SearchStepRound1ForTest, core.SearchStepSlowestWalkForTest, core.SearchStepSlowestExactForTest, core.SearchStepRound2ForTest, core.SearchStepPageForTest, core.SearchStepHelpersForTest, core.SearchStepStatementForTest,
@@ -562,13 +582,18 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	widest := slices.MaxFunc([]core.MeaningFilteredOutcomeForTest{core.MeaningFilteredCompleteForTest, core.MeaningFilteredRowBoundForTest, core.MeaningFilteredTimedOutForTest, core.MeaningFilteredIndexesMissingForTest},
 		func(a, b core.MeaningFilteredOutcomeForTest) int { return len(a.String()) - len(b.String()) })
 	passes := []core.SearchStep{
-		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
-		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
-		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
+		{Name: core.SearchStepFilteredPassForTest, US: largest(), Outcome: widest.String(), Path: "document"},
+		{Name: core.SearchStepFilteredPassForTest, US: largest(), Outcome: widest.String(), Path: "comment"},
+		{Name: core.SearchStepFilteredPassForTest, US: largest(), Outcome: widest.String(), Path: "message"},
 	}
 	core.AppendSearchTraceStepsForTest(trace, passes...)
 	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)
 	core.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
+	for index, step := range core.SearchTraceStepsForTest(trace) {
+		if step.Name != core.SearchStepFilteredPassForTest {
+			core.SearchTraceStepsForTest(trace)[index].US = largest()
+		}
+	}
 	core.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
 	(*core.SearchTraceHttpStatusForTest(trace)), (*core.SearchTraceTotalUSForTest(trace)) = &status503, math.MaxInt64
@@ -582,6 +607,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if exactRecord.CallerID != accesslog.ClipID(searcher) || len(exactRecord.CallerID) > 256 {
 		t.Errorf("the exact worst case's caller id is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
 			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.ClipID(searcher)))
+	}
+	if exactRecord.ActingSession != session {
+		t.Errorf("the exact worst case's session is stored as %d bytes, want the %d bytes the token proved", len(exactRecord.ActingSession), len(session))
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
@@ -624,8 +652,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the exact worst row holds a result's own text: %s", row)
 	}
 	t.Logf("the exact worst search record, its words 1,000 three-byte characters, takes %d bytes (pg_column_size(t.*)), its index entries left out", size)
-	if size > 9000 {
-		t.Fatalf("the exact worst search record takes %d bytes, past the 9,000 a record may take", size)
+	if size > 12000 {
+		t.Fatalf("the exact worst search record takes %d bytes, past the 12,000 a record may take", size)
 	}
 
 	long := threeByte(2 * contracts.SearchQueryMax)
@@ -645,8 +673,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatalf("measure the answerer's row: %v", err)
 	}
 	t.Logf("the answerer's record of 2,000 three-byte characters takes %d bytes (pg_column_size(t.*))", size)
-	if size > 9000 {
-		t.Fatalf("the answerer's record takes %d bytes, past the 9,000 a record may take", size)
+	if size > 12000 {
+		t.Fatalf("the answerer's record takes %d bytes, past the 12,000 a record may take", size)
 	}
 }
 
