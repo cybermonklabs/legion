@@ -2011,9 +2011,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer of the service that got lost is told as `maybe_stored`, and a message that has ended there as a `410`, because the clients send again after each `5xx`.
   A claim whose answer got lost, or which the service does not settle, hears `bus_unanswered`: only after such an answer do the clients repeat it on the condition that nobody else holds the role.
 
-- For a role that a listener does not serve, it hands no kept message over, frees no role and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
+- For a role that a listener does not serve, it hands no kept message over, frees no claim of its own and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
   A message that lies on its side still ends with its hour, and its sender hears that nobody read this copy.
   A role message on the subject of a session that the service does not name as the holder is given back to the server and never ended.
+
+- A session gives back each role of a private project that its token does not name, and at an edge listener each role of a project that the token does not list, since such a holder gets no mail.
+  For a role that the listener serves, the registration itself does this and is refused where it cannot.
+  For a role of the role service the registration only notes the session, and a worker gives the role back afterwards (`roleCleanup`, `cmd/listener/role_cleanup.go`), because an outage of the service must cost no session its heartbeat.
+  What cannot be given back now, also while the role moves, waits for the session's next registration.
+  The holder's epoch does not prove that nothing has changed since the registration was judged, because a session that claims again keeps it.
+  So the worker reads the session's entry at its leader before the release and after it, and claims the role again for a newer registration that names the project.
+  It takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
 
 - For a Dispatch a listener passes nothing on, since it may speak for no Dispatch.
   As nobody, Dispatch would see public projects alone, and a held role of a private project would look free; so it hears "try again" until it asks the role service itself.

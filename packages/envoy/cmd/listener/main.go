@@ -48,6 +48,7 @@ import (
 type listenerDeps struct {
 	sides             *roleSides
 	lists             *roleLists
+	roleCleanup       *roleCleanup
 	roleSendsTooLarge *metrics.Counter
 
 	client                       *bus.Client
@@ -1535,7 +1536,8 @@ func main() {
 	}
 	var kvLoopsDone []<-chan struct{}
 	if sides != nil {
-		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
+		ready.roleCleanup = newRoleCleanup(ready, logger)
+		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx), ready.roleCleanup.start(passesCtx))
 	}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
