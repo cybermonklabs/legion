@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Dispatch server that renews its NATS login, every few minutes, no longer makes the servers send cursors through Postgres for the next 25 seconds: it holds them until it is connected again, and a renewal that takes longer than 500 ms still counts as an outage.
+time: 2027-01-01T04:00:00Z
+custom:
+  Issue: INFRA-7361

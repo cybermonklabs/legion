@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -84,24 +85,38 @@ func (r *roomSync) runRoomBus(ctx context.Context) {
 func (r *roomSync) watchRoomBus(ctx context.Context) {
 	bus := r.service.roomBus
 	changed := bus.ConnectionChanged()
+	connection := bus.Connection()
 	for {
-		var renewal <-chan time.Time
+		var again <-chan time.Time
 		stop := func() bool { return true }
-		if changed != nil && !bus.Connected() && !r.service.roomFaults.OutageRenewalOff() {
-			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
-			renewal, stop = timer.C(), timer.Stop
+		if wait := r.lookAgainAfter(connection); changed != nil && wait > 0 {
+			timer := r.service.clock.NewTimer(wait)
+			again, stop = timer.C(), timer.Stop
 		}
 		select {
 		case <-ctx.Done():
 		case <-changed:
-		case <-renewal:
+		case <-again:
 		}
 		stop()
 		if ctx.Err() != nil {
 			return
 		}
 		changed = bus.ConnectionChanged()
-		r.service.roomBusConnectionChanged()
+		if connection = bus.Connection(); connection != envoybus.RoomRenewing {
+			r.service.roomBusConnectionChanged()
+		}
+	}
+}
+
+func (r *roomSync) lookAgainAfter(connection envoybus.RoomConnection) time.Duration {
+	switch {
+	case connection == envoybus.RoomRenewing:
+		return envoybus.RoomRenewalLimit
+	case connection == envoybus.RoomCut && !r.service.roomFaults.OutageRenewalOff():
+		return awarenessOutageRenewal
+	default:
+		return 0
 	}
 }
 
