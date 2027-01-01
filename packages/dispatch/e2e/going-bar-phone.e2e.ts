@@ -88,6 +88,7 @@ test("on a phone a tap beside a tick turns it off, and every tick and every Edit
   ).toBeGreaterThanOrEqual(44);
 
   const edit = plan.getByRole("button", { name: "Edit the values of row 2" });
+  await edit.evaluate((node) => node.scrollIntoView({ block: "nearest" }));
   const editReach = await edit.evaluate((node) => {
     const drawn = node.getBoundingClientRect();
     const x = drawn.x + drawn.width / 2;

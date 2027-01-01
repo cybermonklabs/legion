@@ -1235,15 +1235,39 @@ function undoSentence(rows: readonly PlanRow[]): string {
     : `Undo reverses ${undoes} of the ${made.length} ${what}`;
 }
 
+const FOOT_ROOM_PX = 24;
+
+function useFootRoom(foot: RefObject<HTMLDivElement | null>, now: boolean): void {
+  useLayoutEffect(() => {
+    const node = foot.current;
+    const view = now ? node?.closest<HTMLElement>("[data-plan-scroll]") : null;
+    if (node === null || view === null || view === undefined) return;
+    const fit = () => {
+      view.style.scrollPaddingBottom = `${Math.ceil(node.getBoundingClientRect().height) + FOOT_ROOM_PX}px`;
+    };
+    fit();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit);
+    sizes?.observe(node);
+    return () => {
+      sizes?.disconnect();
+      view.style.scrollPaddingBottom = "";
+    };
+  }, [foot, now]);
+}
+
 function PlanFoot({
   model,
+  now,
   plan,
   rows,
 }: {
   readonly model: RunModel;
+  readonly now: boolean;
   readonly plan: ChangePlan;
   readonly rows: readonly PlanRow[];
 }): ReactNode {
+  const foot = useRef<HTMLDivElement>(null);
+  useFootRoom(foot, now);
   const busy = model.busy !== undefined;
   const notMade = notMadeSentence(rows, plan);
   const words = approveWords(rows, model.ticks);
@@ -1335,6 +1359,7 @@ function PlanFoot({
     <div
       className={`sticky -bottom-3 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 rounded-b-md border-t px-3 py-2 text-sm ${borderDefault} ${surfaceBg}`}
       data-plan-foot=""
+      ref={foot}
     >
       {body}
     </div>
@@ -1480,7 +1505,7 @@ export function PlanList({
           <PlanRowItem key={row.row} model={model} plan={plan} row={row} running={running} />
         ))}
       </ol>
-      {replaced ? null : <PlanFoot model={model} plan={plan} rows={rows} />}
+      {replaced ? null : <PlanFoot model={model} now={now} plan={plan} rows={rows} />}
     </section>
   );
 }
@@ -1913,6 +1938,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
   return (
     <div
       className="flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+      data-plan-scroll=""
       data-testid="plan-run"
       onScroll={onScroll}
       ref={viewRef}
