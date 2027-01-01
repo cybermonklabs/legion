@@ -370,7 +370,8 @@ class CaseGraphTests(unittest.TestCase):
         bare_suite = json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})
         for layout, first_part, suite in (
             ("legacy", A, ()),
-            ("numbered", first, (bare_suite,)),
+            ("numbered without a suite", first, ()),
+            ("numbered with an implicit suite", first, (bare_suite,)),
             ("explicit suite", first, (shard_suite(first, shard),)),
         ):
             with self.subTest(layout=layout):

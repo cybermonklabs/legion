@@ -1180,7 +1180,7 @@ class Limits(unittest.TestCase):
         raised = rule(first, "medium", "moderate", tags=("go-case-cap", "deadline:121"))
         self.assertEqual(
             self.check([suite, raised, second_rule], base),
-            [f"{label}: its limit rose from 120 s to 121 s (deadline: tag)"],
+            [f"{first}: its limit rose from 120 s to 121 s (deadline: tag)"],
         )
 
         limits = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
@@ -1191,7 +1191,7 @@ class Limits(unittest.TestCase):
         incomplete["rule"]["attribute"][1]["stringListValue"] = [second]
         self.assertEqual(
             self.check([json.dumps(incomplete), raised, second_rule], [suite, first_rule, second_rule], limits, limits),
-            [f"{label}: its limit rose from 40 s to 41 s (deadline: tag)"],
+            [f"{first}: its limit rose from 40 s to 41 s (deadline: tag)"],
         )
 
     def test_a_numbered_first_part_cannot_take_the_budget_of_a_bare_test_it_sits_beside(self):
@@ -1611,18 +1611,20 @@ class TargetlessRows(unittest.TestCase):
 class RepeatedMoves(unittest.TestCase):
     """A target that moved twice since the change base: each list's row names the target of the base."""
 
-    def prepared(self, part, noted, beside):
+    def prepared(self, part, noted, beside, sized):
         """Both lists as ratchet_moves writes them after //pkg:one_test moved to two_test, then to
         three_test. part is what the name of the size list's row has after the target's, and noted what
-        a note of the slow-test list has. beside is a test that stays, or None."""
+        a note of the slow-test list has. beside is a test that stays, or None, and sized is whether the
+        size list has a row for it."""
         def name(target):
             return f"//pkg:{target}" + (part if target == beside else "")
 
         def lists(target, source):
             sizes = [f"//pkg:{target}{part}\tmedium\tmoderate\t-" + (f"\t//pkg:{source}{part}" if source != "first_test" else "")]
             slow = [f"{name(target)}\t-\t-\tmoved from //pkg:{source}{noted}"]
-            if beside:
+            if beside and sized:
                 sizes.append(f"//pkg:{beside}\tmedium\tmoderate\t-")
+            if beside:
                 slow.append(f"//pkg:{beside}\t-\t-\tmoved from //pkg:older_test")
             return tuple("".join(f"{line}\n" for line in sorted(lines)) for lines in (sizes, slow))
 
@@ -1646,10 +1648,16 @@ class RepeatedMoves(unittest.TestCase):
         return [(root / "out" / name).read_text() for name in ("test-size-exceptions.tsv", "slow-tests.tsv", "intermediates")]
 
     def test_a_target_and_the_first_part_of_a_split_test_trace_back_to_the_base(self):
-        for part, noted, beside in (("", "", None), ("_shard_1", "", None), ("_shard_1", "_shard_1", None),
-                                    ("_shard_1", "_shard_1", "one_test"), ("", "", "three_test_shard_1")):
-            with self.subTest(part=part, noted=noted, beside=beside):
-                size, slow, intermediates = self.prepared(part, noted, beside)
+        for part, noted, beside, sized in (
+            ("", "", None, False), ("_shard_1", "", None, False), ("_shard_1", "_shard_1", None, False),
+            ("_shard_1", "_shard_1", "one_test", True), ("", "", "three_test_shard_1", True),
+            ("", "", "three_test_shard_1", False),
+        ):
+            with self.subTest(part=part, noted=noted, beside=beside, sized=sized):
+                size, slow, intermediates = self.prepared(part, noted, beside, sized)
+                if beside:
+                    self.assertIn(f"//pkg:{beside}\t-\t-\tmoved from //pkg:older_test\n", slow)
+                    self.assertEqual(f"//pkg:{beside}\tmedium\tmoderate\t-\n" in size, sized)
                 self.assertIn(f"//pkg:three_test{part}\tmedium\tmoderate\t-\t//pkg:one_test{part}\n", size)
                 self.assertIn(f"//pkg:three_test\t-\t-\tmoved from //pkg:one_test{part}\n", slow)
                 self.assertEqual(intermediates, f"//pkg:two_test{part}\n")
