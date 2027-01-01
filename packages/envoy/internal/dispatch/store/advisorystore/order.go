@@ -18,7 +18,7 @@ package advisorystore
 // attach's lock, the stale sweep, the owner repair, which has locked its queue entry before, and the
 // marking of repeats, which can have deleted its queue rows before, only try it; a merge bot
 // staging's start, the snippet
-// cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
+// cache's publication, a session move's reservation,
 // consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the display
@@ -119,7 +119,6 @@ var Order = []string{
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
 	MergeBotStagingStart.Name,
-	CIMergedHead.Name,
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,

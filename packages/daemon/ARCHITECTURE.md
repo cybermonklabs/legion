@@ -492,9 +492,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A step started again within its entry, as a relaunch on another role profile starts it, raises nothing.
   `recorded_at` moves to a retry's time only where no earlier post can have landed (`attempted_at` is null).
 
-- For a retained phase run, a CI settlement relays conclusions to the workers and moves no issue's phase.
-  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
-
 - At merge, Dispatch checks standing evidence for every named test and review and an independent pass for each included implementation task, except in the architect-only experiment.
   The merger works on the assigned pull request at its recorded head under the repository's rules.
   Its retro can run alongside it and holds neither the merge nor the close.
