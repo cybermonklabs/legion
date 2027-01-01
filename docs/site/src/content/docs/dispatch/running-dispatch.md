@@ -103,7 +103,7 @@ Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
 Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
-A comment or a direct message that is too large for the role service is not delivered, and a comment on its issue says so. At `listener` it arrives without its text. An event that is too large goes out without its payload at either value.
+A comment, a direct message or an event that is too large for one message arrives without its text at either value, and the agent reads the item in Dispatch.
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
@@ -1790,7 +1790,7 @@ order by 1, 2;
 ```
 
 The migration creates the table, its index and the function, and locks no existing table.
-The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
+The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
 A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.

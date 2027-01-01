@@ -636,7 +636,7 @@ func TestAtListenerEachCopyReadsTheMentionedRolesHolderAnew(t *testing.T) {
 			}
 			deps := rig.deps(t)
 			deps.RoleSender = row.sender
-			sendChains(t.Context(), deps, unfenced{}, uuid.Nil, rig.published, []*chain{copies}, func(string) {})
+			sendChains(t.Context(), deps, unfenced{}, uuid.Nil, rig.published, []*chain{copies}, func([]string) {})
 
 			if send := copies.sends[0]; send.state != reached {
 				t.Fatalf("the copy for a session without the role ends %d (%v), want it out", send.state, send.err)
