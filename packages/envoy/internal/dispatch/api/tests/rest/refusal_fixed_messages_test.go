@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,9 +62,11 @@ type fixedMessageCase struct {
 	name    string
 }
 
-func fixedMessageRoutes() []core.ApiRouteForTest {
-	return core.RoutesAndEntries(api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{})))
+func statedRoutes() []core.ApiRouteForTest {
+	return api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{}))
 }
+
+func fixedMessageRoutes() []core.ApiRouteForTest { return core.RoutesAndEntries(statedRoutes()) }
 
 func fixedMessageCodeName(code apicode.Code) string { return cmp.Or(code.Name(), code.V1Name()) }
 
@@ -257,6 +260,12 @@ type brokerRelayRequest struct {
 	call   access.BrokerCallForTest
 }
 
+func (request brokerRelayRequest) asked(t testing.TB, addresses *testserver.RowAddresses) testserver.Asked {
+	t.Helper()
+	method, _, _ := strings.Cut(request.route, " ")
+	return addresses.Asked(t, request.route, testserver.Asked{Method: method, Target: request.target, Body: request.body})
+}
+
 var brokerRelayRequests = []brokerRelayRequest{
 	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
 	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
@@ -367,6 +376,34 @@ func brokerFixedRequest(routes []core.ApiRouteForTest, version core.ApiVersionFo
 	return brokerRelayRequest{}, false
 }
 
+// Once the old address of an entry is gone, its request reaches the broker through the address that
+// serves the entry as a case.
+func TestABrokerRelayIsAskedWhereItsRowIsServed(t *testing.T) {
+	t.Parallel()
+	broker := apitest.NewRefusingBroker(t)
+	old, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		IdentityTestOptions: testserver.IdentityTestOptions{AgentSecretsURL: broker.Server.URL}, Clock: clocktest.New(refusalFixtureTime),
+	})
+	entry := testserver.ServedRow(t, served, http.MethodDelete, "/credential-grants/{id}")
+	onlyACase := testserver.OnlyACase(entry)
+	handler := testserver.BesideRows(served, old, onlyACase)
+	name := "DELETE /api/v2/credential-grants/{id}"
+	table := slices.DeleteFunc(slices.Clone(testserver.ServedRoutes(served)), func(route core.ApiRouteForTest) bool { return route.TableName() == name })
+	addresses := testserver.RowAddressesOf(append(table, requestkit.MountRowForTest(onlyACase)...))
+	at := slices.IndexFunc(brokerRelayRequests, func(request brokerRelayRequest) bool { return request.route == name })
+	request := brokerRelayRequests[at]
+	asked := request.asked(t, addresses)
+	if want := "/api/v2" + onlyACase.Pattern + "?the_id=" + brokerFixedGrant; asked.Method != http.MethodDelete || asked.Target != want {
+		t.Fatalf("the request goes to %s %s, want DELETE %s", asked.Method, asked.Target, want)
+	}
+	status, code, _ := brokerAnswerOf(request.call, apicode.CredentialGrantNotFound)
+	broker.Refuse(status, brokerRefusalBody(status, code, brokerFixedWords[apicode.CredentialGrantNotFound]), "")
+	response := apitest.DispatchRequest(t, handler, asked.Method, asked.Target, asked.Body, "alice")
+	if calls := broker.Calls(); len(calls) != 1 || !calledRoute(request.call.Routes, calls[0]) {
+		t.Errorf("%s called the broker at %q and answered %d %s, want one call at one of %q", name, calls, response.Code, response.Body, request.call.Routes)
+	}
+}
+
 func calledRoute(patterns []string, called string) bool {
 	return slices.ContainsFunc(patterns, func(pattern string) bool {
 		mux := http.NewServeMux()
@@ -390,6 +427,7 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 		IdentityTestOptions: testserver.IdentityTestOptions{AgentSecretsURL: broker.Server.URL}, Clock: clocktest.New(refusalFixtureTime), Store: database,
 	})
 	table := fixedMessageTables()[0]
+	addresses := testserver.RowAddressesOf(statedRoutes())
 	cases, _ := fixedMessageCases(routes, table)
 	reached := map[apicode.Code]*access.BrokerCallForTest{}
 	for _, c := range cases {
@@ -406,8 +444,8 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 		reached[c.code] = &request.call
 		status, brokerName, _ := brokerAnswerOf(request.call, c.code)
 		broker.Refuse(status, brokerRefusalBody(status, brokerName, words), brokerFixedRetryAfter[c.code])
-		method, _, _ := strings.Cut(request.route, " ")
-		response := apitest.DispatchRequest(t, handler, method, request.target, request.body, "alice")
+		asked := request.asked(t, addresses)
+		response := apitest.DispatchRequest(t, handler, asked.Method, asked.Target, asked.Body, "alice")
 		if calls := broker.Calls(); len(calls) != 1 || !calledRoute(request.call.Routes, calls[0]) {
 			t.Errorf("%s: %s called the broker at %q, want once at one of %q", c.name, request.route, calls, request.call.Routes)
 		}
