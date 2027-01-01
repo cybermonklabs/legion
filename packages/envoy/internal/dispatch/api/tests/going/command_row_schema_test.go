@@ -86,9 +86,9 @@ func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues
 	w := testserver.NewCommandWitness(t)
 	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
 	const title = "Test the emergency navigation beacon"
-	add := agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+	add := apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
-	})}
+	})
 	var checks atomic.Int32
 	w.Server.Hooks.NearCopyGateRun = func() {
 		if checks.Add(1) == 2 {
