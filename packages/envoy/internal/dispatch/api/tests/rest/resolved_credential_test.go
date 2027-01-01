@@ -435,7 +435,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		for named, database := range map[string]*store.Store{"no store": nil, "a store with no pool": {}} {
 			t.Run(row.name+" on "+named, func(t *testing.T) {
 				served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler), Store: database}})
-				route := *requestkit.RouteMountedAtForTest(routes, row.method, row.pattern)
+				route := *api.RouteMountedAtForTest(routes, row.method, row.pattern)
 				request := apitest.RawJSONRequest(row.method, "/requested", row.body)
 				request.Header.Set("Authorization", "DPoP presented")
 				request.SetPathValue("key", "ACME")
