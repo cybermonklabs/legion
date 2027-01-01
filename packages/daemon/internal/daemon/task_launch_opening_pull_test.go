@@ -183,6 +183,39 @@ func TestCheckLaunchSelectsUndeliveredWorkWhenAnInputHasLanded(t *testing.T) {
 	}
 }
 
+func TestCheckLaunchUsesTheReportingRepositoryOfAForkInput(t *testing.T) {
+	t.Parallel()
+	fork := "fork/widgets"
+	const upstream = "upstream/widgets"
+	const forkHead = "1111111111111111111111111111111111111111"
+	const otherHead = "2222222222222222222222222222222222222222"
+	snapshot := dispatch.WorkflowSnapshot{Repository: &fork, Attempts: []dispatch.WorkflowAttempt{
+		{ID: "a", Task: "fork-work", Definition: dispatch.WorkflowTask{Repository: fork},
+			Report:   &report.Receipt{Launch: 1, Facts: report.Facts{Commit: forkHead, PullRequest: &report.ResultPullRequest{Repository: upstream, Number: 7}}},
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Repository: fork, Revision: forkHead}}}},
+		{ID: "b", Task: "other-work", Definition: dispatch.WorkflowTask{Repository: "another/widgets"},
+			Report:   &report.Receipt{Launch: 1, Facts: report.Facts{Commit: otherHead}},
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Repository: "another/widgets", Revision: otherHead}}}},
+	}}
+	check := dispatch.WorkflowAttempt{Task: "test", Definition: dispatch.WorkflowTask{Role: "tester"},
+		Inputs: []dispatch.WorkflowInput{{Attempt: "a", Attests: true}}}
+	t.Run("upstream pull does not change the checkout", func(t *testing.T) {
+		binding, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if err != nil || binding.Repository != fork || binding.PullRequest != 0 || binding.Revision != forkHead {
+			t.Fatalf("fork work binds %s#%d at %q (%v), want %s without a pull at %s",
+				binding.Repository, binding.PullRequest, binding.Revision, err, fork, forkHead)
+		}
+	})
+	t.Run("a real second repository is refused", func(t *testing.T) {
+		check := check
+		check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: "b", Attests: true})
+		binding, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if binding.Revision != "" || err == nil || !strings.Contains(err.Error(), "different repositories") {
+			t.Fatalf("work from two checkouts binds %q (%v), want a refusal naming the repository conflict", binding.Revision, err)
+		}
+	})
+}
+
 func TestTaskLaunchBindsTheJoinThatConsumedItsAttestedInputs(t *testing.T) {
 	t.Parallel()
 	const headA = "1111111111111111111111111111111111111111"

@@ -1328,13 +1328,8 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 			producers = append(producers, input)
 		}
 	}
-	if hasProducer {
-		revision, covered := report.CoveringInputRevision(a.Inputs, repo, func(id string) (report.InputRevision, bool) {
-			return w.testingInputRevision(repo, id)
-		})
-		if !covered || head != revision {
-			return false
-		}
+	if hasProducer && (head != placement.Revision || !report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision)) {
+		return false
 	}
 	matched := false
 	for _, input := range producers {
@@ -1349,37 +1344,35 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
 	if !matched {
-		if hasProducer && head != placement.Revision {
-			return false
-		}
 		visit(repo, nil, 0)
 	}
 	return true
 }
 
-func (w *TaskWorkflow) testingInputRevision(repository, id string) (report.InputRevision, bool) {
+func (w *TaskWorkflow) testingInputRevision(id string) (report.InputRevision, bool) {
 	input := w.Attempt(id)
 	if input == nil {
 		return report.InputRevision{}, false
 	}
-	repo := w.TaskSourceRepository(PlanTask(input.Definition))
-	if input.Report == nil {
-		return report.InputRevision{Repository: repo, Inputs: input.Inputs, Delivered: input.Delivered}, false
+	var defaultRepository string
+	if w.Repository != nil {
+		defaultRepository = *w.Repository
 	}
-	if pull := ResultPullRequest(input); pull != nil {
-		repo = pull.Repository
-	} else {
-		for _, launch := range input.Launches {
-			if uint64(launch.Number) == input.Report.Launch && launch.Placement != nil {
-				repo = cmp.Or(launch.Placement.Repository, repo)
-				break
-			}
+	source := report.InputRevision{Inputs: input.Inputs, Delivered: input.Delivered}
+	if input.Report == nil {
+		source.Repository = report.ReportingInputRepository(nil, input.Definition.Repository, defaultRepository, nil)
+		return source, false
+	}
+	var placement *report.Placement
+	for _, launch := range input.Launches {
+		if uint64(launch.Number) == input.Report.Launch {
+			placement = launch.Placement
+			break
 		}
 	}
-	if pull := w.ReportedPull(input); pull != nil && strings.EqualFold(repository, w.pullCheckRepository(pull)) {
-		repo = repository
-	}
-	return report.InputRevision{Head: input.Report.Commit, Repository: repo, Inputs: input.Inputs, Delivered: input.Delivered}, true
+	source.Head = input.Report.Commit
+	source.Repository = report.ReportingInputRepository(placement, input.Definition.Repository, defaultRepository, input.Report.PullRequest)
+	return source, true
 }
 
 // StandaloneTestingBasis identifies a confirmed revision whose checks have no pull scope.

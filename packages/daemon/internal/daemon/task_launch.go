@@ -1774,17 +1774,14 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		if !found {
 			return report.InputRevision{}, false
 		}
-		input := report.InputRevision{Repository: cmp.Or(source.Definition.Repository, defaultRepository), Inputs: source.Inputs, Delivered: source.Delivered}
+		input := report.InputRevision{Inputs: source.Inputs, Delivered: source.Delivered}
 		if source.Report == nil {
+			input.Repository = report.ReportingInputRepository(nil, source.Definition.Repository, defaultRepository, nil)
 			return input, false
 		}
 		input.Head = source.Report.Commit
-		if p := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: source.ID, Launch: source.Report.Launch}); p != nil {
-			input.Repository = cmp.Or(p.Repository, input.Repository)
-		}
-		if p := source.Report.PullRequest; p != nil {
-			input.Repository = cmp.Or(p.Repository, input.Repository)
-		}
+		placement := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: source.ID, Launch: source.Report.Launch})
+		input.Repository = report.ReportingInputRepository(placement, source.Definition.Repository, defaultRepository, source.Report.PullRequest)
 		return input, true
 	}
 	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {

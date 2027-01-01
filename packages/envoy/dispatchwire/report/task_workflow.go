@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"strings"
 	"time"
 )
@@ -233,37 +234,98 @@ type InputRevision struct {
 	Delivered  bool
 }
 
-// CoveringInputRevision selects a saved revision that contains every undelivered attested revision.
-// A needed input can supply that revision. If all reports have landed, use the last attested report.
-func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func(string) (InputRevision, bool)) (string, bool) {
-	required := map[string]bool{}
-	var revision, lastReported string
+// ReportingInputRepository identifies the checkout repository independently of the report's output pull.
+func ReportingInputRepository(placement *Placement, definition, issue string, output *ResultPullRequest) string {
+	var checkout, pullRepository string
+	if placement != nil {
+		checkout = placement.Repository
+	}
+	if output != nil {
+		pullRepository = output.Repository
+	}
+	return cmp.Or(checkout, definition, issue, pullRepository)
+}
+
+type inputRevisionBasis struct {
+	repository   string
+	required     map[string]bool
+	lastReported string
+}
+
+func attestedRevisionBasis(inputs []AttemptInput, repository string, lookup func(string) (InputRevision, bool)) (inputRevisionBasis, bool) {
+	basis := inputRevisionBasis{repository: repository, required: map[string]bool{}}
 	for _, input := range inputs {
 		if !input.Attests {
 			continue
 		}
 		source, reported := lookup(input.Attempt)
 		if reported {
-			lastReported = source.Head
+			basis.lastReported = source.Head
 		}
 		if source.Delivered || source.Head == "" {
 			continue
 		}
-		if repository == "" {
-			repository = source.Repository
-		} else if source.Repository != "" && !strings.EqualFold(repository, source.Repository) {
-			return "", false
+		if basis.repository == "" {
+			basis.repository = source.Repository
+		} else if !inputRevisionInRepository(source, basis.repository) {
+			return inputRevisionBasis{}, false
 		}
-		required[source.Head] = true
-		revision = source.Head
+		basis.required[source.Head] = true
 	}
-	if len(required) == 0 {
-		return lastReported, true
-	}
-	if len(required) == 1 {
-		return revision, true
-	}
+	return basis, true
+}
 
+func inputRevisionInRepository(source InputRevision, repository string) bool {
+	return source.Repository == "" || strings.EqualFold(repository, source.Repository)
+}
+
+func containedInputRevisions(attempt, repository string, lookup func(string) (InputRevision, bool)) map[string]bool {
+	seen, contained := map[string]bool{}, map[string]bool{}
+	var visit func(string)
+	visit = func(id string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		source, _ := lookup(id)
+		if !inputRevisionInRepository(source, repository) {
+			return
+		}
+		if !source.Delivered && source.Head != "" {
+			contained[source.Head] = true
+		}
+		for _, edge := range source.Inputs {
+			visit(edge.Attempt)
+		}
+	}
+	visit(attempt)
+	return contained
+}
+
+func containsInputRevisions(contained, required map[string]bool) bool {
+	for head := range required {
+		if !contained[head] {
+			return false
+		}
+	}
+	return true
+}
+
+// CoveringInputRevision selects a saved revision that contains every undelivered attested revision.
+// A needed input can supply that revision. If all reports have landed, use the last attested report.
+func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func(string) (InputRevision, bool)) (string, bool) {
+	basis, compatible := attestedRevisionBasis(inputs, repository, lookup)
+	if !compatible {
+		return "", false
+	}
+	switch len(basis.required) {
+	case 0:
+		return basis.lastReported, true
+	case 1:
+		for revision := range basis.required {
+			return revision, true
+		}
+	}
 	type candidate struct {
 		head     string
 		contains map[string]bool
@@ -274,35 +336,13 @@ func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func
 		if source.Delivered || source.Head == "" {
 			continue
 		}
-		seen, contained := map[string]bool{}, map[string]bool{}
-		var visit func(string)
-		visit = func(id string) {
-			if seen[id] {
-				return
-			}
-			seen[id] = true
-			source, _ := lookup(id)
-			if source.Repository != "" && !strings.EqualFold(repository, source.Repository) {
-				return
-			}
-			if !source.Delivered && source.Head != "" {
-				contained[source.Head] = true
-			}
-			for _, edge := range source.Inputs {
-				visit(edge.Attempt)
-			}
-		}
-		visit(input.Attempt)
-		covers := true
-		for requiredHead := range required {
-			covers = covers && contained[requiredHead]
-		}
-		if covers {
+		contained := containedInputRevisions(input.Attempt, basis.repository, lookup)
+		if containsInputRevisions(contained, basis.required) {
 			candidates = append(candidates, candidate{source.Head, contained})
 		}
 	}
 
-	revision = ""
+	var revision string
 	for _, candidate := range candidates {
 		covers := true
 		for _, other := range candidates {
@@ -316,6 +356,26 @@ func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func
 		}
 	}
 	return revision, revision != ""
+}
+
+// InputRevisionCovers checks a confirmed head against saved inputs and their outstanding attestation work.
+func InputRevisionCovers(inputs []AttemptInput, repository, head string, lookup func(string) (InputRevision, bool)) bool {
+	basis, compatible := attestedRevisionBasis(inputs, repository, lookup)
+	if head == "" || !compatible {
+		return false
+	}
+	for _, input := range inputs {
+		source, reported := lookup(input.Attempt)
+		if !reported || source.Head != head || !inputRevisionInRepository(source, basis.repository) {
+			continue
+		}
+		contained := containedInputRevisions(input.Attempt, basis.repository, lookup)
+		contained[head] = true
+		if containsInputRevisions(contained, basis.required) {
+			return true
+		}
+	}
+	return false
 }
 
 // AttemptLaunch names one saved launch and its bound worker and placement.

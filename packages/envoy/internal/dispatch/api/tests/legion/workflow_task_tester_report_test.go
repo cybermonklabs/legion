@@ -272,6 +272,164 @@ func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
 	}
 }
 
+func TestTaskTesterSettlesAtItsConfirmedInputAfterDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		checkout string
+		withJoin bool
+		bBefore  bool
+		aAfter   bool
+		want     report.TaskDecision
+	}{
+		{name: "one input delivers during a joined checkout", checkout: "join", withJoin: true, aAfter: true, want: report.TaskPass},
+		{name: "the last open input delivers during its checkout", checkout: "a", bBefore: true, aAfter: true, want: report.TaskPass},
+		{name: "the checkout misses an open input", checkout: "a", want: report.TaskWaiting},
+		{name: "no saved input has the checked out revision", checkout: "unrelated", bBefore: true, aAfter: true, want: report.TaskWaiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tester := map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b"}}
+			tasks := []map[string]any{
+				{"id": "a", "role": "implementer", "merges": false},
+				{"id": "b", "role": "implementer", "merges": false},
+			}
+			if tc.withJoin {
+				tasks = append(tasks, map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"a", "b"}})
+				tester["needs"] = []string{"join"}
+			}
+			f := testserver.NewTaskSettlementFixture(t, append(tasks, tester)...)
+			const headJ = "3333333333333333333333333333333333333333"
+			const unrelated = "4444444444444444444444444444444444444444"
+			type work struct {
+				pull    int
+				receipt report.Receipt
+			}
+			producer := f.Worker(t, "session-producer")
+			a := work{apitest.SettlementPull, publishTaskWork(t, f, producer, "a", apitest.SettlementPull, apitest.TaskWorkflowHead)}
+			b := work{apitest.SettlementPull + 1, publishTaskWork(t, f, producer, "b", apitest.SettlementPull+1, apitest.LifecycleNextHead)}
+			if a.receipt.Run > b.receipt.Run {
+				a, b = b, a
+			}
+			deliver := func(input work, merge string) {
+				t.Helper()
+				apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, input.pull, input.receipt.Commit, f.Issue.Key, "main", merge)
+				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, input.pull)
+			}
+			var joined report.Receipt
+			if tc.withJoin {
+				joiner := f.Worker(t, "session-joiner")
+				attempt := f.Take(t, "join", f.Team)
+				binding := f.ConfirmRevision(t, attempt, joiner, headJ)
+				joined = f.ReportFor(t, attempt, binding, joiner, report.Facts{Summary: "Joined both inputs", Commit: headJ, Body: "{}"})
+				inputs := apitest.TaskAttemptIn(t, f.Workflow(t), joined.Run).Inputs
+				if !slices.Equal(inputs, []workflowstore.AttemptInput{{Attempt: a.receipt.Run}, {Attempt: b.receipt.Run}}) {
+					t.Fatalf("join inputs = %+v, want the exact recorded attempts for both producers", inputs)
+				}
+			}
+			if tc.bBefore {
+				deliver(b, strings.Repeat("e", 40))
+			}
+			before := f.Workflow(t)
+			if apitest.TaskAttemptIn(t, before, a.receipt.Run).Delivered ||
+				apitest.TaskAttemptIn(t, before, b.receipt.Run).Delivered != tc.bBefore {
+				t.Fatal("the inputs' delivery states differ from the checkout setup")
+			}
+			head := map[string]string{"join": headJ, "a": a.receipt.Commit, "unrelated": unrelated}[tc.checkout]
+			attempt := f.Take(t, "test", f.Team)
+			worker := f.Worker(t, "session-tester")
+			binding := f.ConfirmRevision(t, attempt, worker, head)
+			if tc.aAfter {
+				deliver(a, strings.Repeat("f", 40))
+			}
+			after := f.Workflow(t)
+			if apitest.TaskAttemptIn(t, after, a.receipt.Run).Delivered != tc.aAfter ||
+				apitest.TaskAttemptIn(t, after, b.receipt.Run).Delivered != tc.bBefore {
+				t.Fatal("the inputs' delivery states differ from the report setup")
+			}
+			bound := apitest.TaskAttemptIn(t, after, attempt)
+			wantInputs := []workflowstore.AttemptInput{{Attempt: a.receipt.Run, Attests: true}, {Attempt: b.receipt.Run, Attests: true}}
+			if tc.withJoin {
+				wantInputs = append(wantInputs, workflowstore.AttemptInput{Attempt: joined.Run})
+			}
+			if len(bound.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(input workflowstore.AttemptInput) bool {
+				return !slices.Contains(bound.Inputs, input)
+			}) {
+				t.Fatalf("tester changed its saved inputs: got %+v, want %+v", bound.Inputs, wantInputs)
+			}
+			if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
+				launch.Placement.PullRequest != 0 || launch.Placement.Revision != head {
+				t.Fatalf("tester lost its confirmed revision %s: %+v", head, bound)
+			}
+			if tc.checkout == "a" {
+				publishTesterHeads(t, f, taskTesterHead(head, a.pull,
+					*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})))
+			} else {
+				verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+					apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the checked out revision."))
+				seedStandaloneTesterCheck(t, f.TaskWorkflowRig, verification.ID, apitest.SettlementRepo, head, 3, "yes", "")
+				apitest.SeedExec(t, f.Database, "publish the check serial of the pass",
+					`insert into check_state_serials (issue_key, serial, verification_serial) values ($1, 3, 3)
+					on conflict (issue_key) do update set serial = excluded.serial, verification_serial = excluded.verification_serial`, f.Issue.Key)
+			}
+			receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Checked the confirmed revision", Commit: head, Verdict: "pass", Body: "{}"})
+			got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != tc.want ||
+				got.PassStands != (tc.want == report.TaskPass) || got.TestedCommit != head {
+				t.Fatalf("receipt %s at %s has decision %q and standing pass %t, want %q: %+v", receipt.ID, head, got.Decision, got.PassStands, tc.want, got)
+			}
+			if tc.want == report.TaskPass {
+				f.RequireStoredDecision(t, receipt.ID, "pass")
+			}
+		})
+	}
+}
+
+func TestTaskTesterSettlesForkWorkWithAnUpstreamPull(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer"},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	const upstream = "upstream/widgets"
+	const upstreamPull = apitest.SettlementPull + 1
+	const head = apitest.TaskWorkflowHead
+	f.ServeTaskPullIdentity(upstream, upstreamPull)
+	apitest.WriteHead(t, f.Database, upstream, upstreamPull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, upstream, upstreamPull)
+	apitest.SeedExec(t, f.Database, "record the upstream pull read through the worker's fork",
+		`update pull_request_heads set read_via = $3, head_ref = 'checked', attribution_complete = true where repo = $1 and number = $2`,
+		upstream, upstreamPull, apitest.SettlementRepo)
+	work := f.Take(t, "work", f.Team)
+	producer := f.Worker(t, "session-fork-producer")
+	produced := f.ReportFor(t, work, f.ConfirmRevision(t, work, producer, head), producer,
+		report.Facts{Summary: "Produced the work in the fork", Commit: head, Body: "{}"})
+	apitest.SeedExec(t, f.Database, "record the saved source report with its upstream pull",
+		`update workflow_run_reports r set result_pull_request = jsonb_build_object('repository', p.repo, 'number', p.number),
+			pull_repository_id = p.pull_repository_id, pull_request_id = p.pull_request_id, pull_identity_checked = true
+		from pull_request_heads p where r.id = $1 and p.repo = $2 and p.number = $3`, produced.ID, upstream, upstreamPull)
+	source := apitest.TaskAttemptIn(t, f.Workflow(t), work)
+	if launch := source.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.Repository != apitest.SettlementRepo ||
+		source.Report == nil || source.Report.PullRequest == nil || source.Report.PullRequest.Repository != upstream {
+		t.Fatalf("fixture did not retain the fork placement and upstream report: %+v", source)
+	}
+	test := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-fork-tester")
+	binding := f.ConfirmRevision(t, test, worker, head)
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), test).Inputs; !slices.Equal(got, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) {
+		t.Fatalf("tester inputs = %+v, want the saved fork attempt", got)
+	}
+	set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{
+		Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1, PullRequests: []int{upstreamPull}, Checks: []string{"proof"},
+		PullChecks: []workflowstore.PullCheckScope{{Repository: upstream, Number: upstreamPull, Branch: "checked", Checks: []string{"proof"}}},
+		States:     []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})},
+	})
+	publishTesterHeads(t, f, set)
+	receipt := f.ReportFor(t, test, binding, worker, report.Facts{Summary: "Checked the work in the fork", Commit: head, Verdict: "pass", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), test); !got.PassStands || got.TestedCommit != head {
+		t.Fatalf("the upstream pull's check did not settle the signed report at %s: %+v", head, got)
+	}
+}
+
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
