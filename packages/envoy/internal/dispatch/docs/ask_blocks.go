@@ -249,7 +249,6 @@ func (r *settlementReconciliation) logWritten(s *Service, artifactID string) {
 	for _, wording := range r.wordings {
 		s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 			"ask", wording.ask.ID, "artifact", artifactID, "block", wording.blockID, "state", wording.ask.State)
-		s.logStagedImageLinks(artifactID, wording.droppedLinks)
 	}
 	r.logCopiedBlocks(s.logger, artifactID)
 }

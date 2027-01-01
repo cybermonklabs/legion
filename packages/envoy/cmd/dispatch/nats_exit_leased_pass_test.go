@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const deliveryReconcileLeaseName = "delivery-reconcile"
@@ -43,7 +42,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
-	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: testnatsstream.NotificationsStream}, slog.Default())
+	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher}, slog.Default())
 	stream, err := publisher.NotificationStreamInfo(t.Context())
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
 		t.Fatalf("read the notification stream for the loss fixture: %+v (%v)", stream, err)

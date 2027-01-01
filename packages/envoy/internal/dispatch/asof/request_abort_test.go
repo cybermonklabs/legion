@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -117,5 +118,35 @@ func TestAnAbortedReadAtACutKeepsItsPooledConnection(t *testing.T) {
 				t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, running.backend)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // its rollback takes 1.5 s of the 3 s that store.AbortedStatementBound gives it, a wall-clock bound parallel tests' load could push past.
+func TestAReadAtACutKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *testing.T) {
+	config := storetest.Open(t).Pool.Config()
+	config.MaxConns = 1
+	slowed := aborttest.SlowRollbacks(t, config, 1500*time.Millisecond)
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open a pool of one connection: %v", err)
+	}
+	pool := store.NewPool(opened, asof.Decorate)
+	t.Cleanup(func() { testwait.Returns(t, "the pool of one connection to close", pool.Close) })
+	backendOf := func(what string) (backend uint32) {
+		if err := opened.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+			t.Fatalf("run the pool's %s statement: %v", what, err)
+		}
+		return backend
+	}
+	before := backendOf("first")
+	var events int
+	if err := pool.QueryRow(asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z")), `select count(*) from events`).Scan(&events); err != nil {
+		t.Fatalf("read at the cut: %v", err)
+	}
+	if slowed.Load() == 0 {
+		t.Fatal("no rollback was held for longer than a second, so this test reads nothing")
+	}
+	if next := backendOf("next"); next != before {
+		t.Errorf("the next statement ran on backend %d, want %d, the one the read at the cut ran on", next, before)
 	}
 }

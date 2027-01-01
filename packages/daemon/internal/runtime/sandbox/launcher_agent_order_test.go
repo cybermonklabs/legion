@@ -10,7 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -48,7 +50,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "role", got: order.Role, want: string(spec.Role)},
 		{name: "role type", got: order.RoleType, want: string(spec.Role)},
 		{name: "directory", got: order.Directory, want: l.workspace},
-		{name: "executable", got: order.Executable, want: claudeCodeBinary(roleStateHome(slot), spec.Generation)},
+		{name: "executable", got: order.Executable, want: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation)},
 		{name: "model", got: order.Model, want: spec.Model},
 		{name: "role text file", got: order.RoleTextFile, want: systemPromptPath(spec.Generation)},
 		{name: "skill installer", got: order.SkillInstaller, want: skillInstaller},
@@ -65,8 +67,8 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	if !slices.Equal(order.PluginDirs, []string{claudePluginDir}) {
 		t.Errorf("the order names the plugin directories %q, want %q", order.PluginDirs, []string{claudePluginDir})
 	}
-	if order.NewTries != agentNewTries {
-		t.Errorf("the order allows %d new tries after a model error, want %d", order.NewTries, agentNewTries)
+	if order.NewTries != 6 {
+		t.Errorf("the order allows %d new tries after a model error, want 6", order.NewTries)
 	}
 	if len(order.ToolServers) != 1 || order.ToolServers[0].Name != claudelaunch.MCPServer ||
 		order.ToolServers[0].Command == "" || len(order.ToolServers[0].Args) == 0 {

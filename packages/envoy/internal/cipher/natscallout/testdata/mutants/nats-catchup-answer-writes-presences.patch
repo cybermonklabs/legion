@@ -6,10 +6,12 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -60,5 +60,5 @@
+@@ -53,7 +53,7 @@
+ 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
+ 	}
  	return built(Permissions{
--		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
-+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", kvSubjects + native.PresenceBucket + ".>"},
- 		Subscribe: subscribe,
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject, kvSubjects + native.PresenceBucket + ".>"},
+ 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
  	})
  }

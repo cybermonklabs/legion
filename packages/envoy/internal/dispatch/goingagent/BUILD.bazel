@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/changeplan",
@@ -31,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "claim_test.go",
+        "deadline_test.go",
         "ending_test.go",
         "grant_test.go",
         "levels_test.go",
@@ -59,4 +61,13 @@ go_test(
         "//packages/envoy/internal/dispatch/modelpace",
         "@org_uber_go_goleak//:goleak",
     ],
+)
+
+filegroup(
+    name = "step_label_sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/envoy/going/question:__pkg__"],
 )

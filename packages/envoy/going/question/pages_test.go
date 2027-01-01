@@ -105,7 +105,7 @@ func pagedRun(versions ...[]string) (*fakeRun, *answer) {
 
 func readIssues(t *testing.T, a *answer) paged[map[string]any] {
 	t.Helper()
-	read, err := readPages(t.Context(), a, pageList[map[string]any]{label: "Read the issues", path: "/api/v2/issues", limit: 200, pages: 4, key: rowKey}, paged[map[string]any]{})
+	read, err := readPages(t.Context(), a.get, pageList[map[string]any]{label: "Read the issues", path: "/api/v2/issues", limit: 200, pages: 4, key: rowKey}, paged[map[string]any]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func agentRows(ids []string) []string {
 func readInSessionOrder(t *testing.T, versions ...[]string) (*fakeRun, paged[rosterRow]) {
 	t.Helper()
 	run := &fakeRun{reads: map[string]string{}, lists: []func(string) (string, bool){servedList("/api/v2/agents", []string{"sort=session_id"}, versions...)}}
-	read, err := readPages(t.Context(), newAnswer(run, Request{Words: "every agent"}), rosterList(), paged[rosterRow]{})
+	read, err := readPages(t.Context(), newAnswer(run, Request{Words: "every agent"}).get, rosterList(), paged[rosterRow]{})
 	if err != nil {
 		t.Fatal(err)
 	}

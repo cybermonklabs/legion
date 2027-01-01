@@ -101,15 +101,15 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforePlanRole); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if err := database.MigrateThrough(ctx, planRoleTypeMigration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, planRoleTypeMigration); err != nil {
 		t.Fatalf("apply the migrations through %d over %s: %v", planRoleTypeMigration, over, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 13)
-	if err := database.MigrateThrough(ctx, versionFifteenTypeMigration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, versionFifteenTypeMigration); err != nil {
 		t.Fatalf("apply %d, %d and the migrations through %d over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 15)
@@ -134,7 +134,7 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforeAskWaitsOnPerson); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
 	}
 	if err := database.Migrate(ctx); err != nil {
@@ -158,7 +158,7 @@ func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskMetadata); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforePlanTaskMetadata); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskMetadata, err)
 	}
 	if err := database.Migrate(ctx); err != nil {
@@ -182,7 +182,7 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskSizeCreatable); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforePlanTaskSizeCreatable); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskSizeCreatable, err)
 	}
 	before, err := schemanodes.Read(ctx, pool)
@@ -220,7 +220,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforeLinkedImages); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 25)
@@ -231,7 +231,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if before.Version != 25 {
 		t.Fatalf("the store of the release before builds schema version %d, want 25", before.Version)
 	}
-	if err := database.MigrateThrough(ctx, linkedImagesTypeMigration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, linkedImagesTypeMigration); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
 	}
 	raised := before
@@ -256,7 +256,7 @@ func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, releaseBeforeLinkedImages); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
 	before := encodedStoreSchema(t, ctx, pool)

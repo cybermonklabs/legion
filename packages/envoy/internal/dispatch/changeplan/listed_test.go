@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -61,7 +62,7 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Description: "Comment on a project document or one of its quotes.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 	}, nil, map[string]json.RawMessage{
 		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"},"occurrence":{"type":["integer","null"]}}}`),
-		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"}}}`),
+		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"token":{"type":"string"}}}}}}`),
 		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"anchor":{"anyOf":[{"$ref":"#/components/schemas/AnchorInput"},{"type":"null"}]},` +
 			`"suggestion":{"type":["object","null"],"properties":{"replace_with":{"type":"string"}}}}}`),
 		"AnchorInput": json.RawMessage(`{"type":"object","required":["artifact"],"properties":{"artifact":{"type":"string"},"quote":{"type":["string","null"]},"occurrence":{"type":["integer","null"]}}}`),
@@ -145,7 +146,7 @@ func TestTheDocumentTheWordsNameIsFoundAmongTheDocumentsOfTheirIssue(t *testing.
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(documented(tc.entries...), "")
-			outcome, got := plannedListed(t, source, Request{Words: specWords, Issue: tc.page, Project: "DEMO"})
+			outcome, got := plannedListed(t, source, Request{Words: specWords, Page: going.Page{Issue: tc.page, Project: "DEMO"}})
 			if want := []string{specAtEnd}; !slices.Equal(got, want) {
 				t.Fatalf("plan = %s, want %s", got, want)
 			}
@@ -163,7 +164,7 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 	t.Parallel()
 	source := hearing(documented(specEntry, planEntry), "")
 	words := "add this sentence at the end of the document: “" + columnSentence + "”"
-	_, got := plannedListed(t, source, Request{Words: words, Issue: "DEMO-7", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: words, Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if want := []string{"Which document of DEMO-7: the spec or the plan?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -178,7 +179,7 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 	}
 
 	answered := hearing(documented(specEntry, planEntry), "")
-	request := Request{Words: "the spec", Issue: "DEMO-7", Project: "DEMO",
+	request := Request{Words: "the spec", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"},
 		Earlier: []Turn{{Words: words, Reply: "Which document of DEMO-7: the spec or the plan?"}}}
 	if _, got := plannedListed(t, answered, request); !slices.Equal(got, []string{specAtEnd}) {
 		t.Fatalf("after the answer, plan = %s, want %s", got, specAtEnd)
@@ -188,7 +189,7 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 func TestAnIssueWithNoDocumentIsSaidSo(t *testing.T) {
 	t.Parallel()
 	source := hearing(documented(), "")
-	_, got := plannedListed(t, source, Request{Words: specWords, Issue: "DEMO-7", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: specWords, Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if want := []string{"I found no document of DEMO-7. Which document do you mean?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -205,7 +206,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/comments": comments},
 		notes:   &[]string{},
 	}, `{"body":"Ship it on Monday"}`)
-	_, got := plannedListed(t, source, Request{Words: "change the comment that says ship it to ship it on Monday", Issue: "DEMO-1", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: "change the comment that says ship it to ship it on Monday", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
 	if want := []string{`PUT comments/c-2/body {"body":"Ship it on Monday"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -218,7 +219,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
-	if _, got := plannedListed(t, resolve, Request{Words: "resolve the ask about the login provider on DEMO-1", Project: "DEMO"}); !slices.Equal(got, []string{`PUT asks/q-2/state {"state":"resolved"}`}) {
+	if _, got := plannedListed(t, resolve, Request{Words: "resolve the ask about the login provider on DEMO-1", Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, []string{`PUT asks/q-2/state {"state":"resolved"}`}) {
 		t.Fatalf("plan = %s, want the ask the judgment chose", got)
 	}
 	unsure := hearing(scripted{
@@ -228,7 +229,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
-	if _, got := plannedListed(t, unsure, Request{Words: "resolve the ask on DEMO-1", Project: "DEMO"}); !slices.Equal(got, []string{"Which ask of DEMO-1: “Ship on Tuesday?” or “Which login provider?”"}) {
+	if _, got := plannedListed(t, unsure, Request{Words: "resolve the ask on DEMO-1", Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, []string{"Which ask of DEMO-1: “Ship on Tuesday?” or “Which login provider?”"}) {
 		t.Fatalf("plan = %s, want a question that names the two asks", got)
 	}
 }
@@ -264,7 +265,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		"make the agent that writes docs follow the ask about the login provider on DEMO-1": "PUT asks/q-2/followers/s-8",
 	} {
 		source := following(map[string]string{"route": follow, "path:id": "q-2", "path:session_id": "s-8"})
-		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Project: "DEMO"}, catalogue)
+		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Page: going.Page{Project: "DEMO"}}, catalogue)
 		if err != nil || outcome.Proposal == nil {
 			t.Fatalf("%q: plan = %+v (%v), want the follow", words, outcome, err)
 		}
@@ -288,8 +289,71 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		}
 	}
 	unsure := following(map[string]string{"route": follow, "path:id": "q-2"})
-	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Project: "DEMO"}, catalogue)
+	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Page: going.Page{Project: "DEMO"}}, catalogue)
 	if want := "Which agent session: “Login worker” or “Docs writer”?"; err != nil || outcome.Question != want {
 		t.Errorf("plan = %+v (%v), want the question %q", outcome, err, want)
+	}
+}
+
+func servedRows(total, limit, from, to int, row func(n int) string) string {
+	rows := make([]string, 0, to-from)
+	for n := from; n < to; n++ {
+		rows = append(rows, row(n))
+	}
+	return `{"items":[` + strings.Join(rows, ",") + `],"total":` + strconv.Itoa(total) + `,"limit":` + strconv.Itoa(limit) + `,"offset":` + strconv.Itoa(from) + `}`
+}
+
+func TestAnAnswerReadsEveryPageOfThePeople(t *testing.T) {
+	t.Parallel()
+	person := func(n int) string {
+		return `{"login":"person-` + strconv.Itoa(1000+n) + `@example.test","name":"Reader ` + strconv.Itoa(n) + `"}`
+	}
+	first := servedRows(230, 200, 0, 200, person)
+	source := &readsSource{bodies: map[string]string{
+		"/api/v2/users?limit=200":            first,
+		"/api/v2/users?limit=200&offset=0":   first,
+		"/api/v2/users?limit=200&offset=199": servedRows(230, 200, 199, 230, person),
+	}}
+	people, everyone, err := answerSource{source}.People(t.Context())
+	if err != nil || !everyone || len(people) != 230 || people[229].Email != "person-1229@example.test" {
+		t.Fatalf("an answer reads %d people, every one %t, %v; want all 230 of two pages", len(people), everyone, err)
+	}
+}
+
+func TestAListOfMoreRecordsThanOnePageHoldsIsReadPageByPage(t *testing.T) {
+	t.Parallel()
+	comment := func(n int) string {
+		return `{"id":"c-` + strconv.Itoa(n) + `","body":"Remark ` + strconv.Itoa(n) + `"}`
+	}
+	first := servedRows(60, 50, 0, 50, comment)
+	source := &readsSource{bodies: map[string]string{
+		"/api/v2/issues/DEMO-7/comments?limit=50":           first,
+		"/api/v2/issues/DEMO-7/comments?limit=50&offset=0":  first,
+		"/api/v2/issues/DEMO-7/comments?limit=50&offset=49": servedRows(60, 50, 49, 60, comment),
+	}}
+	f := &filler{ctx: t.Context(), source: answerSource{source}}
+	found := &finding{noun: "comment"}
+	list := goingapi.Operation{Name: issueCommentsList, Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Of: "/api/v2/comments/{id}", Noun: "comment",
+		Label: "body", Query: []goingapi.Parameter{{Name: "limit"}, {Name: "offset"}}}
+	if err := f.readList(found, listRead{list: list, values: map[string]string{"key": "DEMO-7"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(found.entries) != 60 || found.entries[59].id != "c-59" || found.more {
+		t.Fatalf("the list read gives %d of the 60 comments, more %t; want every one of its two pages", len(found.entries), found.more)
+	}
+	long := &readsSource{bodies: map[string]string{}}
+	for page := range recordPages {
+		from := page * (recordsRead - 1)
+		long.bodies["/api/v2/issues/DEMO-7/comments?limit=50&offset="+strconv.Itoa(from)] = servedRows(300, 50, from, from+50, comment)
+	}
+	bounded := &filler{ctx: t.Context(), source: answerSource{long}}
+	cut := &finding{noun: "comment"}
+	if err := bounded.readList(cut, listRead{list: list, values: map[string]string{"key": "DEMO-7"}}); err != nil {
+		t.Fatal(err)
+	}
+	bounded.found = map[string]*finding{"path:id": cut}
+	ask := bounded.slotAsk(slot{id: "path:id", noun: "comment"})
+	if read := recordsRead + (recordPages-1)*(recordsRead-1); len(cut.entries) != read || !cut.more || !strings.Contains(ask, "I read the first "+strconv.Itoa(read)+",") || !strings.Contains(ask, "there are more") {
+		t.Errorf("a list of 300 comments gives %d, more %t, and asks %q; want the first %d and a question that says there are more", len(cut.entries), cut.more, ask, read)
 	}
 }

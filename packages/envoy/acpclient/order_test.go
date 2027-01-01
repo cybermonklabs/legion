@@ -69,7 +69,7 @@ func (h *timeline) seen() ([]string, bool) {
 func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 	t.Parallel()
 	h := &timeline{recorder: newRecorder(), inFirst: make(chan struct{}), release: make(chan struct{}), came: make(chan struct{}, 16)}
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	a.update(fmt.Sprintf(chunk, "one"))
 	a.send(`{"jsonrpc":"2.0","method":"_omp/turn/end","params":{"sessionId":"ses-1","turnId":"t1"}}`)
 	_ = a.conn.Close()
@@ -112,7 +112,7 @@ func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 func TestUpdatesAndExtensionNotificationsKeepTheirOrder(t *testing.T) {
 	t.Parallel()
 	h := &timeline{recorder: newRecorder(), inFirst: make(chan struct{}), release: make(chan struct{}), came: make(chan struct{}, 16)}
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 
 	a.update(fmt.Sprintf(chunk, "one"))
 	select {

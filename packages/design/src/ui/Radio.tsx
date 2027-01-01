@@ -5,7 +5,7 @@ import { CHOICE, CHOICE_ROW } from "./control-size";
 import { isHeld } from "./held";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
-import { passSendKey } from "./send-key";
+import { isSendKey, passSendKey } from "./send-key";
 
 type RadioLayout = "row" | "list";
 
@@ -117,7 +117,7 @@ export function Radio<Value = string>({
           const composing = isInputMethodKey(event.nativeEvent);
           if (composing) event.preventBaseUIHandler();
           onKeyDown?.(event);
-          if (held || composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+          if (held || composing || event.key !== "Enter" || isSendKey(event)) return;
           if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
         })}
         readOnly={held}

@@ -127,9 +127,7 @@ func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	testwait.Until(t, "the second A reader to wait at this process's guard, or to queue in Postgres", func() (int, bool) {
 		waiting := queuedInPostgres()
 		return waiting, waiting == 2 || slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-			header, stack, _ := strings.Cut(trace, "\n")
-			frame, _, _ := strings.Cut(stack, "\n")
-			return strings.Contains(header, "[select") && strings.Contains(frame, takeSlotFrame)
+			return goroutinetest.ParkedAt(trace, "select", takeSlotFrame)
 		})
 	})
 	waiting := queuedInPostgres()
@@ -205,7 +203,7 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake := clocktest.New(time.Now())
-			short, cancel := fake.WithTimeout(ctx, time.Hour)
+			bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 			defer cancel()
 			type answer struct {
 				sent bool
@@ -213,7 +211,7 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				_, _, _, times, err := client.GraphQLTimed(short, token, "query Other { viewer { login } }", nil, row.lane)
+				_, _, _, times, err := client.GraphQLTimed(bounded, token, "query Other { viewer { login } }", nil, row.lane)
 				answered <- answer{times.Sent, err}
 			}()
 			awaitFullLane(t, &logs, "the fifth installation's read", answered)
@@ -282,11 +280,11 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	testwait.Receive(t, "the fourth connection waiting to send its unlock", unlocking)
 
 	fake := clocktest.New(time.Now())
-	short, cancel := fake.WithTimeout(ctx, time.Hour)
+	bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	taken := make(chan error, 1)
 	go func() {
-		release, err := pool.TakeGraphQLSlot(short, 11, false)
+		release, err := pool.TakeGraphQLSlot(bounded, 11, false)
 		if release != nil {
 			release()
 		}

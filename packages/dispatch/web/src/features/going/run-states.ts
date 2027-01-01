@@ -5,8 +5,10 @@ import {
   GOING_ERROR_NO_MODEL_CONFIGURED,
 } from "@legion/contracts/going";
 
+import { ApiError, apiErrorMessage } from "../../api/client";
 import { clockWords } from "../../lib/clock-words";
 import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
+import type { RunLevel } from "./RunControls";
 
 export type RunState =
   | "idle"
@@ -31,11 +33,37 @@ export function reasonCode(reason: string): string {
   return /^[A-Z][A-Z0-9_]*$/u.test(code) ? code : "";
 }
 
-const LEVEL_WORDS: Readonly<Record<string, string>> = {
+export const LEVEL_WORDS: Readonly<Record<RunLevel, string>> = {
   deep: "Deep",
   fast: "Fast",
   standard: "Standard",
 };
+
+export function levelWords(level: string): string | undefined {
+  return Object.hasOwn(LEVEL_WORDS, level) ? LEVEL_WORDS[level as RunLevel] : undefined;
+}
+
+export const RUN_STATE_WORDS = {
+  approval: "Needs you",
+  done: "Done",
+  failed: "Failed",
+  stopped: "Stopped",
+  working: "Working",
+} as const;
+
+export const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved";
+
+const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
+
+export function errorWords(error: unknown, whenSilent: string): string {
+  if (error instanceof ApiError && error.code === NEEDS_SIGN_IN) {
+    return "Changes need your own sign-in in this browser.";
+  }
+  const message = apiErrorMessage(error, "").trim();
+  if (message === "") return whenSilent;
+  const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
+  return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
 
 const BOUND_WORDS: Readonly<Record<string, string>> = {
   CALL_BUDGET: "step limit",
@@ -178,7 +206,7 @@ export function endWords(
           text: `${providerRefusedWords(reason)}. Continue, or ask in other words.`,
         };
       }
-      const named = LEVEL_WORDS[level] ?? "its level";
+      const named = levelWords(level) ?? "its level";
       const bound = BOUND_WORDS[code];
       const stop = STOP_WORDS[code];
       const stopped =

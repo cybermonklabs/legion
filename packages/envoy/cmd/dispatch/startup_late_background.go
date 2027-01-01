@@ -5,8 +5,10 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access/lossnotes"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -53,6 +55,13 @@ func (state *startupState) startLateBackgroundLoops() {
 	})
 	runner.startJob(jobKeptCounts, func() {
 		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	})
+	runner.startJob(jobAccessLosses, func() {
+		var broker lossnotes.Broker
+		if boot.AgentSecretsURL != "" {
+			broker = cipher.New(boot.AgentSecretsURL, boot.AgentSecretsTokenFile)
+		}
+		lossnotes.Run(ctx, database.Pool, broker, state.met)
 	})
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()

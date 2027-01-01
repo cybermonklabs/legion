@@ -6,7 +6,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-const goingSentNotUndoneWords = "sent, not undone: its route has no Undo"
+const (
+	goingSentNotUndoneWords = "sent, not undone: its route has no Undo"
+	goingMadeNotUndoneWords = "made, not undone: its route has no Undo, and what it made stays"
+)
 
 func goingUndoRefusalPasses(status int, code apicode.Code) bool {
 	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged || code == apicode.GoingRunNotEnded

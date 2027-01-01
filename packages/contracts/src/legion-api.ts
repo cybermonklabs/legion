@@ -123,7 +123,13 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
       outsideTask: optionalBoolean,
-      tmux: z.object({ window: optionalNonEmptyString, pane: optionalNonEmptyString }).optional(),
+      tmux: z
+        .object({
+          window: optionalNonEmptyString,
+          pane: optionalNonEmptyString,
+          generation: optionalPositiveInt,
+        })
+        .optional(),
     }),
     z.object({
       runtime: z.literal("sandbox"),

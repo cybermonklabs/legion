@@ -5,13 +5,13 @@ import {
   type FormValue,
   formMaxBytes,
 } from "./envoy-native-forms";
-import { FANOUT_BUCKET, MARK_OWNER_MAX_BYTES, type MarkSessionKeyKind } from "./envoy-native-marks";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIST_MAX_BYTES,
   isNativeSessionId,
 } from "./envoy-native-subjects";
 
+export const FANOUT_BUCKET = "envoy_fanout";
 export const FANOUT_SLICES = 8;
 export const FANOUT_STEPS_MAX = 255;
 export const FANOUT_PROCESS_MAX_BYTES = 256;
@@ -29,7 +29,6 @@ export const FANOUT_STOP_CAUSES = ["sign_note", "loss_look", "hub_refused", "set
 export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
 
 const KEY_SUBJECT_PREFIX = `$KV.${FANOUT_BUCKET}.`;
-const MAIL_KEY_KIND: MarkSessionKeyKind = "mail";
 
 /** @internal The keys of FANOUT_BUCKET by the Go name of their key function: what each names
  *  after its prefix. */
@@ -86,11 +85,6 @@ export const FANOUT_PLACE_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMax
 export const FANOUT_OWNER_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Owner");
 export const FANOUT_SIGN_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Sign");
 export const FANOUT_LOSS_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Loss");
-export const FANOUT_MAIL_SUBJECT_MAX_BYTES =
-  `${KEY_SUBJECT_PREFIX}${MAIL_KEY_KIND}.`.length +
-  MARK_OWNER_MAX_BYTES +
-  1 +
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
 
 /** @internal The generator reads these fields so that both languages keep one wire layout. */
 export const FANOUT_WIRE_FORMS = {

@@ -35,7 +35,7 @@ import (
 const (
 	heldTitle    = "Ferry timetable"
 	renamedTitle = "Winter ferry timetable"
-	signInEnded  = "409 GOING_PLAN_CHANGED"
+	planChanged  = "409 GOING_PLAN_CHANGED"
 )
 
 func holdWhenSent(t *testing.T, w testserver.CommandWitness, holds func(*http.Request, []byte) (statement, key string, held bool)) (<-chan string, func()) {
@@ -138,18 +138,10 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 				approver.approvedAs(t, c.W, c.Id)
 				written := c.W.RecordWrites()
 				held, let := holdWhenSent(t, c.W, commentsOn)
-				type callAnswer struct {
-					answer agentwire.CallAnswer
-					err    error
-				}
 				row := c.Run.Rows[0]
 				request := agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
 					Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
-				answered := make(chan callAnswer, 1)
-				go func() {
-					answer, err := c.Client.Call(t.Context(), request)
-					answered <- callAnswer{answer, err}
-				}()
+				answered := e4CallPlanAsynchronously(t.Context(), c.Client, request)
 				testwait.Receive(t, "the write to reach its route", held)
 				apitest.AwaitLockWaiters(t, c.W.Db, 1)
 				if ends {
@@ -167,8 +159,8 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 					}
 					return
 				}
-				if made != 0 || !slices.Equal(written(), []string{signInEnded}) {
-					t.Fatalf("after the %s's grant ended behind the lock the call made %d comments and the write answered %v; want none and %s", approver.name, made, written(), signInEnded)
+				if made != 0 || !slices.Equal(written(), []string{planChanged}) {
+					t.Fatalf("after the %s's grant ended behind the lock the call made %d comments and the write answered %v; want none and %s", approver.name, made, written(), planChanged)
 				}
 				requireGrantEnded(t, "after the "+approver.name+"'s grant ended behind the lock the call", answer, err, approver.reason)
 				again, err := c.Client.Call(t.Context(), request)
@@ -212,19 +204,15 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 					return holdIssue, issue, renames && req.Method == http.MethodPatch && bytes.Contains(body, []byte(`"title"`))
 				})
 				row := r.Answer.Run[0]
-				answered := make(chan error, 1)
-				go func() {
-					_, err := r.Client.Call(t.Context(), agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
-						Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: row.Tool, Arguments: row.Arguments, Row: &row.PlanRow})
-					answered <- err
-				}()
+				answered := e4CallPlanAsynchronously(t.Context(), r.Client, agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
+					Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: row.Tool, Arguments: row.Arguments, Row: &row.PlanRow})
 				testwait.Receive(t, "the write to reach its route", held)
 				apitest.AwaitLockWaiters(t, w.Db, 1)
 				if ends {
 					grant.end(t, w, r.Request.Run)
 				}
 				let()
-				err := testwait.Receive(t, "the call to answer", answered)
+				err := testwait.Receive(t, "the call to answer", answered).err
 				title := w.IssueTitle(t, key)
 				t.Logf("the call answered error %v; its write answered %v; %s is titled %q", err, written(), key, title)
 				if !ends {
@@ -233,10 +221,10 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 					}
 					return
 				}
-				requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock", logged.String())
-				if title != heldTitle || !slices.Equal(written(), []string{signInEnded}) {
+				requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock", logged)
+				if title != heldTitle || !slices.Equal(written(), []string{planChanged}) {
 					t.Fatalf("after the %s ended behind the lock %s is titled %q and the write answered %v; want %q and %s",
-						grant.name, key, title, written(), heldTitle, signInEnded)
+						grant.name, key, title, written(), heldTitle, planChanged)
 				}
 				requireGrantEnded(t, "after the "+grant.name+" ended behind the lock the call", agentwire.CallAnswer{}, err, grant.reason)
 			})
@@ -244,12 +232,10 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 	}
 }
 
-func requireNoHandlerFailure(t *testing.T, when, logged string) {
+func requireNoHandlerFailure(t *testing.T, when string, logged *apitest.LogBuffer) {
 	t.Helper()
-	for line := range strings.Lines(logged) {
-		if strings.Contains(line, `msg="dispatch: API handler failed"`) {
-			t.Errorf("%s the server logged a failure of a handler, which an ended grant is not: %s", when, line)
-		}
+	if _, failed := apitest.HandlerErrorLines(logged); len(failed) != 0 {
+		t.Errorf("%s the server logged a failure of a handler, which a write it refused is not: %s", when, strings.Join(failed, "\n"))
 	}
 }
 
@@ -443,10 +429,10 @@ func TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing(t *test
 						}
 						return
 					}
-					requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock of the "+write.name, logged.String())
-					if wantFiled := map[string]int{"create": 0, "route": 1}[write.name]; filed != wantFiled || route != "" || !slices.Contains(written(), signInEnded) {
+					requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock of the "+write.name, logged)
+					if wantFiled := map[string]int{"create": 0, "route": 1}[write.name]; filed != wantFiled || route != "" || !slices.Contains(written(), planChanged) {
 						t.Fatalf("after the %s ended behind the lock of the %s the run filed %d issues, routed %q, and the writes answered %v; want %d, no route and %s",
-							grant.name, write.name, filed, route, written(), wantFiled, signInEnded)
+							grant.name, write.name, filed, route, written(), wantFiled, planChanged)
 					}
 				})
 			}

@@ -124,7 +124,13 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			listener.publishes = append(listener.publishes, input)
 			count := len(listener.publishes)
 			topic, _ := input["topic"].(string)
-			claim, _ := contracts.RoleClaimOf(strings.TrimPrefix(topic, contracts.RoleTopicPrefix))
+			name, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+			claim, err := contracts.RoleClaimOf(name)
+			if !isRole || err != nil {
+				t.Errorf("read the role of the publish on %q: %v", topic, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			switch {
 			case listener.PublishAnswer.Load() == http.StatusOK:
 				_ = json.NewEncoder(w).Encode(map[string]any{

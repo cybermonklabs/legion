@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,51 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	}
 	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
 		t.Fatal("a refused rewrite changed the document")
+	}
+}
+
+// The address of a badge's link is often the start of its picture's address, and two pictures can
+// share one link, so neither the text nor a list of its links shows that a picture has lost its own.
+func TestARewriteThatTakesTheLinkOffAQuestionsPictureIsRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		runs   = "https://ci.test/workflows/ci.yml"
+		badge  = "![ci](" + runs + "/badge.svg)"
+		linux  = "[![linux](linux.png)](https://ci.test/runs \"Run on Linux\")"
+		mac    = "[![mac](mac.png)](https://ci.test/runs \"Run on a Mac\")"
+		linked = "[" + badge + "](" + runs + ") " + linux + " " + mac
+	)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#flip urgency=\"med\" multiple=\"false\"}\n"+linked+" Should the audit run first?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
+	rewrite := func(pictures string) error {
+		question := pictures + " Run the audit first?"
+		return sendAskBlockEdit(service, artifactID, "flip", AskBlockEdit{Question: &question, QuestionMarkdown: true})
+	}
+
+	before := liveTree(t, service, artifactID)
+	for _, lost := range []struct{ name, picture, link, was, now string }{
+		{"a badge whose address begins with its link", runs + "/badge.svg", runs, "[" + badge + "](" + runs + ")", badge},
+		{"the second of two pictures with one link", "mac.png", "https://ci.test/runs", mac, "![mac](mac.png)"},
+		{"the title of a picture's link", "mac.png", "https://ci.test/runs", mac, "[![mac](mac.png)](https://ci.test/runs)"},
+	} {
+		t.Run(lost.name, func(t *testing.T) {
+			err := rewrite(strings.Replace(linked, lost.was, lost.now, 1))
+			var unrepresentable *ErrAskBlockUnrepresentable
+			if want := fmt.Sprintf("it drops or changes the link %q or its title on the picture %q", lost.link, lost.picture); !errors.As(err, &unrepresentable) || unrepresentable.Reason != want {
+				t.Errorf("err = %v, want the refusal %s", err, want)
+			}
+			if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
+				t.Error("a refused rewrite changed the document")
+			}
+		})
+	}
+
+	if err := rewrite(linked); err != nil {
+		t.Fatalf("a rewrite that keeps each picture and its link: %v", err)
+	}
+	if markdown, kept := liveMarkdownOf(t, service, artifactID), linked+" Run the audit first?"; !strings.Contains(markdown, kept) {
+		t.Errorf("the document after the rewrite holds no %q:\n%s", kept, markdown)
 	}
 }
 

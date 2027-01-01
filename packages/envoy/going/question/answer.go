@@ -47,6 +47,7 @@ const (
 	itemChars            = 3000
 	suggestedChars       = 500
 	documentChars        = 12000
+	fileBytesRead        = 4 << 20
 	workIssuesKept       = 12
 	sessionWordsChars    = 600
 	peoplePage           = 200
@@ -92,7 +93,7 @@ func (a *answer) readMe(ctx context.Context) error {
 	mine := func(rows []userRead) bool {
 		return slices.ContainsFunc(rows, func(person userRead) bool { return strings.EqualFold(person.Login, a.me) })
 	}
-	people, err := readPages(ctx, a, pageList[userRead]{label: "Read the people", path: "/api/v2/users", limit: peoplePage, pages: peoplePages,
+	people, err := readPages(ctx, a.get, pageList[userRead]{label: "Read the people", path: "/api/v2/users", limit: peoplePage, pages: peoplePages,
 		key: func(person userRead) string { return strings.ToLower(person.Login) }, enough: mine}, paged[userRead]{})
 	if err != nil {
 		return err
@@ -544,7 +545,7 @@ func documentPage(path string) (string, string, bool) {
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {
-	read, err := readPages(ctx, a, pageList[projectRead]{label: "Read the projects", path: "/api/v2/projects", limit: projectsPage, pages: pages,
+	read, err := readPages(ctx, a.get, pageList[projectRead]{label: "Read the projects", path: "/api/v2/projects", limit: projectsPage, pages: pages,
 		key: func(project projectRead) string { return project.Key }}, a.projectsRead)
 	if err != nil {
 		return err
@@ -727,7 +728,7 @@ func (a *answer) rosterPages(ctx context.Context) (paged[rosterRow], error) {
 	if a.rosterRead != nil {
 		return *a.rosterRead, nil
 	}
-	read, err := readPages(ctx, a, rosterList(), paged[rosterRow]{})
+	read, err := readPages(ctx, a.get, rosterList(), paged[rosterRow]{})
 	if err != nil {
 		return read, err
 	}
@@ -1355,13 +1356,24 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 		a.cite(item, about+" "+why)
 		return nil
 	}
-	content := artifact.Markdown
+	content, unknown := artifact.Markdown, false
 	if artifact.Kind != "doc" {
-		read, found, err := a.getPart(ctx, label, "/api/v2/artifacts/"+escapedPath(artifact.ID)+"/versions/"+strconv.Itoa(max(artifact.Version, 1)))
+		path := "/api/v2/artifacts/" + escapedPath(artifact.ID) + "/versions/" + strconv.Itoa(max(artifact.Version, 1))
+		read, found, err := a.getPart(ctx, label, path)
 		if err != nil || !found {
 			return err
 		}
-		content = string(read.Body)
+		body := read.Body
+		for unknown = read.Cut; unknown && len(body) < fileBytesRead; unknown = read.Cut {
+			if read, err = a.run.Get(ctx, "Read more of "+artifact.title(), path+"?from_byte="+strconv.Itoa(len(body))); err != nil {
+				return err
+			}
+			if read.Unread != "" || read.Status != http.StatusOK || len(read.Body) == 0 {
+				break
+			}
+			body = append(body, read.Body...)
+		}
+		content = string(body)
 	}
 	if strings.ContainsRune(content, 0) {
 		a.cite(item, about+" is not text, so Dispatch did not read it.")
@@ -1371,10 +1383,10 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 		a.cite(item, about+" is empty.")
 		return nil
 	}
-	if artifact.Kind != "doc" && (artifact.Size > len(content) || len(content) > documentChars) {
+	if artifact.Kind != "doc" && (artifact.Size > len(content) || unknown || len(content) > documentChars) {
 		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s%s",
 			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars),
-			linesOf(content, len(content), artifact.Size > len(content))))
+			linesOf(content, artifact.Size > len(content) || unknown)))
 		return nil
 	}
 	if len(content) > documentChars {
@@ -1388,9 +1400,9 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".log", ".sql", ".go", ".ts", ".tsx", ".js", ".py", ".sh", ".html", ".css", ".xml", ".ini", ".conf", ".rs", ".proto"}
 
 // linesOf says what the whole lines of a file's read part are: how many there are, and the few
-// different lines they are, or the first and the last of them. Where Dispatch read only a part of the
-// file, it says that the rest was not read.
-func linesOf(content string, read int, cut bool) string {
+// different lines they are, or the first and the last of them. It says whether Dispatch read the
+// whole file, and where it read only a part of it, that the rest was not read.
+func linesOf(content string, cut bool) string {
 	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 	if cut && !strings.HasSuffix(content, "\n") {
 		lines = lines[:len(lines)-1]
@@ -1406,13 +1418,17 @@ func linesOf(content string, read int, cut bool) string {
 		}
 		counts[line]++
 	}
-	said := fmt.Sprintf("\nDispatch read %d bytes of it, %d whole lines: the first is %q, and the last is %q.", read, len(lines), lines[0], lines[len(lines)-1])
+	read := fmt.Sprintf("Dispatch read all %d bytes of it", len(content))
+	if cut {
+		read = fmt.Sprintf("Dispatch read %d bytes of it", len(content))
+	}
+	said := fmt.Sprintf("\n%s, %d whole lines: the first is %q, and the last is %q.", read, len(lines), lines[0], lines[len(lines)-1])
 	if len(order) <= fewLines && len(order) < len(lines) {
 		each := make([]string, len(order))
 		for at, line := range order {
 			each[at] = fmt.Sprintf("%q (%d times)", line, counts[line])
 		}
-		said = fmt.Sprintf("\nDispatch read %d bytes of it, %d whole lines, and they are only these %d different lines: %s.", read, len(lines), len(order), strings.Join(each, ", "))
+		said = fmt.Sprintf("\n%s, %d whole lines, and they are only these %d different lines: %s.", read, len(lines), len(order), strings.Join(each, ", "))
 	}
 	if cut {
 		said += " The rest of the file was not read, so what it holds is not known: never say what the whole file holds."
@@ -1420,7 +1436,8 @@ func linesOf(content string, read int, cut bool) string {
 	return said
 }
 
-// skipFile says why a file is not read as text: a picture, or a name that is no text file.
+// skipFile says why a file is not read as text: a picture, a name that is no text file,
+// or a body too large for the answer.
 func skipFile(artifact artifactRead) (string, bool) {
 	if artifact.Kind == "doc" {
 		return "", false
@@ -1674,17 +1691,17 @@ func (a *answer) sayNoWork(ctx context.Context, scope string) error {
 		return values
 	}
 	of := "the open issues " + scopeWords(scope)
-	all, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of, open("", ""))
+	all, counted, err := a.count(ctx, "/api/v2/issues", "Counted "+of, open("", ""))
 	if err != nil || !counted {
 		return a.unconfirmedWork(scope, err)
 	}
-	unclaimed, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of+" that no agent session claims", open("claim", "unclaimed"))
+	unclaimed, counted, err := a.count(ctx, "/api/v2/issues", "Counted "+of+" that no agent session claims", open("claim", "unclaimed"))
 	if err != nil || !counted {
 		return a.unconfirmedWork(scope, err)
 	}
 	routed := 0
 	for _, state := range []string{"live", "holder_unresponsive", "no_holder"} {
-		held, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of+" whose route stands "+strings.ReplaceAll(state, "_", " "), open("route_status", state))
+		held, counted, err := a.count(ctx, "/api/v2/issues", "Counted "+of+" whose route stands "+strings.ReplaceAll(state, "_", " "), open("route_status", state))
 		if err != nil || !counted {
 			return a.unconfirmedWork(scope, err)
 		}
@@ -1727,8 +1744,8 @@ func (a *answer) scope() string {
 }
 
 func (a *answer) namesProject(project projectRead) bool {
-	return namesProject(a.request.Words, project) ||
-		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return namesProject(turn.Words, project) })
+	return text.NamesProject(a.request.Words, project.Key, project.Name) ||
+		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return text.NamesProject(turn.Words, project.Key, project.Name) })
 }
 
 var (
@@ -1780,7 +1797,7 @@ func (a *answer) projectsPart() bool {
 func (a *answer) projectOfWords() string {
 	named := pickOther
 	for _, project := range a.projects {
-		if !namesProject(a.request.Words, project) {
+		if !text.NamesProject(a.request.Words, project.Key, project.Name) {
 			continue
 		}
 		if named != pickOther {
@@ -1789,31 +1806,6 @@ func (a *answer) projectOfWords() string {
 		named = project.Key
 	}
 	return named
-}
-
-func namesProject(words string, project projectRead) bool {
-	lower := strings.ToLower(words)
-	for _, name := range []string{project.Key, project.Name} {
-		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" {
-			continue
-		}
-		for from := 0; ; {
-			at := strings.Index(lower[from:], name)
-			if at < 0 {
-				break
-			}
-			at += from
-			end := at + len(name)
-			before := at == 0 || !isWordByte(lower[at-1])
-			after := end == len(lower) || !isWordByte(lower[end])
-			if before && after {
-				return true
-			}
-			from = at + 1
-		}
-	}
-	return false
 }
 
 type listed struct {
@@ -1858,7 +1850,7 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 		values.Set("state", "open")
 	}
 	out := listed{of: what + " " + scopeWords(project)}
-	read, err := readPages(ctx, a, pageList[map[string]any]{label: label, path: base, values: values, limit: listPage, pages: listPages, key: rowKey}, paged[map[string]any]{})
+	read, err := readPages(ctx, a.get, pageList[map[string]any]{label: label, path: base, values: values, limit: listPage, pages: listPages, key: rowKey}, paged[map[string]any]{})
 	if err != nil || len(read.steps) == 0 {
 		return out, err
 	}

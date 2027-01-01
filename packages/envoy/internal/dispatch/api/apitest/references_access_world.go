@@ -674,7 +674,7 @@ func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title
 		if text != "" {
 			body["spec"] = text
 		}
-		created := s.send("create "+label, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+		created := s.send("create "+label, http.MethodPost, "/api/v2/issues", body, http.StatusCreated)
 		key := stringField(s.t, created, "key")
 		s.world.keys[label] = key
 		s.value(key, label)
@@ -918,6 +918,9 @@ func (w *ReferencesAccessWorld) address(label string) string {
 // read, as an answer Normalize normalized names it.
 func (w *ReferencesAccessWorld) Citing(issue string) []string { return w.citing[issue] }
 
+// Key is the key the seed gave the issue it names issue.
+func (w *ReferencesAccessWorld) Key(issue string) string { return w.keys[issue] }
+
 type referencesAccessNode struct {
 	label    string
 	readable bool
@@ -1041,7 +1044,8 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
 				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
 		}
-		for _, relation := range []string{"links", "linked_from", "members"} {
+		routes = append(routes, route{name: "GET /api/v2/issues/{key}/reference-summary", path: "/api/v2/issues/" + key + "/reference-summary"})
+		for _, relation := range []string{"links", "linked_from", "members", "members,links,linked_from", "mentions_out", "mentions_in"} {
 			routes = append(routes, route{
 				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,
 			})

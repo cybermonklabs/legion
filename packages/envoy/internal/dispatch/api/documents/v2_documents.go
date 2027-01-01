@@ -335,6 +335,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -342,7 +343,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	s.AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
 		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
@@ -592,6 +593,7 @@ type artifactVersionV2Query struct {
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`
+	FromByte       int64    `query:"from_byte" min:"0" default:"0"`
 }
 
 func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
@@ -600,6 +602,7 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.Flag("download", query.Download)
 	shape.List("include", query.Include)
 	shape.Flag("task-identities", query.TaskIdentities)
+	shape.Given("from_byte", query.FromByte > 0)
 	core.NoteReadShape(r.Context(), shape)
 	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -616,6 +619,7 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		Download:       query.Download,
 		Blocks:         slices.Contains(query.Include, "blocks"),
 		TaskIdentities: query.TaskIdentities,
+		FromByte:       query.FromByte,
 	}, missing)
 }
 

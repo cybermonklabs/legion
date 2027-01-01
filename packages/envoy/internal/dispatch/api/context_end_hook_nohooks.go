@@ -2,9 +2,6 @@
 
 package api
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"net/http"
-)
+import "net/http"
 
-func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc { return route.Handler }
+func (*server) routeOwnHandler(handler http.HandlerFunc) http.HandlerFunc { return handler }

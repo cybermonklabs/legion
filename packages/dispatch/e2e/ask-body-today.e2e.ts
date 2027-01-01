@@ -50,6 +50,7 @@ import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
+import { viewPanel } from "./issue-views";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -1159,15 +1160,15 @@ async function expectDecision(
     await expect(button(card, action)).toHaveCount(waiting ? 1 : 0);
 }
 
-// SLOW(>=2s): index five decisions and their ties, then open the tab and the comments margin.
-test("today's Decisions tab and the margin draw every decision with the one card", async ({
+// SLOW(>=2s): index five decisions and their ties, then open the view and the comments margin.
+test("today's Decisions view and the margin draw every decision with the one card", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seedAskToday();
   await wide(page);
   await page.goto(`/issues/${data.key}/decisions`);
-  const panel = page.locator("#issue-decisions-panel");
+  const panel = viewPanel(page, "Decisions");
   await expect(panel.getByRole("heading", { level: 2 })).toHaveText([
     "Open questions",
     "Waiting for your review",
@@ -1267,7 +1268,7 @@ function shapedStatements(data: AskTodaySeed): string[] {
   return ["r1", "r2", "r3", "r4"].map((id) => `dispatch://${data.key}/spec#b-${id}`);
 }
 
-// SLOW(>=2s): cold loads of nine surfaces, plus the tab and margin's staged Change reads.
+// SLOW(>=2s): cold loads of nine surfaces, plus the view and margin's staged Change reads.
 test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
@@ -1291,7 +1292,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       await wide(page);
       const traffic = await watchLoad(page);
       await page.goto(`/issues/${data.key}/${where}`);
-      const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
+      const scope = where === "spec" ? margin(page) : viewPanel(page, "Decisions");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
@@ -1354,8 +1355,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
   }
 });
 
-// SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
-test("today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone", async ({
+// SLOW(>=2s): seed the real records, then load today's Decisions view and its Spec view, whose
+test("today's Decisions view and Spec margin draw every statement's first line from the Decisions read alone", async ({
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -1387,7 +1388,7 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
       });
       expect(
         referenceTargetReads(traffic),
-        `today's ${where} tab read its statements' lines, which the Decisions read names`
+        `today's ${where} view read its statements' lines, which the Decisions read names`
       ).toEqual([]);
     } finally {
       await page.close();
@@ -1409,10 +1410,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
-    `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
     "/api/v2/me/inbox",
+    "/api/v2/priorities",
   ]);
   const project = data.key.split("-")[0];
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;

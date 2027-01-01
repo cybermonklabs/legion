@@ -78,7 +78,7 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 1. **Spell the topic.** `envoy_subscribe` and `envoy_unsubscribe` add `notifications.` to short topics that start with a literal namespace.
    Keep slashes in branch names.
    Read `skill://envoy/references/sources.md` before you subscribe to Slack, Ghost Wispr or WhatsApp, post to Slack, or test their routing.
-2. **Read the subscribe result.** Use `warnings` to correct spelling or registration errors.
+2. **Read the subscribe result.** Use `warnings` to correct spelling, `refused` for topics that the listener does not take, and `registration_error` for a registration that the session tries again.
    For `no GitHub event for <owner>/<repo> in the stream's retention window`, check that the GitHub App that sends Envoy its webhooks is installed on that repository before relying on an event to wake you.
 3. **Confirm the subscription.** Check that `envoy_list` shows the intended topics.
 

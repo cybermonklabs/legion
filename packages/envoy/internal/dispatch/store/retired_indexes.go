@@ -136,9 +136,7 @@ func RetiredIndexes() []string {
 }
 
 func IndexRetired(qualifiedName string) bool {
-	if slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
-		return index.qualified(index.name) == qualifiedName
-	}) {
+	if slices.Contains(RetiredIndexes(), qualifiedName) {
 		return true
 	}
 	return slices.ContainsFunc(retiredPartitionIndexes, func(index retiredPartitionIndex) bool {
@@ -211,7 +209,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 		gone, err := s.retireIndex(ctx, conn, locking, index)
 		dropped = append(dropped, gone...)
 		if err != nil {
-			return dropped, err
+			return dropped, backgroundGiveWay(err)
 		}
 	}
 	return dropped, nil

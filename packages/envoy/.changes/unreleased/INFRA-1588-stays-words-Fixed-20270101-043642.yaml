@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar row whose route gives no Undo now says what stays, in words that fit the change. Before approval a message or broadcast says "Cannot be undone once sent", a new issue or project document says "Stays after Undo", and any other such change says "Cannot be undone". After the run, and after Undo, a message says "Sent, not undone" and a new document "Stays after Undo". The two upload routes declare that the document they make stays, and the plan row carries it as stays. An Undo line for such a document now says "made, not undone" in place of "sent, not undone".
+time: 2027-01-01T04:36:42.000000000Z
+custom:
+  Issue: INFRA-1588

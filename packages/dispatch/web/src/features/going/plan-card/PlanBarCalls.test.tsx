@@ -5,15 +5,19 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type Bar,
+  box,
   flush,
+  focusOn,
   give,
   openBar,
+  planFoot,
   planRowElement,
   planSeen,
   runOf,
+  startRun,
   writes,
 } from "./plan-bar-fixture";
-import { broadcastCall, changePlan, commentCall, issueCall } from "./plan-fixture";
+import { broadcastCall, callRow, changePlan, commentCall, issueCall } from "./plan-fixture";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -92,7 +96,7 @@ test("a call row in review gives each editable value an input by its type, and A
   }
 });
 
-test("Approve stays held while an edited call value does not fit its type", async () => {
+test("Approve and Enter stay held while an edited call value does not fit its type, and the Enter hint says why", async () => {
   const bar = openBar();
   try {
     await planSeen(bar, changePlan([issueCall]));
@@ -100,7 +104,16 @@ test("Approve stays held while an edited call value does not fit its type", asyn
     await bar.user.clear(priority);
     await tick(600, 100);
     expect(planRowElement(0).textContent).toContain("Priority needs a whole number.");
-    await bar.user.click(screen.getByRole("button", { name: "Approve 1 change" }));
+    const approve = screen.getByRole("button", { name: "Approve 1 change" });
+    await bar.user.click(approve);
+    await flush();
+    expect(reviewed(bar)).toEqual([]);
+    await focusOn(box());
+    expect(document.querySelector("[data-bar-hint]")?.textContent).toBe(
+      "Priority needs a whole number."
+    );
+    expect(approve.querySelector("[data-enter-key]")).toBeNull();
+    await bar.user.keyboard("{Enter}");
     await flush();
     expect(reviewed(bar)).toEqual([]);
   } finally {
@@ -151,6 +164,156 @@ test("a done broadcast-like call row shows its recipients and words with no inpu
     expect(
       [...row.querySelectorAll("[data-plan-values] span")].map((one) => one.textContent)
     ).toEqual(expect.arrayContaining(["s-ana", "s-ben"]));
+  } finally {
+    bar.restore();
+  }
+});
+
+const answerCall = callRow(
+  0,
+  "PUT",
+  "/api/v2/asks/ask-1/state",
+  [
+    { editable: false, in: "path", label: "ask", name: "id", type: "string", value: "ask-1" },
+    { editable: true, in: "body", label: "answer", name: "text", type: "string", value: "Yes." },
+  ],
+  { says: "Answer an ask: ask ask-1; answer Yes.", undoable: false }
+);
+
+const issueMessageCall = callRow(
+  1,
+  "POST",
+  "/api/v2/issues/DEMO-15/messages",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    {
+      editable: true,
+      in: "body",
+      label: "message",
+      name: "body",
+      type: "string",
+      value: "Rebase first.",
+    },
+    { editable: true, in: "body", name: "delivery", type: "string", value: "aside" },
+  ],
+  {
+    issue: "DEMO-15",
+    says: "Post a message on: issue DEMO-15; message Rebase first.",
+    undoable: false,
+  }
+);
+
+const newDocumentCall = callRow(
+  2,
+  "POST",
+  "/api/v2/projects/DEMO/artifacts",
+  [
+    { editable: false, in: "path", label: "project", name: "key", type: "string", value: "DEMO" },
+    { editable: true, in: "body", name: "name", type: "string", value: "runbook.md" },
+    { editable: true, in: "body", name: "content", type: "string", value: "# Runbook" },
+  ],
+  { says: "Upload a document to: project DEMO; name runbook.md", stays: true, undoable: false }
+);
+
+const lasting = [answerCall, issueMessageCall, newDocumentCall];
+
+function lastingChip(row: number): string | null | undefined {
+  return planRowElement(row).querySelector("[data-plan-lasting]")?.textContent;
+}
+
+test("a row with no Undo says before approval what stays: a delivery once sent, a new document after Undo", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan(lasting));
+    expect([0, 1, 2].map(lastingChip)).toEqual([
+      "Cannot be undone",
+      "Cannot be undone once sent",
+      "Stays after Undo",
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("after Undo a row with no Undo names what it kept in the words it gave before approval", async () => {
+  const bar = openBar();
+  const kept = (row: number, field: string, message: string) => ({
+    fields: [{ field, message, ok: false }],
+    plan: 1,
+    row,
+  });
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return {
+      lines: [
+        kept(0, "text", "its route has no Undo"),
+        kept(1, "body", "sent, not undone: its route has no Undo"),
+        kept(2, "content", "made, not undone: its route has no Undo"),
+      ],
+      run: "run-1",
+    };
+  });
+  try {
+    await startRun(bar);
+    const done = lasting.map((row) => ({ ...row, state: "done" as const }));
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(done, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect([0, 1, 2].map(lastingChip)).toEqual([
+      "Cannot be undone",
+      "Sent, not undone",
+      "Stays after Undo",
+    ]);
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect([0, 1, 2].map(lastingChip)).toEqual([
+      "Not undone",
+      "Sent, not undone",
+      "Stays after Undo",
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a done message row says what became of its delivery, and says it again after Undo", async () => {
+  const bar = openBar();
+  const states = ["sent", "queued", "pending", "failed"] as const;
+  const sent = states.map((delivery_state, row) => ({
+    ...issueMessageCall,
+    delivery_state,
+    row,
+    state: "done" as const,
+  }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return {
+      lines: states.map((_, row) => ({
+        fields: [{ field: "body", message: "sent, not undone: its route has no Undo", ok: false }],
+        plan: 1,
+        row,
+      })),
+      run: "run-1",
+    };
+  });
+  const words = ["Sent, not undone", "Queued, not undone", "Sending, not undone", "Not delivered"];
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(sent, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual(words);
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual(words);
   } finally {
     bar.restore();
   }

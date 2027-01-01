@@ -86,14 +86,7 @@ type Importer struct {
 
 	build string
 
-	afterFlightTaken func()
-	afterSyncRefusal func()
-	afterCalledAt    func()
-
-	afterFailureSuperseded func()
-	afterPushSync          func()
-
-	afterSourcesLocked func(tx pgx.Tx)
+	importerHooks
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
@@ -216,9 +209,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	if i.afterCalledAt != nil {
-		i.afterCalledAt()
-	}
+	i.runAfterCalledAt()
 	for {
 		answered := i.syncs.DoChan(key, func() (any, error) {
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
@@ -229,9 +220,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			i.ended.record(key, flight)
 			return flight, err
 		})
-		if i.afterFlightTaken != nil {
-			i.afterFlightTaken()
-		}
+		i.runAfterFlightTaken()
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
@@ -241,9 +230,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			if i.afterSyncRefusal != nil {
-				i.afterSyncRefusal()
-			}
+			i.runAfterSyncRefusal()
 		}
 	}
 }
@@ -484,9 +471,7 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
-	}
+	i.runAfterSourcesLocked(tx)
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
@@ -705,9 +690,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
+		i.runAfterFailureSuperseded()
 		return model.ArchitectureSource{}, errSuperseded
 	}
 

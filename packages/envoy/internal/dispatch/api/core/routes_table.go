@@ -40,7 +40,6 @@ type IDRoute struct {
 	Blocks          bool
 	NotFound        apicode.Code
 	NotFoundMessage string
-	NoNotFound      bool
 	BlockNotFound   apicode.Code
 	Reason          string
 	Opaque          bool

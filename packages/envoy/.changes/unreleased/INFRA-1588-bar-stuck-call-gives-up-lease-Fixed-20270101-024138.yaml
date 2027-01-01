@@ -1,0 +1,5 @@
+kind: Fixed
+body: When a model call of the command bar's agent has not returned 30 seconds after its own deadline (45 seconds for the words of a plan, 5 minutes without a new piece for an answer), the agent gives up that run's lease to the server, counts the goroutine stuck, and exits at three, so the server starts it again and the next claim counts that stop of the run's work. Before, the agent renewed the lease of a call that never returned for ever, so the run never ended and never counted a stop. A call that returns at or after its deadline but inside the 30 seconds is a failed call as before, and a run with no model call outstanding keeps its lease however long it works.
+time: 2027-01-01T02:41:38Z
+custom:
+  Issue: INFRA-1588

@@ -3,10 +3,12 @@ package core
 import (
 	"context"
 	"errors"
-
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const MaintenanceSweepBatch = 1000
@@ -33,14 +35,46 @@ func SweepStopped(ctx context.Context) bool {
 	return ctx.Err() != nil || (cutoff.Clock != nil && !cutoff.Clock.Now().Before(cutoff.At))
 }
 
-var ErrSweepCutoff = errors.New("the sweep pass reached its cutoff")
+var ErrSweepCutoff = store.ErrSweepCutoff
+
+const sweepCutOffLine = "dispatch: a pass ended before this sweep was done; a later pass goes on with it"
+
+// RunSweep runs the sweep of a pass that sweep names, unless the pass has ended, and answers its
+// error through SweepFailure.
+func RunSweep(ctx context.Context, sweep string, run func() error) error {
+	if SweepStopped(ctx) {
+		return SweepFailure(ctx, sweep, ErrSweepCutoff)
+	}
+	return SweepFailure(ctx, sweep, run())
+}
+
+// SweepFailure is SweepPassError for the sweep that sweep names. It logs one line with that name
+// where the end of the pass cut the sweep off, and none where the caller cancelled the pass, as a
+// process that stops does.
+func SweepFailure(ctx context.Context, sweep string, err error) error {
+	if holdsSweepStop(ctx, err) && !errors.Is(ctx.Err(), context.Canceled) {
+		slog.Warn(sweepCutOffLine, "sweep", sweep)
+	}
+	return SweepPassError(ctx, err)
+}
 
 type ownTimeError struct{ error }
 
 func (e ownTimeError) Unwrap() error { return e.error }
 
+func holdsSweepStop(ctx context.Context, err error) bool {
+	if _, own := errors.AsType[ownTimeError](err); !own {
+		return errors.Is(err, ErrSweepCutoff) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(joined.Unwrap(), func(member error) bool { return holdsSweepStop(ctx, member) })
+	}
+	_, itself := err.(ownTimeError)
+	return !itself && holdsSweepStop(ctx, errors.Unwrap(err))
+}
+
 func SweepPassError(ctx context.Context, err error) error {
-	if !errors.Is(err, ErrSweepCutoff) && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+	if !holdsSweepStop(ctx, err) {
 		return err
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -51,9 +85,6 @@ func SweepPassError(ctx context.Context, err error) error {
 			}
 		}
 		return errors.Join(failed...)
-	}
-	if _, ok := errors.AsType[ownTimeError](err); ok {
-		return err
 	}
 	for wrapped := errors.Unwrap(err); wrapped != nil; wrapped = errors.Unwrap(wrapped) {
 		if _, ok := wrapped.(interface{ Unwrap() []error }); ok {

@@ -130,14 +130,13 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"approved_version", superseded.Approval.ApprovedVersion, "carries_version", superseded.CarriesVersionText(),
 				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
-		for _, rebuilt := range result.Rebuilt {
-			if !dryRun {
-				continue
+		if dryRun {
+			for _, rebuilt := range result.Rebuilt {
+				s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
+					"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
+					"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
+					"replaced_history_clients", rebuilt.ReplacedHistoryClients, "dry_run", dryRun)
 			}
-			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
-				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
-				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
-				"replaced_history_clients", rebuilt.ReplacedHistoryClients, "dry_run", dryRun)
 		}
 		pass.Done = append(pass.Done, result)
 	}
@@ -253,7 +252,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if err != nil {
 		return DecisionPass{}, err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return DecisionPass{}, fmt.Errorf("take the decision step's lock: %w", err)
 	}

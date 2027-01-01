@@ -107,6 +107,7 @@ type natsCut struct {
 	listener net.Listener
 	target   string
 	latency  time.Duration
+	ended    <-chan struct{}
 
 	mu    sync.Mutex
 	cut   bool
@@ -124,7 +125,7 @@ func startNATSCut(t *testing.T, natsURL string, latency time.Duration) (*natsCut
 	if err != nil {
 		t.Fatalf("listen for the NATS relay: %v", err)
 	}
-	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency}
+	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency, ended: t.Context().Done()}
 	t.Cleanup(func() {
 		_ = listener.Close()
 		relay.Cut()
@@ -171,7 +172,11 @@ func (r *natsCut) toServer(server, client net.Conn) {
 				<-gate
 			}
 			if r.latency > 0 {
-				testwait.Pause(r.latency)
+				select {
+				case <-time.After(r.latency):
+				case <-r.ended:
+					return
+				}
 			}
 			if _, err := server.Write(buffer[:n]); err != nil {
 				return

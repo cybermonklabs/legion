@@ -72,7 +72,7 @@ func started(run func() error) <-chan error {
 
 func requireBlockedBy(t *testing.T, database *Store, holder, waiter pgx.Tx, answered <-chan error) {
 	t.Helper()
-	if err, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), waiter.Conn().PgConn().PID(), answered); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(holder), BackendPID(waiter), answered); early {
 		t.Fatalf("the call ended with %v before the holder did, want it to wait", err)
 	}
 }

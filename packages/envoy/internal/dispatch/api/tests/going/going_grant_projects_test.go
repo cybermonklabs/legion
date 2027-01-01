@@ -4,14 +4,18 @@ package going_test
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -76,5 +80,46 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 				t.Errorf("%s reads %s: %d in its run and %d by itself, want %d", of.name, project, answer.Status, direct.Code, want)
 			}
 		}
+	}
+}
+
+func TestAPlanThatClearsAPriorityIsJudgedWithTheParentThatStays(t *testing.T) {
+	t.Parallel()
+	w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+	hidden := testserver.CreateTestIssue(t, w.Alice, "VAULT", "At once, in a private project")
+	seen := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "At once, in a public project")
+	apitest.SeedExec(t, w.Db, "give both issues the priority zero", `update issues set priority = 0`)
+	apitest.SeedExec(t, w.Db, "make VAULT private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessAlice)
+	w.SaveMode(t, w.Bob, goingrun.ModeAutoReview)
+	token := apitest.MintPersonalToken(t, w.Bob, "", "a token without p0", []string{model.ScopePerson}).Token
+	for _, row := range []struct {
+		title   string
+		parent  *string
+		fields  map[string]any
+		refused bool
+	}{
+		{"below a hidden parent, the priority alone", &hidden, map[string]any{"priority": nil}, true},
+		{"below a hidden parent, the parent too", &hidden, map[string]any{"priority": nil, "parent": nil}, true},
+		{"below a seen parent, the priority alone", &seen, map[string]any{"priority": nil}, true},
+		{"below a seen parent, the parent too", &seen, map[string]any{"priority": nil, "parent": nil}, false},
+		{"with no parent, the priority alone", nil, map[string]any{"priority": nil}, false},
+		{"with no parent, the parent too", nil, map[string]any{"priority": nil, "parent": nil}, false},
+	} {
+		issue := apitest.CreatedIssue(t, row.title, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": apitest.CommandWitnessProject, "title": row.title, "parent": row.parent, "priority": 2, "force": true}, "")).Key
+		r := w.ProposeReviewedByToken(t, token, "clear the priority of "+issue,
+			apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, row.fields))
+		if released := r.Released(); !slices.Equal(released, []int{0}) {
+			t.Fatalf("%s: Auto-review released rows %v, want the change, which the token's own credential writes", row.title, released)
+		}
+		write := r.Answer.Run[0]
+		answer, err := r.Client.Call(t.Context(), agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
+			Step: 2, Call: 1, Kind: agentwire.KindRoute, Row: &write.PlanRow, Tool: write.Tool, Arguments: write.Arguments})
+		refused := answer.Status == http.StatusForbidden && strings.Contains(string(answer.Body), apicode.OAuthScopeRequired.Name())
+		if err != nil || refused != row.refused || !row.refused && (answer.Status < 200 || answer.Status >= 300) {
+			t.Errorf("%s: the released row answers %d %s (%v), want it refused for the p0 scope: %t", row.title, answer.Status, answer.Body, err, row.refused)
+		}
+		apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, r.Path+"/state",
+			map[string]string{"state": "stopped"}, ""), http.StatusOK)
 	}
 }

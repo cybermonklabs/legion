@@ -84,7 +84,7 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) readProjectArtifactStream(stream *projectArtifactStream, query, project string, trees bool) error {
 	ctx := stream.ctx
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, core.ReadOneSnapshot)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("open the project artifact snapshot: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -68,9 +69,15 @@ func TestTheBuiltServiceWaitsForItsStoresAndStopsOnSIGTERM(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")
 	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	marks := 0
 	for line := range strings.Lines(process.Output.String()) {
-		require.True(t, json.Valid([]byte(line)), line)
+		var fields struct{ Event, Program string }
+		require.NoError(t, json.Unmarshal([]byte(line), &fields), line)
+		if fields.Event == "envoy.mark" && fields.Program == string(eventline.RoleService) {
+			marks++
+		}
 	}
+	require.NotZero(t, marks, "the service writes the first mark of its event log at its start: %s", process.Output.String())
 }
 
 func TestTheCommandRefusesABadSettingAndPrintsItsSettings(t *testing.T) {

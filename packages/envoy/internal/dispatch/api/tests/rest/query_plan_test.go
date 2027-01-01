@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -90,6 +91,11 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
+	alice := model.Actor{ID: "alice", Kind: "user", Credential: &model.Credential{}}
+	credential, err := access.CredentialArgument(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, walk := range []struct {
 		name, statement, keyed string
 		args                   []any
@@ -104,16 +110,7 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 			name:      "message reply chains",
 			statement: core.MessageReplyChainsQueryForTest,
 			keyed:     "in_reply_to = r.id",
-			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
-		},
-		{
-			name:      "scoped message reply chains",
-			statement: core.ScopedMessageReplyChainsQueryForTest,
-			keyed:     "in_reply_to = r.id",
-			args: []any{
-				[]string{"10000000-0000-0000-0000-000000000001"},
-				refs.VisibilityArg(model.Actor{ID: "alice", Kind: "user"}),
-			},
+			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}, refs.VisibilityArg(alice), credential},
 		},
 		{
 			name:      "inbox ask reply chains",
@@ -126,6 +123,12 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 			statement: "with recursive" + core.UnreadDirectRepliesCTEForTest + " select count(*) from unread_direct_replies",
 			keyed:     "in_reply_to = direct_thread",
 			args:      core.UnreadDirectRepliesArgsForTest("alice", nil),
+		},
+		{
+			name:      "unread direct replies of a viewer",
+			statement: "with recursive" + core.UnreadDirectRepliesCTEOfForTest("$4") + " select count(*) from unread_direct_replies",
+			keyed:     "in_reply_to = direct_thread",
+			args:      append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})),
 		},
 	} {
 		t.Run(walk.name, func(t *testing.T) {
@@ -149,6 +152,33 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 				t.Fatalf("no index read is keyed by the walked row (%s):\n%s", walk.keyed, plan)
 			}
 		})
+	}
+}
+
+// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: a rule beside the test of a person's marks has Postgres expect one
+// reply there, and compare each reply with every mark.
+func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
+	t.Parallel()
+	_, database := testserver.NewTestHandlerWithStore(t)
+	args := append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}}))
+	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database,
+		"with recursive"+core.UnreadDirectRepliesCTEOfForTest("$4")+" select count(*) from unread_direct_replies", args...))
+	marks, rules := -1, 0
+	for at, node := range nodes {
+		if node.SubplanName == "CTE every_unread_direct_reply" {
+			marks = at
+		}
+		if node.Relation == "graph_nodes" {
+			rules++
+		}
+	}
+	if marks < 0 || rules == 0 {
+		t.Fatalf("the plan holds no node of the unread replies or reads no party of one: %v", nodes)
+	}
+	for _, at := range explaintest.Subtree(nodes, marks) {
+		if nodes[at].Relation == "graph_nodes" {
+			t.Errorf("the plan asks who may read a reply beside its mark: %v", nodes)
+		}
 	}
 }
 

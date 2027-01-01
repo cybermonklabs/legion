@@ -57,13 +57,14 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded      bool         `json:"principal_recorded,omitempty"`
-	Scope                  *KnownScope  `json:"scope,omitempty"`
-	KeyThumbprint          string       `json:"key_thumbprint,omitempty"`
-	KeyPrincipal           string       `json:"key_principal,omitempty"`
-	KeyPrincipalThumbprint string       `json:"key_principal_thumbprint,omitempty"`
-	ProofHash              string       `json:"proof_hash,omitempty"`
-	Expiry                 *KnownExpiry `json:"expiry,omitempty"`
+	PrincipalRecorded      bool                     `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope              `json:"scope,omitempty"`
+	KeyThumbprint          string                   `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string                   `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string                   `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string                   `json:"proof_hash,omitempty"`
+	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
+	Expiry                 *KnownExpiry             `json:"expiry,omitempty"`
 }
 
 type KnownScope struct {
@@ -179,6 +180,7 @@ func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 	k.KeyThumbprint, k.KeyPrincipal, k.KeyPrincipalThumbprint = registration.KeyThumbprint, registration.KeyPrincipal, registration.KeyPrincipalThumbprint
 	k.ProofHash = registration.ProofHash
+	k.PendingMove = registration.PendingMove
 }
 
 func (k KnownSession) keyHolder() string {

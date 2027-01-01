@@ -157,8 +157,12 @@ func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
 
 func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
 	refused := windowSendTooLarge(msg, laterCopy, limit)
+	w.afterSizeCheckForTest()
 	if refused == nil {
 		return nil
+	}
+	if err := w.expired(); err != nil {
+		return unsentBy(err)
 	}
 	if lost := w.pinLost(); lost != nil {
 		return unsentBy(lost)
@@ -245,7 +249,8 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 // (*BatchStopError). A batch asked of a stopped window answers ErrUnsent wrapping ErrWindowStopped
 // for each item as the call returns, with nothing sent, and one asked of a window whose pinned
 // connection was lost, before any item is checked or by the time one is refused, answers ErrUnsent
-// wrapping ErrUnavailable so.
+// wrapping ErrUnavailable so. The publisher's AckTimeout is a second longer than the bound of the
+// two waits, so a lost answer ends on that bound and not on orbit.go's unexported timeout.
 func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
@@ -311,26 +316,13 @@ func (w *window) batchGate(ctx context.Context) (uint64, error) {
 	c.batchVersionMu.Lock()
 	if c.batchVersionLife != w.lifeEnded() || c.batchVersion == "" {
 		readCtx, cancel := context.WithTimeout(ctx, ConnLockWait)
-		type answer struct {
-			version string
-			err     error
-		}
-		got, answered := readWithin(readCtx, func() answer {
-			if c.connectedVersion != nil {
-				version, err := c.connectedVersion(readCtx, w.conn)
-				return answer{version, err}
-			}
-			return answer{version: w.conn.ConnectedServerVersion()}
-		})
+		got, answered := readWithin(readCtx, func() string { return c.batchGateVersion(readCtx, w.conn) })
 		cancel()
-		if !answered || got.err != nil || got.version == "" {
+		if !answered || got == "" {
 			c.batchVersionMu.Unlock()
-			if got.err != nil {
-				return 0, got.err
-			}
 			return 0, ErrNoServerVersion
 		}
-		c.batchVersionLife, c.batchVersion, c.batchVersionRead = w.lifeEnded(), got.version, c.batchGateReads.Add(1)
+		c.batchVersionLife, c.batchVersion, c.batchVersionRead = w.lifeEnded(), got, c.batchGateReads.Add(1)
 	}
 	version, versionRead := c.batchVersion, c.batchVersionRead
 	c.batchVersionMu.Unlock()
@@ -340,7 +332,7 @@ func (w *window) batchGate(ctx context.Context) (uint64, error) {
 	w.batchGateMu.Lock()
 	defer w.batchGateMu.Unlock()
 	if !w.batchGateSet {
-		readCtx, cancel := w.batchAckContext(ctx)
+		readCtx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)
 		served, err := readStreamServed(readCtx, w.conn, Stream)
 		cancel()
 		eventline.APIError("window.batchGate", "STREAM.INFO", err)

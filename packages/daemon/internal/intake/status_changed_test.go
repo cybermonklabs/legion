@@ -433,8 +433,7 @@ func TestTaskIssueHintNamesAParentChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			message := &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: topic, data: raw}
-			hint, ours, err := taskIssueHint("LEGION", message, nil)
+			hint, ours, err := taskIssueHint("LEGION", topic, raw, nil)
 			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority}
 			if !ours || err != nil || hint != want {
 				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)

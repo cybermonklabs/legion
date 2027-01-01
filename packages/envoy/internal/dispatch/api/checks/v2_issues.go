@@ -35,7 +35,7 @@ type issueChecksV2Query struct {
 
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 type issueChecksV2 struct {
@@ -128,6 +128,10 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := core.WithholdUnseenSupersession(r.Context(), s.Deps.Store.Pool, &result); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the result that %s supersedes: %w", id, err))
 		return
 	}
 	result.Retracted = &retraction

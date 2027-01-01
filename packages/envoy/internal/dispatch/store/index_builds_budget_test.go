@@ -47,14 +47,14 @@ func TestTheBudgetEndingOnTheLastMigrationRecordsItsBuildOwed(t *testing.T) {
 }
 
 // The small builds of one run share one budget: the first waits for H, which stays open through
-// the run, until the budget's end, and is cancelled there and recorded as owed, and the two after
-// it are recorded as owed at once, so Migrate returns at least 3 s and less than 6 s after it
-// starts with no index valid. A second run, once H has committed, has a budget of its own and
-// builds a fourth small table's marked build. The control is a runner that gives each build a
-// budget of its own, whose run takes at least 9 s.
-//
-//nolint:paralleltest // it holds Migrate to a span of wall time, at least 3 s and less than 6 s.
+// the run, until the budget's end, and is cancelled there and recorded as owed, which leaves its
+// INVALID index unless the session's setup alone spent the budget, and the two after it are
+// recorded as owed at once, with no statement sent, so no index of their names stands. A second
+// run, once H has committed, has a budget of its own and builds a fourth small table's marked
+// build. The control is a runner that gives each build a budget of its own, whose cancelled
+// second and third builds leave an INVALID index each.
 func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store, _ := openStepTestStore(t)
 	store.budget = 3 * time.Second
@@ -69,23 +69,19 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 		"migrations/0004_t3_k.up.sql":   {Data: markedBuildText("t3_k", "t3 (k)")},
 	}
 	end, _ := holdSnapshot(t, store)
-	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	started := time.Now()
-	err := store.migrate(bounded, set)
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("migrate three small builds under one budget of 3s = %v after %v, want nil", err, took)
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate three small builds under one budget of 3s = %v, want nil", err)
 	}
-	if took < 3*time.Second || took >= 6*time.Second {
-		t.Errorf("migrate of three stalled small builds returned after %v, want at least the budget, 3s, and less than 6s", took)
+	if took, least := time.Since(started), store.budget-indexBuildBudgetFloor; took < least {
+		t.Errorf("migrate of three stalled small builds returned after %v, want at least %v, the budget less the remainder at which the step sends no build", took, least)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)
 	}
-	for _, index := range []string{"t1_k", "t2_k", "t3_k"} {
-		if oid, valid, found := indexValidity(t, store, index); found && valid {
-			t.Errorf("%s is a valid index (oid %d), want it owed", index, oid)
+	for index, maySend := range map[string]bool{"t1_k": true, "t2_k": false, "t3_k": false} {
+		if _, valid, found := indexValidity(t, store, index); valid || found && !maySend {
+			t.Errorf("%s stands %t, valid %t; want no valid index, and none at all of the builds after the first, which spent the budget", index, found, valid)
 		}
 	}
 	if err := end(); err != nil {

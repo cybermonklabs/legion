@@ -48,8 +48,8 @@ func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 		t.Fatalf("the read did\n%s\nwant\n%s", got, want)
 	}
 	seen := wire.seen()
-	if started := seen[1].frames.Frames[0].Data; string(started) != `{"label":"`+label+`","step":6,"call":1,"state":"running"}` {
-		t.Errorf("the read showed %s as it started, want its label as step 6, call 1, running", started)
+	if started := seen[1].frames.Frames[0].Data; string(started) != `{"label":"Reading the comments on DEMO-1","step":6,"call":1,"state":"running"}` {
+		t.Errorf("the read showed %s as it started, want its label in the present tense as step 6, call 1, running", started)
 	}
 	tool := seen[len(seen)-1].step
 	if tool.Step != 7 || read.Step != 7 || read.Status != 200 || string(read.Body) != comments {
@@ -407,8 +407,8 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"step model: " + savedNote, "frames " + question.FrameStep, "call " + agentwire.KindWebSearch, "step tool: " + label}, "\n"); got != want {
 		t.Fatalf("the search did\n%s\nwant\n%s", got, want)
 	}
-	if started := wire.seen()[1].frames.Frames[0].Data; string(started) != `{"label":"`+label+`","step":4,"call":1,"state":"running"}` {
-		t.Errorf("the search showed %s as it started, want its label as step 4, call 1, running", started)
+	if started := wire.seen()[1].frames.Frames[0].Data; string(started) != `{"label":"Searching the web for “ferry timetables”","step":4,"call":1,"state":"running"}` {
+		t.Errorf("the search showed %s as it started, want its label in the present tense as step 4, call 1, running", started)
 	}
 	tool := wire.seen()[3].step
 	if tool.Kind != agentwire.StepTool || tool.Step != 4 || len(tool.Frames) != 1 || string(tool.Frames[0].Data) != `{"label":"`+label+`","step":4,"call":1,"state":"done"}` {
@@ -444,14 +444,14 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
-	change := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	change := map[string]bool{"op:label_add": true}
 	asks := map[string]bool{"asks": true}
-	both := map[string]bool{"asks": true, "op:label_add": true, "add:DEMO-1:wontfix": true}
+	both := map[string]bool{"asks": true, "op:label_add": true}
 	for _, tc := range []struct {
 		name    string
 		line    string
@@ -473,7 +473,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, map[string]string{"wants": tc.wants}, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, map[string]string{"wants": tc.wants, "add:DEMO-1": "wontfix"}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case request.Kind == agentwire.KindGrant && request.Prose:
@@ -532,7 +532,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 				}
 			}
 			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool {
-				_, held := questions["add:DEMO-1:wontfix"]
+				_, held := questions["add:DEMO-1"]
 				return held
 			})
 			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
@@ -546,16 +546,16 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 		switch {
 		case request.Kind == agentwire.KindDecision:
-			yes := map[string]bool{"asks": true, "op:label_add": true, "add:DEMO-9:wontfix": true}
+			yes := map[string]bool{"asks": true, "op:label_add": true}
 			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"wants": question.LineDo}, request.Decision)}, nil
 		case request.Kind == agentwire.KindGrant && request.Prose:
 			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
@@ -715,7 +715,7 @@ func TestReadsOfEachRecordGoSideBySideAndAreSavedInTheirOrder(t *testing.T) {
 	}
 	var wantRunning, wantSaved []string
 	for at, label := range labels {
-		wantRunning = append(wantRunning, fmt.Sprintf(`{"label":%q,"step":%d,"call":1,"state":"running"}`, label, first+at))
+		wantRunning = append(wantRunning, fmt.Sprintf(`{"label":%q,"step":%d,"call":1,"state":"running"}`, "Reading"+strings.TrimPrefix(label, "Read"), first+at))
 		wantSaved = append(wantSaved, fmt.Sprintf(`%d %s {"label":%q,"step":%d,"call":1,"state":"done"}`, first+at, label, label, first+at))
 	}
 	if !slices.Equal(running, wantRunning) || !slices.Equal(saved, wantSaved) {

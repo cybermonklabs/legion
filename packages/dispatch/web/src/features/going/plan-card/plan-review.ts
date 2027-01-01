@@ -7,6 +7,7 @@ import {
   rowEditors,
   shownAfter,
 } from "./plan-edits";
+import { READING_AGAIN } from "./result-words";
 import type { ChangePlan, PlanReview, PlanRow } from "./run-api";
 
 export type Ticks = Readonly<Record<number, boolean>>;
@@ -62,7 +63,7 @@ export function approveHeld(
   rows: readonly PlanRow[],
   ticks: Ticks,
   edits: RowEdits,
-  values: ValueEdits = {}
+  values: ValueEdits
 ): string | undefined {
   const ticked = reviewRows(rows).filter((row) => isTicked(ticks, row.row));
   if (ticked.length === 0) return "No change is ticked.";
@@ -73,11 +74,41 @@ export function approveHeld(
   return undefined;
 }
 
+export function rowEdited(row: PlanRow, edits: RowEdits, values: ValueEdits): boolean {
+  const sent =
+    row.class === "call"
+      ? changedValues(row, values[row.row])
+      : editedArguments(row, edits[row.row]);
+  return sent !== undefined;
+}
+
+export interface ApproveState {
+  readonly busy: string | undefined;
+  readonly early: { readonly id: string; readonly words: string } | undefined;
+  readonly edits: RowEdits;
+  readonly readable: boolean;
+  readonly reading: boolean;
+  readonly ticks: Ticks;
+  readonly values: ValueEdits;
+}
+
+export function approveRefusal(
+  rows: readonly PlanRow[],
+  state: ApproveState
+): string | { readonly id: string; readonly words: string } | undefined {
+  if (state.busy !== undefined && state.busy !== "approve") return "Dispatch is answering.";
+  const held = approveHeld(rows, state.ticks, state.edits, state.values);
+  if (held !== undefined) return held;
+  if (state.readable) return undefined;
+  if (state.reading) return READING_AGAIN;
+  return state.early ?? "Read the plan first.";
+}
+
 export function reviewOf(
   plan: ChangePlan,
   ticks: Ticks,
   edits: RowEdits,
-  valueEdits: ValueEdits = {}
+  valueEdits: ValueEdits
 ): PlanReview {
   return {
     decision: "approve",

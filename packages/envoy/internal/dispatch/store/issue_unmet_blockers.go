@@ -6,7 +6,7 @@ package store
 // status the fact carries the disposition Dispatch recorded for its close (close), how many
 // planned merges its selected plan holds (integrations), how many of those have a bound pull
 // request whose protected merge Dispatch finalized (qualified), what still holds the wait (owed),
-// and whether the issue it blocks delegates it, as its own child. IssueBlockerDeliveryJoin(target)
+// and whether the issue it blocks delegates it, as its own child. IssueBlockerDecisionJoin(target)
 // answers all of those for the row target.
 func IssueBlockerFact(target, delivery, dependent string) string {
 	return `jsonb_build_object(
@@ -18,8 +18,10 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 			'owed', ` + delivery + `.owed)`
 }
 
-// IssueBlockerDeliveryJoin joins the delivery and close evidence of the blocker whose issues row
-// is the alias target, which IssueBlockerFact reads.
+// IssueBlockerDecisionJoin joins the delivery and close evidence of the blocker whose issues row
+// is the alias target, which IssueBlockerFact reads. While issue_planned_blocker_delivery_enabled()
+// answers false, the decision uses only the blocker's status, and the join scans no delivery table
+// and answers no row.
 //
 // A planned merge is a slot of the issue's selected plan that separately merges and is not
 // cancelled: workflowstore.SyncTaskPlan stamps each slot with workflowstore.Plan.SeparatelyMerges
@@ -69,16 +71,7 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // one — is told from a close it recorded ordinary. The mark of an issue that is not done belongs
 // to a close a reopen undid, and this answers none. issue_unmet_blockers holds what each means
 // for a waiter.
-func IssueBlockerDeliveryJoin(target string) string {
-	return issueBlockerDeliveryJoin(target, "true")
-}
-
-// IssueBlockerDecisionJoin avoids scanning delivery tables while the decision uses only status.
 func IssueBlockerDecisionJoin(target string) string {
-	return issueBlockerDeliveryJoin(target, "issue_planned_blocker_delivery_enabled()")
-}
-
-func issueBlockerDeliveryJoin(target, enabled string) string {
 	return ` left join lateral (
 			select count(*) filter (where delivery_slot.merging) as integrations,
 			       count(*) filter (where delivery_slot.merging and delivery_slot.delivered) as qualified,
@@ -125,7 +118,7 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			      from workflow_task_slots delivery_planned
 			     where delivery_planned.issue_key = ` + target + `.key
 			  ) delivery_slot
-			  having ` + enabled + `
+			  having issue_planned_blocker_delivery_enabled()
 		) ` + target + `_delivery on true`
 }
 
@@ -178,6 +171,7 @@ func newestPlanTaskOf(slot string) string {
 }
 
 func blockerBasisMovedOf(slot, receipt string) string {
+	// Keep the read correlated with the selected report so the index can seek by receipt.
 	return `exists (
 		select from events unchanged_accepted
 		 cross join lateral (
@@ -194,7 +188,8 @@ func blockerBasisMovedOf(slot, receipt string) string {
 		     or exists (select from jsonb_array_elements_text(unchanged_basis.blockers) unchanged_blocker(key)
 		          join events unchanged_closed on unchanged_closed.issue_key = unchanged_blocker.key
 		          where unchanged_closed.id > unchanged_accepted.id and unchanged_closed.type = 'issue.updated'
-		            and unchanged_closed.payload->'changed' ? 'closed_at')))`
+		            and unchanged_closed.payload->'changed' ? 'closed_at'))
+		 offset 0)`
 }
 
 func joinedTaskDeliveryOf(slot string) string {

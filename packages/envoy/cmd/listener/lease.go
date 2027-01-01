@@ -418,6 +418,12 @@ func (l *lease) Disconnect() <-chan struct{} {
 	return closed
 }
 
+func (l *lease) releasedWithStaleBinding() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releasedRev != 0 && l.released.StaleBinding
+}
+
 func (l *lease) clearDrained(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
 	defer cancel()

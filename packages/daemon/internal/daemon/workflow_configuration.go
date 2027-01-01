@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -72,31 +71,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
-		check := func() (int64, error) {
-			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
-		}
-		if !r.MoveToActive || r.LocalRevision > r.Revision {
-			return check()
-		}
-		var revision int64
-		var cleanupErr error
-		err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
-			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
-				Operation: "legion:admission:" + r.ID},
-			RetakesSameWrite: true,
-			Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
-				if w.beforeAdmissionMove != nil {
-					if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
-						return false, err
-					}
-				}
-				var err error
-				revision, err = check()
-				return revision == 0 && err == nil, err
-			},
-			DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
-		})
-		return revision, errors.Join(err, cleanupErr)
+		return w.taskGrantRevision(ctx, client, r)
 	})
 	return nil
 }

@@ -31,4 +31,9 @@
 
 - **Public repository:** Use placeholders for private deployment infrastructure in specs and plans.
 
+- **A merge of `main` into an approved pull request.** This repository dismisses no review on push, and the merge train accepts an approval of an earlier head.
+  Read `reviewDecision` at the new head. If GitHub requires a fresh approval, or the earlier approval does not cover all of the pull request's own changes, use the ordinary review procedure at that head and include the resolution in that review.
+  Otherwise, ask for no new approval. A clean merge needs no separate review. In that case, if someone resolved a conflict by hand, ask the reviewer for a separate review of the resolution at the exact merge head: with a review task at that head, with `assign_review` where this session provides it, or with exact-head posting instructions for a `gh api` review with `commit_id`. For that separate review, authorize `COMMENT` or `REQUEST_CHANGES` in approval mode. In comment mode, authorize `COMMENT`, and have the reviewer report a defect so that you can hold the head.
+  Accept the head after the resolution passes and the other acceptance checks pass. Return a faulty resolution for repair.
+
 - **Base merge across a structural move:** Use `legion-carry` (see the README in `tools/moves/`).

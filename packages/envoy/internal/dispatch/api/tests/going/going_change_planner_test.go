@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -32,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -141,6 +144,86 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	}
 	if !panics["claim a command-bar run"] || !panics["renew the command-bar leases"] {
 		t.Fatalf("the two panics log no line each with the type of its value:\n%s", logged)
+	}
+}
+
+const agentKilledPanicked = "AGENT_KILLED: planning the change panicked"
+
+type panicOnce struct{ fired atomic.Int32 }
+
+func (p *panicOnce) now() {
+	if p.fired.Add(1) == 1 {
+		panic(apitest.PlantedCanary())
+	}
+}
+
+// TestAPanicInARunStopsNoRequest: a route that the server runs for a run panics once, in a read of the
+// planning or in the approved write. The server recovers it and logs it, the run fails with AGENT_KILLED in
+// the words that its planning panicked, the write that panicked leaves nothing behind, and the same
+// server answers the next request and carries out the next run.
+func TestAPanicInARunStopsNoRequest(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"a read", "an approved write"} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			logged, logger := apitest.ServerLog()
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			const words = "The ferry shipped on time."
+			testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{
+				Yes:   []string{"instructs", "touch:body"},
+				Picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
+			})
+			deps, plant := api.ServerDepsForTest(w.Server), new(panicOnce)
+			deps.Logger, deps.ChangeWriter = logger, apitest.ScriptedTitles(`{"body":"`+words+`"}`)
+			switch at {
+			case "a read":
+				reads := *api.ServerAgentReadsForTest(w.Server)
+				*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+					plant.now()
+					reads.ServeHTTP(out, r)
+				})
+			case "an approved write":
+				writes := testserver.GoingWritesOf(w.Server)
+				routes := writes.Handler()
+				writes.Put(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+					routes.ServeHTTP(out, r.WithContext(store.WithBeforeCommit(r.Context(), func(context.Context, pgx.Tx) error {
+						plant.now()
+						return nil
+					})))
+				}))
+			}
+			testserver.RunPlanner(t, w.Server)
+			comments := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, w.Db, `select count(*) from comments where issue_key = $1 and body = $2 and deleted_at is null`, issue, words)
+			}
+			ask := func(approved bool) string {
+				t.Helper()
+				path := w.Ask(t, going.GoingRunInputForTest{Words: "comment on " + issue + " that the ferry shipped on time", Line: "do"})
+				if approved {
+					w.Approve(t, path)
+				}
+				return path
+			}
+			failed := w.Reaches(t, ask(at == "an approved write"), "failed")
+			var stopped string
+			if failed.StopReason != nil {
+				stopped = *failed.StopReason
+			}
+			if stopped != agentKilledPanicked || plant.fired.Load() != 1 || comments() != 0 {
+				t.Fatalf("after %s panicked the run stops with %q, the planted panic ran %d times and %d comments stand; want %q, once and none",
+					at, stopped, plant.fired.Load(), comments(), agentKilledPanicked)
+			}
+			if !strings.Contains(logged.String(), `msg="dispatch: command-bar call panicked"`) {
+				t.Errorf("the server logged no recovered panic of the call:\n%s", logged.String())
+			}
+			apitest.RequireCommandStatus(t, "read "+issue+" after the panic", apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+issue, nil, ""), http.StatusOK)
+			w.RequireRowsDone(t, w.Reaches(t, ask(true), "done"), 1)
+			if made := comments(); made != 1 {
+				t.Fatalf("the next run after the panic made %d comments, want one", made)
+			}
+		})
 	}
 }
 
@@ -346,7 +429,7 @@ func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
 	t.Parallel()
 	for words, script := range map[string]apitest.ScriptedDecisions{
 		"claim %s and start it":        {Yes: []string{"op:claim", "op:status", "claim:%s"}, Picks: map[string]string{"status:%s": "in_progress"}},
-		"close %s with the label late": {Yes: []string{"op:status", "op:label_add", "add:%s:late"}, Picks: map[string]string{"status:%s": "done"}},
+		"close %s with the label late": {Yes: []string{"op:status", "op:label_add"}, Picks: map[string]string{"status:%s": "done", "word:%s": "late"}},
 	} {
 		t.Run(words, func(t *testing.T) {
 			t.Parallel()
@@ -442,16 +525,16 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	if err != nil || !strings.HasPrefix(told, "\ncomment by "+apitest.CommandWitnessBob+": Remark 52.") || !strings.Contains(told, "Remark 3.") || strings.Contains(told, "Remark 2.") {
 		t.Fatalf("the issue's text is %q, %v; want its newest 50 comments, the newest first", told, err)
 	}
-	people, err := work.People(ctx)
+	people, everyone, err := work.People(ctx)
 	named := slices.IndexFunc(people, func(person changeplan.Person) bool {
 		return person.Email == "crew7@d.example" && person.Name == "Crew member 7"
 	})
-	var everyone int
-	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&everyone); err != nil {
+	var stored int
+	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if err != nil || len(people) != everyone || everyone <= core.MaxListLimit || named < 0 {
-		t.Fatalf("read %d people, %v, crew7 at %d; want all %d with their names", len(people), err, named, everyone)
+	if err != nil || !everyone || len(people) != stored || stored <= core.MaxListLimit || named < 0 {
+		t.Fatalf("read %d people, every one %t, %v, crew7 at %d; want all %d with their names", len(people), everyone, err, named, stored)
 	}
 
 	if _, err := work.Closest(ctx, apitest.CommandWitnessProject, "hull paint"); err != nil {
@@ -475,6 +558,47 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 		if _, found, err := work.Issue(ctx, issue); err != nil || found != readable {
 			t.Errorf("in a private project of %s the planner finds the issue: %t, %v; want %t", owner, found, err, readable)
 		}
+	}
+}
+
+func seedPersonPastRow200(t *testing.T, database *store.Store) (name, email string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "more people than one page holds", `insert into people (email, name)
+		select 'person-' || lpad(n::text, 3, '0') || '@example.test', 'Reader ' || n from generate_series(1, 230) n`)
+	name, email = "Grace Hopper", "zz-harbour@example.test"
+	apitest.SeedExec(t, database, "the last person", `insert into people (email, name) values ($1, $2)`, email, name)
+	return name, email
+}
+
+func TestGoingChangePlannerReadsEveryPageOfPeople(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	name, email := seedPersonPastRow200(t, w.Db)
+	w.Ask(t, going.GoingRunInputForTest{Words: "assign the ferry work to Grace Hopper", Line: "do"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	routes := *api.ServerAgentReadsForTest(w.Server)
+	*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v2/") {
+			t.Errorf("the planner reads %s, want /api/v2 alone", r.URL.Path)
+		}
+		routes.ServeHTTP(rw, r)
+	})
+	work := goingagent.NewWork(agent, *claim.Run)
+	people, _, err := work.People(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored int
+	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if last := (changeplan.Person{Email: email, Name: name}); len(people) != stored || !slices.Contains(people, last) {
+		t.Fatalf("the planner reads %d of %d people, with %+v among them: %t", len(people), stored, last, slices.Contains(people, last))
 	}
 }
 
@@ -1150,7 +1274,7 @@ func TestANameThePlannerReadIsReadByWhereItStoodAndWhenItsReaderSawIt(t *testing
 	}
 }
 
-func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIsOnlyAMention(t *testing.T) {
+func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIsNotNamedToTheRun(t *testing.T) {
 	t.Parallel()
 	for _, seen := range []bool{false, true} {
 		t.Run(fmt.Sprintf("she sees VAULT while the planner reads %t", seen), func(t *testing.T) {
@@ -1193,24 +1317,28 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 				}
 				eachAnswerString(decoded, "", func(field, value string) {
 					if strings.Contains(value, private) {
-						t.Logf("GET %s names %s, which alice cannot see, in %q", read.path, private, field)
-						if !core.GoingAnswerReferenceForTest(field) && !core.GoingAnswerTextForTest(field) {
-							t.Errorf("GET %s names %s, which alice cannot see, in %q, which is neither a reference nor a text field", read.path, private, field)
-						}
+						t.Errorf("GET %s names %s, which alice cannot see, in %q", read.path, private, field)
 					}
 				})
 			}
-			words := waiting + " waits on " + private
-			if err := work.Reply(ctx, words); err != nil {
-				t.Fatal(err)
+			plain, named := waiting+" waits on an issue that you cannot see", waiting+" waits on "+private
+			for _, words := range []string{plain, named} {
+				if err := work.Reply(ctx, words); err != nil {
+					t.Fatal(err)
+				}
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
 			if seen {
 				w.LeaveVault(t, private)
 			}
-			if _, said := runTells(t, w, path, true); strings.Contains(said, words) == seen {
-				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice could see while it read them %t, tells her %s; want %q shown %t",
-					waiting, under, private, seen, said, words, !seen)
+			_, said := runTells(t, w, path, true)
+			if strings.Contains(said, named) {
+				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice could see while it read them %t, tells her %s; want %q withheld",
+					waiting, under, private, seen, said, named)
+			}
+			if !seen && !strings.Contains(said, plain) {
+				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice never saw, tells her %s; want %q shown",
+					waiting, under, private, said, plain)
 			}
 		})
 	}
@@ -1323,10 +1451,10 @@ func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
 	if _, err := work.Labels(ctx, apitest.CommandWitnessProject); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := work.Projects(ctx); err != nil {
+	if _, _, err := work.Projects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := work.People(ctx); err != nil {
+	if _, _, err := work.People(ctx); err != nil {
 		t.Fatal(err)
 	}
 	project := "/api/v2/projects/" + apitest.CommandWitnessProject

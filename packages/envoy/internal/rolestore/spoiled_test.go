@@ -127,7 +127,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 			r.spoil(t, groupsStream, bus.RoleGroupRest, answer)
 			after := engine()
 			holders := testwait.Until(t, "the holders to be known", func() (native.RoleHoldersAnswer, bool) {
-				got := after.Holders(t.Context(), native.RoleHoldersRequest{})
+				got := after.Holders(t.Context(), rolelease.Caller{Kind: rolelease.CallerDispatch, SeesAll: true}, native.RoleHoldersRequest{})
 				return got, got.Result == native.RoleHoldersResultPage
 			})
 			if len(holders.Holders) != 1 || holders.Holders[0].Session != "ses_1" {
@@ -412,7 +412,11 @@ func privateStaysPrivate(t *testing.T, r *rig, client *nats.Conn) {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
 			rolestoretest.Private(t, r.conn, "ACME")
-			r.store(t, projectsStream, c.key, c.answer, []byte("private"))
+			value := "private"
+			if c.key == synced {
+				value = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			r.store(t, projectsStream, c.key, c.answer, []byte(value))
 			if got := r.open(t, client).Projects.Public(t.Context(), "ACME"); got != c.want {
 				t.Errorf("a private project is public: %v, want %v", got, c.want)
 			}

@@ -200,7 +200,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execFixture(t, ctx, system, "bootstrap roles", string(text))
+	execScript(t, ctx, system, "bootstrap roles", string(text))
 	conn, err := pgx.ConnectConfig(ctx, system.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)

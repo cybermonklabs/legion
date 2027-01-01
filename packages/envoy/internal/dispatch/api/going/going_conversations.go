@@ -80,7 +80,7 @@ func (s *Server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[goingConversationsQuery](r)
-	listed, total, err := goingrun.ConversationsOf(r.Context(), s.Deps.Store.Pool, model.CanonicalLogin(caller.ID),
+	listed, total, err := goingrun.ConversationsOf(r.Context(), s.Deps.Store.Pool, caller,
 		query.State == "waiting", query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

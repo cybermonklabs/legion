@@ -939,3 +939,23 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 		})
 	}
 }
+
+func TestARegistrationThatCannotReadTheListOfPrivateProjectsAsksAgain(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	c.registerForProof(t, "INFRA", "PRIV")
+	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("INFRA", "PRIV"), accessSession), http.StatusOK, "the session's claim")
+	list := &c.private.private.view
+	readable := list.Swap(nil)
+	stopKnownRecord(t, c.private, accessSession, func(context.Context, int) error {
+		list.Store(readable)
+		return nil
+	})
+	register := func() *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...)
+	}
+
+	requirePrivateListOutage(t, register(), "the registration that could not read the list at first")
+	requireStatus(t, register(), http.StatusForbidden, "the registration made again")
+	c.requireHolder(t, accessRole, "")
+}

@@ -33,6 +33,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { RecordLoopSlice } from "../src/host-records";
 import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
@@ -337,8 +338,14 @@ export function useExtensionHarness(): void {
     "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   ]);
   afterAll(() => resetNatsConnectForTests());
+  beforeEach(() => {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => false });
+  });
   beforeEach(setUpRow);
   afterEach(tearDownRow);
+  afterEach(() => {
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "spent");
+  });
 }
 
 export type PiFixture = ReturnType<typeof createPi>;

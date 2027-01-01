@@ -163,18 +163,28 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
-	return parseWritten(markdown, live, live)
+	return parseWritten(markdown, live, live, nil)
+}
+
+// ParseWrittenKeeping answers a parse that reads markdown as ParseWritten does, and then gives each
+// top-level block that kept names by its index the id kept names for it. A block takes that id only
+// where it took no id of live, a top-level block of live holds the id and is of the block's type,
+// and no other block of the document holds the id. A writer that replaces named blocks, one by one,
+// keeps the id of each block it replaces so.
+func ParseWrittenKeeping(kept map[int]string) func(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
+	return func(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
+		return parseWritten(markdown, live, live, kept)
+	}
 }
 
 // ParseWrittenOver reads markdown as ParseWritten does, for a document that is written anew over
 // held: its blocks take no id from held, and what held holds, this write does not create.
 func ParseWrittenOver(markdown string, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
-	return parseWritten(markdown, nil, held)
+	return parseWritten(markdown, nil, held, nil)
 }
 
-func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenReadBack, error) {
-	budget := NewWriteBudget()
-	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, budget)
+func parseWritten(markdown string, live, held *Node, kept map[int]string) (*Node, *StandIns, WrittenReadBack, error) {
+	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, NewWriteBudget(), kept)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -182,7 +192,6 @@ func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenR
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
-	read.DroppedImageLinks = budget.droppedImageLinks
 	return doc, stands, read, nil
 }
 
@@ -195,7 +204,7 @@ func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, *StandIn
 		return nil, nil, WrittenReadBack{}, err
 	}
 	doc, _ = WithoutImageLinks(doc)
-	doc, stands, err := identifiedForWrite(doc, live, live, definitions.found)
+	doc, stands, err := identifiedForWrite(doc, live, live, definitions.found, nil)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -211,7 +220,6 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	dropNewImageLinks([]*Node{doc}, nil, nil)
 	EnsureBlockIDs(doc)
 	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
 }
@@ -232,12 +240,12 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // ParseFragmentReadingDefinitions reports whether the fragment read a link reference definition,
 // including when the parse refuses the fragment.
 func ParseFragmentReadingDefinitions(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (doc *Node, found bool, err error) {
-	doc, _, found, err = parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	doc, _, found, err = parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
 	return doc, found, err
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	doc, _, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	doc, _, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, nil)
 	return doc, err
 }
 
@@ -266,18 +274,17 @@ func settledWithoutDefinitions(doc *Node, found bool) *Node {
 	})
 }
 
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, stands *StandIns, found bool, err error) {
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, kept map[int]string) (doc *Node, stands *StandIns, found bool, err error) {
 	doc, definitions, err := parseWrite(markdown, leading, readFrontmatter, within, budget)
 	found = definitions.found
 	if err != nil {
 		return nil, nil, found, err
 	}
-	dropNewImageLinks([]*Node{doc}, held, budget)
-	doc, stands, err = identifiedForWrite(doc, live, held, found)
+	doc, stands, err = identifiedForWrite(doc, live, held, found, kept)
 	return doc, stands, found, err
 }
 
-func identifiedForWrite(doc, live, held *Node, found bool) (*Node, *StandIns, error) {
+func identifiedForWrite(doc, live, held *Node, found bool, kept map[int]string) (*Node, *StandIns, error) {
 	if err := writtenContentError(doc); err != nil {
 		return nil, nil, err
 	}
@@ -296,6 +303,7 @@ func identifiedForWrite(doc, live, held *Node, found bool) (*Node, *StandIns, er
 	if err != nil {
 		return nil, nil, err
 	}
+	keepBlockIDs(doc, live, kept)
 	EnsureBlockIDs(doc)
 	return doc, stands, nil
 }
@@ -660,15 +668,10 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	return ParseInlineHolding(markdown, budget, nil)
-}
-
-func ParseInlineHolding(markdown string, budget *WriteBudget, live *Node) (nodes []*Node, err error) {
 	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
 		return nil, err
 	}
-	dropNewImageLinks(nodes, live, budget)
-	if err := refuseUncreatableFragment(nodes, func() *Node { return live }); err != nil {
+	if err := refuseUncreatableFragment(nodes, nil); err != nil {
 		return nil, err
 	}
 	return nodes, nil

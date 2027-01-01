@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -369,6 +368,7 @@ type goingMadeFrom struct {
 type goingSourceList struct {
 	mu             sync.Mutex
 	saved, unsaved goingSources
+	recorded       goingSources
 	unmentioned    []string
 	offered        map[string]string
 }
@@ -398,9 +398,9 @@ func (l *goingSourceList) offer(answer []byte, seen func(project string) bool) e
 func (l *goingSourceList) passOn(words string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	named, lower := make(goingSources), strings.ToLower(words)
+	named := make(goingSources)
 	for key, name := range l.offered {
-		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+		if text.NamesProject(words, key, name) {
 			named.add(sourceProject, key)
 		}
 	}
@@ -444,12 +444,6 @@ func (l *goingSourceList) passOnFrames(frames ...agentwire.Frame) error {
 	return nil
 }
 
-func holdsWord(words, word string) bool {
-	word = strings.TrimSpace(word)
-	return word != "" && strings.Contains(words, word) &&
-		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
-}
-
 func (l *goingSourceList) record(read goingSources, mentioned ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -465,6 +459,15 @@ func (l *goingSourceList) add(read goingSources) {
 	maps.DeleteFunc(l.unsaved, func(source goingSource, _ bool) bool { return l.saved[source] })
 }
 
+func (l *goingSourceList) hold(recorded goingSources) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.recorded == nil {
+		l.recorded = make(goingSources)
+	}
+	maps.Copy(l.recorded, recorded)
+}
+
 func (l *goingSourceList) wantsSaving() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -474,7 +477,8 @@ func (l *goingSourceList) wantsSaving() bool {
 func (l *goingSourceList) all() goingSources {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	all := make(goingSources, len(l.saved)+len(l.unsaved)+len(l.offered))
+	all := make(goingSources, len(l.recorded)+len(l.saved)+len(l.unsaved)+len(l.offered))
+	maps.Copy(all, l.recorded)
 	maps.Copy(all, l.saved)
 	maps.Copy(all, l.unsaved)
 	for key := range l.offered {
@@ -578,11 +582,7 @@ func (s *Server) projectsOfSessions(ctx context.Context, read goingSources) (goi
 			sessions = append(sessions, source.id)
 		}
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select project_key from session_projects where session_id = any($1::text[])
-		union select project_key from session_reached_projects where session_id = any($1::text[])
-		union select listed.key from route_roster_session_projects listener
-			cross join jsonb_each(listener.projects) named cross join jsonb_array_elements_text(named.value) listed(key)
-			where listener.id = true and named.key = any($1::text[])`, sessions)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select distinct pairs.project_key from (`+access.SessionProjectsSQL("$1::text[]")+`) pairs`, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the listed sessions: %w", err)
 	}
@@ -634,8 +634,8 @@ type goingTurn struct {
 
 var goingOutsideTools = []string{agentwire.KindGitHub, agentwire.KindWeb, agentwire.KindWebSearch}
 
-func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
-	found, err := goingrun.EarlierTurns(ctx, a.S.Deps.Store.Pool, run, login, goingEarlierTurns)
+func (a *AgentListener) earlierTurns(ctx context.Context, run string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
+	found, err := goingrun.EarlierTurns(ctx, a.S.Deps.Store.Pool, run, reader, goingEarlierTurns)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
@@ -885,10 +885,7 @@ func hiddenRows(ctx context.Context, q Queryer, reader model.Actor, viewer model
 
 func (s *Server) sessionsStillKnown(ctx context.Context, sessions []string) (map[string]bool, error) {
 	known := make(map[string]bool, len(sessions))
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select wanted.id from unnest($1::text[]) wanted(id)
-		where exists (select from session_projects pair where pair.session_id = wanted.id)
-			or exists (select from route_roster_session_projects listener
-				where listener.id = true and listener.projects ? wanted.id)`, sessions)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select distinct pairs.session_id from (`+access.SessionProjectsSQL("$1::text[]")+`) pairs`, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions Dispatch still holds: %w", err)
 	}

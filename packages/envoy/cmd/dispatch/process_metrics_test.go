@@ -272,13 +272,9 @@ func commandBarRunState(t *testing.T, process *dispatchProcess, id string) strin
 // no limit, that is Go's own "no limit", and the check is weaker; the test says so.
 func containerGoLimit(t *testing.T) float64 {
 	t.Helper()
-	contents, err := os.ReadFile("/sys/fs/cgroup/memory.max")
-	container := int64(0)
-	if err == nil {
-		container, err = strconv.ParseInt(strings.TrimSpace(string(contents)), 10, 64)
-	}
-	if err != nil || container <= 0 {
-		t.Logf("this container holds no memory limit (/sys/fs/cgroup/memory.max: %q, %v), so the Go limit checked is Go's own none", contents, err)
+	container := memorybudget.ContainerLimit()
+	if container <= 0 {
+		t.Logf("this container holds no memory limit (/sys/fs/cgroup/memory.max), so the Go limit checked is Go's own none")
 		return math.MaxInt64
 	}
 	limit := memorybudget.SplitOf(container).Server

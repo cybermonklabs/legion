@@ -271,7 +271,7 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "TEST project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

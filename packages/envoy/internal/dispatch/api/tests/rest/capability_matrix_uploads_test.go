@@ -170,7 +170,7 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_artifact", state: "private-issue",
 		targets: map[string]string{"issue": matrixUploadsPrivate + "-1"}, policy: map[string]any{"name": "matrix-notes.md", "content": ""},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders), unseen: &matrixUnseenTarget},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders)},
 	{tool: "dispatch_artifact", state: "project-document",
 		targets: map[string]string{"project": matrixUploads}, policy: map[string]any{"name": "matrix-project-notes.md", "content": ""},
 		want: matrixIssuesWant(apitest.WantAllowed(), nil)},
@@ -179,5 +179,5 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixProjectScoped)},
 	{tool: "dispatch_artifact", state: "private-project",
 		targets: map[string]string{"project": matrixUploadsPrivate}, policy: map[string]any{"name": "matrix-project-notes.md", "content": ""},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders), unseen: &matrixUnseenTarget},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders)},
 }

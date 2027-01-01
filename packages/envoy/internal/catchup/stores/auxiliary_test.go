@@ -76,7 +76,7 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 		"private project before synced":       {map[string]int{"$KV.envoy_private_projects.PRJ": 1, "$KV.envoy_private_projects.synced": 1}, []string{message("$KV.envoy_private_projects.PRJ", 2, "", "123 preparing"), message("$KV.envoy_private_projects.synced", 3, conditional, "")}, []string{"PRJ"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			index, err := json.Marshal(map[string]any{"config": map[string]any{"metadata": map[string]string{bus.StreamIDMetadataKey: "private-a"}}, "state": map[string]any{"subjects": row.subjects, "first_seq": 1, "last_seq": 3}, "total": len(row.subjects), "cluster": map[string]any{"leader": "n1"}})
+			index, err := json.Marshal(map[string]any{"config": map[string]any{"name": "KV_" + bus.PrivateProjectsBucket, "metadata": map[string]string{bus.StreamIDMetadataKey: "private-a"}}, "state": map[string]any{"subjects": row.subjects, "first_seq": 1, "last_seq": 3}, "total": len(row.subjects), "cluster": map[string]any{"leader": "n1"}})
 			require.NoError(t, err)
 			replies := append([]string{info, string(index)}, row.messages...)
 			replies = append(replies, info)
@@ -137,18 +137,18 @@ func TestTransfersKeepTheirStoreAndSessionIdentity(t *testing.T) {
 
 func TestPrivateProjectsWithoutSyncedNeverCountAsWhole(t *testing.T) {
 	const info = `{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"first_seq":1,"last_seq":3},"cluster":{"leader":"n1"}}`
-	const index = `{"config":{"metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1},"first_seq":1,"last_seq":3},"total":1,"cluster":{"leader":"n1"}}`
+	const index = `{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1},"first_seq":1,"last_seq":3},"total":1,"cluster":{"leader":"n1"}}`
 	answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "$KV.envoy_private_projects.PRJ", "seq": 3, "data": []byte("123 committed")}})
 	require.NoError(t, err)
 	store := recordStore(t, info, index, string(answer), info)
 	got, err := store.ReadPrivateProjects(t.Context())
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrPrivateProjectsUnsynced)
 	require.Equal(t, PrivateProjects{}, got)
 }
 
 func TestAPrivateProjectPurgedDuringTheReadingLeavesNoShortList(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	info := string(snapshotInfo("private-a", 9))
+	info := string(snapshotInfo("KV_"+bus.PrivateProjectsBucket, "private-a", 9))
 	store := recordStore(t, info, privateProjectsIndex(9), missing, info,
 		privateProjectsMessage(t, "synced", 8, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info)
 	got, err := store.ReadPrivateProjects(t.Context())
@@ -158,7 +158,7 @@ func TestAPrivateProjectPurgedDuringTheReadingLeavesNoShortList(t *testing.T) {
 
 func TestPrivateProjectsNeverUseAnAnswerFromAFollower(t *testing.T) {
 	const info = `{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"first_seq":1,"last_seq":3},"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}}`
-	const index = `{"config":{"metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":3},"total":1,"cluster":{"leader":"n1"}}`
+	const index = `{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":3},"total":1,"cluster":{"leader":"n1"}}`
 	header := []byte("NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n")
 	answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "$KV.envoy_private_projects.synced", "seq": 3, "hdrs": header}})
 	require.NoError(t, err)

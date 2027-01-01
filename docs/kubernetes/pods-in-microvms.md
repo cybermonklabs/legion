@@ -201,11 +201,13 @@ The loader refuses it in every deployment, one that runs only gVisor pods and se
 A daemon of that release does not start on a file it refuses, so run that release's `legion config check` on the file before the rollout (`legion start --check-config` on a release from before that command).
 Where the check refuses the name, give that volume another name, in `volumes` and in each `volume_mounts` entry whose `volume` names it.
 The release that runs the controller's pod in the project's sandbox, the one with the entry for `dispatch://INFRA-4567` ("Rolling back", below), refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
-The path is now the daemon's own, where a microVM controller pod mounts the metadata endpoint's token (`ControllerWorkloadIdentityDir`, `names.go`).
-The loader reserves it in every deployment, one that runs only gVisor pods included (`legionMountPaths`, `manifest.go`), and refuses such a mount at boot:
+In that release the path is the daemon's own: a microVM controller pod mounts the metadata endpoint's token there.
+The loader of that release reserves it in every deployment, one that runs only gVisor pods included (`legionMountPaths`, `manifest.go`), and refuses such a mount at boot:
 `runtime.kubernetes.pod.volume_mounts[<i>].mount_path <path> overlaps /var/run/legion/workload-identity, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's`, where `<i>` is the mount's place in the list, from 0, and `<path>` is its `mount_path` (`CheckPod`, `operatorpod.go`).
 `legion config check` of that release shows the refusal, so run it on the file before the rollout.
 Where the check refuses the path, mount that volume at another path.
+The path is free again since the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), whose pod mounts that token in the roles directory.
+A deployment that mounts a volume there since then moves it to another path before it rolls back to a release that reserves the path.
 
 **Rolling back.**
 The release that adds the block is daemon API contract 151, whose entry in `packages/daemon/internal/api/version.go` is for `dispatch://INFRA-3729`.

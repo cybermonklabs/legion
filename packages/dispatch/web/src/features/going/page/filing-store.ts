@@ -1,8 +1,10 @@
 import type { RunContext, RunPlace } from "../plan-card/run-api";
+import type { ApprovalMode } from "../RunControls";
 
 export interface Filing {
   readonly context: RunContext;
   readonly login: string | undefined;
+  readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
   readonly project: string;
   readonly run: string;

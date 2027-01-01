@@ -122,14 +122,18 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	}
 }
 
-// TestPilotPaneRowTradesNothing writes rows as an older broker could have left them. The ordinary
-// trade reserves each fixed name first. The name's hold then expires before the fixed-name trade,
-// so only the pane rule can refuse it, with the same answer as an unregistered name.
+// TestPilotPaneRowTradesNothing writes rows as an older broker could have left them. The
+// unregistered trade reserves each fixed name first. The name's hold then expires before the
+// fixed-name trade, so only the pane rule can refuse it, with the same answer as an unregistered
+// name.
 func TestPilotPaneRowTradesNothing(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
 	daemon := kubernetes.Principal(daemonAccount)
-	var unregistered map[string]any
+	status, unregistered := f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), newKey(t))
+	if status != http.StatusBadRequest || unregistered["error"] != "invalid_grant" || unregistered["access_token"] != nil {
+		t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant and no access token", status, unregistered)
+	}
 	for _, row := range []struct {
 		name, machine, session string
 		trades                 bool
@@ -152,10 +156,6 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
 		if row.trades {
 			accessTokenOf(t, status, body)
-			status, unregistered = f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), key)
-			if status != http.StatusBadRequest || unregistered["error"] != "invalid_grant" || unregistered["access_token"] != nil {
-				t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant and no access token", status, unregistered)
-			}
 			continue
 		}
 		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
@@ -189,6 +189,45 @@ func TestFixedPaneRefusalPrecedesLookup(t *testing.T) {
 		if status, body := trade(fixed); status != wantStatus || !reflect.DeepEqual(body, wantBody) {
 			t.Errorf("fixed pane %s with its table unavailable = %d %v; want %d %v", fixed, status, body, wantStatus, wantBody)
 		}
+	}
+}
+
+// A name the pilot's machine registered before names were bound to a person (a
+// pane_session_registrars row with no person) belongs to the person the pilot's exchange entry
+// names, as such a name of any machine belongs to the person its entry names now, though the
+// pilot registers no pane itself. Another person's machine is refused by the name's row, or first
+// by its live binding where the pilot's pane holds it; a machine of the pilot's person registers
+// the name, which then records that person.
+func TestALegacyPaneNameOfThePilotsMachineBelongsToThePilotsPerson(t *testing.T) {
+	t.Parallel()
+	f := pilotFixtureWith(t, func(c *oauth.Config) { listsPaneRegistrars(c, daemonAccount, account) }, []kubernetes.AccountEntry{
+		{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+		{Account: account, Project: otherProject, Person: otherPerson},
+	})
+	pilot, daemon, other := google.Principal(signInMachine), kubernetes.Principal(daemonAccount), kubernetes.Principal(account)
+	const free, held = "legacy-pane-free", "legacy-pane-held"
+	if _, err := f.pool.Exec(t.Context(), `insert into pane_session_registrars (session_name, machine) values ($1, $3), ($2, $3)`, free, held, pilot); err != nil {
+		t.Fatalf("bind the names to the pilot's machine and no person: %v", err)
+	}
+	if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at, pane) values ($1, $2, now() + interval '1 day', true)`, held, pilot); err != nil {
+		t.Fatalf("bind %s to the pilot's pane: %v", held, err)
+	}
+	jkt := thumbprint(t, newKey(t))
+	for _, row := range []struct {
+		session string
+		bound   bool
+	}{{free, false}, {held, true}} {
+		var refused *oauthstore.PaneSessionHeldError
+		if stored, err := f.provider.RegisterPaneSession(t.Context(), other, row.session, jkt, 1); !errors.As(err, &refused) || refused.Person != person || refused.Bound != row.bound {
+			t.Errorf("%s's registration of %s = %+v, %v; want *oauthstore.PaneSessionHeldError naming %s with Bound %t", other, row.session, stored, err, person, row.bound)
+		}
+	}
+	if stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, free, jkt, 1); err != nil || !stored.Applied {
+		t.Fatalf("%s's registration of %s = %+v, %v; want it applied", daemon, free, stored, err)
+	}
+	var recorded string
+	if err := f.pool.QueryRow(t.Context(), `select coalesce(person, '') from pane_session_registrars where session_name = $1`, free).Scan(&recorded); err != nil || recorded != person {
+		t.Fatalf("after %s's registration %s records the person %q (%v), want %s", daemon, free, recorded, err, person)
 	}
 }
 
@@ -402,9 +441,8 @@ func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
 	pilotHasFixedHold(t, f, "after registration")
 	refused := func(trade string, form url.Values) {
 		t.Helper()
-		if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
-			t.Errorf("%s after the pilot's registration = %d %v; want 400 invalid_grant and no access token", trade, status, body)
-		}
+		status, body := f.exchange(t, form, newKey(t))
+		expectTrade(t, trade+" after the pilot's registration", status, body, http.StatusBadRequest, "invalid_grant", "")
 	}
 	other := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
 	refused("the earlier holder's trade", exchangeForm(f.podTokenOf(t, account, "prior-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession))
@@ -440,6 +478,9 @@ func pilotHasFixedHold(t *testing.T, f *signInFixture, when string) {
 	}
 }
 
+// TestTheSweepKeepsAHoldThatIsBeingRegistered runs a sweep while the transaction that makes a
+// claim permanent still holds its lock. Its first trade makes the provider's one-time reservation
+// pass, so no later exchange can restore a hold the sweep deleted.
 func TestTheSweepKeepsAHoldThatIsBeingRegistered(t *testing.T) {
 	t.Parallel()
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: project, Person: person}})
@@ -447,7 +488,7 @@ func TestTheSweepKeepsAHoldThatIsBeingRegistered(t *testing.T) {
 	f.registers(t, otherAccount, "other-pod", pilotSession)
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), key)
-	expectTrade(t, "unregistered pane", status, body, http.StatusBadRequest, "invalid_grant", "")
+	expectTrade(t, "unregistered pane trade, to initialize reservations", status, body, http.StatusBadRequest, "invalid_grant", "")
 	aged, err := f.pool.Exec(ctx, `update oauth_session_bindings set principal = $1, expires_at = now() - interval '1 second' where session = $2`,
 		kubernetes.Principal(otherAccount), pilotSession)
 	if err != nil || aged.RowsAffected() != 1 {
@@ -479,10 +520,8 @@ func TestTheSweepKeepsAHoldThatIsBeingRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	pilotHasFixedHold(t, f, "after the next sweep")
-	form := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
-	if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
-		t.Errorf("another account's trade after the sweep = %d %v; want 400 invalid_grant and no access token", status, body)
-	}
+	status, body = f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession), newKey(t))
+	expectTrade(t, "another account's trade after the sweep", status, body, http.StatusBadRequest, "invalid_grant", "")
 }
 
 // TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived checks the warning when a claim

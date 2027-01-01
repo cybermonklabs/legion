@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { type ApprovalMode, levelLine, RunControls, type RunLevel } from "./RunControls";
+import { type ApprovalMode, levelLine, modeNow, RunControls, type RunLevel } from "./RunControls";
 
 function Host({
   end,
@@ -15,18 +15,18 @@ function Host({
   readonly modes: ApprovalMode[];
 }) {
   const [level, setLevel] = useState<RunLevel>("standard");
-  const [mode, setMode] = useState<ApprovalMode>("ask");
+  const [mode, setMode] = useState<ApprovalMode | undefined>("ask");
   return (
     <RunControls
       controls={{
         level,
-        mode,
+        mode: modeNow(mode, { status: "pending" }),
         setLevel: (next) => {
           levels.push(next);
           setLevel(next);
         },
         setMode: (next) => {
-          modes.push(next);
+          if (next !== undefined) modes.push(next);
           setMode(next);
         },
       }}

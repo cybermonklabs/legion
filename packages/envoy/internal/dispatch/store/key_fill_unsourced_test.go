@@ -29,7 +29,7 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
-	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	for _, fill := range rowSecurityKeyFills() {
@@ -177,7 +177,7 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	requireRowSecurityExpectedKeys(t, catalog.database, catalog.tables)
@@ -235,7 +235,7 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
+			if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatalf("fill the keys beside an answer that waits: %v", err)
 			}
 			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
@@ -450,7 +450,7 @@ func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 	for kind, id := range map[string]string{"document": document, "comment": comment} {
 		plant(t, database, "embeddings", map[string]any{"kind": kind, "id": id, "text_snapshot": "words", "content_hash": "hash"})
 	}
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	contentWant(t, database, `select string_agg(kind || ' ' || coalesce(subject_project, '-') || ' ' || target_project_keys::text, ', ' order by kind) from embeddings where kind in ('document', 'comment')`,
@@ -526,4 +526,13 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from message_deliveries where message_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
 		t.Errorf("the delivery took the mark of its message: %t (%v), want true, or the count of 0 says nothing", took, err)
 	}
+}
+
+// UnsourcedRows names each table in which the ended key fill counted rows whose source is not there, with their number.
+func (s *Store) UnsourcedRows(ctx context.Context) (counted []string, err error) {
+	if err := s.Pool.QueryRow(ctx, `select array(select unsourced || ' rows of ' || table_name from public.key_fills
+		where unsourced > 0 and done_at is not null order by table_name)`).Scan(&counted); err != nil {
+		return nil, fmt.Errorf("read which rows the key fill left without their source: %w", err)
+	}
+	return counted, nil
 }

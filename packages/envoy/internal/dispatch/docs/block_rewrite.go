@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -20,7 +21,9 @@ type BlockEdit struct {
 // BlockRewrite is the text that makes block edits in the document itself: the whole document
 // after them, the token of the document they were read on, each edited block in document order,
 // the ids of the document's top-level blocks as they were read, the number of top-level blocks no
-// edit names, and each run of adjacent edited blocks, in document order.
+// edit names, and each run of adjacent edited blocks, in document order. IDs names, by the index of
+// a top-level block of Markdown, the id of the edited block it replaces, for each run that writes
+// as many blocks as it edits.
 type BlockRewrite struct {
 	Markdown string
 	Token    string
@@ -28,6 +31,7 @@ type BlockRewrite struct {
 	Order    []string
 	Kept     int
 	Runs     []RewrittenRun
+	IDs      map[int]string
 }
 
 // RewrittenBlock is one edited block of a BlockRewrite: its id, the Markdown it held when the
@@ -118,10 +122,15 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 		rewrite.Runs[index], current = written, expected
 	}
 	total, shift := rewrite.Kept, 0
+	rewrite.IDs = map[int]string{}
 	for index, place := range read.places {
-		rewrite.Runs[index].Written = place.first + shift
-		shift += rewrite.Runs[index].Blocks - (place.last - place.first + 1)
-		total += rewrite.Runs[index].Blocks
+		run := &rewrite.Runs[index]
+		run.Written = place.first + shift
+		shift += run.Blocks - (place.last - place.first + 1)
+		total += run.Blocks
+		for at := 0; run.Blocks == place.last-place.first+1 && at < run.Blocks; at++ {
+			rewrite.IDs[run.Written+at] = read.tree.Children[place.first+at].ID()
+		}
 	}
 	after, err := topLevelBlocks(current)
 	if err != nil {
@@ -135,6 +144,22 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 	}
 	rewrite.Markdown = current
 	return rewrite, nil
+}
+
+// WriteBlockRewrite writes the text of rewrite as WriteDocumentText writes a replacement, and each
+// block that replaces an edited block of its type keeps that block's id (BlockRewrite.IDs), so what
+// hangs on the id, as a comment, an ask or a link, stays on it.
+func WriteBlockRewrite(ctx context.Context, documents API, artifactID string, rewrite BlockRewrite, actor model.Actor, precondition *model.EditPrecondition) (WrittenText, error) {
+	return WriteDocumentText(context.WithValue(ctx, keptBlockIDsKey{}, rewrite.IDs), documents, artifactID, rewrite.Markdown, actor, nil, false, precondition)
+}
+
+type keptBlockIDsKey struct{}
+
+func writtenParser(ctx context.Context) uploadParser {
+	if kept, _ := ctx.Value(keptBlockIDsKey{}).(map[int]string); len(kept) != 0 {
+		return pmdoc.ParseWrittenKeeping(kept)
+	}
+	return pmdoc.ParseWritten
 }
 
 func canonicalBlocks(markdown string) (string, error) {

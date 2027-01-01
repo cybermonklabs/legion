@@ -13,8 +13,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -259,6 +262,220 @@ func TestHandoffReadsListNewestFirstAndRefuseWhatIsAbsent(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)
 		}
 	}
+}
+
+func TestPublicIssueHandoffsHideIdentitiesFromAnUnreadableExecutingTeam(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Public handoff owner", nil)
+	private := rig.Issue(t, apitest.PrivateTestProject, "Private executing team", nil)
+	rig.MakePrivate(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
+
+	const foreignAuthor = "private-handoff-author"
+	const foreignTitle = "Private handoff author's title"
+	const privateStep = "private-handoff-step"
+	const unknownSession = "unrecorded-handoff-session"
+	const body = `{"summary":"Public handoff body"}`
+	const privateBody = `{"summary":"Private owning issue's handoff body"}`
+	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	apitest.SeedExec(t, rig.Database, "place the executing step and the handoff's author in the private team",
+		`insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`, privateStep, foreignAuthor, apitest.PrivateTestProject)
+	apitest.SeedExec(t, rig.Database, "tie the step to the private project owner",
+		`insert into session_owners (session_id, login) values ($1, $2)`, privateStep, apitest.BrokerTestPerson)
+	apitest.SeedExec(t, rig.Database, "mark session projects complete",
+		`insert into session_projects_filled default values on conflict do nothing`)
+
+	plant := func(owner, phase, content, author, project string, title, step *string) string {
+		t.Helper()
+		var id string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			insert into handoffs (issue_key, phase, version, body, author, step_session)
+			values ($1, $2, 1, $3, jsonb_strip_nulls(jsonb_build_object(
+				'kind', 'session', 'id', $4::text, 'project', $5::text, 'proven', true,
+				'origin', case when $6::text is not null then jsonb_build_object('session_title', $6::text) end)), $7::text)
+			returning id::text`, owner, phase, content, author, project, title, step).Scan(&id); err != nil {
+			t.Fatalf("plant the %s handoff: %v", phase, err)
+		}
+		return id
+	}
+	implement := plant(issue, "implement", body, foreignAuthor, apitest.PrivateTestProject, new(foreignTitle), nil)
+	test := plant(issue, "test", body, daemon, apitest.BrokerTestProject, nil, new(privateStep))
+	privateHandoff := plant(private, "review", privateBody, foreignAuthor, apitest.PrivateTestProject, new(foreignTitle), nil)
+	checkStored := func() {
+		t.Helper()
+		if n := apitest.CountRows(t, rig.Database, `
+			select count(*) from handoffs where issue_key = $1 and body = $2 and (
+				(id = $3::uuid and author->>'id' = $4 and author->>'project' = $5 and author->'origin'->>'session_title' = $6 and step_session is null)
+				or (id = $7::uuid and author->>'id' = $8 and step_session = $9))`,
+			issue, body, implement, foreignAuthor, apitest.PrivateTestProject, foreignTitle, test, daemon, privateStep); n != 2 {
+			t.Fatalf("stored handoffs with the planted identities = %d, want 2", n)
+		}
+		if n := apitest.CountRows(t, rig.Database, `
+			select count(*) from handoffs where id = $1::uuid and issue_key = $2 and body = $3
+				and author->>'id' = $4 and author->>'project' = $5`,
+			privateHandoff, private, privateBody, foreignAuthor, apitest.PrivateTestProject); n != 1 {
+			t.Fatalf("stored handoffs of the private issue with the planted identity = %d, want 1", n)
+		}
+	}
+	checkStored()
+
+	check := func(t *testing.T, login string, granted bool) {
+		t.Helper()
+		get := func(t *testing.T, path string, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.WantStatus(t, "read "+path+" as "+login,
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login), status)
+		}
+		v1, v2 := "/api/v1/issues/"+issue+"/handoffs", "/api/v2/issues/"+issue+"/handoffs"
+		get(t, "/api/v2/issues/"+issue, http.StatusOK)
+		privateStatus := http.StatusNotFound
+		if granted {
+			privateStatus = http.StatusOK
+		}
+		get(t, "/api/v2/issues/"+private, privateStatus)
+
+		viewer, err := access.Resolve(t.Context(), rig.Database.Pool, model.Actor{
+			Kind: "user", ID: login, Credential: &model.Credential{Scopes: model.Scopes},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for session, want := range map[string]bool{privateStep: granted, unknownSession: false} {
+			var seen bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select `+access.SessionContentClause("$1::text", "$2"),
+				session, access.VisibilityArgument(viewer)).Scan(&seen); err != nil || seen != want {
+				t.Fatalf("conversation access to %q = %t, %v, want %t", session, seen, err, want)
+			}
+		}
+
+		wantIdentity := func(t *testing.T, row model.HandoffSummary) {
+			t.Helper()
+			switch row.ID {
+			case implement:
+				if granted {
+					if row.Author.ID != foreignAuthor || core.Deref(row.Author.Project) != apitest.PrivateTestProject ||
+						row.Author.Origin == nil || row.Author.Origin.SessionTitle != foreignTitle {
+						t.Errorf("approved author = %+v, want %s of %s with title %q", row.Author, foreignAuthor, apitest.PrivateTestProject, foreignTitle)
+					}
+				} else if want := (model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}); !reflect.DeepEqual(row.Author, want) {
+					t.Errorf("concealed author = %+v, want %+v", row.Author, want)
+				}
+			case test:
+				want := ""
+				if granted {
+					want = privateStep
+				}
+				if row.Author.ID != daemon || core.Deref(row.StepSession) != want || (!granted && row.StepSession != nil) {
+					t.Errorf("public author = %q, step_session = %q (present %t), want author %q and step_session %q",
+						row.Author.ID, core.Deref(row.StepSession), row.StepSession != nil, daemon, want)
+				}
+			default:
+				t.Fatalf("unexpected handoff: %+v", row)
+			}
+		}
+		wantList := func(t *testing.T, rows []model.HandoffSummary) {
+			t.Helper()
+			ids := handoffIDs(rows)
+			sort.Strings(ids)
+			want := []string{implement, test}
+			sort.Strings(want)
+			if !reflect.DeepEqual(ids, want) {
+				t.Fatalf("public handoffs = %v, want %v", ids, want)
+			}
+			for _, row := range rows {
+				wantIdentity(t, row)
+			}
+		}
+		t.Run("v1-list", func(t *testing.T) {
+			wantList(t, apitest.DecodeBody[[]model.HandoffSummary](t, get(t, v1, http.StatusOK)))
+		})
+		t.Run("v2-list", func(t *testing.T) {
+			page := apitest.DecodeBody[core.PageForTest[model.HandoffSummary]](t, get(t, v2, http.StatusOK))
+			if page.Total != 2 {
+				t.Fatalf("total = %d, want 2", page.Total)
+			}
+			wantList(t, page.Items)
+		})
+		t.Run("v1-latest", func(t *testing.T) {
+			for phase, id := range map[string]string{"implement": implement, "test": test} {
+				row := apitest.DecodeBody[model.Handoff](t, get(t, v1+"/"+phase+"/latest", http.StatusOK))
+				if row.ID != id || row.Body != body {
+					t.Fatalf("latest %s handoff = %+v, want %s with its public body", phase, row, id)
+				}
+				wantIdentity(t, row.HandoffSummary)
+			}
+			missing := get(t, v1+"/review/latest", http.StatusNotFound)
+			if code := apitest.ResponseCode(t, missing); code != "HANDOFF_NOT_FOUND" {
+				t.Fatalf("missing phase = %s, want HANDOFF_NOT_FOUND", code)
+			}
+		})
+		t.Run("v2-latest", func(t *testing.T) {
+			for phase, id := range map[string]string{"implement": implement, "test": test, "review": ""} {
+				path := v2 + "?phase=" + phase + "&sort=-version&limit=1&include=body"
+				page := apitest.DecodeBody[core.PageForTest[model.Handoff]](t, get(t, path, http.StatusOK))
+				if id == "" {
+					if page.Total != 0 || len(page.Items) != 0 {
+						t.Fatalf("missing phase = %+v, want an empty page", page)
+					}
+					continue
+				}
+				if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != id || page.Items[0].Body != body {
+					t.Fatalf("latest %s handoff = %+v, want %s with its public body", phase, page, id)
+				}
+				wantIdentity(t, page.Items[0].HandoffSummary)
+			}
+		})
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version+"-by-id", func(t *testing.T) {
+				path := "/api/" + version + "/handoffs/"
+				for _, id := range []string{implement, test} {
+					row := apitest.DecodeBody[model.Handoff](t, get(t, path+id, http.StatusOK))
+					if row.ID != id || row.Body != body {
+						t.Fatalf("handoff %s = %+v, want its public body", id, row)
+					}
+					wantIdentity(t, row.HandoffSummary)
+				}
+				missing := get(t, path+"00000000-0000-0000-0000-000000000001", http.StatusNotFound)
+				if code, _ := testserver.RefusalOf(t, missing); code != "HANDOFF_NOT_FOUND" {
+					t.Fatalf("missing handoff = %s, want HANDOFF_NOT_FOUND", code)
+				}
+			})
+			t.Run(version+"-private-owner-by-id", func(t *testing.T) {
+				path := "/api/" + version + "/handoffs/"
+				if granted {
+					row := apitest.DecodeBody[model.Handoff](t, get(t, path+privateHandoff, http.StatusOK))
+					if row.ID != privateHandoff || row.IssueKey != private || row.Body != privateBody || row.Author.ID != foreignAuthor {
+						t.Fatalf("handoff of the private issue = %+v, want %s on %s with its body and author", row, privateHandoff, private)
+					}
+					return
+				}
+				missing := get(t, path+"00000000-0000-0000-0000-000000000001", http.StatusNotFound)
+				want, _ := testserver.RefusalOf(t, missing)
+				if want != "HANDOFF_NOT_FOUND" {
+					t.Fatalf("unknown handoff = %s, want HANDOFF_NOT_FOUND", want)
+				}
+				denied := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+privateHandoff, nil, login)
+				if denied.Code != missing.Code {
+					t.Fatalf("handoff of the private issue = %d %s, want %d %s as for an unknown handoff",
+						denied.Code, denied.Body.String(), missing.Code, want)
+				}
+				if code, _ := testserver.RefusalOf(t, denied); code != want {
+					t.Fatalf("handoff of the private issue = %s, want %s as for an unknown handoff", code, want)
+				}
+			})
+		}
+	}
+	t.Run("granted", func(t *testing.T) { check(t, apitest.ListedPerson, true) })
+	t.Run("never-granted", func(t *testing.T) { check(t, apitest.SightOutsider, false) })
+	apitest.AccessWrite(t, rig.Database, "revoke the reader's access to the executing team", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject,
+			access.PrincipalPerson, apitest.ListedPerson, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+		return err
+	})
+	t.Run("revoked", func(t *testing.T) { check(t, apitest.ListedPerson, false) })
+	checkStored()
 }
 
 // A closed issue refuses a handoff write with 409 ISSUE_CLOSED, and its handoffs still read.

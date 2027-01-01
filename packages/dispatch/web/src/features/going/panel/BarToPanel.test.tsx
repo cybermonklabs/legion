@@ -11,11 +11,11 @@ import {
   give,
   openShell,
   panel,
-  runsStarted,
   type Shell,
   searchBox,
+  startsSent,
   typeInBar,
-} from "./panel-fixture";
+} from "../plan-card/plan-bar-fixture";
 
 const QUESTION = "what is open on DEMO-1";
 
@@ -54,7 +54,7 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
     expect(shell.onBarClose).toHaveBeenCalled();
     expect(bar()).toBeNull();
     expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
-    expect(runsStarted(shell)).toEqual([
+    expect(startsSent(shell)).toEqual([
       {
         context: {
           block: "",
@@ -68,8 +68,26 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
         },
         level: "standard",
         line: "ask",
+        mode: "ask",
         words: QUESTION,
       },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the approval mode chosen in the bar goes with the words to the panel, as the run may settle into a plan", async () => {
+  const shell = openShell();
+  try {
+    await typeInBar(shell, QUESTION);
+    await shell.user.click(screen.getByRole("button", { name: /Approvals/u }));
+    await shell.user.click(screen.getByRole("radio", { name: /^Auto-review/u }));
+    await shell.user.click(screen.getByRole("combobox", { name: "Search" }));
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(startsSent(shell)).toEqual([
+      expect.objectContaining({ line: "ask", mode: "auto_review", words: QUESTION }),
     ]);
   } finally {
     shell.restore();
@@ -84,7 +102,7 @@ test("words that find nothing and ask for no change go to the panel on Enter", a
     expect(within(panel()).getByTestId("plan-run").textContent).toContain(
       "draft a polite reply to the vendor"
     );
-    const asked = runsStarted(shell).map((one) => (one as { line: string; words: string }).line);
+    const asked = startsSent(shell).map((one) => (one as { line: string; words: string }).line);
     expect(asked).toEqual(["ask"]);
   } finally {
     shell.restore();
@@ -97,7 +115,7 @@ test("Enter on a change still plans in the bar, not in the panel", async () => {
     await startInTheBar(shell, "set DEMO-15 to P1");
     expect(bar()).not.toBeNull();
     expect(screen.queryByTestId("going-side-panel")).toBeNull();
-    expect(runsStarted(shell).map((one) => Reflect.get(one as object, "line"))).toEqual(["do"]);
+    expect(startsSent(shell).map((one) => Reflect.get(one as object, "line"))).toEqual(["do"]);
   } finally {
     shell.restore();
   }
@@ -129,7 +147,7 @@ test("Open in panel on the answer card closes the bar and runs the question at t
     await flush();
     expect(bar()).toBeNull();
     expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
-    expect(runsStarted(shell).map((one) => Reflect.get(one as object, "line"))).toEqual(["ask"]);
+    expect(startsSent(shell).map((one) => Reflect.get(one as object, "line"))).toEqual(["ask"]);
   } finally {
     shell.restore();
   }
@@ -159,7 +177,7 @@ test("Keep at the side brings every turn of the bar's conversation to the panel"
     await shell.user.paste("and DEMO-16");
     await shell.user.keyboard("{Enter}");
     await flush();
-    expect(runsStarted(shell)).toHaveLength(2);
+    expect(startsSent(shell)).toHaveLength(2);
     await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
     await flush();
     expect(bar()).toBeNull();

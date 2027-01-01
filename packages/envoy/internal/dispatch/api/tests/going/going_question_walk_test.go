@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -46,7 +47,7 @@ func TestEveryReadOfTheCatalogueIsReachableFromWordsOrSaysWhyNot(t *testing.T) {
 		}
 		walked++
 		reads := changeplan.QuestionReads(catalogue, changeplan.Request{Words: "what does Dispatch hold on " + operation.Says(),
-			Issue: "FERRY-7", Project: "FERRY", Session: "s-1", Person: "ana@example.com", Now: now})
+			Page: going.Page{Issue: "FERRY-7", Project: "FERRY", Session: "s-1"}, Person: "ana@example.com", Now: now})
 		source := &walkSource{route: operation.Name}
 		why := walkWhy(t, catalogue, reads, source, operation)
 		reason, declared := questionReadsLeftOut[operation.Name]
@@ -157,6 +158,6 @@ func (s *walkSource) Issue(context.Context, string) (string, bool, error) {
 	return "Ferry timetable for winter", true, nil
 }
 
-func (s *walkSource) Projects() []string { return []string{"FERRY Ferry"} }
+func (s *walkSource) Projects() ([]string, bool) { return []string{"FERRY Ferry"}, true }
 
 var _ question.ReadSource = (*walkSource)(nil)

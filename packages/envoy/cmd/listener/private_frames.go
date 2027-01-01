@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -28,7 +30,15 @@ func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame 
 	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) {
 		return framePasses()
 	}
-	return privateFrameVerdict(m.privateScope(sessionID), m.private.visibilityList(), checkedCopyScope(sessionID, origin, frame))
+	held, private := m.privateScope(sessionID), m.private.visibilityList()
+	verdict := privateFrameVerdict(held, private, checkedCopyScope(sessionID, origin, frame))
+	verdict.unnamedRole = verdict.reason == withheldPrivateProject && unnamedPrivateRole(held, private, frame.Role())
+	return verdict
+}
+
+func unnamedPrivateRole(held mailAccess, private visible.PrivateList, role string) bool {
+	project, _ := contracts.ParseRoleClaimKey(role)
+	return held.known && slices.Contains(private.Projects, project) && !slices.Contains(held.receives, project)
 }
 
 func privateFrameVerdict(held mailAccess, private visible.PrivateList, scope copyScope) frameVerdict {

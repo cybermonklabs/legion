@@ -486,7 +486,7 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 	}
 	slog.Error("dispatch: a refusal body was not sent because it does not name its code", fields...)
 	if policy := policyOfRequest(r); policy != nil {
-		report(r, policy, Violation{Route: policy.Route, Scope: scopeOfRequest(r), Code: code, Detail: problem})
+		policy.Hooks.afterUnsentBody(r, policy.Route, scopeOfRequest(r), code, problem)
 	}
 }
 

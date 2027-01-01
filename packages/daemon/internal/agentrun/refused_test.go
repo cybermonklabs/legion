@@ -95,6 +95,7 @@ func TestTheAgentHearsOfARefusalOnlyAfterTheTurnThatRuns(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.wrap = answersAtOnce
 				finish := make(chan struct{})
 				r.savesIn("Do it.", finish)
 				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
@@ -273,12 +274,13 @@ func TestARefusalIsNotFinalBeforeTheJournalOwesItToTheAgent(t *testing.T) {
 	})
 }
 
-func TestTheDaemonHearsOnceOfARefusalThatOnlyTheCommandGot(t *testing.T) {
+func TestTheDaemonHearsOfARefusalThatOnlyTheCommandGotUnlessTheAttemptCounts(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ corrected, ends, unsaved bool }{
 		"and no other report counts":                           {},
 		"and the next report counts":                           {corrected: true},
 		"and the agent ends while the daemon is away":          {ends: true},
+		"and the next report counts after the agent ended":     {corrected: true, ends: true},
 		"and the agent ends in a turn that no journal can end": {ends: true, unsaved: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -332,10 +334,14 @@ func TestTheDaemonHearsOnceOfARefusalThatOnlyTheCommandGot(t *testing.T) {
 						heard = append(heard, said.Report.Key)
 					}
 				}
-				if len(heard) != 1 || heard[0] != refused || r.goesOn() == tc.ends {
-					t.Fatalf("the daemon heard of the refusals %q in %q, and the launcher goes on: %t; want one of the report %s", heard, r.daemon.reports, r.goesOn(), refused)
+				want := []string{refused}
+				if tc.corrected {
+					want = nil
 				}
-				if tc.corrected && (r.keeps(refused) || r.keeps(next)) {
+				if !slices.Equal(heard, want) || r.goesOn() == tc.ends {
+					t.Fatalf("the daemon heard of the refusals %q in %q, and the launcher goes on: %t; want %q", heard, r.daemon.reports, r.goesOn(), want)
+				}
+				if tc.corrected && !tc.ends && (r.keeps(refused) || r.keeps(next)) {
 					t.Fatalf("the refused report is kept: %t, and the one that counts: %t, want neither", r.keeps(refused), r.keeps(next))
 				}
 			})

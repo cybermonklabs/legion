@@ -77,7 +77,10 @@ test("the Go standing response preserves the states and tiles for 1000 generated
         return result({
           check_words_moved: (bits & 4) !== 0,
           commit_sha: (bits & 16) !== 0 ? String((bits >>> 6) & 3) : "",
-          commit_stands: { answer: (bits & 32) !== 0 ? "at_basis" : "other_commit" },
+          commit_stands: {
+            answer: (bits & 32) !== 0 ? "at_basis" : "other_commit",
+            basis: { kind: "pull_request", merged: (bits & 80) === 80 },
+          },
           created_at: new Date((8 - row) * 1000).toISOString(),
           id: String(row),
           not_counted: (bits & 2) !== 0 ? "other_deploy" : "",

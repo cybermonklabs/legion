@@ -129,7 +129,7 @@ func CreateAdviceIssue(t *testing.T, handler http.Handler, project, title string
 	if spec != nil {
 		body["spec"] = *spec
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
 	}

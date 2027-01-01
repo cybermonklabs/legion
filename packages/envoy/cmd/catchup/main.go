@@ -83,7 +83,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "usage: %s\n\nWrite the presence of each session that sends a heartbeat.\nThe program reads only these settings:\n\n", name)
+	fmt.Fprintf(w, "usage: %s\n\nWrite the presence of each session that sends a heartbeat, keep the list of what it follows, and say what mail is new.\nThe program reads only these settings:\n\n", name)
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, row := range catchup.Settings() {
 		fmt.Fprintf(table, "  %s\t%s (default: %s; %s)\n", row.Name, row.Description, row.Default, row.RuleText)

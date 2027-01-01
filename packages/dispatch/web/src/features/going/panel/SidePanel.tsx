@@ -1,4 +1,4 @@
-import { Button, IconButton, Kbd } from "@legion/design/ui";
+import { Button, COMPACT_SECONDARY, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type CSSProperties,
@@ -12,30 +12,17 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { useFitTextarea } from "../../../hooks/useFitTextarea";
-import { newSendKey } from "../../../lib/send-key";
-import { bgTransparent, focusWithinBorder, textPrimaryOnSurface } from "../../../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  dangerText,
-  secondaryButtonCompact,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../../../theme/shell-classes";
+import { textPrimaryOnSurface } from "../../../theme/classes";
+import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { askOpenRun } from "../open-ask";
+import { BarBox, BoxFoot } from "../../search/BarBox";
+import { HISTORY_PATH } from "../history/history-route";
+import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
 import { QueuedWords } from "../plan-card/QueuedWords";
-import { startChangeRun } from "../plan-card/run-api";
-import { type KeptRun, keepRun } from "../plan-card/run-store";
+import { keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
-import { usePlanBar } from "../plan-card/usePlanBar";
-import { errorWords } from "../plan-card/useRun";
-import { RunControls } from "../RunControls";
+import { type BarHint, usePlanBar } from "../plan-card/usePlanBar";
 import { usePanelCovers } from "./panel-covers";
 import {
   askInPanel,
@@ -55,15 +42,13 @@ export const PANEL_ID = "going-side-panel";
 
 const PAGE_ID = "main-content";
 
-const HISTORY_PATH = "/command-bar";
-
 const ASK_PLACEHOLDER = "Ask a follow-up…";
+
+const SEND_HINT: BarHint = { enter: true, words: "to send" };
 
 const FIRST_PLACEHOLDER = "Ask a question, or say what to change…";
 
 const FIRST_WORDS = "Ask a question, or say what to change.";
-
-const START_FAILED = "Dispatch could not start the question.";
 
 const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
@@ -101,8 +86,6 @@ function PanelBody({
   const login = useQuery(whoAmIQuery()).data?.login;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const taken = useRef<string | undefined>(undefined);
-  const [failed, setFailed] = useState<string | undefined>(undefined);
-  const [retry, setRetry] = useState<(() => void) | undefined>(undefined);
   const [firstDraft, setFirstDraft] = useState("");
   const follow = useFollowInPlace();
   const runView = useRunView();
@@ -123,8 +106,22 @@ function PanelBody({
     typed: "",
     words: "",
   });
+  const handOff = useRef(changeBar.handOff);
+  handOff.current = changeBar.handOff;
+  useEffect(() => {
+    panelHandsBack(() => {
+      const run = panelState().open ? handOff.current?.() : undefined;
+      if (run === undefined) return undefined;
+      keepRun(run);
+      closePanel();
+      return run.id;
+    });
+    return () => panelHandsBack(undefined);
+  }, []);
   const taking = state.taking;
   const setLevel = changeBar.controls?.setLevel;
+  const setMode = changeBar.controls?.setMode;
+  const askInBar = changeBar.ask;
   const shownId = changeBar.turns?.id;
   const earlierKey = changeBar.turns?.earlier.join("\n") ?? "";
   const shownPlace = changeBar.place;
@@ -142,8 +139,6 @@ function PanelBody({
     if (taking === undefined || taken.current === taking.key) return;
     if (taking.kind === "ask" && login === undefined) return;
     taken.current = taking.key;
-    setFailed(undefined);
-    setRetry(undefined);
     if (taking.kind === "run") {
       keepRun(taking.run);
       askOpenRun(taking.run.id, "panel");
@@ -151,63 +146,34 @@ function PanelBody({
     }
     if (login === undefined) return;
     setLevel?.(taking.level);
-    const ask = (key: string) => {
-      startChangeRun(
-        {
-          context: taking.place.context,
-          continues: undefined,
-          key,
-          level: taking.level,
-          line: taking.line,
-          words: taking.words,
-        },
-        login
-      ).then(
-        (made) => {
-          const kept: KeptRun = {
-            draft: "",
-            id: made.id,
-            login,
-            place: taking.place,
-            typed: taking.words,
-          };
-          keepRun(kept);
-          askOpenRun(made.id, "panel");
-        },
-        (error: unknown) => {
-          setFailed(errorWords(error, START_FAILED));
-          setRetry(() => () => {
-            setFailed(undefined);
-            setRetry(undefined);
-            ask(newSendKey());
-          });
-        }
-      );
-    };
-    ask(newSendKey());
-  }, [login, setLevel, taking]);
+    setMode?.(taking.mode);
+    askInBar({
+      level: taking.level,
+      line: taking.line,
+      mode: taking.mode,
+      place: taking.place,
+      words: taking.words,
+    });
+  }, [askInBar, login, setLevel, setMode, taking]);
 
   const wide = state.width === "wide";
   const covers = usePanelCovers();
   const title = headOf(taking, changeBar.head?.first ?? changeBar.head?.title);
   const box = changeBar.box;
-  const starts = box === undefined && (taking === undefined || failed !== undefined);
+  const starts = box === undefined && taking === undefined;
   const boxValue = box?.value ?? firstDraft;
-  useFitTextarea(inputRef, boxValue);
   const askFirst = () => {
     const words = firstDraft.trim();
     if (words === "") return;
     setFirstDraft("");
-    askInPanel({ level: changeBar.controls?.level, line: "do", place: scope.place, words });
+    askInPanel({
+      level: changeBar.controls?.level,
+      line: "do",
+      mode: changeBar.controls?.mode.sent,
+      place: scope.place,
+      words,
+    });
   };
-  const enterHint =
-    box?.hint.enter === false ? (
-      box.hint.words
-    ) : (
-      <>
-        <Kbd>Enter</Kbd> {box?.hint.words ?? "to send"}
-      </>
-    );
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) return;
     if (changeBar.onKeyDown(event)) return;
@@ -243,7 +209,7 @@ function PanelBody({
           {title}
         </h2>
         <Link
-          className={`inline-flex items-center no-underline ${secondaryButtonCompact}`}
+          className={`inline-flex items-center no-underline ${COMPACT_SECONDARY}`}
           onClick={() => {
             if (covers) closePanel();
           }}
@@ -268,73 +234,31 @@ function PanelBody({
       <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-3xl" : ""}`}>
         {changeBar.view === undefined || runView === undefined ? (
           <p className={`flex-1 p-3 text-sm ${textMutedOnSurface}`} role="status">
-            {failed ?? (taking === undefined ? FIRST_WORDS : "Asking…")}
+            {taking === undefined ? FIRST_WORDS : "Asking…"}
           </p>
         ) : (
           <div className="relative flex min-h-0 flex-1 flex-col">
             <runView.RunView {...changeBar.view} />
-            <NewReply onClick={changeBar.newReply} />
+            <NewReply reply={changeBar.newReply} />
           </div>
         )}
         <QueuedWords queued={changeBar.queued} />
-        {failed === undefined || retry === undefined ? null : (
-          <div className="flex items-center gap-2 px-3">
-            <p className={`min-w-0 flex-1 text-sm ${dangerText}`} role="alert">
-              {failed}
-            </p>
-            <Button onClick={retry} variant="secondary">
-              Try again
-            </Button>
-          </div>
-        )}
         <div className={`shrink-0 border-t p-3 ${borderDefault}`}>
-          <div
-            className={`flex min-w-0 items-start gap-1 rounded-lg border p-1 ${borderStrong} ${surfaceBg} ${focusWithinBorder}`}
-          >
-            <span className="flex min-h-[30px] shrink-0 items-center self-start">
-              <span
-                className={`inline-flex max-w-40 items-center truncate rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`}
-                data-testid="going-panel-chip"
-              >
-                {scope.chip}
-              </span>
-            </span>
-            {/* biome-ignore lint/plugin/native-control: the panel's box runs to several lines and sits inside the bar's frame; the shared Textarea takes no such class. */}
-            <textarea
-              aria-label="Ask the command bar"
-              className={`max-h-[calc(8lh+8px)] min-h-[30px] min-w-0 flex-1 resize-none overflow-y-auto px-2 py-1 text-sm leading-prose outline-none field-sizing-content ${bgTransparent} ${textPrimaryOnSurface}`}
-              onChange={(event) =>
-                box === undefined
-                  ? setFirstDraft(event.target.value)
-                  : box.onChange(event.target.value)
-              }
-              onKeyDown={onKeyDown}
-              placeholder={box?.placeholder ?? (starts ? FIRST_PLACEHOLDER : ASK_PLACEHOLDER)}
-              ref={inputRef}
-              rows={1}
-              spellCheck={false}
-              value={boxValue}
-            />
-            {changeBar.stop === undefined ? null : (
-              <span className="flex min-h-[30px] shrink-0 items-center self-start">
-                <Button
-                  onClick={changeBar.stop}
-                  onMouseDown={(event) => event.preventDefault()}
-                  variant="secondary-compact"
-                >
-                  Stop
-                </Button>
-              </span>
-            )}
-          </div>
-          {changeBar.controls === undefined ? (
-            <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>{enterHint}</p>
-          ) : (
-            <RunControls
-              controls={changeBar.controls}
-              end={<span className={`text-xs ${textMutedOnSurface}`}>{enterHint}</span>}
-            />
-          )}
+          <BarBox
+            inputRef={inputRef}
+            label="Ask the command bar"
+            onChange={box === undefined ? setFirstDraft : box.onChange}
+            onKeyDown={onKeyDown}
+            onStop={changeBar.stop}
+            placeholder={box?.placeholder ?? (starts ? FIRST_PLACEHOLDER : ASK_PLACEHOLDER)}
+            scope={
+              scope.place.scope === undefined
+                ? undefined
+                : { scope: scope.place.scope, widen: undefined }
+            }
+            value={boxValue}
+          />
+          <BoxFoot controls={changeBar.controls} hint={box?.hint ?? SEND_HINT} />
         </div>
       </div>
     </aside>

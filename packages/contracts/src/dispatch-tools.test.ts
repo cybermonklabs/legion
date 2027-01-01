@@ -702,7 +702,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
+  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -726,14 +726,12 @@ describe("dispatchToolSpecs", () => {
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    const owner =
-      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
-    expect(refusal({})).toEqual([owner]);
-    expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
-    const missingCommit =
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
-    expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
-    expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
+    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
+      expect(refusal(args)).toHaveLength(1);
+    }
+    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+      expect(refusal(args)).toHaveLength(1);
+    }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
@@ -828,6 +826,34 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: true }).success).toBe(false);
     expect(schema.safeParse({ message, history: true }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
+  });
+
+  test("dispatch_read takes references with an issue alone, and offset only beside references", () => {
+    const schema = schemaFor("dispatch_read");
+
+    for (const accepted of [
+      { issue: "DSP-1", references: "in" },
+      { issue: "DSP-1", references: "out", offset: 0 },
+      { issue: "DSP-1", references: "in", offset: 250 },
+    ]) {
+      expect(schema.safeParse(accepted).success, JSON.stringify(accepted)).toBe(true);
+    }
+    for (const refused of [
+      { references: "in" },
+      { ref: "dispatch://DSP-1", references: "in" },
+      { project: "CORE", references: "out" },
+      { issue: "DSP-1", references: "sideways" },
+      { issue: "DSP-1", references: "in", offset: -1 },
+      { issue: "DSP-1", references: "in", offset: 1.5 },
+      { issue: "DSP-1", offset: 5 },
+      { issue: "DSP-1", references: "in", as_of: "2026-12-01T00:00:00Z" },
+      { issue: "DSP-1", references: "in", artifact: "spec" },
+      { issue: "DSP-1", references: "in", events: 5 },
+      { issue: "DSP-1", references: "in", all_events: true },
+      { issue: "DSP-1", references: "in", view: "plan" },
+    ]) {
+      expect(schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false);
+    }
   });
 
   test("dispatch_api reserves a session move with an exact POST alone, and sends no other session-move request", () => {

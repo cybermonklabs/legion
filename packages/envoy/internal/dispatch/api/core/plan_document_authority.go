@@ -2,12 +2,10 @@ package core
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -85,27 +83,34 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 		return err
 	}
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
-	if !managed {
+	if err != nil || !managed {
 		return err
 	}
 	issue := *artifact.IssueKey
-	if err == nil {
-		elsewhere, lockErr := lockPlanHolder(ctx, tx, issue)
-		if lockErr != nil {
-			return lockErr
-		}
-		if elsewhere {
-			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
-		}
+	elsewhere, err := lockPlanHolder(ctx, tx, issue)
+	if err != nil || !elsewhere {
+		return err
 	}
-	var refusal *apicode.Refused
-	if RequestAPIVersion(r) == ApiV1 && errors.As(err, &refusal) {
-		switch refusal.Code {
-		case apicode.RunReportForbidden:
-			return Errorf(apicode.RoleHolderForbidden, "%s", refusal.Message)
-		case apicode.RunReportConflict:
-			return Errorf(apicode.StateStale, "%s", refusal.Message)
-		}
-	}
-	return err
+	return requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 }
+
+// PlanDocumentWriteText says, for a v1 route description, which writer RequirePlanDocumentWrite
+// admits to a managed plan document, then PlanDocumentChecksText. ManagedPlanDocument manages a
+// document once a take of the issue's plan task has stored the task's slot, and DocumentPlays also
+// counts a document with no role under the plan role's slug. write names the route's write, such
+// as "An edit of", and opens the text.
+func PlanDocumentWriteText(write string) string {
+	return write + " the plan document of an issue whose plan task has been taken needs the plan holder's current architect, " +
+		"on its own proven session in the holding team's project. The plan document is the document in the plan role, " +
+		"a document that is not retired, has no role and has the slug " + model.RoleDocumentSlugs[model.ArtifactRolePlan] +
+		", or the document of the issue's newest plan. " + PlanDocumentChecksText
+}
+
+// PlanDocumentChecksText gives, in RequireTaskPlanSelection's order, the codes a v1 write to a
+// managed plan document gets.
+const PlanDocumentChecksText = "After checking project scope, Dispatch checks plan authority as follows. " +
+	"A plan task with no current holder is 409 STATE_STALE. An inactive holding issue, or a team run of another issue " +
+	"that no longer holds a current grant for the plan task of its own issue, is 403 ROLE_HOLDER_FORBIDDEN. A holding " +
+	"issue with no proven current architect is also 403 ROLE_HOLDER_FORBIDDEN. After those checks pass, a team grant " +
+	"at another attempt than the one the plan task's grant recorded is 409 STATE_STALE. Last, a writer other than " +
+	"that architect is 403 ROLE_HOLDER_FORBIDDEN."

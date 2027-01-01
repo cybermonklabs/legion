@@ -17,10 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -215,10 +214,10 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 // receipt is owed by a relay of its delivery intent, and this attempt has none, but the answer is
 // not lost and the reply is not refused for the life of the comment.
 //
-// A client that gives up no longer strands the attempt - a request's own send outlives its
-// connection - so the row a dead sender leaves is written here directly, and nothing in this
-// process sends attempt 2: the listener takes the one send of the comment's creation, which the
-// row checks once the session has answered.
+// A client that gives up strands no attempt, since a request's own send outlives its connection. So
+// the row a dead sender leaves is written here directly, and nothing in this process sends attempt
+// 2: the listener takes the one send of the comment's creation, which the row checks once the
+// session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -295,7 +294,7 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 			}
 			want := strings.Join(slices.Repeat([]string{attempt}, row.lines), " | ")
 			if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, target, 1); receipts != want {
-				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q", receipts, want)
+				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q; another sender claimed the attempt: %t", receipts, want, row.taken)
 			}
 			if sent := listener.SentTo(session); len(sent) != row.sends {
 				t.Fatalf("the listener took %d sends, want %d", len(sent), row.sends)

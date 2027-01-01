@@ -54,8 +54,8 @@ func newReferenceRowsKindsSeed(t *testing.T) (http.Handler, string, string) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
-	issue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Kinds read"}, "alice").Key
-	child := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Its child", "parent": issue}, "alice").Key
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Kinds read"}, "alice").Key
+	child := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Its child", "parent": issue}, "alice").Key
 	return handler, issue, "child_of issue/" + child
 }
 
@@ -127,7 +127,7 @@ func TestReferencedByRoutesRefuseASessionOtherThanTheCredentialProved(t *testing
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, rig.Handler, "ACME")
-	reference := "dispatch://" + apitest.CreateAdvancingIssue(t, rig.Handler, map[string]any{"project": "ACME", "title": "Session read"}, "alice").Key
+	reference := "dispatch://" + apitest.CreateIssue(t, rig.Handler, map[string]any{"project": "ACME", "title": "Session read"}, "alice").Key
 	caller := testserver.NewBrokerCaller(t)
 	for _, person := range []bool{false, true} {
 		token := fmt.Sprintf("a-token-that-reads-the-list-as-a-person-%t", person)

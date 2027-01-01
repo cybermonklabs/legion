@@ -1,8 +1,11 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
@@ -26,7 +31,8 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	}
 	active.login = NewAgentLogin(m, command)
 	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `
-		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD" >>"$1/starts"
+		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD $AGENT_ACP_STATE_DIR" >>"$1/starts"
+		echo kept >>"$AGENT_ACP_STATE_DIR/own"
 		date +%s%N >>"$1/times"
 		sleep 600 &
 		echo $! >>"$1/children"
@@ -57,10 +63,17 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := <-agent
+	state := filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), "agent", "beside")
+	if own, err := os.ReadFile(filepath.Join(state, "own")); err != nil || string(own) != "kept\nkept\n" {
+		t.Errorf("the programs' own directory holds %q (%v), want what both starts wrote", own, err)
+	}
+	if info, err := os.Stat(state); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the programs' own directory is %v (%v), want one that no other user opens", info, err)
+	}
 	if !slices.Contains(settings.Environment, "TEST_MODEL_KEY=the-key-of-the-model") {
 		t.Error("the agent itself does not have the key of its model")
 	}
-	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory}, " ") + "\n"
+	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory, state}, " ") + "\n"
 	if string(starts) != want+want {
 		t.Errorf("the program beside the agent saw\n%swant twice\n%s", starts, want)
 	}
@@ -97,6 +110,116 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	}
 }
 
+func TestBesideOutlivesTheRun(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		spawns bool
+		script string
+		passed bool
+		atMost time.Duration
+	}{
+		"exits":       {spawns: true, script: `while [ ! -e "$1/returned" ]; do sleep 0.01; done; sleep 0.2; : >"$1/passed"`, passed: true, atMost: besideLeaves},
+		"stays":       {spawns: true, script: `sleep 600; : >"$1/passed"`, atMost: agentEndBound},
+		"no agent":    {script: `sleep 600; : >"$1/passed"`, atMost: besideLeaves},
+		"starts once": {spawns: true, script: `echo $$ >>"$1/starts"; while [ ! -e "$1/returned" ]; do sleep 0.01; done; : >"$1/passed"; exit 3`, passed: true, atMost: besideLeaves},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			m.cfg.RolesDir = shortTempDir(t)
+			seen := t.TempDir()
+			command.Agent.Beside = [][]string{{"/bin/sh", "-c", ": >\"$1/runs\"; " + tc.script, "beside", seen}}
+			returned := make(chan time.Time, 1)
+			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+				if !untilFile(t, filepath.Join(seen, "runs")) {
+					return errors.New("the program beside the agent did not start")
+				}
+				if tc.spawns {
+					process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
+					if err != nil {
+						return err
+					}
+					<-ctx.Done()
+					if err := process.End(context.Background()); err != nil {
+						return err
+					}
+				}
+				returned <- time.Now()
+				return errors.Join(os.WriteFile(filepath.Join(seen, "returned"), nil, 0o600), errors.New("the run is over"))
+			}
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); (err == nil) != tc.spawns {
+				t.Fatalf("the start of the run: %v", err)
+			}
+			end()
+			<-active.runEnded
+			if took := time.Since(<-returned); took > tc.atMost {
+				t.Errorf("the run ended %v after the runner returned, want at most %v", took, tc.atMost)
+			}
+			if _, err := os.Stat(filepath.Join(seen, "passed")); (err == nil) != tc.passed {
+				t.Errorf("the program beside the agent finished its work: %v, want %v", err == nil, tc.passed)
+			}
+			if starts, err := os.ReadFile(filepath.Join(seen, "starts")); err == nil && strings.Count(string(starts), "\n") != 1 {
+				t.Errorf("the program beside the agent started as %q, want once", starts)
+			}
+		})
+	}
+}
+
+func TestTheFirstAnswerOfEachProgram(t *testing.T) {
+	t.Parallel()
+	for _, program := range agentPrograms {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			m.cfg.RolesDir = shortTempDir(t)
+			var said lockedBuffer
+			m.stderr = &said
+			command.Argv, command.Agent.Program = []string{ownExecutable(t), agentProgramArgument}, program
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.Dial("unix", m.clientsSocket())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if err := conn.SetDeadline(time.Now().Add(waitBound(t))); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			line, err := bufio.NewReader(conn).ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("no answer: %v; the launcher's log:\n%s", err, said.String())
+			}
+			var answer struct {
+				Result struct {
+					Meta struct {
+						Steering struct{ Supported bool } `json:"steering"`
+					} `json:"_meta"`
+					Can struct {
+						Meta map[string]legionacp.ExtensionSet `json:"_meta"`
+					} `json:"agentCapabilities"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(line, &answer); err != nil {
+				t.Fatal(err)
+			}
+			offered := answer.Result.Can.Meta[legionacp.KeyExtensions]
+			if !answer.Result.Meta.Steering.Supported || !slices.Contains(offered.Methods, legionacp.MethodSteering) || !slices.Contains(offered.Prompt, legionacp.KeyDeliveryID) {
+				t.Errorf("the first answer is %s, want that it offers messages during a turn", line)
+			}
+			end()
+			<-active.runEnded
+		})
+	}
+}
+
 func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	t.Parallel()
 	m, command, env, dir, active := agentOrder(t)
@@ -122,25 +245,4 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	if text := said.String(); !strings.Contains(text, "no other program can join this agent") {
 		t.Errorf("the launcher's log does not say that nothing can join:\n%s", text)
 	}
-}
-
-func TestAStopOfTheRoleEndsAProgramBesideTheAgent(t *testing.T) {
-	t.Parallel()
-	m := agentManager(t)
-	kept := make(chan struct{})
-	started := filepath.Join(t.TempDir(), "started")
-	go func() {
-		defer close(kept)
-		m.keepBeside(context.Background(), roleCommand{Argv: []string{"/bin/sh", "-c", `: >"$0"; exec sleep 600`, started}, Env: os.Environ(), Generation: 7})
-	}()
-	if !untilFile(t, started) {
-		t.Fatal("the program beside the agent did not start")
-	}
-	m.endRoleCommands(7)
-	select {
-	case <-kept:
-	case <-time.After(waitBound(t)):
-		t.Fatal("the program beside the agent runs on after the stop of the role")
-	}
-	m.keepBeside(context.Background(), roleCommand{Argv: []string{"/bin/false"}, Generation: 7})
 }

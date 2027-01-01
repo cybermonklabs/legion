@@ -30,8 +30,6 @@ func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 		return s.projectOfMessage, true
 	case core.ProjectPathResultForAPI:
 		return s.projectOfCheckResult, true
-	case core.ProjectPathMarkedDocument:
-		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
@@ -72,13 +70,6 @@ func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bo
 		left join public.projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
-}
-
-func (s *server) projectOfMarkedDocument(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	if path.PathValue("kind") != "document" {
-		return "", false, nil
-	}
-	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
 func (s *server) projectOfAsk(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
@@ -141,12 +132,13 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !broker || caller.Project == nil || *caller.Project == "" {
+		tie := core.TieOf(caller)
+		if !broker || !tie.Tied() {
 			handler(w, r)
 			return
 		}
 		viewed := r
-		if err := s.projectScopeRefusal(r.Context(), s.Database(), *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), s.Database(), tie, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
 		}, &mounted, r); err != nil {
@@ -160,21 +152,21 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 func (s *server) projectScopeRefusal(
 	ctx context.Context,
 	q core.Queryer,
-	callerProject string,
+	callerProject core.ProjectTie,
 	token *model.Credential,
 	viewer func(context.Context) (model.Viewer, error),
 	route *core.ApiRoute,
 	path core.PathValues,
 ) error {
-	if callerProject == "" {
+	if !callerProject.Tied() {
 		return nil
 	}
 	switch route.Scope {
 	case core.ScopeProjectForAPI:
 	case core.ScopeDeploymentForAPI:
 		return core.Errorf(apicode.ProjectScopeDeployment,
-			"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
-			callerProject, route.Method, route.Pattern)
+			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
+			callerProject.Named(), route.Method, route.Pattern)
 	default:
 		return nil
 	}
@@ -187,7 +179,9 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
+	reader := reads
+	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
+	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()

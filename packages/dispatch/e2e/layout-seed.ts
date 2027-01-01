@@ -471,7 +471,7 @@ export async function seedLayoutStress({
     owner: "alice",
     title: prose("Every check of the layout rule reads production's own data", 110),
   });
-  const [firstPriority, nextPriority] = (await listPriorities()).priorities ?? [];
+  const [firstPriority, nextPriority] = await listPriorities();
   if (firstPriority === undefined || nextPriority === undefined) {
     throw new Error("seedLayoutStress: the priorities read holds fewer than two priorities");
   }

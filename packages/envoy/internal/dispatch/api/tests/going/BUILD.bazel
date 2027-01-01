@@ -48,6 +48,7 @@ go_test(
         "going_plan_call_stop_test.go",
         "going_plan_caller_test.go",
         "going_plan_calls_test.go",
+        "going_plan_delivery_test.go",
         "going_plan_membership_age_test.go",
         "going_plan_parts_test.go",
         "going_plan_questions_test.go",
@@ -94,6 +95,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
+    shards = 3,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [

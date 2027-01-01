@@ -119,6 +119,27 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 	return indexes, nil
 }
 
+const meaningPartitionMoving = `(select n.oid is distinct from c.oid or (n.oid is not null and pg_partition_root(n.oid) is null)
+            or (select s.oid from pg_class s where s.relnamespace = 'public'::regnamespace
+                   and s.relname = public.meaning_vectors_partition_name(p.key)) is distinct from c.oid
+          from (select to_regclass('public.' || public.meaning_vectors_partition_name(p.key))::oid as oid) n)`
+
+const meaningAttachedPartition = `left join lateral (select c.oid, c.relname, c.relnamespace, c.reltuples
+                       from pg_inherits h
+                       join pg_class c on c.oid = h.inhrelid
+                       join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
+                      where h.inhparent = 'public.meaning_vectors'::regclass
+                        and c.relname = public.meaning_vectors_partition_name(p.key)) c on true`
+
+// MeaningVectorsMovedSQL answers whether the partition of any project of $1 (every project where it
+// is null) stands in the catalog of now otherwise than in that of the transaction's snapshot: a
+// read since the snapshot can then have found none of the project's copies. It is run once
+// meaning_vectors is locked, since PostgreSQL takes in the catalog changes of other sessions as it
+// takes a lock.
+const MeaningVectorsMovedSQL = `select coalesce(bool_or(` + meaningPartitionMoving + `), false)
+  from unnest(coalesce($1::text[], array(select p.key from public.projects p))) as p(key)
+  ` + meaningAttachedPartition
+
 var meaningReachSQL = `select p.key, k.key,
        coalesce(
          (select round(c.reltuples * f.frequency)::bigint
@@ -132,18 +153,10 @@ var meaningReachSQL = `select p.key, k.key,
                                  where (v.project_key = any($1::text[]) or $1::text[] is null)
                                    and v.project_key = p.key and v.kind = k.kind limit greatest(k.bound + 1, 0)) n)) as copies,
        coalesce(g.built, false), coalesce(g.warm, false),
-       (select n.oid is distinct from c.oid or (n.oid is not null and pg_partition_root(n.oid) is null)
-            or (select s.oid from pg_class s where s.relnamespace = 'public'::regnamespace
-                   and s.relname = public.meaning_vectors_partition_name(p.key)) is distinct from c.oid
-          from (select to_regclass('public.' || public.meaning_vectors_partition_name(p.key))::oid as oid) n) as moving
+       ` + meaningPartitionMoving + ` as moving
   from unnest(coalesce($1::text[], array(select p.key from public.projects p))) as p(key)
   cross join unnest($2::text[], $3::text[], $4::bigint[]) as k(key, kind, bound)
-  left join lateral (select c.oid, c.relname, c.relnamespace, c.reltuples
-                       from pg_inherits h
-                       join pg_class c on c.oid = h.inhrelid
-                       join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
-                      where h.inhparent = 'public.meaning_vectors'::regclass
-                        and c.relname = public.meaning_vectors_partition_name(p.key)) c on true
+  ` + meaningAttachedPartition + `
   left join lateral (select true as built, ` + meaningVectorResidentSQL + ` as warm
                        from pg_class x ` + meaningVectorGraphIndexSQL + `
                       where ` + meaningGraphOf("c", "x", "k.key") + `

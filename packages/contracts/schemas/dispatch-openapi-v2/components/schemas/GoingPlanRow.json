@@ -27,6 +27,15 @@
     "created": {
       "type": "string"
     },
+    "delivery_state": {
+      "enum": [
+        "pending",
+        "sent",
+        "queued",
+        "failed"
+      ],
+      "type": "string"
+    },
     "editable": {
       "items": {
         "type": "string"
@@ -85,6 +94,9 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "stays": {
+      "type": "boolean"
     },
     "tool": {
       "type": "string"

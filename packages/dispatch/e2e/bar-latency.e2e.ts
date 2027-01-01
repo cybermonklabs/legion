@@ -138,6 +138,8 @@ function needsRealModels(): void {
 }
 
 async function askInThePanel(page: Page, question: string): Promise<RunPress> {
+  const close = page.locator(PANEL).getByRole("button", { name: "Close the panel" });
+  if (await close.isVisible()) await close.click();
   const bar = await openCardBar(page);
   await bar.getByRole("combobox").fill(question);
   await expect(bar.locator("#search-option-ask"), "the Ask line on top").toHaveAttribute(

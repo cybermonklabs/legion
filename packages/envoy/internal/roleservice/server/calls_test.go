@@ -58,11 +58,12 @@ func leaves(left time.Duration) func(context.Context, *nats.Conn) (time.Duration
 }
 
 type service struct {
-	url   string
-	admin *nats.Conn
-	base  string
-	logs  *logtest.Buffer
-	dials chan *nats.Conn
+	url     string
+	admin   *nats.Conn
+	connect func(t testing.TB, options ...nats.Option) *nats.Conn
+	base    string
+	logs    *logtest.Buffer
+	dials   chan *nats.Conn
 }
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
@@ -73,8 +74,16 @@ func startService(t *testing.T, trusted TrustedScopes, left func(context.Context
 func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	s := &service{url: cluster.Servers[0].URL(), logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
-	s.admin = testnats.Connect(t, s.url)
+	return startServiceOn(t, cluster, func(t testing.TB, options ...nats.Option) *nats.Conn {
+		return testnats.Connect(t, cluster.Servers[0].URL(), options...)
+	}, trusted, left, change)
+}
+
+func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t testing.TB, options ...nats.Option) *nats.Conn, trusted TrustedScopes,
+	left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
+	t.Helper()
+	s := &service{url: cluster.Servers[0].URL(), connect: connect, logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
+	s.admin = s.connect(t)
 	rolestoretest.Provision(t, cluster, s.admin)
 	rolestoretest.Private(t, s.admin)
 	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
@@ -131,14 +140,23 @@ func (s *service) loses(t *testing.T, calls *nats.Conn) {
 
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
 	t.Helper()
-	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
+	var authority *native.RoleRequestAuthority
 	if scope != nil {
-		authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: scope})
-		require.NoError(t, err)
-		message.Header.Set(rolecaller.AuthorityHeader, string(authority))
+		authority = &native.RoleRequestAuthority{Scope: scope}
 	}
-	conn := testnats.Connect(t, s.url, nats.CustomInboxPrefix(replies))
+	conn := s.connect(t, nats.CustomInboxPrefix(replies))
 	defer conn.Close()
+	return s.askOn(t, conn, subject, authority, request)
+}
+
+func (s *service) askOn(t *testing.T, conn *nats.Conn, subject string, authority *native.RoleRequestAuthority, request []byte) []byte {
+	t.Helper()
+	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
+	if authority != nil {
+		stated, err := native.EncodeRoleRequestAuthority(*authority)
+		require.NoError(t, err)
+		message.Header.Set(rolecaller.AuthorityHeader, string(stated))
+	}
 	answer, err := conn.RequestMsgWithContext(testwait.Context(t), message)
 	require.NoError(t, err, s.logs.String())
 	return answer.Data
@@ -163,13 +181,18 @@ func (s *service) claim(t *testing.T, session string, inSubject native.Canonical
 	return answer
 }
 
+func (s *service) seen(t *testing.T, session, process string) {
+	t.Helper()
+	_, err := presence.Write(testwait.Context(t), s.admin, session, native.Presence{
+		SessionID: session, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
+	})
+	require.NoError(t, err)
+}
+
 func (s *service) holds(t *testing.T, session string) uint64 {
 	t.Helper()
 	acme := named("ACME")
-	_, err := presence.Write(testwait.Context(t), s.admin, session, native.Presence{
-		SessionID: session, ClientInstanceID: "p1", Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
-	})
-	require.NoError(t, err)
+	s.seen(t, session, "p1")
 	return testwait.Until(t, "the role", func() (native.RoleClaimAnswer, bool) {
 		answer := s.claim(t, session, acme, &acme)
 		return answer, answer.Result == native.RoleClaimResultHeld
@@ -268,7 +291,10 @@ func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	t.Parallel()
 	principal := func(session string, scope native.CanonicalScope) string {
 		scope.Owner = "owner-1"
-		caller := callerOf(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope}, "context-1")
+		caller := callerOf(Caller{
+			Subject:  native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: session, ContextID: "context-1"},
+			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope},
+		})
 		require.Equal(t, rolelease.Caller{
 			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Owner: "owner-1", Projects: scope.Projects,
 		}, caller)
@@ -299,7 +325,7 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	victim, err := s.admin.SubscribeSync("_INBOX_envoy.session.ses_victim.>")
 	require.NoError(t, err)
 	require.NoError(t, s.admin.PublishRequest(subject, "_INBOX_envoy.session.ses_victim.x", []byte("{}")))
-	ofDispatch := native.RoleServicePrefix + holdersVerb + ".session.ses_victim." + contextID
+	ofDispatch := native.RoleServicePrefix + native.RoleHoldersVerb + ".session.ses_victim." + contextID
 	require.NoError(t, s.admin.PublishRequest(ofDispatch, "_INBOX_envoy.session.ses_victim."+contextID+".x", []byte("{}")))
 	testwait.Until(t, "both refusals in the log", func() (string, bool) {
 		logs := s.logs.String()

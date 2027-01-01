@@ -30,8 +30,7 @@ import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
-import { PageButton } from "../issue-page/PageButton";
-import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,
@@ -39,6 +38,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
+import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
@@ -292,11 +292,12 @@ export function WaitingList({
     const limit = firstLater === -1 ? shown.length : firstLater;
     shown.splice(ordinaryIndex === -1 ? limit : Math.min(ordinaryIndex, limit), 0, reply);
   }
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
-    shown.map(itemKey),
-    ownStopOf,
-    (rows) => lastRowOf(rows) ?? heading.current
-  );
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    onShow: onMore,
+    rows: shown.map(itemKey),
+    stays: (rows) => lastRowOf(rows) ?? heading.current,
+    stopOf: ownStopOf,
+  });
   useLayoutEffect(() => {
     committed.current = shown;
   });
@@ -407,19 +408,7 @@ export function WaitingList({
           ))}
         </ol>
       )}
-      {left > 0 ? (
-        <div className={`flex ${pressLine}`}>
-          <PageButton
-            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
-            onClick={onMore}
-            ref={moreLeft}
-            variant="secondary"
-            wrap
-          >
-            {DASHBOARD_WORDS.next_five}
-          </PageButton>
-        </div>
-      ) : null}
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_five} left={left} variant="secondary" />
     </section>
   );
 }

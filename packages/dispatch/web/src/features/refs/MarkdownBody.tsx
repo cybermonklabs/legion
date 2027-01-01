@@ -1,6 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
@@ -24,6 +31,7 @@ import { UnfurlRead } from "./Unfurl";
 import {
   ATTACH_BATCH,
   type BeforeMarkdownAttach,
+  MarkdownPortals,
   type PaintMarkdown,
   type TransformReferenceAnchors,
   useRenderedMarkdown,
@@ -298,9 +306,9 @@ type MarkdownBodyProps = {
   | {
       variant: "editor";
       editor: {
+        Boxes: ComponentType<{ children: ReactNode }>;
         className: string;
         paint: PaintMarkdown;
-        wrap: (body: ReactNode) => ReactNode;
       };
     }
   | { variant?: "block" | "inline"; editor?: never }
@@ -434,7 +442,11 @@ function PaintedBody({
       ]
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
-  const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  const links = (
+    <RecordIssue.Provider value={source?.issue}>
+      <MarkdownPortals {...portals} />
+    </RecordIssue.Provider>
+  );
 
   if (inline) {
     return (
@@ -466,7 +478,7 @@ function PaintedBody({
     </div>
   );
   if (editor !== undefined) {
-    return editor.wrap(block);
+    return <editor.Boxes>{block}</editor.Boxes>;
   }
   return (
     <>

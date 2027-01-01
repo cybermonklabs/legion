@@ -409,7 +409,7 @@ func TestStepNameBoundaryKeepsTagsAndWindowJoins(t *testing.T) {
 			lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
 			agent := openDocsParseLogfmt(lines[len(lines)-1])["user_agent"]
 			step, seq, tag, ok := requestAgentParts(agent)
-			if !ok || step != name || seq != maxSequence || tag != tc.tag || accesslog.Clip(agent) != agent {
+			if !ok || step != name || seq != maxSequence || tag != tc.tag || accesslog.ClipShown(agent) != agent {
 				t.Fatalf("logged user agent = %q; parsed step %q sequence %d tag %q valid %t", agent, step, seq, tag, ok)
 			}
 			if tc.tag != "" && routeCostAgent(agent) != tc.classified {

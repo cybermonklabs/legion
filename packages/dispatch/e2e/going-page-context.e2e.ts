@@ -5,6 +5,7 @@
 import { createIssue, createProject } from "./api";
 import { blockId, openSpec, placeCaret, selectEditorQuote } from "./editor";
 import { setDecisions } from "./fake-decider-helpers";
+import { panel } from "./going-agent-helpers";
 import { ask, bar, needsStandIns, openBar, planRow } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { sql } from "./psql";
@@ -32,10 +33,6 @@ function contextsSent(
       await route.continue({ postData: JSON.stringify({ ...body, context: change(context) }) });
     })
     .then(() => sent);
-}
-
-function panel(page: Page): Locator {
-  return page.getByTestId("going-side-panel");
 }
 
 function steps(page: Page): Locator {

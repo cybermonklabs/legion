@@ -5,7 +5,7 @@ The Go test targets split a package's tests between them by name: a part (bazel/
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
-guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
+guards). The lists are written by hand, so a test that is
 renamed, moved or added later would leave a list naming nothing, or would run in no target, and
 stay green. This program holds the targets' lists, read from Bazel, to these rules, none of which
 refuses a test that two targets run:
@@ -829,33 +829,15 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
     where bazel/test-inventory.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary rule",
-    //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$",
-    //packages/...)), and except the service and test of each service test that leaves out, and
-    of theirs."""
+    //packages/... + //tools/...)."""
     if graph is None:
         try:
             graph = bazel_patterns.RuleGraph.load(saved)
         except bazel_patterns.QueryFailed as error:
             raise SystemExit(f"go_name_lists.py: {error}") from None
-    rig = {label for name, rule in graph.rules.items()
-           if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
-           for label in graph.values(name, "binaries")}
-
-
-
-    walk = list(rig)
-    while walk:
-        label = walk.pop()
-        if label in graph.rules and graph.rules[label].kind in ("service_test", "timed_service_test", "service_test_binary"):
-            package = label[2:].partition(":")[0]
-            for attr in ("service", "test"):
-                for value in graph.values(label, attr):
-                    if (part := absolute(value, package)) not in rig:
-                        rig.add(part)
-                        walk.append(part)
     return {name: {"name": name, "ruleClass": rule.kind, "attribute": list(rule.attrs.values())}
             for name, rule in graph.rules.items()
-            if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule") and name not in rig}
+            if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule")}
 
 
 class GoTest(NamedTuple):

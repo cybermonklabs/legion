@@ -519,7 +519,7 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 	var next *Node
 	var aligned *StandIns
 	if budget == alignBudget {
-		next, aligned, _, err = parseForWriteHolding(uploadText, live, live, true, "", dropLeadingMark, NewWriteBudget())
+		next, aligned, _, err = parseForWriteHolding(uploadText, live, live, true, "", dropLeadingMark, NewWriteBudget(), nil)
 	} else if next, err = parseUnstamped(uploadText, NewWriteBudget()); err == nil {
 		if aligned, err = carryBlockIDsWithin(next, live, writtenBlockIDs(next), budget); err == nil {
 			EnsureBlockIDs(next)
@@ -616,12 +616,12 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 }
 
 func oracleBudgetFindings(liveText, uploadText string, live *Node, liveTree *oracleTree, blocks int, plant func(*alignedUpload)) ([]oracleFinding, error) {
-	compared := stripAnchorMarksShared(live)
+	compared := asReadBack(live)
 	parsed, err := parseUnstamped(uploadText, NewWriteBudget())
 	if err != nil {
 		return nil, fmt.Errorf("parse the upload: %w", err)
 	}
-	next := stripAnchorMarksShared(parsed)
+	next := asReadBack(parsed)
 	written := writtenBlockIDs(next)
 	got := alignForTest(compared, next, written, alignBudget)
 	if plant != nil {

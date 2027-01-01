@@ -110,7 +110,8 @@ bun_test_parts(
         "//packages/envoy/going:reads_proof_editor",
     ],
     parts = [
-        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "e"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "c"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and "c" <= path[6] and path[6] < "e"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "e" <= path[6] and path[6] < "m"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "m" <= path[6] and path[6] < "t"],
         [path for path in _MAIN_TESTS if path.startswith("tests/task-")],
@@ -269,6 +270,7 @@ test_suite(
         ":bun_test_main_3",
         ":bun_test_main_4",
         ":bun_test_main_5",
+        ":bun_test_main_6",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",

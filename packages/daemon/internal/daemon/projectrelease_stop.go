@@ -157,6 +157,40 @@ func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProje
 	return nil
 }
 
+// releaseEnded lets the starts a project release held go once its pause ends: the outbox's held
+// start rows become due, and each issue's task work is read again unless the caller reads the
+// roster itself. The supervisor's machines get their held tasks from the mark's own unmarked.
+func (w *workflowRuntime) releaseEnded(ctx context.Context, roster bool) {
+	if r := w.outboxWake.Load(); r != nil {
+		r.expediteReleaseHeldStarts(ctx)
+	}
+	if roster && w.taskIssues != nil {
+		w.taskIssues.requestRoster()
+	}
+}
+
+// recoverReleaseEnd ends this process's release pause when the store holds that release's finish
+// but its notice (projectReleaser.completed) never ran. A newer release, or the same one still
+// running, keeps the pause.
+func (w *workflowRuntime) recoverReleaseEnd(ctx context.Context) error {
+	id, held := w.releaseMark.episode()
+	if !held || w.bootStore == nil {
+		return nil
+	}
+	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
+	if err != nil {
+		return fmt.Errorf("read whether release %d finished: %w", id, err)
+	}
+	if !found || release.ID != id || release.Runs() || !w.releaseMark.complete(id) {
+		return nil
+	}
+	if w.log != nil {
+		w.log.Info("project release: the store holds the finish of the release whose pause this process kept; the starts it held go now", "release", id)
+	}
+	w.releaseEnded(ctx, false)
+	return nil
+}
+
 func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot) error {
 	if w.releaseStopped == nil || len(w.releaseStopped.projectReleaseIDs) == 0 {
 		return nil

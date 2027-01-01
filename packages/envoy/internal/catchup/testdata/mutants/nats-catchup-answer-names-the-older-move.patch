@@ -1,0 +1,14 @@
+# nats-catchup-answer-names-the-older-move: the answer names the move of the last entry, or none, and not the newest one.
+# package: ./internal/catchup/
+# must fail: TestWhichListIsTheFirstAfterAMove
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -150,7 +150,7 @@
+ 		Current: lastEntry(at, stated), LastWrite: mailrules.LastListWrite(at.Newest), LogID: at.Log.Name, NewListID: c.listID,
+ 		AllSlicesPlaced: true, NewSession: unknownSession(at, numbers), At: c.settings.Clock.Now().UnixMilli(), OldTopics: came.old,
+ 		ContextID: c.caller.ContextID, WholeWanted: at.Mark, Rights: topics.Rights(at.Session, c.caller.Scope),
+-		FirstAfterMove: came.First, CameBy: came.move, BaseLost: at.BaseLost, Gap: at.Gap,
++		FirstAfterMove: came.First, CameBy: valueOf(at.NewestList.CameBy), BaseLost: at.BaseLost, Gap: at.Gap,
+ 	}, change, verdicts), nil
+ }
+ 

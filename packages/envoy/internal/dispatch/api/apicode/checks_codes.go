@@ -2,6 +2,8 @@ package apicode
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var (
@@ -22,13 +24,13 @@ var (
 )
 
 var (
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict, "The issue has a merged pull request, and at least one check of its Verification document does not pass for a reason other than a failed read, so the issue does not close.")
+	IssueChecksNotPassing = both(contracts.IssueChecksNotPassing, http.StatusConflict, "The issue has a merged pull request, and at least one check of its Verification document does not pass for a reason other than a failed read, so the issue does not close.")
 	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
-	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable, "The issue has a merged pull request, and every check of its Verification document that does not pass is one whose read failed. Retry the close.")
+	IssueChecksUnreadable = both(contracts.IssueChecksUnreadable, http.StatusServiceUnavailable, "The issue has a merged pull request, and every check of its Verification document that does not pass is one whose read failed. Retry the close.")
 	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
-	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable, "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.")
+	IssueChecksChanged = both(contracts.IssueChecksChanged, http.StatusServiceUnavailable, "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.")
 	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
-	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict, "The write would close the issue and also change the pull requests its Verification checks are compared with. Save the links, repository or parent first, then retry the close.")
+	IssueCloseBasisChanged = both(contracts.IssueCloseBasisChanged, http.StatusConflict, "The write would close the issue and also change the pull requests its Verification checks are compared with. Save the links, repository or parent first, then retry the close.")
 )
 
 var (
@@ -66,19 +68,21 @@ var (
 
 	RepositoryNotTheProjects = both("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden, "The repository of the token's CI run is not the project's default repository.")
 
-	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden, "GitHub names the token's check run at another commit than the one its CI run tested.")
+	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden, "Dispatch recorded the token's check run at another commit than the one its CI run tested.")
 
-	CheckRunNotShown = both("CHECK_RUN_NOT_SHOWN", http.StatusForbidden, "GitHub refuses Dispatch the read of the token's check run, so the run is not proven, and the same write is refused again.")
+	// No route answers CheckRunNotShown: the spec-file results route takes a result's check run
+	// from Dispatch's own record, and reads no check run from GitHub.
+	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
 	SpecFilesRefused = both("SPEC_FILES_REFUSED", http.StatusConflict, "The spec files at the run's commit have a problem, so they hold no check to write a result for.")
 
 	CheckNotInFiles = both("CHECK_NOT_IN_FILES", http.StatusConflict, "The spec files at the run's commit hold no check with that id.")
 
 	CheckNotThisJobs = both("CHECK_NOT_THIS_JOBS", http.StatusConflict, "The run's workflow file does not show the token's check run to be a run of the check's job.")
 	WorkflowNotShown = both("WORKFLOW_NOT_SHOWN", http.StatusConflict, "GitHub refuses Dispatch the read of the run's workflow file, which says whose job the check run is, and the same write is refused again.")
-	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of
-	// the check run, the spec files or the workflow file: the result was not judged, and the job
-	// writes it again.
-	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
+	// CheckRunUnreadable is Dispatch holding no readable record of the token's check run, and
+	// FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of the spec files or
+	// the workflow file: the result was not judged, and the job writes it again.
+	CheckRunUnreadable = both("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, "Dispatch holds no readable record of the token's check run, so the result was not judged, and the job writes it again.")
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 

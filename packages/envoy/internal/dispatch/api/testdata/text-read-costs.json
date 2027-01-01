@@ -1569,7 +1569,49 @@
       "round_trips": 8
     }
   },
+  "GET /api/v2/issues/{key}/reference-summary trees": {
+    "cold": {
+      "statements": 25,
+      "round_trips": 37
+    },
+    "not modified": {
+      "statements": 25,
+      "round_trips": 25
+    },
+    "warm": {
+      "statements": 25,
+      "round_trips": 25
+    }
+  },
   "GET /api/v2/issues/{key}/references [linked from] trees": {
+    "cold": {
+      "statements": 16,
+      "round_trips": 25
+    },
+    "not modified": {
+      "statements": 16,
+      "round_trips": 16
+    },
+    "warm": {
+      "statements": 16,
+      "round_trips": 16
+    }
+  },
+  "GET /api/v2/issues/{key}/references [mentions in] trees": {
+    "cold": {
+      "statements": 25,
+      "round_trips": 37
+    },
+    "not modified": {
+      "statements": 25,
+      "round_trips": 25
+    },
+    "warm": {
+      "statements": 25,
+      "round_trips": 25
+    }
+  },
+  "GET /api/v2/issues/{key}/references [three lists] trees": {
     "cold": {
       "statements": 16,
       "round_trips": 25

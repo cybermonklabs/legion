@@ -12,5 +12,5 @@
 -	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 +	bucket(bus.ConsumerRepairsBucket, StoreAccount, flowReplies)
  	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
- 	bucket(native.MarksBucket, StoreAccount, noCalls)
  	bucket(native.TransfersBucket, StoreAccount, noCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)

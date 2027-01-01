@@ -331,6 +331,8 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 			wake := func() { r.wakeLaneTimer(lane) }
 			if held, test := r.coreClock.(supervise.KindClock); test && lane.key.Lane == record.LaneCorePoint {
 				*next = held.AtKind(corePointLaneTimer, at, wake)
+			} else if lane.key.Lane == record.LaneDocuments {
+				*next = clock.At(at, wake)
 			} else {
 				*next = clock.AfterFunc(at.Sub(now), wake)
 			}
@@ -478,12 +480,12 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 		return err
 	}); err != nil {
 		if ctx.Err() == nil {
-			r.log.Error("outbox: the boot could not confirm that it made due the starts a project release held", "error", err)
+			r.log.Error("outbox: could not confirm that it made due the starts a project release held", "error", err)
 		}
 		return
 	}
 	if due > 0 {
-		r.log.Info("outbox: the boot made due the starts a project release held", "rows", due)
+		r.log.Info("outbox: made due the starts a project release held", "rows", due)
 	}
 }
 

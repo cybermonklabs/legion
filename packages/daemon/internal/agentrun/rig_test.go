@@ -82,7 +82,6 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// socketPath gives a path that is short enough for a socket, with no symlink in it.
 func socketPath(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(testtmp.Dir(t, "agent.sock"))
@@ -725,7 +724,13 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	return nil
 }
 
-func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+func (d *daemon) sent() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.reports)
+}
+
+func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessage) (int, string, error) {
 	d.mu.Lock()
 	d.reports = append(d.reports, string(report))
 	takes := d.sendTakes

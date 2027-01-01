@@ -1,0 +1,14 @@
+# nats-calls-old-copy-of-a-replaced-session-counts: a copy from a backup says where the mail of a replaced session goes.
+# package: ./internal/catchup/calls/
+# must fail: TestAnOldCopyOfAReplacedSessionIsPutRightFirst
+--- a/packages/envoy/internal/catchup/calls/inherited.go
++++ b/packages/envoy/internal/catchup/calls/inherited.go
+@@ -95,7 +95,7 @@
+ 		if copied.Newest == nil && copied.RecordsID == at.RecordAt.StoreID {
+ 			return none, nil
+ 		}
+-		if copied.RecordsID == at.RecordAt.StoreID && copied.LogID == at.Log.Name {
++		if copied.LogID == at.Log.Name {
+ 			entry, err := forms.Finished(copied.Newest, copied.LogID)
+ 			if err != nil {
+ 				return link{}, err

@@ -23,7 +23,6 @@ export const CONTROL_CLEARANCE = "any-pointer-coarse:gap-y-6";
 
 export const CONTROL_WRAP = `flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-x-4 ${CONTROL_CLEARANCE}`;
 
-export const CHOICE_ROW =
-  "flex flex-wrap items-center gap-x-4 gap-y-2 md:any-pointer-coarse:gap-y-4";
+export const CHOICE_ROW = "flex flex-wrap items-center gap-x-4 gap-y-2";
 
-export const CHOICE = `${CONTROL_TARGET} inline-flex min-h-9 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-sm wrap-anywhere text-text md:min-h-7`;
+export const CHOICE = `${CONTROL_TARGET} inline-flex min-h-9 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-sm wrap-anywhere text-text md:min-h-7 any-pointer-coarse:min-h-11`;

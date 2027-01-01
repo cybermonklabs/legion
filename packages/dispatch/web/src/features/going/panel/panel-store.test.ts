@@ -43,7 +43,7 @@ test("the panel starts closed, at the side, with nothing to take over", () => {
 });
 
 test("Open in panel opens the panel on the question the bar was asked", () => {
-  askInPanel({ line: "ask", place: PLACE, words: "what is open on DEMO-1" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "what is open on DEMO-1" });
   const state = panelState();
   expect(state.taking?.kind).toBe("ask");
   expect(state.taking).toMatchObject({
@@ -54,9 +54,9 @@ test("Open in panel opens the panel on the question the bar was asked", () => {
 });
 
 test("a second question is a take-over of its own, so the panel starts it", () => {
-  askInPanel({ line: "ask", place: PLACE, words: "the same words" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "the same words" });
   const first = panelState().taking?.key;
-  askInPanel({ line: "ask", place: PLACE, words: "the same words" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "the same words" });
   expect(panelState().taking?.key).not.toBe(first);
 });
 
@@ -66,14 +66,14 @@ test("Keep at the side hands the bar's open conversation over by its run", () =>
 });
 
 test("the close control leaves no conversation to take over", () => {
-  askInPanel({ line: "ask", place: PLACE, words: "what is open" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "what is open" });
   closePanel();
   expect(panelState().taking).toBeUndefined();
   expect(panelOpen()).toBe(false);
 });
 
 test("New leaves the conversation and keeps the panel open", () => {
-  askInPanel({ line: "ask", place: PLACE, words: "what is open" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "what is open" });
   const before = panelState().generation;
   newConversation();
   expect(panelState().taking).toBeUndefined();
@@ -82,7 +82,7 @@ test("New leaves the conversation and keeps the panel open", () => {
 });
 
 test("widening and docking keep the conversation the panel shows", () => {
-  askInPanel({ line: "ask", place: PLACE, words: "what is open" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "what is open" });
   const taking = panelState().taking;
   widenPanel();
   expect(panelState()).toMatchObject({ open: true, taking, width: "wide" });
@@ -93,7 +93,7 @@ test("widening and docking keep the conversation the panel shows", () => {
 test("the width the person chose outlives one conversation", () => {
   widenPanel();
   closePanel();
-  askInPanel({ line: "ask", place: PLACE, words: "a later question" });
+  askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "a later question" });
   expect(panelState().width).toBe("wide");
 });
 
@@ -101,7 +101,7 @@ test("every change tells the readers of the store", () => {
   const seen: string[] = [];
   const stop = subscribePanel(() => seen.push(panelState().width));
   try {
-    askInPanel({ line: "ask", place: PLACE, words: "what is open" });
+    askInPanel({ line: "ask", mode: undefined, place: PLACE, words: "what is open" });
     widenPanel();
     dockPanel();
     closePanel();

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -43,15 +45,41 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
-const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+const planEventText = "A closed issue takes a write too. But while the issue's own team holds its plan task, a task-form " +
+	"write needs an active Legion issue. A write that sets a field appends one plan.recorded, " +
+	"carrying the stored plan and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
 	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
-	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
-	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
+	"An optional cancellations array gives each removed task's id and reason. A cancellation or transfer write that " +
+	"selects a new plan version saves its answer as that version's receipt. Dispatch checks the writer's current plan " +
+	"authority before it reads that receipt: a writer that no longer holds that authority is refused before Dispatch " +
+	"compares the bodies. After that check, the same write sent again answers its first plan record. When a task-form " +
+	"write for that plan id and version reaches the receipt, Dispatch compares its decoded body, actor aside, not its " +
+	"bytes. A different body is 400 PLAN_INPUT. " +
+	"The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
-	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
-	"notifies nobody."
+	"owns it, so no issue event list holds it and it does not move the issue's sequence. The event is quiet: its " +
+	"notify flag is false. The outbox still uses it to wake the issue and the issues that depend on it. The same " +
+	"write can also append events that an issue owns. For example, a message.created can tell the current " +
+	"architect that a cancelled task's pull request is still open. Such an event moves that issue's sequence."
+
+// planSourceDefaultText says, for both plan routes, how putIssuePlanFrom answers a task-form write
+// with source default once the issue's newest plan has source owner.
+const planSourceDefaultText = "A task-form write with source default writes nothing if the issue's newest plan has source " +
+	"owner and the same or a later generation, unless the write passes over that plan. It passes over an owner plan of " +
+	"tasks whose plan_group is owner or unset when the proven daemon of the issue's project writes plan_group default, " +
+	"with passes_over_version set to that plan's version and generation set to that plan's generation, while the issue " +
+	"has no task attempt and no recorded step. The default plan it writes then becomes the issue's newest plan. " +
+	"Otherwise, if no earlier step answers, it answers 200 with that plan, under the " +
+	"plan's own id, or 400 PLAN_INPUT if it names transfers. This check comes before Dispatch validates the plan record " +
+	"that it would store. "
+
+// planInputText says, for both plan routes, what plan validation (workflowstore.PlanWrite) refuses
+// of the id and of a null, and which body is 400 INVALID_JSON. encoding/json decodes a null as an
+// absent value.
+const planInputText = "The id must be a UUID: plan validation refuses any other id with 400 PLAN_INPUT. A body that " +
+	"does not decode, such as one with a string in generation, is 400 INVALID_JSON. A null decodes as an absent " +
+	"value, so plan validation refuses a null source with 400 PLAN_INPUT. "
 
 var (
 	ParentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
@@ -299,13 +327,53 @@ type keepDecisionStateInput struct {
 
 type issueReferencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Relation       string `query:"relation" enum:"members,links,linked_from" default:"members"`
+	Relation       []string `query:"relation,comma" enum:"members,links,linked_from,mentions_out,mentions_in"`
+}
+
+func (query issueReferencesV2Query) relations() ([]string, error) {
+	if len(query.Relation) == 0 {
+		return []string{"members"}, nil
+	}
+	named := slices.DeleteFunc([]string{"members", "links", "linked_from", "mentions_out", "mentions_in"}, func(relation string) bool {
+		return !slices.Contains(query.Relation, relation)
+	})
+	if len(named) > 1 && slices.ContainsFunc(named, isMentionList) {
+		return nil, core.Errorf(apicode.InvalidQuery, "relation must name mentions_out or mentions_in alone: a mention list is read with no other list")
+	}
+	return named, nil
+}
+
+func isMentionList(relation string) bool {
+	return relation == "mentions_out" || relation == "mentions_in"
+}
+
+type listedReferenceV2 struct {
+	relation string
+	link     refs.SummaryLink
 }
 
 type referenceRowV2 struct {
+	Relation string `json:"relation" enum:"members,links,linked_from,mentions_out,mentions_in"`
 	model.ReferenceLink
-	Artifact *core.ArtifactV2         `json:"artifact"`
-	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	Artifact       *core.ArtifactV2         `json:"artifact"`
+	NameTree       displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	AlsoReferences bool                     `json:"also_references,omitempty"`
+}
+
+type referenceSummaryV2 struct {
+	Links      referenceDirectionV2 `json:"links"`
+	LinkedFrom referenceDirectionV2 `json:"linked_from"`
+}
+
+type referenceDirectionV2 struct {
+	Deliberate []referenceSummaryRowV2          `json:"deliberate"`
+	Mentions   core.Page[referenceSummaryRowV2] `json:"mentions"`
+}
+
+type referenceSummaryRowV2 struct {
+	model.ReferenceLink
+	NameTree       displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	AlsoReferences bool                     `json:"also_references,omitempty"`
 }
 
 var referenceRowsV2Statement = `
@@ -338,35 +406,48 @@ func loadReferenceRowsV2(ctx context.Context, q core.Queryer, ids []string) (map
 	return documents, rows.Err()
 }
 
-func (s *Server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) ([]model.ReferenceLink, error) {
+func (s *Server) issueReferencePageV2(ctx context.Context, who model.Actor, key string, relations []string, page core.PageQuery) (core.Page[listedReferenceV2], error) {
+	if isMentionList(relations[0]) {
+		links, total, err := s.closureMentions(ctx, who, key, relations[0] == "mentions_in", page)
+		listed := make([]listedReferenceV2, len(links))
+		for index, link := range links {
+			listed[index] = listedReferenceV2{relation: relations[0], link: link}
+		}
+		return core.Page[listedReferenceV2]{Items: listed, Total: total, Limit: page.Limit, Offset: page.Offset}, err
+	}
 	closure, err := s.issueClosure(ctx, who, key)
 	if err != nil {
-		return nil, err
+		return core.Page[listedReferenceV2]{}, err
 	}
-	switch relation {
-	case "links":
-		return closure.Links, nil
-	case "linked_from":
-		return closure.LinkedFrom, nil
-	}
-	members := make([]model.ReferenceLink, 0, len(closure.Members))
-	for _, link := range closure.Links {
-		if link.Node.Kind == "artifact" {
-			members = append(members, link)
-		}
-	}
-	return members, nil
+	return core.PageOf(issueReferenceRowsV2(closure, relations), page), nil
 }
 
-func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
-	rows := make([]referenceRowV2, len(links))
+func issueReferenceRowsV2(closure refs.References, relations []string) []listedReferenceV2 {
+	var listed []listedReferenceV2
+	for _, relation := range relations {
+		links := closure.Links
+		if relation == "linked_from" {
+			links = closure.LinkedFrom
+		}
+		for _, link := range links {
+			if relation != "members" || link.Node.Kind == "artifact" {
+				listed = append(listed, listedReferenceV2{relation: relation, link: refs.SummaryLink{ReferenceLink: link}})
+			}
+		}
+	}
+	return listed
+}
+
+func referenceRowsV2(ctx context.Context, q core.Queryer, listed []listedReferenceV2, trees bool) ([]referenceRowV2, error) {
+	rows := make([]referenceRowV2, len(listed))
 	var documentRows []int
 	var ids []string
-	for index, link := range links {
-		rows[index].ReferenceLink = link
-		if relation != "linked_from" && link.Node.Kind == "artifact" {
+	for index, reference := range listed {
+		rows[index].Relation, rows[index].ReferenceLink = reference.relation, reference.link.ReferenceLink
+		rows[index].AlsoReferences = reference.link.AlsoReferences
+		if (reference.relation == "links" || reference.relation == "members") && reference.link.Node.Kind == "artifact" {
 			documentRows = append(documentRows, index)
-			ids = append(ids, link.Node.ID)
+			ids = append(ids, reference.link.Node.ID)
 		}
 	}
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
@@ -590,41 +671,46 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, keep)
 }
 
-func issueReferencesV2ETag(relation string, answer core.Page[referenceRowV2]) (string, error) {
+func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
-		return "", fmt.Errorf("hash the %s page of an issue's references: %w", relation, err)
+		return "", fmt.Errorf("hash the %s page of an issue's references: %w", relations, err)
 	}
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nrelation=%s\n", relation)
+	_, _ = fmt.Fprintf(hash, "version=v2\nrelation=%s\n", relations)
 	_, _ = hash.Write(encoded)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`, nil
 }
 
 func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueReferencesV2Query](r)
-	var shape core.ReadShape
-	shape.Page(query.PageQuery)
-	shape.Members = append(shape.Members, core.ReadShapeMember{Name: "offset", Value: strconv.Itoa(query.Offset)},
-		core.ReadShapeMember{Name: "relation", Value: query.Relation})
-	core.NoteReadShape(r.Context(), shape)
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	links, err := s.issueReferenceRowsV2(r.Context(), s.RequestReader(r), key, query.Relation)
+	relations, err := query.relations()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	listed := core.PageOf(links, query.PageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, texttrees.Wanted(r))
+	named := strings.Join(relations, ",")
+	var shape core.ReadShape
+	shape.Page(query.PageQuery)
+	shape.Members = append(shape.Members, core.ReadShapeMember{Name: "offset", Value: strconv.Itoa(query.Offset)},
+		core.ReadShapeMember{Name: "relation", Value: named})
+	core.NoteReadShape(r.Context(), shape)
+	key := r.PathValue("key")
+	if !isMentionList(relations[0]) && !s.RequireIssueV2(w, r, key) {
+		return
+	}
+	listed, err := s.issueReferencePageV2(r.Context(), s.RequestReader(r), key, relations, query.PageQuery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := core.Page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
-	etag, err := issueReferencesV2ETag(query.Relation, answer)
+	etag, err := issueReferencesV2ETag(named, answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -633,6 +719,38 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
+	core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}})
+	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), r.PathValue("key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+		for _, rows := range [...][]referenceSummaryRowV2{answer.Links.Deliberate, answer.Links.Mentions.Items, answer.LinkedFrom.Deliberate, answer.LinkedFrom.Mentions.Items} {
+			for index := range rows {
+				reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+			}
+		}
+	})
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
+	rows := func(links []refs.SummaryLink) []referenceSummaryRowV2 {
+		listed := make([]referenceSummaryRowV2, len(links))
+		for index, link := range links {
+			listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
+		}
+		return listed
+	}
+	return referenceDirectionV2{
+		Deliberate: rows(links.Deliberate),
+		Mentions:   core.Page[referenceSummaryRowV2]{Items: rows(links.Mentions), Total: links.MentionCount, Limit: summaryMentions},
+	}
 }
 
 func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
@@ -733,7 +851,7 @@ func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	body := core.V2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
-		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		held.StepRun = stepHeld(body.StepRun, stored)
 		if body.StartOrdinal != nil {
 			held.StartOrdinal = stored.StartOrdinal
 		}
@@ -741,9 +859,9 @@ func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
+func stepHeld(sent report.StepRun, stored workflowstore.StepRead) report.StepRun {
 	held := sent
-	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
@@ -762,9 +880,9 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	if sent.Answers != nil {
 		held.Answers = nil
 		if stored.Answers != nil {
-			answers := make([]stepAnswerInput, len(*stored.Answers))
+			answers := make([]report.StepAnswerInput, len(*stored.Answers))
 			for index, answer := range *stored.Answers {
-				answers[index] = stepAnswerInput(answer)
+				answers[index] = report.StepAnswerInput(answer)
 			}
 			held.Answers = &answers
 		}
@@ -778,7 +896,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	return held
 }
 
-func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIdentityInput {
+func identityHeld(sent report.StepIdentity, stored workflowstore.StepRead) report.StepIdentity {
 	held := sent
 	held.Task = heldText(sent.Task, stored.Task)
 	held.Kind = heldText(sent.Kind, stored.Kind)
@@ -814,7 +932,7 @@ func (s *Server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
-	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
+	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
 		reason := lineending.ToLF(stored.Rating.Reason)
@@ -835,7 +953,7 @@ func (s *Server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 
 func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) stepExperimentInput {
 	held := sent
-	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
+	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Experiment, held.Variant = nil, nil
 	if stored.Experiment != nil {
 		held.Experiment, held.Variant = &stored.Experiment.Experiment, &stored.Experiment.Variant
@@ -845,7 +963,7 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 
 func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
 	held := sent
-	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
 	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)
