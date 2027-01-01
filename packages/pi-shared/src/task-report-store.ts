@@ -178,31 +178,46 @@ function parseSavedReport(saved: string): z.output<typeof pendingSubmission> {
   }
 }
 
+type ReportPull = WorkflowRunReportInput["pull_request"];
+
+// Each field the report gives for its pull request, GitHub's IDs included, in one order.
+function pullFields(pull: ReportPull): string {
+  if (pull === undefined || pull === null) return "";
+  return JSON.stringify(
+    Object.entries(pull)
+      .filter(([, value]) => value !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  );
+}
+
+// A refusal answers the same caller input again. A kept receipt answers only the report it was for,
+// also while a different report of the launch waits: that one goes to Dispatch, which keeps one report
+// for each launch and says whether it took it. A pending report takes a new call that names the same
+// pull request with the same IDs.
 function savedReportFor(
   store: Database,
   identity: string,
   callerInput: string,
-  pull: WorkflowRunReportInput["pull_request"]
+  pull: ReportPull
 ): SavedReport | undefined {
   const reports = store
-    .query<SavedReport, [string, string]>(
+    .query<SavedReport & { readonly preference: 0 | 1 | 2 }, [string, string]>(
       `SELECT identity, submission, 1 AS settled, 0 AS preference FROM refused_reports
          WHERE identity = ?1 AND caller_input = ?2
        UNION ALL
-       SELECT identity, submission, 0 AS settled, 1 AS preference FROM pending_reports
+       SELECT identity, submission, 1 AS settled, 1 AS preference FROM settled_reports
          WHERE identity = ?1
        UNION ALL
-       SELECT identity, submission, 1 AS settled, 2 AS preference FROM settled_reports
+       SELECT identity, submission, 0 AS settled, 2 AS preference FROM pending_reports
          WHERE identity = ?1
        ORDER BY preference`
     )
     .all(identity, callerInput);
   for (const report of reports) {
-    if (report.settled === 1) return report;
-    const savedPull = parseSavedReport(report.submission).submission.pull_request;
-    if (savedPull?.repository === pull?.repository && savedPull?.number === pull?.number) {
-      return report;
-    }
+    if (report.preference === 0) return report;
+    const saved = parseSavedReport(report.submission);
+    if (pullFields(saved.submission.pull_request) !== pullFields(pull)) continue;
+    if (report.preference === 2 || saved.caller_input === callerInput) return report;
   }
   if (reports.length !== 0) return undefined;
   const unknownInput = store

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A task report that Dispatch already took answers only that same report again, also while a
+  different report of the same launch waits for Dispatch: the different report goes to Dispatch
+  under its own key, and the agent gets Dispatch's answer. A report that waits for Dispatch answers
+  a new call that names the same pull request with the same IDs, as before, and no longer a call
+  whose pull request has other IDs. Before, the plugin answered a different report with the kept
+  receipt, so the agent took its new report as accepted, and an exact repeat could get the answer of
+  another report. The completion guidance now tells the agent to name the open pull request of its
+  task's branch at the reported head.
+time: 2027-01-01T21:57:17Z
+custom:
+    Issue: INFRA-4843
