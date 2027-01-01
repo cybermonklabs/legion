@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -28,6 +30,7 @@ type searchPage struct {
 	passageIDs []string
 	leads      int
 	reordered  bool
+	keysAlone  bool
 	start      int
 }
 
@@ -108,6 +111,23 @@ func (p searchPage) holdsCallersPage(params SearchParameters) bool {
 		return len(p.Results) > params.Offset
 	}
 	return len(p.Results) > 0
+}
+
+func searchEveryKeyReadable(projects, viewer string) string {
+	return `not exists (select from unnest(` + projects + `::text[]) k
+	where not exists (select from projects p where p.key = k and ` + access.ProjectClause("p.key", viewer) + `))`
+}
+
+var searchKeysAloneReadableSQL = `select ` + searchEveryKeyReadable("$1", "$2")
+
+func (p SearchParameters) keysAloneReadable(ctx context.Context, q store.Queryer) (bool, error) {
+	projects := searchKeyProjectsAlone(p.Text)
+	if !p.rerank || len(projects) == 0 {
+		return false, nil
+	}
+	var readable bool
+	err := q.QueryRow(ctx, searchKeysAloneReadableSQL, projects, access.VisibilityArgument(p.Viewer)).Scan(&readable)
+	return readable, err
 }
 
 func (p *searchPage) cut(params SearchParameters) {

@@ -1660,6 +1660,10 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	if err != nil || !parameters.rerank {
 		return page.SearchResponse, err
 	}
+	if page.keysAlone {
+		page.cut(parameters)
+		return page.SearchResponse, nil
+	}
 	reranking := s.Deps.SearchReranking
 	reranking.Timeout = min(reranking.Timeout, reads.left()-searchAfterPageBound)
 	if err := finishRerankPage(ctx, reranking, parameters, &page); err != nil {
@@ -1923,6 +1927,10 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
+	keysAlone, err := parameters.keysAloneReadable(ctx, tx)
+	if err != nil {
+		return searchPage{}, SearchEndedAt(err, bound)
+	}
 	trace := SearchTraceOf(ctx)
 	clock := parameters.boundClock()
 	outcome := func(err error) string { return searchOutcome(ctx, SearchFailed(ctx, SearchEndedAt(err, bound))) }
@@ -1958,7 +1966,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	response.Query.Broadened = broadened
+	response.Query.Broadened, response.keysAlone = broadened, keysAlone
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -2013,6 +2021,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
+		return searchPage{}, SearchEndedAt(err, bound)
+	}
+	keysAlone, err := parameters.keysAloneReadable(ctx, tx)
+	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	outcome := func(err error) string { return searchOutcome(ctx, SearchFailed(ctx, SearchEndedAt(err, bound))) }
@@ -2200,7 +2212,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	response.Query.Broadened = read.broadened
+	response.Query.Broadened, response.keysAlone = read.broadened, keysAlone
 	s.Hooks.AfterSearchScan(response.SearchResponse)
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)
