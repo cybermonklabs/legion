@@ -50,7 +50,7 @@ func nativePoint(at time.Time, count *int64) map[time.Time]int64 {
 
 func wantState(t *testing.T, c *checkpoint, now time.Time, wantCount int64, wantState, wantMeasurement string) {
 	t.Helper()
-	got := c.evaluate(other, now, false, false)
+	got := c.evaluate(other, now, countCoverage{}, false)
 	if got.Count != wantCount || got.State != wantState || got.Measurement != wantMeasurement {
 		t.Fatalf("other reading = %+v, want count=%d state=%s measurement=%s", got, wantCount, wantState, wantMeasurement)
 	}
@@ -63,7 +63,7 @@ func TestStartBeforePublishOpensWithoutMoreTraffic(t *testing.T) {
 	wantState(t, &state, start, 21, "closed", "unreconciled")
 	wantState(t, &state, start.Add(4*time.Minute+59*time.Second), 21, "closed", "unreconciled")
 	wantState(t, &state, start.Add(6*time.Minute), 21, "open", "unreconciled")
-	if got := state.evaluate(ci, start.Add(6*time.Minute), false, false); got.State != "closed" || got.Count != 0 {
+	if got := state.evaluate(ci, start.Add(6*time.Minute), countCoverage{}, false); got.State != "closed" || got.Count != 0 {
 		t.Fatalf("CI reading = %+v after only other-lane counts", got)
 	}
 }
@@ -151,7 +151,7 @@ func TestVerifiedSampleKeepsAStartedPublishThatFinishesAfterTheCut(t *testing.T)
 	cut := epoch.Add(time.Minute)
 	now := epoch.Add(7 * time.Minute)
 	state.reconcile(other, now, fixture(0, cut, new(int64(0)), new(int64(0))))
-	got := state.evaluate(other, now, false, false)
+	got := state.evaluate(other, now, countCoverage{}, false)
 	if got.Count != 21 || got.State != "open" {
 		t.Fatalf("reading with 21 starts and a pre-publication native sample = %+v", got)
 	}
@@ -279,7 +279,7 @@ func TestMissingConfirmationDoesNotMaskLaterAcknowledgments(t *testing.T) {
 	samples.published[epoch.Add(time.Minute)] = 21
 	now := epoch.Add(7*time.Minute - time.Second)
 	state.reconcile(other, now, samples)
-	if got := state.evaluate(other, now, false, false); got.Measurement == "current" && got.Count != 17 {
+	if got := state.evaluate(other, now, countCoverage{}, false); got.Measurement == "current" && got.Count != 17 {
 		t.Fatalf("missing first confirmation masked a later removal: got %+v, physical backlog 17", got)
 	}
 
@@ -518,7 +518,7 @@ func TestSettledAcknowledgmentsReturnLaneToHealthy(t *testing.T) {
 	}
 	wantState(t, &state, now.Add(time.Minute), 20, "open", "unreconciled")
 	state.reconcile(other, now.Add(time.Minute), fixture(22, epoch.Add(time.Minute), new(int64(22)), new(int64(0))))
-	if got := state.evaluate(other, now.Add(time.Minute), true, false); got.State != "open" || got.Measurement != "unreconciled" {
+	if got := state.evaluate(other, now.Add(time.Minute), countCoverage{delayed: true}, false); got.State != "open" || got.Measurement != "unreconciled" {
 		t.Fatalf("incomplete count batch ended the incident: %+v", got)
 	}
 	wantState(t, &state, now.Add(time.Minute), 20, "closed", "current")
@@ -632,7 +632,7 @@ func TestBacklogClosesWhenBothNativeAndSettledCountsFallUnderContinuousTraffic(t
 	wantState(t, &state, now, 20, "closed", "current")
 	again := now.Add(time.Second)
 	applyAt(t, &state, again, event("second-breach", again, storeStarted))
-	if got := state.evaluate(other, again.Add(4*time.Minute+59*time.Second), false, false); got.State != "closed" || got.Count != 21 {
+	if got := state.evaluate(other, again.Add(4*time.Minute+59*time.Second), countCoverage{}, false); got.State != "closed" || got.Count != 21 {
 		t.Fatalf("second breach before five minutes = %+v", got)
 	}
 	wantState(t, &state, again.Add(6*time.Minute), 21, "open", "unreconciled")

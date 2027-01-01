@@ -157,6 +157,184 @@ func TestRelayedCountsDeduplicateAfterDurableRestartAcrossBatchBoundaries(t *tes
 	}
 }
 
+func TestSustainedLateRelayMembersStillOpenBacklog(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		delay     time.Duration
+		batchHeld bool
+	}{
+		{"raw 46 seconds", 46 * time.Second, false},
+		{"raw 75 seconds", 75 * time.Second, false},
+		{"raw 100 seconds", 100 * time.Second, false},
+		{"batch 75 seconds", 75 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			delay := tc.delay
+			crossed := epoch.Add(2 * time.Minute)
+			var result reading
+			worker := evaluator{
+				state: newCheckpoint(epoch), store: &memoryCheckpoint{generation: 1}, generation: 1,
+				relayRequired: true, ack: func(context.Context, []string) error { return nil },
+				emit: func(r reading) error {
+					if r.Lane == "other" {
+						result = r
+					} else if r.State != "closed" {
+						t.Errorf("other-lane backlog affected CI: %+v", r)
+					}
+					return nil
+				},
+			}
+			last := crossed.Add(455 * time.Second)
+			for now := crossed.Add(delay); !now.After(last); now = now.Add(10 * time.Second) {
+				at := now.Add(-delay)
+				observed := now
+				if tc.batchHeld {
+					observed = at
+				}
+				batch := &countBatch{observed: observed}
+				pending := []delivery{{ackID: "progress", batch: batch}}
+				if at.Equal(crossed) {
+					for index, count := range []int{20, 1} {
+						first := &countBatch{observed: observed}
+						for i := range count {
+							start := event(fmt.Sprintf("waiting-%d-%d", index, i), crossed, storeStarted)
+							first.members = append(first.members, countMember{event: &start, published: crossed})
+						}
+						pending = append(pending, delivery{ackID: fmt.Sprint(index), batch: first})
+					}
+				}
+				id := fmt.Sprint(at.UnixNano())
+				start, ack := event(id+"-start", at, storeStarted), event(id+"-ack", at, acknowledged)
+				batch.members = append(batch.members, countMember{event: &start, published: at}, countMember{event: &ack, published: at})
+				if err := worker.commit(t.Context(), now, pending, nil); err != nil {
+					t.Fatal(err)
+				}
+				if now.Before(crossed.Add(5*time.Minute)) && result.State != "closed" {
+					t.Fatalf("opened before five minutes at %s: %+v", now.Sub(crossed), result)
+				}
+			}
+			if result.State != "open" || result.Count != 21 {
+				t.Fatalf("no committed lane opening within its budget at %s count lag: %+v", delay, result)
+			}
+		})
+	}
+}
+
+func TestLateRelayDipRestartsBacklogDwell(t *testing.T) {
+	state := newCheckpoint(epoch)
+	first := epoch.Add(10 * time.Second)
+	applyAt(t, &state, first, starts(21, first)...)
+	dip, second := first.Add(290*time.Second), first.Add(300*time.Second)
+	var result reading
+	worker := evaluator{
+		state: state, store: &memoryCheckpoint{generation: 1}, generation: 1,
+		relayRequired: true, ack: func(context.Context, []string) error { return nil },
+		emit: func(r reading) error {
+			if r.Lane == "other" {
+				result = r
+			}
+			return nil
+		},
+	}
+	const delay = 75 * time.Second
+	for now := first.Add(delay); !now.After(second.Add(455 * time.Second)); now = now.Add(10 * time.Second) {
+		at := now.Add(-delay)
+		id := fmt.Sprint(at.UnixNano())
+		start, correction := event(id+"-start", at, storeStarted), event(id+"-correction", at, notStored)
+		batch := &countBatch{observed: now, members: []countMember{
+			{event: &start, published: at}, {event: &correction, published: at},
+		}}
+		switch at {
+		case dip:
+			ack := event("dip", at, acknowledged)
+			batch.members = append(batch.members, countMember{event: &ack, published: at})
+		case second:
+			rise := event("second-crossing", at, storeStarted)
+			batch.members = append(batch.members, countMember{event: &rise, published: at})
+		}
+		if err := worker.commit(t.Context(), now, []delivery{{ackID: id, batch: batch}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if result.Transport != "" {
+			t.Fatalf("the delayed but complete count stream reported transport loss: %+v", result)
+		}
+		if now.Before(second.Add(5*time.Minute)) && result.State != "closed" {
+			t.Fatalf("unsettled acknowledgment concealed the brief return to threshold at %s: %+v", now.Sub(first), result)
+		}
+	}
+	if result.State != "open" || result.Count != 21 {
+		t.Fatalf("the second breach did not open after its own dwell: %+v", result)
+	}
+}
+
+func TestRejectedRelayMemberReportsUntrustedTransportUntilNativeRecovery(t *testing.T) {
+	state := newCheckpoint(epoch)
+	start := epoch.Add(time.Second)
+	applyAt(t, &state, start, starts(21, start)...)
+	var result reading
+	store := &memoryCheckpoint{generation: 1}
+	worker := evaluator{
+		state: state, store: store, generation: 1,
+		relayRequired: true, ack: func(context.Context, []string) error { return nil },
+		emit: func(r reading) error {
+			if r.Lane == "other" {
+				result = r
+			}
+			return nil
+		},
+	}
+	report := func(now time.Time, members []countMember, native *nativeRead) map[string]any {
+		t.Helper()
+		pending := []delivery{{ackID: "batch", batch: &countBatch{observed: now, members: members}}}
+		if err := worker.commit(t.Context(), now, pending, native); err != nil {
+			t.Fatal(err)
+		}
+		wire, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(wire, &fields); err != nil {
+			t.Fatal(err)
+		}
+		return fields
+	}
+
+	beforeReject := epoch.Add(4*time.Minute - time.Second)
+	if fields := report(beforeReject, nil, nil); fields["transport"] == "untrusted" || result.State != "closed" || result.Measurement != "unreconciled" {
+		t.Fatalf("an ordinary unreconciled lane reported lost transport: %v", fields)
+	}
+	rejectedAt := epoch.Add(4 * time.Minute)
+	batch := readRelayBatch(relayWireBatch(nanos(rejectedAt), fmt.Sprintf(`{"published":%d}`, rejectedAt.UnixNano())))
+	if batch == nil || len(batch.members) != 1 || batch.members[0].event != nil {
+		t.Fatal("expected exactly one rejected member in a live relay batch")
+	}
+	if fields := report(rejectedAt, batch.members, nil); fields["transport"] != "untrusted" || result.State != "closed" || result.Count != 21 {
+		t.Errorf("rejected member failed to report the loss of measurement for the blind page: %v", fields)
+	}
+	saved, err := decodeCheckpoint(store.body, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.state = saved
+	ackAt := epoch.Add(6*time.Minute + time.Second)
+	ack := event("drained", ackAt, acknowledged)
+	if fields := report(ackAt, []countMember{{event: &ack, published: ackAt}}, nil); fields["transport"] != "untrusted" || result.State != "closed" || result.Count != 20 {
+		t.Errorf("restart and a low count hid untrusted transport before a covering native point: %v", fields)
+	}
+	cut := epoch.Add(7 * time.Minute)
+	series := fixture(20, cut, new(int64(0)), new(int64(1)))
+	for at := epoch.Add(time.Minute); at.Before(cut); at = at.Add(time.Minute) {
+		series.published[at], series.acknowledged[at] = 0, 0
+	}
+	series.published[epoch.Add(time.Minute)] = 21
+	var native nativeRead
+	native.samples[other] = series
+	if fields := report(cut.Add(3*time.Minute), nil, &native); fields["transport"] == "untrusted" || result.State != "closed" || result.Measurement != "current" {
+		t.Errorf("covering native recovery did not restore a trusted, drained lane: %v", fields)
+	}
+}
+
 func TestEvaluatorPreservesOpenIncidentWhenRelayProgressExpires(t *testing.T) {
 	state := newCheckpoint(epoch)
 	now := epoch.Add(time.Minute)
@@ -186,7 +364,7 @@ func TestPartialRelayPublicationCannotCloseKnownBacklog(t *testing.T) {
 	now := epoch.Add(7 * time.Minute)
 	state.reconcile(other, now, fixture(21, epoch.Add(time.Minute), new(int64(21)), new(int64(0))))
 	state.Last = now.Add(-time.Second).UnixNano()
-	opened := state.evaluate(other, now, false, true)
+	opened := state.evaluate(other, now, countCoverage{}, true)
 	if opened.State != "open" || opened.Count != 21 {
 		t.Fatalf("expected an existing 21-message backlog: %+v", opened)
 	}

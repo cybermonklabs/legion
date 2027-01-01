@@ -81,9 +81,9 @@ func (p countPodScope) readCount(data []byte, project string) (countEvent, error
 	if entry["textPayload"] != nil || entry["protoPayload"] != nil {
 		return countEvent{}, errors.New("unexpected count payload type")
 	}
-	at, err := time.Parse(time.RFC3339Nano, text(entry["timestamp"]))
+	physicalAt, err := time.Parse(time.RFC3339Nano, text(entry["timestamp"]))
 	insertID := text(entry["insertId"])
-	if err != nil || at.Year() < 2000 || at.Year() >= 2100 || insertID == "" || len(insertID) > 512 || strings.ContainsRune(insertID, '\x00') {
+	if err != nil || physicalAt.Year() < 2000 || physicalAt.Year() >= 2100 || insertID == "" || len(insertID) > 512 || strings.ContainsRune(insertID, '\x00') {
 		return countEvent{}, errors.New("invalid physical count timestamp or insert identity")
 	}
 	payload, err := jsonObject(entry["jsonPayload"])
@@ -92,12 +92,7 @@ func (p countPodScope) readCount(data []byte, project string) (countEvent, error
 	}
 	for key := range payload {
 		switch key {
-		case "msg", "lane", "operation", "producer":
-		case "time":
-			stamp, err := time.Parse(time.RFC3339Nano, text(payload[key]))
-			if err != nil || !stamp.Equal(at) {
-				return countEvent{}, errors.New("count payload time differs from its physical timestamp")
-			}
+		case "msg", "lane", "operation", "producer", "time":
 		default:
 			return countEvent{}, errors.New("unexpected count payload field")
 		}
@@ -150,7 +145,17 @@ func (p countPodScope) readCount(data []byte, project string) (countEvent, error
 	if !valid {
 		return countEvent{}, errors.New("count producer is outside the permitted logs or operations")
 	}
-	key := identity(name + "\x00" + at.UTC().Format(time.RFC3339Nano) + "\x00" + insertID)
+	at := physicalAt
+	if stamp := payload["time"]; stamp != nil {
+		at, err = time.Parse(time.RFC3339Nano, text(stamp))
+		if err != nil || at.Year() < 2000 || at.Year() >= 2100 {
+			return countEvent{}, errors.New("invalid count payload time")
+		}
+		if !podStdout && !at.Equal(physicalAt) {
+			return countEvent{}, errors.New("count payload time differs from its physical timestamp")
+		}
+	}
+	key := identity(name + "\x00" + physicalAt.UTC().Format(time.RFC3339Nano) + "\x00" + insertID)
 	return countEvent{Lane: l, journalEntry: journalEntry{At: at.UnixNano(), ID: key, Op: op}}, nil
 }
 

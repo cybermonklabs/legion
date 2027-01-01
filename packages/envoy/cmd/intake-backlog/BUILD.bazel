@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/intake/backlog",
+        "//packages/envoy/internal/intake/backlog/config",
         "//packages/envoy/internal/intake/delivery",
         "@com_github_google_uuid//:uuid",
         "@com_github_googleapis_gax_go_v2//:gax-go",

@@ -17,6 +17,7 @@ import (
 const (
 	checkpointInterval = 10 * time.Second
 	countSettle        = 45 * time.Second
+	maxCountLag        = 100 * time.Second
 	historyWindow      = 15 * time.Minute
 	maxEvents          = 4_400_000
 	entryBytes         = 25
@@ -374,14 +375,24 @@ type reading struct {
 	State       string `json:"state"`
 	Count       int64  `json:"count"`
 	Measurement string `json:"measurement"`
+	Transport   string `json:"transport,omitempty"`
 }
 
-func (c *checkpoint) evaluate(l lane, now time.Time, pending, relayRequired bool) reading {
+type countCoverage struct {
+	relayUnavailable bool
+	delayed          bool
+}
+
+func (c *checkpoint) evaluate(l lane, now time.Time, coverage countCoverage, relayRequired bool) reading {
 	s := &c.Lanes[l]
 	settled := now.Add(-countSettle).UnixNano()
-	observed := s.estimate(settled, l.threshold())
+	cut := settled
+	if coverage.delayed {
+		cut -= int64(maxCountLag)
+	}
+	observed := s.estimate(cut, l.threshold())
 	count := s.estimate(now.UnixNano(), l.threshold()).count
-	known := !pending && s.BlindThrough == 0
+	known := !coverage.delayed && s.BlindThrough == 0
 	current := known && observed.count >= 0 && count >= 0 && s.NativeOK && s.VerifiedAt >= now.Add(-maxNativeAge).UnixNano()
 	if relayRequired && s.Open {
 		if s.CloseAfter == 0 {
@@ -399,13 +410,20 @@ func (c *checkpoint) evaluate(l lane, now time.Time, pending, relayRequired bool
 			s.CloseAfter = 0
 		}
 	}
-	if !s.Open && known && observed.since > 0 && settled-observed.since >= int64(backlog.PageHoldMinutes*time.Minute) {
+	if !s.Open && !coverage.relayUnavailable && s.BlindThrough == 0 &&
+		observed.since > 0 && cut-observed.since >= int64(backlog.PageHoldMinutes*time.Minute) {
 		s.Open = true
 		if relayRequired {
 			s.CloseAfter = settled
 		}
 	}
-	result := reading{"intake backlog state", l.name(), "closed", max(count, 0), "unreconciled"}
+	result := reading{
+		Message: "intake backlog state", Lane: l.name(), State: "closed",
+		Count: max(count, 0), Measurement: "unreconciled",
+	}
+	if s.BlindThrough != 0 {
+		result.Transport = "untrusted"
+	}
 	if s.Open {
 		result.State = "open"
 	}

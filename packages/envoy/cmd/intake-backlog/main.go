@@ -10,9 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"regexp"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -22,15 +19,7 @@ import (
 	"google.golang.org/api/pubsub/v1"
 
 	"github.com/sjawhar/envoy/internal/buildversion"
-)
-
-const envPrefix = "ENVOY_INTAKE_BACKLOG_"
-
-var (
-	projectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	pubsubID  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_~.%+\-]{2,254}$`)
-	regionID  = regexp.MustCompile(`^[a-z]+(-[a-z]+)+[0-9]+$`)
-	podScopeID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	backlogconfig "github.com/sjawhar/envoy/internal/intake/backlog/config"
 )
 
 type config struct {
@@ -42,90 +31,31 @@ type config struct {
 }
 
 func readConfig(env func(string) string, relay bool) (config, error) {
-	cfg := config{
-		project:      env(envPrefix + "PROJECT"),
-		subscription: env(envPrefix + "SUBSCRIPTION"),
-		bucket:       env(envPrefix + "BUCKET"),
-		object:       env(envPrefix + "OBJECT"),
-		port:         env("PORT"),
-		region:       env(envPrefix + "REGION"),
-		lanes: [laneCount]nativeIDs{
-			{env(envPrefix + "CI_TOPIC"), env(envPrefix + "CI_SUBSCRIPTION")},
-			{env(envPrefix + "OTHER_TOPIC"), env(envPrefix + "OTHER_SUBSCRIPTION")},
-		},
-	}
-	if cfg.port == "" {
-		cfg.port = "8080"
-	}
-	port, err := strconv.Atoi(cfg.port)
-	if err != nil || port < 1 || port > 65535 {
-		return config{}, errors.New("PORT must name a TCP port")
-	}
-	if !projectID.MatchString(cfg.project) {
-		return config{}, fmt.Errorf("%sPROJECT must name the Google Cloud project", envPrefix)
-	}
-	name, sameProject := strings.CutPrefix(cfg.subscription, "projects/"+cfg.project+"/subscriptions/")
-	if !sameProject || !pubsubID.MatchString(name) {
-		return config{}, fmt.Errorf("%sSUBSCRIPTION must name the dedicated subscription in the configured project", envPrefix)
-	}
-	if cfg.region != "" && !regionID.MatchString(cfg.region) {
-		return config{}, fmt.Errorf("%sREGION must name the Google Cloud region", envPrefix)
-	}
-	if cfg.pods, err = readCountPodScope(env); err != nil {
+	cfg, err := backlogconfig.Read(env, relay)
+	if err != nil {
 		return config{}, err
 	}
-	if relay {
-		cfg.relayTopic = env(envPrefix + "RELAY_TOPIC")
-		topic, sameProject := strings.CutPrefix(cfg.relayTopic, "projects/"+cfg.project+"/topics/")
-		if cfg.region == "" || !sameProject || !pubsubID.MatchString(topic) {
-			return config{}, fmt.Errorf("configure %sREGION and a %sRELAY_TOPIC in the same project", envPrefix, envPrefix)
-		}
-		return cfg, nil
-	}
-	switch env(envPrefix + "BATCHED") {
-	case "":
-	case "1":
-		cfg.batched = true
-		if cfg.region == "" {
-			return config{}, fmt.Errorf("%sREGION is required for batched counts", envPrefix)
-		}
-	default:
-		return config{}, fmt.Errorf("%sBATCHED must be 1 when set", envPrefix)
-	}
-	if cfg.bucket == "" || cfg.object != "checkpoint.json" {
-		return config{}, fmt.Errorf("configure %sBUCKET and set %sOBJECT to checkpoint.json", envPrefix, envPrefix)
-	}
-	for _, ids := range cfg.lanes {
-		if !pubsubID.MatchString(ids.topic) || !pubsubID.MatchString(ids.subscription) || name == ids.subscription {
-			return config{}, errors.New("configure physical work topic and subscription IDs distinct from the count subscription")
-		}
-	}
-	if cfg.lanes[ci].topic == cfg.lanes[other].topic || cfg.lanes[ci].subscription == cfg.lanes[other].subscription {
-		return config{}, errors.New("the two work lanes must have distinct topics and subscriptions")
-	}
-	return cfg, nil
-}
-
-func readCountPodScope(env func(string) string) (countPodScope, error) {
-	keys := []string{"KUBERNETES_CLUSTER", "KUBERNETES_LOCATION", "KUBERNETES_NAMESPACE", "RECEIVER_CONTAINER", "LISTENER_CONTAINER"}
-	var values [5]string
-	configured := false
-	for i, key := range keys {
-		values[i] = env(envPrefix + key)
-		configured = configured || values[i] != ""
-	}
-	if !configured {
-		return countPodScope{}, nil
-	}
-	for i, key := range keys {
-		if !podScopeID.MatchString(values[i]) {
-			return countPodScope{}, fmt.Errorf("%s%s must name a Kubernetes or GKE resource when a Kubernetes count scope is configured", envPrefix, key)
-		}
-	}
-	if values[3] == values[4] {
-		return countPodScope{}, fmt.Errorf("%sRECEIVER_CONTAINER must differ from %sLISTENER_CONTAINER", envPrefix, envPrefix)
-	}
-	return countPodScope{cluster: values[0], location: values[1], namespace: values[2], receiver: values[3], listener: values[4]}, nil
+	return config{
+		project:      cfg.Project,
+		subscription: cfg.Subscription,
+		bucket:       cfg.Bucket,
+		object:       cfg.Object,
+		port:         cfg.Port,
+		region:       cfg.Region,
+		relayTopic:   cfg.RelayTopic,
+		batched:      cfg.Batched,
+		lanes: [laneCount]nativeIDs{
+			ci:    {topic: cfg.CI.Topic, subscription: cfg.CI.Subscription},
+			other: {topic: cfg.Other.Topic, subscription: cfg.Other.Subscription},
+		},
+		pods: countPodScope{
+			cluster:   cfg.Pods.Cluster,
+			location:  cfg.Pods.Location,
+			namespace: cfg.Pods.Namespace,
+			receiver:  cfg.Pods.Receiver,
+			listener:  cfg.Pods.Listener,
+		},
+	}, nil
 }
 
 func main() {

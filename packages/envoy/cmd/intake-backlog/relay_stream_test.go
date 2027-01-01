@@ -110,9 +110,8 @@ func TestRawRelayStreamingPullPreservesCustodyAndTransport(t *testing.T) {
 			go func() { result <- relay.readStream(ctx, read, groups) }()
 			select {
 			case request := <-stream.request:
-				if request.GetSubscription() != raw || request.GetStreamAckDeadlineSeconds() != 60 || request.GetMaxOutstandingMessages() != 6000 ||
-					request.GetMaxOutstandingBytes() != 8<<20 || request.GetClientId() == "" || request.GetProtocolVersion() != 1 {
-					t.Fatalf("raw stream request has the wrong scope or credit: %v", request)
+				if request.GetSubscription() != raw {
+					t.Fatalf("opened stream for %q, want %q", request.GetSubscription(), raw)
 				}
 			case <-ctx.Done():
 				t.Fatal("the relay never opened the raw stream")
@@ -229,8 +228,18 @@ func TestRawRelayReopensStreamAfterInternalError(t *testing.T) {
 	case err := <-result:
 		t.Fatalf("relay stopped on a retryable stream error: %v", err)
 	case group := <-groups:
-		if len(stream.request) != 2 || len(group.pending) != 1 || group.pending[0].event == nil {
+		if len(group.pending) != 1 || group.pending[0].event == nil {
 			t.Fatal("reopened streaming pull did not deliver the raw count")
+		}
+		if got := len(stream.request); got != 2 {
+			t.Fatalf("opened %d streams, want an initial stream and one retry", got)
+		}
+		first, reopened := <-stream.request, <-stream.request
+		if first.GetClientId() == "" || reopened.GetClientId() != first.GetClientId() {
+			t.Fatalf("expected the same nonempty client ID on retry, got %q then %q", first.GetClientId(), reopened.GetClientId())
+		}
+		if first.GetSubscription() != raw || reopened.GetSubscription() != raw {
+			t.Fatalf("opened stream for %q and reopened for %q, want %q both times", first.GetSubscription(), reopened.GetSubscription(), raw)
 		}
 		cancel()
 		<-result

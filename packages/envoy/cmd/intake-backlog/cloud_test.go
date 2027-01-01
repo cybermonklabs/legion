@@ -127,6 +127,43 @@ func TestRigCountTransportRequiresExactPodScope(t *testing.T) {
 	}
 }
 
+func TestKubernetesCountsPreserveOperationTimeAndPhysicalIdentity(t *testing.T) {
+	const operationTime = "2026-01-01T04:39:59.980430109Z"
+	const physicalTime = "2026-01-01T04:40:00.980631139Z"
+	const format = `{"logName":"projects/example-one/logs/stdout","insertId":"count-id","timestamp":%q,"resource":{"type":"k8s_container","labels":{"project_id":"example-one","cluster_name":"trial-cluster","location":"us-west1","namespace_name":"trial-space","container_name":%q}},"jsonPayload":{"msg":"intake backlog count","operation":%q,"lane":"ci","producer":%q,"time":%q}}`
+	rig := countPodScope{cluster: "trial-cluster", location: "us-west1", namespace: "trial-space", receiver: "trial-receiver", listener: "trial-listener"}
+	for _, row := range []struct {
+		scope                          countPodScope
+		container, producer, operation string
+	}{
+		{countPodScope{}, "trial-listener", "listener", "acknowledged"},
+		{rig, "trial-listener", "listener", "acknowledged"},
+		{rig, "trial-receiver", "receiver", "not_stored"},
+	} {
+		t.Run(row.operation, func(t *testing.T) {
+			read := func(logTime, eventTime string) countEvent {
+				t.Helper()
+				wire := fmt.Sprintf(format, logTime, row.container, row.operation, row.producer, eventTime)
+				event, err := row.scope.readCount([]byte(wire), "example-one")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return event
+			}
+			got := read(physicalTime, operationTime)
+			if eventTime := time.Unix(0, got.At).UTC().Format(time.RFC3339Nano); eventTime != operationTime {
+				t.Fatalf("operation time = %s, want %s", eventTime, operationTime)
+			}
+			if repeat := read(physicalTime, "2026-01-01T04:39:59Z"); repeat.ID != got.ID {
+				t.Fatal("the operation clock changed the physical log identity")
+			}
+			if next := read("2026-01-01T04:40:01Z", operationTime); next.ID == got.ID {
+				t.Fatal("two physical log timestamps produced the same identity")
+			}
+		})
+	}
+}
+
 func TestDirectResendUsesTheCountOnlyLogEntryEnvelope(t *testing.T) {
 	const resend = `{"logName":"projects/example-one/logs/intake-backlog-resend","insertId":"resend-log-id","timestamp":"2026-01-01T04:40:02Z","resource":{"type":"global","labels":{"project_id":"example-one"}},"jsonPayload":{"msg":"intake backlog count","operation":"store_started","lane":"ci","producer":"resend"}}`
 	got, err := (countPodScope{}).readCount([]byte(resend), "example-one")

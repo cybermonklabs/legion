@@ -104,6 +104,7 @@ type evaluator struct {
 	countPending      bool
 	relayRequired     bool
 	relayAt           time.Time
+	lateUntil         time.Time
 }
 
 func (e *evaluator) commit(ctx context.Context, now time.Time, pending []delivery, native *nativeRead) error {
@@ -163,14 +164,22 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 	if err != nil {
 		return err
 	}
-	relayWaiting := e.relayRequired && (e.relayAt.IsZero() || now.Sub(e.relayAt) > countSettle)
+	if late {
+		e.lateUntil = now.Add(maxCountLag)
+	}
+	relayAge := now.Sub(e.relayAt)
+	relayWaiting := e.relayRequired && relayAge > countSettle
 	waiting := e.countPending || relayWaiting
+	coverage := countCoverage{
+		relayUnavailable: e.relayRequired && relayAge > countSettle+maxCountLag,
+		delayed:          waiting || now.Before(e.lateUntil),
+	}
 	var results [laneCount]reading
 	for l := range laneCount {
 		if native != nil && !waiting {
 			e.state.reconcile(l, now, native.samples[l])
 		}
-		results[l] = e.state.evaluate(l, now, waiting || late, e.relayRequired)
+		results[l] = e.state.evaluate(l, now, coverage, e.relayRequired)
 	}
 	e.state.Last = now.UnixNano()
 	e.state.initial = false
