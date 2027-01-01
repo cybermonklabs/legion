@@ -208,10 +208,11 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 	return hints, nil
 }
 
-// ListedTodoPassesParentStop checks that a linked root's earlier reopen was superseded by work
-// after its parent's stop. Other stops and membership changes still require ordered replay.
-func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, after, todo int64) (bool, error) {
-	var reopened, stopped, movedPastStop bool
+// ListedTodoPassesParentStop checks that a linked root's final todo follows its parent's stop.
+// The earlier reopen and progress establish the superseded turn. Later lifecycle changes still
+// require ordered replay.
+func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, after, todo, through int64) (bool, error) {
+	var reopened, stopped, progressed, foundTodo bool
 	next := after + 1
 	for _, raw := range events {
 		var event dispatchEvent
@@ -221,11 +222,11 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 		if event.Seq <= after {
 			continue
 		}
-		if event.IssueKey != issue || event.Seq != next {
-			return false, nil
+		if event.Seq > through {
+			break
 		}
-		if event.Seq == todo {
-			return movedPastStop, nil
+		if event.ID <= 0 || event.IssueKey != issue || event.Seq != next {
+			return false, nil
 		}
 		next++
 		switch event.Type {
@@ -234,7 +235,7 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 			if err != nil {
 				return false, fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
 			}
-			if notice.(StopReached).By != parent || !reopened || stopped {
+			if event.Seq >= todo || notice.(StopReached).By != parent || !reopened || stopped {
 				return false, nil
 			}
 			stopped = true
@@ -251,6 +252,13 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 			if !statusChanged(event.Type, payload.Changed) {
 				continue
 			}
+			if event.Seq == todo && payload.Status == "todo" && personOf(event.Actor.Actor) != "" {
+				foundTodo = true
+				continue
+			}
+			if event.Seq >= todo {
+				return false, nil
+			}
 			switch payload.Status {
 			case "todo":
 				if reopened || personOf(event.Actor.Actor) == "" || !slices.Contains(payload.Changed, "closed_at") {
@@ -258,16 +266,21 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 				}
 				reopened = true
 			case "in_progress":
-				if !stopped {
+				if !reopened {
 					return false, nil
 				}
-				movedPastStop = true
+				progressed = true
 			default:
+				return false, nil
+			}
+		case "comment.created":
+		default:
+			if event.Seq > todo {
 				return false, nil
 			}
 		}
 	}
-	return false, nil
+	return next-1 == through && reopened && stopped && progressed && foundTodo, nil
 }
 
 // ChildSessionTodo reports a child's own move to todo by a session other than the daemon.
@@ -1638,69 +1651,49 @@ type TaskCloseObservation struct {
 // ReadTaskClosedPeriod reads only the final verified closed period through the requested revision.
 func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, closed bool) ([]TaskCloseObservation, error) {
 	var facts []TaskCloseObservation
-	for after < through {
-		start := after
-		page, err := read(ctx, issue, after)
-		if err != nil {
-			return nil, err
-		}
-		for _, raw := range page.Events {
-			if after == through {
-				break
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case "issue.closed", "issue.updated":
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return err
 			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
-				return nil, err
+			status := fact.(DispatchIssue)
+			if status.StatusChanged && status.Status != record.DoneStatus {
+				facts, closed = nil, false
 			}
-			if event.ID <= 0 || event.IssueKey != issue {
-				return nil, fmt.Errorf("Dispatch returned event %d of %s while reading the closed period of %s", event.ID, event.IssueKey, issue)
-			}
-			if event.Seq != after+1 {
-				return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-			}
-			after = event.Seq
-			switch event.Type {
-			case "issue.closed", "issue.updated":
-				fact, err := taskCloseFactOf(event)
-				if err != nil {
-					return nil, err
-				}
-				status := fact.(DispatchIssue)
-				if status.StatusChanged && status.Status != record.DoneStatus {
-					facts, closed = nil, false
-				}
-				if event.Type == "issue.closed" {
-					facts, closed = nil, status.VerifiedCloseAt != nil
-					if closed {
-						facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
-					}
-				}
-			case "result.retracted":
-				if !closed {
-					continue
-				}
-				observed, err := taskRetractionOf(event)
-				if err != nil {
-					return nil, err
-				}
-				facts = removeRetractedTaskFailure(facts, observed.Fact.(DispatchResultChanged))
-				facts = append(facts, observed)
-			case "result.recorded":
-				if !closed {
-					continue
-				}
-				fact, err := taskCloseFactOf(event)
-				if err != nil {
-					return nil, err
-				}
-				if fact.(DispatchResultChanged).Verdict == "fail" {
+			if event.Type == "issue.closed" {
+				facts, closed = nil, status.VerifiedCloseAt != nil
+				if closed {
 					facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
 				}
 			}
+		case "result.retracted":
+			if !closed {
+				return nil
+			}
+			observed, err := taskRetractionOf(event)
+			if err != nil {
+				return err
+			}
+			facts = removeRetractedTaskFailure(facts, observed.Fact.(DispatchResultChanged))
+			facts = append(facts, observed)
+		case "result.recorded":
+			if !closed {
+				return nil
+			}
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return err
+			}
+			if fact.(DispatchResultChanged).Verdict == "fail" {
+				facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
+			}
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
-			return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return facts, nil
 }
