@@ -93,14 +93,7 @@ func (h *Hub) Close() {
 }
 
 func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.life.Err() != nil {
-		return nil, nats.ErrConnectionClosed
-	}
-	closed, answered, err := bus.Bounded(ctx, nil, func() (bool, error) { return h.conn.IsClosed(), nil })
-	if !answered {
-		return nil, err
-	}
-	if closed {
+	if h.life.Err() != nil || h.conn.IsClosed() {
 		return nil, nats.ErrConnectionClosed
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -126,8 +119,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 		if h.sending != nil {
 			h.sending(ctx)
 		}
-		reply, _, err := bus.Bounded(ctx, nil, func() (*nats.Msg, error) { return h.conn.RequestMsgWithContext(ctx, msg) })
-		return reply, err
+		return h.conn.RequestMsgWithContext(ctx, msg)
 	}
 	if !bus.SendsSafelyTwice(msg) {
 		return send(first)
