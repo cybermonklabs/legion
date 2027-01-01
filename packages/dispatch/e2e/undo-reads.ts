@@ -31,14 +31,6 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
-import {
-  choiceButton,
-  loadThreads,
-  openRow,
-  pickChoice,
-  recordBox,
-  threadRow,
-} from "./issue-page-threads";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { at } from "./undo-reading";
 import { type ClaimedRun, settled, typeWhileLanding, withinRunPause } from "./undo-timing";
@@ -254,17 +246,13 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   await expectUnread([root], issue);
   await withIssuePage(page.context(), "alice");
   const held = await holdThreadRead(page);
-  await loadThreads(page, issue);
-  await pickChoice(page, "waiting");
-  const target = threadRow(page, root);
-  await expect(target).toBeVisible();
-  await openRow(page, issue, root);
-  await expect(choiceButton(page, "waiting")).toHaveAttribute("aria-pressed", "true");
+  await page.goto(`/issues/${issue}/threads?section=waiting`);
+  await selectRow(page, replyRowId(root));
   const route = await held();
   return {
-    field: recordBox(page, "foot").getByRole("textbox", { exact: true, name: "Reply" }),
+    field: inboxPane(page).getByRole("textbox", { exact: true, name: "Reply" }),
     read: () => route.continue(),
-    target,
+    target: inboxRow(page, replyRowId(root)),
   };
 }
 

@@ -687,30 +687,25 @@ test(ROWS.heldWrite, async ({ page }) => {
   await expect(drawer(page)).toBeVisible();
   const close = page.locator('[data-issue-action="close"]');
   await expect(close, "the head draws no Close").toBeVisible();
-  await expect(close).not.toHaveAttribute("aria-busy", "true");
   const route = property(page, "Messages go to");
   await route.getByRole("button", { name: /^Messages default to / }).click();
   await route.getByRole("textbox", { name: "Messages go to" }).fill("role:legion-held");
   await page.getByRole("button", { exact: true, name: "Save route" }).click();
   await expect.poll(() => sent.length, { message: "the route save sent no write" }).toBe(1);
-  await expect(close, "the head does not read the drawer's write as pending").toHaveAttribute(
-    "aria-busy",
-    "true"
-  );
-  await close.click({ force: true });
+  await close.click();
+  await expect(close, "the head does not say that it closes").toHaveAttribute("aria-busy", "true");
   await nextFrames(page);
   await page.waitForTimeout(500);
   expect(sent.length, "the head sent a second write while the first was out").toBe(1);
   release();
   await expect.poll(async () => (await getIssue(key)).route).toBe("role:legion-held");
   await expect(route, "the drawer does not show the saved route").toContainText("role:legion-held");
-  await expect(close, "the head still reads a write as pending").not.toHaveAttribute(
-    "aria-busy",
-    "true"
-  );
-  expect((await getIssue(key)).status, "the refused Close was sent after the write").not.toBe(
-    "done"
-  );
+  await expect
+    .poll(async () => (await getIssue(key)).status, {
+      message: "the Close that was pressed during the write was not sent after it",
+    })
+    .toBe("done");
+  expect(sent.length, "the Close was sent more than once").toBe(2);
 });
 
 // SLOW(>=2s): a seeded issue loaded at 1280 px with a stored drawer width of 560 px.

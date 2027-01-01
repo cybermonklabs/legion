@@ -293,11 +293,11 @@ export async function quoteBox(
     };
   } else if (box === "message reply") {
     await withIssuePage(page.context(), "alice");
-    const record = page.locator(`[data-thread-record="${world.message}"]`);
+    const record = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
     reached = {
       open: async () => {
         await page.goto(`/issues/${world.host}/threads/${world.message}`);
-        return record.locator('[data-thread-box="foot"] textarea');
+        return record.getByRole("textbox", { exact: true, name: "Reply" });
       },
       source: record,
       words: "The session answers it.",

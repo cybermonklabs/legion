@@ -101,18 +101,10 @@ import {
   issuePage,
   marginShell,
   openDetails,
-  openMenu,
-  PRESET_CHOOSER,
   phase,
-  presetChooser,
-  presetMenu,
-  presetMenuItem,
-  presetRow,
-  presetToggle,
-  presetToggles,
   viewportAt,
 } from "./issue-page";
-import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
+import { blockNode, expectOpeningLanded, focusThePage, nodeRow } from "./issue-page-g";
 import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
@@ -127,6 +119,7 @@ import {
   threadRows,
   threadsPath,
 } from "./issue-page-threads";
+import { expectOpenTab, viewPanel } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -141,7 +134,8 @@ const PART_L_FOOT = existsSync(
 
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
-const TOOLBAR_FROM = 1280;
+// From here on the tabs stand in a row; below it one control holds them.
+const ROW_FROM = 1025;
 
 const COLD_LOAD_AT_MOST = 40;
 
@@ -154,63 +148,50 @@ async function seededRounds(): Promise<{ readonly key: string; readonly rounds: 
   return { key, rounds: await writeRounds(key) };
 }
 
-function viewOn(page: Page): Locator {
-  return presetRow(page).locator(
-    `button[aria-pressed="true"] [data-preset-name], ${PRESET_CHOOSER} [data-preset-name]`
-  );
+function tabRow(page: Page): Locator {
+  return page.getByTestId("issue-tabs");
 }
 
 async function expectDashboard(page: Page, where: string): Promise<void> {
-  await expect(viewOn(page), `${where} does not have Dashboard on`).toHaveText(
-    PRESET_NAMES.dashboard
-  );
+  await expectOpenTab(page, PRESET_NAMES.dashboard);
   await expect(waitingOf(issuePage(page)), `${where} draws no Dashboard`).toBeVisible();
-  await expect(tree(page), `${where} draws the outline with Dashboard`).toHaveCount(0);
+  await expect(
+    viewPanel(page, "Conversation"),
+    `${where} draws the conversation with Dashboard`
+  ).toBeHidden();
 }
 
 async function expectConversation(page: Page, where: string): Promise<void> {
-  await expect(viewOn(page), `${where} does not have Conversation on`).toHaveText(
-    PRESET_NAMES.conversation
-  );
-  await expect(tree(page), `${where} draws no outline`).toHaveCount(1);
-  await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toHaveCount(0);
+  await expectOpenTab(page, PRESET_NAMES.conversation);
+  await expect(viewPanel(page, "Conversation"), `${where} draws no conversation`).toBeVisible();
+  await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toBeHidden();
 }
 
 async function expectDashboardFirst(page: Page, width: number): Promise<void> {
-  if (width >= TOOLBAR_FROM) {
+  if (width >= ROW_FROM) {
     await expect(
-      presetToggles(page).first().locator("[data-preset-name]"),
-      `the view row's first control is not Dashboard at ${width} px`
+      tabRow(page).getByRole("tab").first(),
+      `the row's first tab is not Dashboard at ${width} px`
     ).toHaveText(PRESET_NAMES.dashboard);
     return;
   }
-  await expect(presetChooser(page), `the view row draws no one control at ${width} px`).toHaveCount(
-    1
-  );
-  await presetChooser(page).click();
+  await tabRow(page).locator("[data-tabs-menu]").click();
   await expect(
-    presetMenu(page).getByRole("radio").first(),
-    `the view row's first item is not Dashboard at ${width} px`
-  ).toHaveAccessibleName(new RegExp(`^${PRESET_NAMES.dashboard}( |$)`));
+    page.getByRole("menuitemradio").first(),
+    `the menu's first item is not Dashboard at ${width} px`
+  ).toHaveText(PRESET_NAMES.dashboard);
   await page.keyboard.press("Escape");
-  await expect(openMenu(page)).toHaveCount(0);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0);
 }
 
 async function pressView(page: Page, preset: Preset, width: number): Promise<void> {
-  const name = PRESET_NAMES[preset];
-  if (width >= TOOLBAR_FROM) {
-    const toggle = presetToggle(page, preset);
-    await expect(toggle, `the view row draws no ${name} control at ${width} px`).toHaveCount(1);
-    await toggle.click();
+  const name = new RegExp(`^${PRESET_NAMES[preset]}`);
+  if (width >= ROW_FROM) {
+    await tabRow(page).getByRole("tab", { name }).click();
     return;
   }
-  await expect(presetChooser(page), `the view row draws no one control at ${width} px`).toHaveCount(
-    1
-  );
-  await presetChooser(page).click();
-  const item = presetMenuItem(page, preset);
-  await expect(item, `the view row's menu holds no ${name} at ${width} px`).toHaveCount(1);
-  await item.click();
+  await tabRow(page).locator("[data-tabs-menu]").click();
+  await page.getByRole("menuitemradio", { name }).click();
 }
 
 async function chord(page: Page, second: "c" | "w"): Promise<void> {
@@ -337,7 +318,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         )
     );
 
-    await expect(tree(page), "Dashboard draws the outline").toHaveCount(0);
+    await expect(viewPanel(page, "Conversation"), "Dashboard draws the conversation").toBeHidden();
     await expect(contentsPane(page), "Dashboard draws the Contents pane").toHaveCount(0);
     for (const label of [
       CONTROL_LABELS.in_short,
@@ -384,12 +365,12 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);
 
-      if (width >= TOOLBAR_FROM) await pressView(page, "dashboard", width);
+      if (width >= ROW_FROM) await pressView(page, "dashboard", width);
       else await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the press that leaves Dashboard ${at}`);
 
-      if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
+      if (width >= ROW_FROM) await expectOpeningLanded(page);
       await chord(page, "w");
       await expect(page, `t w did not open Dashboard ${at}`).toHaveURL(
         new RegExp(`${presetPath(key, "dashboard")}$`)
@@ -755,7 +736,7 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     );
     const shellPolls = shellPollsOf(shell);
 
-    const dashboard = presetToggle(page, "dashboard");
+    const dashboard = tabRow(page).getByRole("tab", { name: PRESET_NAMES.dashboard });
     await expect(dashboard, "Spec's view row draws no Dashboard control").toHaveCount(1);
     reads.reset();
     shell.reset();

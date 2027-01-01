@@ -389,7 +389,7 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
   return page.evaluate(() => {
     const root = document.querySelector("[data-issue-page]");
     const header = root?.querySelector("header[data-issue-header]") ?? null;
-    const row = root?.querySelector("[data-filter-row]") ?? null;
+    const row = root?.querySelector('[data-testid="issue-tabs"]') ?? null;
     if (root === null || root === undefined || header === null || row === null) return null;
     const parts = [...header.children].map((part) => part.getBoundingClientRect());
     const column = {

@@ -4,8 +4,8 @@
 import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
 import { issuePage, issueRead } from "./issue-page";
-import { countControl } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
+import { expectOpenTab } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -87,9 +87,8 @@ test("tester probe a collaborators address answered after the reader's first act
     release.resolve();
     expect((await answered).ok(), "the held issue read failed").toBe(true);
     await issueRead(page);
-    const collaborators = countControl(page, "collaborators");
-    await expect(collaborators).toBeVisible();
-    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+    await expectOpenTab(page, "Collaborators");
+    await expect(page.locator("#issue-collaborators-panel")).toBeVisible();
     await nextFrames(page);
     await nextFrames(page);
     const observed = await page.evaluate(() => {

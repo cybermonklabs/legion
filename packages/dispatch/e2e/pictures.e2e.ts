@@ -419,11 +419,11 @@ test("a picture and a link stored at an old file address show and save the file 
     const line = await createComment(issue.key, {
       body: `[save from a row](${bySlug}?download=true)`,
     });
-    const issueAddress = `/issues/${issue.key}/conversation?issue_page=new`;
+    const issueAddress = `/issues/${issue.key}/conversation?conversation=tree&issue_page=new`;
     await gotoIssue(page, issueAddress);
     const savedFromRow = page.waitForEvent("download");
     await page
-      .locator(`[data-node-row][data-node-id="${line.id}"]`)
+      .locator(`[data-tree-row="comment/${line.id}"]`)
       .getByRole("link", { name: "save from a row" })
       .click();
     expect((await savedFromRow).suggestedFilename()).toBe("shot.png");

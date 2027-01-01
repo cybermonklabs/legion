@@ -17,7 +17,7 @@ import {
   recordCheckResult,
 } from "./api";
 import { recorderActor } from "./issue-page-g";
-import { daemonOf, putPlan, stepRun } from "./issue-page-m";
+import { daemonOf, openWholeHistory, putPlan, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
@@ -228,18 +228,20 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(other.getByRole("table")).toHaveCount(0);
 
   await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
-  await page.goto(`/issues/${issue.key}/activity`);
-  const outlineAgent = (run: string) => stepRun(page, run).locator('[data-step-field="agent"] dd');
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await openWholeHistory(page);
+  const historyAgent = (run: string) => stepRun(page, run).locator('[data-step-field="agent"] dd');
   const agentLink = (run: string) =>
-    outlineAgent(run).getByRole("link", { name: implementer.agent });
+    historyAgent(run).getByRole("link", { name: implementer.agent });
   await expect(agentLink(first.id)).toHaveAttribute("href", href(first.session));
   await expect(agentLink(second.id)).toHaveAttribute("href", href(second.session));
-  await expect(outlineAgent(review)).toHaveText(reviewer.agent);
-  await expect.soft(outlineAgent(review).getByRole("link")).toHaveCount(0, { timeout: 1500 });
+  await expect(historyAgent(review)).toHaveText(reviewer.agent);
+  await expect.soft(historyAgent(review).getByRole("link")).toHaveCount(0, { timeout: 1500 });
   await agentLink(first.id).click();
   await expect(page.getByText(first.reply, { exact: true })).toBeVisible();
   await expect(page.getByText(second.reply, { exact: true })).toHaveCount(0);
-  await page.goto(`/issues/${issue.key}/activity`);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await openWholeHistory(page);
   await agentLink(second.id).click();
   await expect(page).toHaveURL((url) => url.pathname === href(second.session));
   await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
@@ -367,7 +369,8 @@ test("History uses readable conversations for standalone handoffs", async ({ pag
             '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${missing}')`);
 
   await page.addInitScript(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
-  await page.goto(`/issues/${issue.key}/activity`);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await openWholeHistory(page);
   const lost = page.locator(`[data-handoff-step-session="${missing}"]`);
   await expect.soft(lost.getByRole("link")).toHaveCount(0, { timeout: 1500 });
   await expect.soft(lost).toContainText(missing);

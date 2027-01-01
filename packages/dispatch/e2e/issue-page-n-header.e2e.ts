@@ -4,8 +4,8 @@
 
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, patchIssue, requestApproval } from "./api";
-import { filterRow, gotoIssue, phase } from "./issue-page";
-import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { gotoIssue, phase } from "./issue-page";
+import { DESKTOP } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
   editTitleButton,
@@ -54,10 +54,10 @@ function headerLimit(
 }
 
 async function readHeader(page: Page, width: number, where: string): Promise<HeaderSize> {
-  await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
+  await expect(page.getByTestId("issue-tabs"), `the page draws no tabs ${where}`).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
   const reading = await headerReading(page);
-  if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
+  if (reading === null) throw new Error(`the page draws no header or no tabs ${where}`);
   const description = `${where} at ${width} px: ${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   console.log(`header ${description}: ${JSON.stringify(reading.lines)}`);
   test.info().annotations.push({ description, type: "header" });
@@ -310,7 +310,7 @@ test("by touch the title's top edge opens the title and each button above it wor
         expect.stringMatching(/^Copy /),
         "Pin issue",
         "Close issue",
-        ...(width >= 480 ? ["Details"] : []),
+        "Details",
         "Issue actions",
         ...(width <= 760
           ? [
@@ -357,8 +357,6 @@ test("the title block draws its lower line from the first pixel scrolled", async
       await page.setViewportSize({ height: 420, width });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expectOpeningLanded(page);
-      await focusThePage(page);
       await page.evaluate(() => {
         const issue = document.querySelector("[data-issue-page]");
         if (issue instanceof HTMLElement) issue.style.minHeight = "2000px";

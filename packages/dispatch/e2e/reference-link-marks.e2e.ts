@@ -5,7 +5,7 @@
  *  server sends for it; and each hover card reads the reference's target from the server. */
 import { createComment, createIssue, createPriority, createProject, editArtifact } from "./api";
 import { documentEditor, openSpec } from "./editor";
-import { DESKTOP, focusRow, nodeRow, openIssue, rowWords } from "./issue-page-g";
+import { DESKTOP } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
@@ -147,14 +147,15 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const page = await outline.newPage();
     await page.setViewportSize(DESKTOP);
 
-    await openIssue(page, issue.key);
+    await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+    const row = page.locator(`[data-tree-row="comment/${comment.id}"]`);
     const link = await expectOneLink(
-      rowWords(nodeRow(page, comment.id).first()),
+      row.locator("[data-tree-words]").first(),
       issue.key,
       "the new page drew the marked link in the comment's row"
     );
 
-    await focusRow(page, comment.id);
+    await row.focus();
     const own = await link.elementHandle();
     const stops: string[] = [];
     for (let press = 0; press < F_PRESSES; press += 1) {
