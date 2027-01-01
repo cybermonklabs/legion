@@ -1704,6 +1704,8 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"start_commit": apitest.HeadX, "end_commit": apitest.HeadY, "fix_check": "k-ci"}))},
 		{route: "PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
 			issuePathV2+"/attestations/1/a/c/1", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
+		{route: "PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+			request: write(http.MethodPut, issuePathV2+"/pull-request-attestations/1/a/c/1/acme/widgets/7", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
 		{route: "POST /api/v2/issues/{key}/artifacts", request: write(http.MethodPost, issuePathV2+"/artifacts",

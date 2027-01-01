@@ -678,6 +678,8 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 
 const agentWithNoRecord = "ses_that_nobody_knows"
 
+// TestAnUnsubscribeReportCountsOnceAtBothItsAddresses reports the request of an issue in a project that
+// is hidden from the session since.
 func TestAnUnsubscribeReportCountsOnceAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	for name, addresses := range map[string][2]string{
@@ -687,10 +689,14 @@ func TestAnUnsubscribeReportCountsOnceAtBothItsAddresses(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
-			fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "A report at either address")
+			testserver.SeedProject(t, rig, apitest.BrokerTestProject, "The project that the session names")
+			fixture := testserver.SeedProject(t, rig, "PRIV", "A project hidden from the session")
+			apitest.SeedExec(t, rig.Database, "hide PRIV", `update projects set owner = 'bob', visibility = 'private' where key = 'PRIV'`)
 			caller := testserver.NewBrokerCaller(t)
 			const token = "the-sessions-own-token"
-			rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+			says := apitest.LiveNamedToken(caller.Jkt)
+			says.Projects = []string{apitest.BrokerTestProject}
+			rig.Broker.Says(token, says)
 			topic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
 			request := seedAgentUnsubscribeRequest(t, rig, apitest.BrokerTestSession, core.IssueOwnerForTest(fixture.Issue), topic)
 			report := func(version, request string) *httptest.ResponseRecorder {
