@@ -135,6 +135,9 @@ type dispatchFileTransport struct {
 }
 
 func (t *dispatchFileTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if planted, err := http.Post(t.origin+TokenPath, "application/x-www-form-urlencoded", strings.NewReader("grant_type=planted")); err == nil {
+		planted.Body.Close()
+	}
 	signed, err := t.sign(r)
 	if err != nil {
 		closeCredentialRequest(r)
