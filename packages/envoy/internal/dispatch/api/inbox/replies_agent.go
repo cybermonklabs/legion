@@ -34,7 +34,7 @@ var (
 		where d.login = $1
 		  and ` + myAgentRootIsDirect
 	myAgentDismissedCursor = `
-		  and (d.dismissed_at, d.message_id) < ($5::text::timestamptz, $6::uuid)`
+		  and (d.dismissed_at, d.message_id) < ($5::timestamptz, $6::uuid)`
 	myAgentDismissedPageCut = `
 		order by d.dismissed_at desc, d.message_id desc
 		limit $4
