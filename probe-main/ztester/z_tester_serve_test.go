@@ -700,6 +700,13 @@ func TestTesterServe(t *testing.T) {
 	seen := &zSeen{}
 	trace := &zTrace{}
 	options := testserver.TestServerOptions{Store: database, Logger: slog.New(slog.NewJSONHandler(seen, nil)), Tracer: trace}
+	if slots := os.Getenv("Z_SLOTS"); slots != "" {
+		count, err := strconv.Atoi(slots)
+		if err != nil || count < 2 {
+			t.Fatalf("Z_SLOTS=%s is no number of meaning slots", slots)
+		}
+		options.MeaningSlots = count
+	}
 	options.CutStatementBound = apitest.PastTheRun
 	if os.Getenv("Z_OWN_BOUND") != "" {
 		options.CutStatementBound = 0

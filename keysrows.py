@@ -53,6 +53,6 @@ for kinds in ('comment', 'document'):
     if x is None: sys.exit(f'PROVES NOTHING: no recorded search finds a {kinds} by its words')
     k = issue(x); words = f"{ask(x)['q']} OR {k}"; p = [(a, b) for a, b in u.parse_qsl(x['target'].partition('?')[2]) if a not in ('q', 'keywords_only')] + [('q', words)]; n = str(2001 + len(made)); what = f'with a hit, words or a key over {kinds}s'
     made.append(dict(x, n=n, query=words, mode='meaning', embedding_ms=0, target=x['target'].partition('?')[0] + '?' + u.urlencode(p), named=[k], leads=False, what=what)); print(f"KEYS {n}: {what}, from row {x['n']}: {kinds}, one project, the issue must not show")
-json.dump(every + made, open(sys.argv[3], 'w')); some = next((l[5:] for l in trial if l.startswith('keys ')), ''); asked = [x for x in made if x['what'].startswith(some)]
-if not asked: sys.exit(f'PROVES NOTHING: no search is called {some}')
-open(sys.argv[6], 'w').write('\n'.join([l for l in trial if not l.startswith('rows ') and l.split(' ')[0] != 'keys'] + ['rows ' + ','.join(x['n'] for x in asked)]) + '\n'); print(f'KEYS {len(asked)} searches that name an issue are asked, of {len(made)} made')
+json.dump(every + made, open(sys.argv[3], 'w')); some = next((l[5:] for l in trial if l.startswith('keys ')), ''); single = bool(re.fullmatch(r'\d{4}(,\d{4})*', some)); asked = [x for x in made if (x['n'] in some.split(',') if single else x['what'].startswith(some))]; given = [n for l in trial if single and l.startswith('rows ') for n in l[5:].split(',')]
+if not asked or single and len(asked) != len(set(some.split(','))): sys.exit(f'PROVES NOTHING: no search is called {some}')
+open(sys.argv[6], 'w').write('\n'.join([l for l in trial if not l.startswith('rows ') and l.split(' ')[0] != 'keys'] + ['rows ' + ','.join(given + [x['n'] for x in asked])]) + '\n'); print(f'KEYS {len(asked)} searches that name an issue are asked, of {len(made)} made')
