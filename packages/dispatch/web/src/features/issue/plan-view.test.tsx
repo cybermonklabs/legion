@@ -28,6 +28,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stepRecord } from "../steps/step-record-fixture";
 import { IssuePage } from "./IssuePage";
+import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -226,7 +227,7 @@ function openPlan(path = `/issues/${KEY}/plan`) {
             <MarginProvider>
               <Address />
               <Routes>
-                <Route element={<IssuePage />} path="/issues/:key/*" />
+                <Route element={<IssuePage {...TODAYS_FRAME} />} path="/issues/:key/*" />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>

@@ -2,11 +2,15 @@ import { useEffect, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
-import { parseIssuePath } from "../refs/page-routes";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { issueAddress } from "./issue-address";
 import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+
+function drawsDocument({ kind }: IssueRoute): boolean {
+  return kind === "artifact" || kind === "issue" || kind === "spec";
+}
 
 export function useDrawerPage(issue: IssueDetails | undefined): void {
   const setPage = useMarginDrawer()?.setPage;
@@ -23,7 +27,7 @@ export function useDrawerPage(issue: IssueDetails | undefined): void {
         if (route === undefined) return undefined;
         const address = issueAddress(route, search, hash, specSlug);
         return address.target?.kind === "item"
-          ? { besideDocument: address.documentItem !== undefined, id: address.target.id }
+          ? { besideDocument: drawsDocument(route), id: address.target.id }
           : undefined;
       },
       takesLeaveFocus: () => {

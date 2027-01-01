@@ -61,6 +61,7 @@ import {
   useInboxCount,
   useInboxCountReads,
 } from "./features/inbox/useInboxCount";
+import { useThreadsRuledOut } from "./features/issue/conversation-switch";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -595,9 +596,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
   const [issuePageChoice] = useIssuePageChoice();
+  const issueRoute = parseIssuePath(location.pathname, location.search);
+  const threadsRuledOut = useThreadsRuledOut(location.search);
   const issueFrame =
     issuePageChoice === "outline" &&
-    parseIssuePath(location.pathname, location.search) !== undefined;
+    issueRoute !== undefined &&
+    !(issueRoute.kind === "threads" && threadsRuledOut);
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   const detailsIssue = parseIssuePath(location.pathname)?.key;
@@ -626,7 +630,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
   const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, conversationHere.threads);
+  const threadsTab = threadsTabRoute(location.pathname, conversationHere.threads);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (threadsTab && !phoneViewport) ||
@@ -662,6 +666,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       : threadsTab
         ? `${pageInset} pb-0`
         : `${pageInset} pb-32 xl:pb-6`;
+  const issueFrameFoot = fillsViewport
+    ? "flex min-h-0 flex-col pb-6"
+    : threadsTab
+      ? "min-h-dvh pb-0"
+      : "min-h-dvh pb-32 xl:pb-6";
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -1117,12 +1126,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             className={
               issueFrame
                 ? // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-                  `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+                  `min-w-0 flex-1 outline-none md:pl-14 ${issueFrameFoot} ${pagePaperBg}`
                 : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
             }
             data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
             {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
-            {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
+            {...(fillsViewport ? {} : { [DOCUMENT_SCROLL_ATTRIBUTE]: "" })}
             data-testid="main-content"
             id="main-content"
             ref={mainRef}

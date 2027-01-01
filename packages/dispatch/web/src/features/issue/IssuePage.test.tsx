@@ -83,6 +83,7 @@ import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
+import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -321,7 +322,7 @@ function renderIssuePage(
                 <Link to={navigateTo}>Navigate to test route</Link>
               )}
               <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage />} />
+                <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>
@@ -3147,7 +3148,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
           <MarginProvider>
             <Link to="/issues/CORE-2">Go to CORE-2</Link>
             <Routes>
-              <Route path="/issues/:key/*" element={<IssuePage />} />
+              <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
             </Routes>
           </MarginProvider>
         </QueryClientProvider>
@@ -4944,7 +4945,7 @@ function renderLandingHistory(entries: string[]) {
               <CurrentRoute />
               <GoBack />
               <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage />} />
+                <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>

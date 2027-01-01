@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
-import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
   type IssueRoute,
@@ -202,8 +201,7 @@ interface DrawnHere extends ThreadsHere {
 }
 
 function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
-  const [pageChoice] = useIssuePageChoice();
-  const route = pageChoice === "outline" ? undefined : parseIssuePath(pathname, search);
+  const route = parseIssuePath(pathname, search);
   const key = route?.key;
   const asked = useConversationAsked(search);
   const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;

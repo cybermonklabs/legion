@@ -6,12 +6,10 @@ import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { parseIssuePath } from "../refs/page-routes";
-import { useIssuePageChoice } from "./choice";
 
 export function useOpenedDocumentAsks(): void {
   const { pathname, search } = useLocation();
-  const outline = useIssuePageChoice()[0] === "outline";
-  const route = outline ? undefined : parseIssuePath(pathname, search);
+  const route = parseIssuePath(pathname, search);
   const opensDocument =
     route?.kind === "issue" || route?.kind === "spec" || route?.kind === "artifact";
   const key = opensDocument ? route.key : undefined;

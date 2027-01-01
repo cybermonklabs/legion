@@ -242,10 +242,6 @@ html[data-issue-page-drawn] {
     /* biome-ignore lint/plugin: this is the room under what stands fixed at the foot of a narrow page. */
     scroll-padding-bottom: 5rem;
   }
-
-  html[data-issue-page-drawn] {
-    scroll-padding-bottom: 0;
-  }
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {

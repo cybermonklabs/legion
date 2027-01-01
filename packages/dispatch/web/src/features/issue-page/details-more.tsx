@@ -55,6 +55,7 @@ import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
+import { useTabsHoldHistory } from "./tabs-hold-history";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 
 export interface DetailsMoreProps {
@@ -80,7 +81,8 @@ const HISTORY_IN_DETAILS = `aside[${DETAILS_ATTRIBUTE}] ${HISTORY}`;
 export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   const { pathname } = useLocation();
   const following = useFollowing();
-  const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
+  const opensCollaborators =
+    !useTabsHoldHistory() && parseIssuePath(pathname)?.kind === "collaborators";
   const collaboratorsFollowing = opensCollaborators ? following : undefined;
   return <PeopleRows collaboratorsFollowing={collaboratorsFollowing} issue={issue} />;
 }
@@ -267,7 +269,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const following = useFollowing();
   const navigate = useNavigate();
   const { navigator } = useContext(UNSAFE_NavigationContext);
-  const route = parseIssuePath(pathname);
+  const tabsHoldHistory = useTabsHoldHistory();
+  const route = tabsHoldHistory ? undefined : parseIssuePath(pathname);
   const addressed =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const namesItem =
@@ -366,38 +369,49 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const fold = useHandoffFold(issue.key, handoff);
-  useKeymap("issue", [
-    {
-      effect: "moves the reader",
-      id: "tab-activity",
-      keys: "t v",
-      label: CONTROL_LABELS.open_history,
-      run: () => {
-        const landing = watchChord((into) =>
-          detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
-        );
-        const address = buildIssuePath({ key: issue.key, kind: "activity" });
-        commandedAddress.current = { source: location, address: navigator.createHref(address) };
-        navigate(address);
-        openDetails?.(true, "reader");
-        requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
-        holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
-      },
-    },
-    {
-      effect: "moves the reader",
-      id: "tab-collaborators",
-      keys: "t o",
-      label: CONTROL_LABELS.open_collaborators,
-      run: () => {
-        const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
-        commandedAddress.current = { source: location, address: navigator.createHref(address) };
-        openDetailsAt("collaborators");
-        navigate(address);
-        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-      },
-    },
-  ]);
+  useKeymap(
+    "issue",
+    tabsHoldHistory
+      ? []
+      : [
+          {
+            effect: "moves the reader",
+            id: "tab-activity",
+            keys: "t v",
+            label: CONTROL_LABELS.open_history,
+            run: () => {
+              const landing = watchChord((into) =>
+                detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
+              );
+              const address = buildIssuePath({ key: issue.key, kind: "activity" });
+              commandedAddress.current = {
+                source: location,
+                address: navigator.createHref(address),
+              };
+              navigate(address);
+              openDetails?.(true, "reader");
+              requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
+              holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
+            },
+          },
+          {
+            effect: "moves the reader",
+            id: "tab-collaborators",
+            keys: "t o",
+            label: CONTROL_LABELS.open_collaborators,
+            run: () => {
+              const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
+              commandedAddress.current = {
+                source: location,
+                address: navigator.createHref(address),
+              };
+              openDetailsAt("collaborators");
+              navigate(address);
+              holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+            },
+          },
+        ]
+  );
   return (
     <>
       {namesItem ? (

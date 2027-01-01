@@ -1359,7 +1359,7 @@ function ReadersTree({
             <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
               <aside className="hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]">
                 <div
-                  className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3"
+                  className="sticky top-[var(--issue-identity-height,0px)] max-h-[calc(100dvh-var(--issue-identity-height,0px))] overflow-y-auto px-3 py-3"
                   data-tree-map-pane=""
                 >
                   <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">

@@ -68,7 +68,7 @@ export default function DashboardTab({
   const { items, loaded } = useWaitingItems(issueKey, { trees });
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
-    active: page === "new",
+    active: active && page === "new",
     drawn,
     items,
     loaded,

@@ -20,9 +20,8 @@ import {
 
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
+import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -38,7 +37,6 @@ import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
-import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
@@ -57,10 +55,9 @@ import {
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptPanel } from "../shell/KeptPanel";
-import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
+import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -70,14 +67,12 @@ import {
   useThreadsRuledOut,
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
-import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
-import { issuePriority } from "./issue-priority";
+import type { IssueHead, IssuePageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
-import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 const ActivityTab = React.lazy(() =>
@@ -92,7 +87,7 @@ function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError
   return read.isError && (read.data === undefined || isReadRefusal(read.error));
 }
 
-export function IssuePage(): ReactNode {
+export function IssuePage(frame: IssuePageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
   const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
@@ -110,7 +105,7 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail key={route.key} route={route} />
+      <IssueDetail key={route.key} {...frame} route={route} />
     </FollowingReaderActsProvider>
   );
 }
@@ -156,26 +151,6 @@ function ItemLandingFailure({
       </div>
     </section>
   );
-}
-
-const HEADER = "[data-issue-header]";
-const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
-const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
-const TITLE_BUTTON = 'button[aria-label="Edit title"]';
-
-function usableControl(selector: string): HTMLElement | null {
-  const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null || node.matches('[aria-disabled="true"]')) {
-    return null;
-  }
-  const refused =
-    node.getAttribute("aria-disabled") === "true" ||
-    (node instanceof HTMLButtonElement && node.disabled);
-  return refused ? null : node;
-}
-
-function outsideInputsAndAskCards(): boolean {
-  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
 const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
@@ -308,7 +283,11 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
   );
 }
 
-function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+function IssueDetail({
+  Frame,
+  dashboard,
+  route,
+}: IssuePageFrame & { readonly route: IssueRoute }): ReactNode {
   const {
     artifactFailure,
     artifactMissing,
@@ -405,87 +384,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     delete panelScroll.current.conversation;
   }, []);
 
-  const priorityWrite = useIssuePriority(
-    route.key,
-    issuePriority(issue.data ?? { priority: null })
-  );
   useKeymapScope("issue");
   useKeymapScope(activeTab === "threads" ? "threads" : null);
-  useSelectionBarKeys("issue");
-  useKeymap("issue", [
-    {
-      effect: "moves the reader",
-      id: "status",
-      keys: "s",
-      label: "Focus the status",
-      run: () => usableControl(STATUS_TRIGGER_SELECTOR)?.focus(),
-      when: () => usableControl(STATUS_TRIGGER_SELECTOR) !== null,
-    },
-    {
-      effect: "moves the reader",
-      id: "priority",
-      keys: "p",
-      label: "Focus the priority",
-      run: () => usableControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
-      when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null,
-    },
-    {
-      effect: "moves nothing",
-      id: "set-priority",
-      keys: ["0", "1", "2", "3"],
-      label: "Set priority P0–P3",
-      run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
-      when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards(),
-    },
-    {
-      effect: "moves the reader",
-      id: "labels",
-      keys: "l",
-      label: "Edit labels",
-      run: () => usableControl(LABELS_TRIGGER)?.click(),
-      when: () => usableControl(LABELS_TRIGGER) !== null,
-    },
-    {
-      effect: "moves the reader",
-      id: "title",
-      keys: "e",
-      label: "Edit the title",
-      run: () => usableControl(TITLE_BUTTON)?.click(),
-      when: () => usableControl(TITLE_BUTTON) !== null,
-    },
-    {
-      effect: "moves nothing",
-      id: "pin",
-      keys: "Shift+P",
-      label: "Pin or unpin the issue",
-      run: () => usableControl(PIN_TOGGLE)?.click(),
-      when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
-    },
-    {
-      effect: "moves the reader",
-      id: "back",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back out of the focused header control",
-      run: () => (document.activeElement as HTMLElement | null)?.blur(),
-      when: () => {
-        const active = document.activeElement;
-        const header = document.querySelector(HEADER);
-        return (
-          active === header?.querySelector(STATUS_TRIGGER_SELECTOR) ||
-          active === header?.querySelector(PRIORITY_TRIGGER_SELECTOR)
-        );
-      },
-    },
-    ...tabChords.map(({ keys, label, tab }) => ({
+  useKeymap(
+    "issue",
+    tabChords.map(({ keys, label, tab }) => ({
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,
       run: () => document.getElementById(tabButtonId("issue", tab))?.click(),
       when: () => document.getElementById(tabButtonId("issue", tab)) !== null,
-    })),
-  ]);
+    }))
+  );
 
   useLayoutEffect(() => {
     const top = panelScroll.current[activeTab];
@@ -523,8 +434,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
+  // Every return is the same frame in the same place, so it keeps its state, and its keys their
+  // order, from the load to the page.
+  const framed = (children: ReactNode, head?: IssueHead) => (
+    <Frame head={head} page={page} route={route}>
+      {children}
+    </Frame>
+  );
+
   if (hasNothingToShow(issue) || hasNothingToShow(state)) {
-    return (
+    return framed(
       <IssueLoadError
         elementTiming={PAGE_ERROR}
         error={issue.error}
@@ -535,24 +454,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return <p className={textMutedOnCanvas}>Loading issue…</p>;
+    return framed(<p className={textMutedOnCanvas}>Loading issue…</p>);
   }
   if (issue.data === undefined) {
-    return (
+    return framed(
       <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
         Could not load this issue.
       </p>
     );
   }
-  if (route.kind === "threads" && !conversationPage.threads) return <NotFoundPage />;
+  if (route.kind === "threads" && !conversationPage.threads) return framed(<NotFoundPage />);
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
-    return <ContinuedRedirect to={landing.to} />;
+    return framed(<ContinuedRedirect to={landing.to} />);
   }
   if (threadsLanding !== undefined) {
-    return <Navigate replace to={threadsLanding} />;
+    return framed(<Navigate replace to={threadsLanding} />);
   }
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
-    return <Navigate replace to={landing.to} />;
+    return framed(<Navigate replace to={landing.to} />);
   }
   if (
     route.kind === "issue" &&
@@ -562,7 +481,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     commentId === undefined &&
     hash === ""
   ) {
-    return (
+    return framed(
       <Navigate
         replace
         to={{ pathname: buildIssuePath({ key: route.key, kind: "conversation" }), search }}
@@ -570,16 +489,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (isItemRoute(route) && landing?.kind === "ambiguous") {
-    return <ItemMatchList candidates={landing.candidates} route={route} />;
+    return framed(<ItemMatchList candidates={landing.candidates} route={route} />);
   }
   if (isItemRoute(route) && (landing?.kind === "missing" || landing?.kind === "unavailable")) {
-    return <ItemLandingFailure landing={landing} route={route} />;
+    return framed(<ItemLandingFailure landing={landing} route={route} />);
   }
 
   const spec = drawn.spec;
   const routeDocument = drawn.artifacts;
   if (spec === undefined) {
-    return (
+    return framed(
       <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
         Could not load this issue&apos;s primary document.
       </p>
@@ -621,19 +540,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </React.Suspense>
     ) : null;
 
-  return (
-    <section
-      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
-      ref={page}
-    >
-      <IssueHeader
-        documentArtifact={spec}
-        documentPageVersion={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-        isClosed={isClosed}
-        issue={issue.data}
-        priorityWrite={priorityWrite}
-        state={issueState}
-      />
+  return framed(
+    <>
       <IssueTabs
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
@@ -649,7 +557,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.dashboard ? (
           <React.Suspense fallback={null}>
-            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page="today" />
+            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page={dashboard} />
           </React.Suspense>
         ) : null}
       </KeptPanel>
@@ -874,6 +782,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
       </KeptPanel>
-    </section>
+    </>,
+    {
+      issue: issue.data,
+      spec,
+      specVersion: isPrimaryArtifactRoute ? artifactRoute?.version : undefined,
+      state: issueState,
+    }
   );
 }

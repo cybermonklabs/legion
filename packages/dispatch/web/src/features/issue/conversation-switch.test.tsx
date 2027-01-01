@@ -121,18 +121,20 @@ function unknownAt(search: string, stored: { page?: string; conversation?: strin
   }
 }
 
-test("the shell knows a Threads address where the page draws the Threads tab, and on the new page, and no other", () => {
+test("the shell knows a Threads address where the page draws the Threads tab, whichever page the reader chose, and no other", () => {
   expect({
     "today stored": unknownAt("", { conversation: "today" }),
     "today stored, ?threads=1": unknownAt("?threads=1", { conversation: "today" }),
     "today stored, ?conversation=tree": unknownAt("?conversation=tree", { conversation: "today" }),
     "the rule": unknownAt("", {}),
-    "the new page stored": unknownAt("", { conversation: "today", page: "outline" }),
+    "the new page and today stored": unknownAt("", { conversation: "today", page: "outline" }),
+    "the new page stored": unknownAt("", { page: "outline" }),
   }).toEqual({
     "today stored": true,
     "today stored, ?threads=1": false,
     "today stored, ?conversation=tree": false,
     "the rule": false,
+    "the new page and today stored": true,
     "the new page stored": false,
   });
 });
