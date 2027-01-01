@@ -2956,7 +2956,7 @@ exports_files(
     ["testdata/dispatch-frames.json"],
     visibility = [
         "//packages/envoy/internal/beside:__pkg__",
-        "//packages/envoy/internal/dispatch/api/tests/access:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/sight:__pkg__",
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )

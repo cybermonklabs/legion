@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -138,7 +138,7 @@ func TestAClosedLaneHasNoFollowers(t *testing.T) {
 	m.with(func() {
 		m.wide = []Follower{{Session: wide, Topics: []string{"notifications.>"}, Projects: []string{"OPEN"}}}
 		m.slices[3].unknown[sessionOf(3, "unknown")] = true
-		m.private.Synced = false
+		m.private.State = visible.ListPartial
 	})
 	for _, row := range []struct {
 		topic      string
@@ -168,7 +168,7 @@ func TestTheRequesterSeesNoHiddenSession(t *testing.T) {
 	t.Parallel()
 	m := newMemory(6)
 	r := newRig(t, m)
-	m.with(func() { m.private.Projects = map[string]bool{"SECRET": true} })
+	m.with(func() { m.private.Projects = []string{"SECRET"} })
 	open, both, secret, none := sessionOf(6, "open"), sessionOf(6, "both"), sessionOf(6, "secret"), sessionOf(6, "none")
 	r.list(listOf(open, owner, []string{"OPEN"}, []string{topic}))
 	r.list(listOf(both, owner, []string{"OPEN", "SECRET"}, []string{topic}))
@@ -204,17 +204,14 @@ func TestAPrivateListThatDoesNotCountWithholdsWhatRestsOnIt(t *testing.T) {
 	r.list(listOf(proven, owner, []string{"OPEN"}, []string{topic}))
 	r.list(listOf(partly, owner, []string{"OPEN", "OTHER"}, []string{topic}))
 	r.list(listOf(rests, owner, []string{"OTHER"}, []string{topic}))
-	now := Now()
 	for _, row := range []struct {
 		name, reason string
-		list         PrivateList
+		list         visible.ListState
 	}{
-		{"unreadable", native.FanoutIncompletePrivateListUnreadable, PrivateList{Synced: true, ReadStart: now}},
-		{"unsynced", native.FanoutIncompletePrivateListUnsynced, PrivateList{Readable: true, ReadStart: now}},
-		{"stale", native.FanoutIncompletePrivateListStale, PrivateList{Readable: true, Synced: true,
-			ReadStart: Instant{Wall: now.Wall.Add(-61 * time.Second), Monotonic: now.Monotonic}}},
+		{"unreadable", native.FanoutIncompletePrivateListUnreadable, visible.ListUnread},
+		{"unsynced", native.FanoutIncompletePrivateListUnsynced, visible.ListPartial},
 	} {
-		m.with(func() { m.private = row.list })
+		m.with(func() { m.private = visible.PrivateList{State: row.list} })
 		t.Run(row.name, func(t *testing.T) {
 			answers := r.ask(native.FanoutQuestion{Requester: native.FanoutRequester{Sees: native.FanoutSeesPublic, Projects: []string{"OPEN"}}, Topic: topic})
 			if got, want := followersOf(answers), sorted(proven, partly); !slices.Equal(got, want) {
