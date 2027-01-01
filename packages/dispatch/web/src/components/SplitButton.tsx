@@ -71,6 +71,16 @@ const SIZES = {
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 
+function Half({
+  type,
+  ...props
+}: ComponentProps<"button"> & { readonly type: "button" | "submit" }): ReactNode {
+  return (
+    // biome-ignore lint/plugin/native-control: main's action half of the split control, now drawn only when there is an action; the design Button takes no className, so it cannot draw this half unchanged
+    <button type={type} {...props} />
+  );
+}
+
 export function SplitButton({
   action,
   actionBusy,
@@ -175,8 +185,7 @@ export function SplitButton({
     >
       {action === undefined ? null : (
         <>
-          {/* biome-ignore lint/plugin/native-control: main's action half of the split control, now drawn only when there is an action; the design Button takes no className, so it cannot draw this half unchanged */}
-          <button
+          <Half
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
             // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
@@ -204,7 +213,7 @@ export function SplitButton({
             {...actionMark}
           >
             {actionBusy ?? action}
-          </button>
+          </Half>
           {!isRefused || actionRefusalShownBy !== undefined ? null : (
             <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
               {actionRefusal}
@@ -218,8 +227,7 @@ export function SplitButton({
           <IconButton {...chevron} icon="chevron-down" label={LABEL} variant="secondary" />
         </PagePalette>
       ) : (
-        // biome-ignore lint/plugin/native-control: main's menu half of the split control, kept as is; the design Button takes no className, so it cannot draw this half unchanged
-        <button
+        <Half
           {...chevron}
           aria-label={LABEL}
           className={
@@ -234,7 +242,7 @@ export function SplitButton({
           <span className={menuOpen ? "rotate-180" : undefined}>
             <Icon name="chevron-down" />
           </span>
-        </button>
+        </Half>
       )}
       {menuOpen ? (
         <AnchoredPanel
