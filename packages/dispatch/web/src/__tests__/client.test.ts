@@ -30,7 +30,7 @@ import {
   type WriteBounds,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
-import type { BroadcastRead, BroadcastSummary } from "../api/types";
+import type { BroadcastRead, BroadcastSummary, SettingsV2 } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 
@@ -1521,12 +1521,87 @@ test("API client reads every live grant of the reader, page by page", async () =
   ]);
 });
 
-test("API client reads what the secrets broker serves from its v2 settings", async () => {
-  const broker = { dispatch_sign_in: true, machine_code_page: false };
-  const stub = stubFetch(() => Response.json(broker));
+const SETTINGS: SettingsV2 = {
+  credential_broker: { dispatch_sign_in: true, machine_code_page: false },
+  delivery: null,
+  left_out: [],
+  new_issue: { label: "intake", session: "planner" },
+  push: { public_key: "a-public-key" },
+  text_model: { model_configured: true },
+};
 
-  expect(await createApiClient(stub.fetch).getCredentialCapabilities()).toEqual(broker);
-  expect(stub.requests.map(({ path }) => path)).toEqual(["/api/v2/settings/credential-broker"]);
+test("API client reads each part of the settings from their one address", async () => {
+  const stub = stubFetch(() => Response.json(SETTINGS));
+  const client = createApiClient(stub.fetch);
+
+  expect(await client.getCredentialCapabilities()).toEqual({
+    dispatch_sign_in: true,
+    machine_code_page: false,
+  });
+  expect(await client.getDeliverySettings()).toBeNull();
+  expect(await client.getNewIssueSettings()).toEqual({ label: "intake", session: "planner" });
+  expect(await client.getPushPublicKey()).toEqual({ public_key: "a-public-key" });
+  expect(stub.requests.map(({ path }) => path)).toEqual(Array(4).fill("/api/v2/settings"));
+});
+
+test("API client keeps the page that takes a machine's code while the broker does not answer", async () => {
+  const stub = stubFetch(() => Response.json({ ...SETTINGS, credential_broker: null }));
+
+  expect(await createApiClient(stub.fetch).getCredentialCapabilities()).toEqual({
+    dispatch_sign_in: false,
+    machine_code_page: true,
+  });
+});
+
+test("API client refuses what an answer leaves out, and takes it for no empty value", async () => {
+  const { credential_broker: _broker, delivery: _delivery, push: _push, ...seen } = SETTINGS;
+  const page = { items: [], next: null, total: 0 };
+  const settings = { ...seen, left_out: ["delivery", "credential_broker", "push"] };
+  const client = (answer: unknown) => createApiClient(stubFetch(() => Response.json(answer)).fetch);
+
+  for (const read of [
+    () => client(settings).getDeliverySettings(),
+    () => client(settings).getCredentialCapabilities(),
+    () => client(settings).getPushPublicKey(),
+    () => client({ ...page, left_out: ["member_kind"] }).listMembers(100),
+  ]) {
+    await expect(read()).rejects.toMatchObject({ code: "LEFT_OUT", status: 403 });
+  }
+});
+
+test("API client writes the delivery settings and a member's kind under the write's key", async () => {
+  const stored = { deploy_repo: "acme/widgets" };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/settings"
+        ? { ...SETTINGS, delivery: stored }
+        : { email: "bob@example.com", member_kind: "full", name: "Bob" }
+    )
+  );
+  const client = createApiClient(stub.fetch);
+  const input = {
+    deploy_repo: "acme/widgets",
+    deploy_workflow_path: "deploy.yml",
+    population_authors: ["octocat"],
+    pr_checks_workflow_path: "checks.yml",
+    production_job_names: ["release"],
+  };
+
+  expect(await client.putDeliverySettings(input, { key: "delivery" })).toMatchObject(stored);
+  expect(
+    await client.putMember("bob@example.com", { member_kind: "full" }, { key: "kind" })
+  ).toEqual({ email: "bob@example.com", member_kind: "full" });
+  expect(
+    stub.requests.map(({ init, path }) => [
+      init?.method,
+      path,
+      new Headers(init?.headers).get("Idempotency-Key"),
+      JSON.parse(String(init?.body)),
+    ])
+  ).toEqual([
+    ["PATCH", "/api/v2/settings", "delivery", { delivery: input }],
+    ["PATCH", "/api/v2/people/bob%40example.com", "kind", { member_kind: "full" }],
+  ]);
 });
 
 test("API client mints an agent token and sets its scopes on v2 under the write's key", async () => {
@@ -1565,24 +1640,25 @@ test("API client mints an agent token and sets its scopes on v2 under the write'
 
 test("API client reads every person who can sign in, page by page", async () => {
   const people = Array.from({ length: 201 }, (_, index) => ({
-    login: `person-${index}@example.com`,
+    email: `person-${index}@example.com`,
+    name: null,
   }));
   const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
+    const later = path.includes("page_token");
     return Response.json({
-      items: people.slice(offset, offset + limit),
-      limit,
-      offset,
+      items: later ? people.slice(200) : people.slice(0, 200),
+      left_out: ["member_kind"],
+      next: later ? null : "/api/v2/people?limit=200&page_token=second",
       total: people.length,
     });
   });
 
-  expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
+  expect(await createApiClient(stub.fetch).listUsers()).toEqual(
+    people.map(({ email }) => ({ login: email }))
+  );
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/users?limit=200&offset=0",
-    "/api/v2/users?limit=200&offset=199",
+    "/api/v2/people?limit=200",
+    "/api/v2/people?limit=200&page_token=second",
   ]);
 });
 
@@ -2139,6 +2215,9 @@ test(
 );
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
+    if (request.path === "/api/v2/settings") {
+      return Response.json(SETTINGS);
+    }
     if (
       request.path.startsWith("/api/v1/inbox") ||
       request.path.startsWith("/api/v1/issues/CORE-1/asks?")
@@ -2304,8 +2383,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
-    ["GET", "/api/v2/settings/delivery"],
-    ["PUT", "/api/v2/settings/delivery"],
+    ["GET", "/api/v2/settings"],
+    ["PATCH", "/api/v2/settings"],
   ]);
 });
 

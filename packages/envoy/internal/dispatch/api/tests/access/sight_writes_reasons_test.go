@@ -180,6 +180,7 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v2/session-moves":                                             "the move or the report of the caller's own session",
 	"DELETE /api/v2/settings/new-issue":                                      "the setting that the call wrote; the session in it is the one that the call names",
 	"PUT /api/v2/settings/new-issue":                                         "the setting that the call wrote; the session in it is the one that the call names",
+	"PATCH /api/v2/settings":                                                 "the settings that the call wrote; the session in them is the one that the call names",
 	"POST /api/v1/signins/{id}/revoke":                                       "the secrets broker's answer to the caller's own name, relayed as it comes; TestSignInRoutesNameTheCallerNeverTheBrowser holds that name",
 }
 
@@ -420,6 +421,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v2/session-moves":                                             12,
 	"DELETE /api/v2/settings/new-issue":                                      3,
 	"PUT /api/v2/settings/new-issue":                                         3,
+	"PATCH /api/v2/settings":                                                 3,
 	"POST /api/v1/signins/{id}/revoke":                                       12,
 }
 
@@ -462,6 +464,7 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":                                                              "a person's release of one task of the visible issue, whose answer is that release alone; the data holds no task of a visible issue",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":                                                               "a person's release of one task of the visible issue, whose answer is that release alone; the data holds no task of a visible issue",
 	"PUT /api/v2/members/{email}":                                                                                       "an administrator alone, and a member is a person, no project's row",
+	"PATCH /api/v2/people/{email}":                                                                                      "an administrator alone, and a member is a person, no project's row",
 	"PUT /api/v1/projects/{key}/access":                                                                                 "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",
 	"PUT /api/v2/projects/{key}/access":                                                                                 "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",
 	"DELETE /api/v1/projects/{key}/access/persons/{email}":                                                              "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",

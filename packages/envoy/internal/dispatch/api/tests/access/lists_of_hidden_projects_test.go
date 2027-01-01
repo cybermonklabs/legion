@@ -180,6 +180,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
+		{"/api/v2/settings", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
 		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
@@ -188,6 +189,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/people", []string{apitest.SightControl}, nil},
 		{"/api/v1/users", []string{apitest.SightControl}, nil},
 		{"/api/v2/users", []string{apitest.SightControl}, nil},
+		{"/api/v2/people", []string{apitest.SightControl}, nil},
 	}
 	require := func(when string, reader listReader, target string, want, without []string) {
 		t.Helper()

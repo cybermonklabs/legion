@@ -401,12 +401,9 @@ test.each([
   let memberReads = 0;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.get("/api/v2/members", () => {
+    http.get("/api/v2/people", () => {
       memberReads += 1;
-      return Response.json(
-        { code: "ADMIN_REQUIRED", error: "Administrator required" },
-        { status: 403 }
-      );
+      return Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 });
     })
   );
   const page = renderPage("/projects/CORE/issues", undefined, login);
@@ -903,12 +900,9 @@ test("a limited member's Access page lists only themself and the owner", async (
   let memberReads = 0;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
-    http.get("/api/v2/members", () => {
+    http.get("/api/v2/people", () => {
       memberReads += 1;
-      return Response.json(
-        { code: "ADMIN_REQUIRED", error: "Administrator required" },
-        { status: 403 }
-      );
+      return Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 });
     })
   );
   const identity = Promise.withResolvers<void>();

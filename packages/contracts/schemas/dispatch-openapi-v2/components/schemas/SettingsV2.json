@@ -1,0 +1,61 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "credential_broker": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CredentialCapabilities"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the secrets broker serves, or null when it does not answer. Each member is false on a Dispatch with no broker."
+    },
+    "delivery": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliverySettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The delivery timeline's settings, or null when none are stored. For a caller who does not see every project last_error is one fixed sentence and last_event_at is null."
+    },
+    "left_out": {
+      "description": "The parts that the caller may not see, which the answer does not hold.",
+      "items": {
+        "enum": [
+          "delivery",
+          "credential_broker",
+          "push"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "new_issue": {
+      "$ref": "#/components/schemas/NewIssueSettings",
+      "description": "The label and session that the search bar files a person's unmatched words as. The session is empty for a caller who may not see it."
+    },
+    "push": {
+      "$ref": "#/components/schemas/PushPublicKeyAnswer"
+    },
+    "text_model": {
+      "$ref": "#/components/schemas/TextModelSetting"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "new_issue",
+    "text_model",
+    "left_out"
+  ],
+  "type": "object"
+}

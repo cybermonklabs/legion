@@ -507,6 +507,9 @@ async function asAdministrator(context: BrowserContext): Promise<void> {
   await context.route("**/api/v2/members?*", (route) =>
     route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
   );
+  await context.route("**/api/v2/people?limit=100*", (route) =>
+    route.fulfill({ json: { items: [], left_out: [], next: null, total: 0 } })
+  );
 }
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {

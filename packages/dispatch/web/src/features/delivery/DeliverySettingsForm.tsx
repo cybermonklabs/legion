@@ -192,7 +192,7 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
   const version = record?.updated_at ?? null;
   const [pressedOver, setPressedOver] = useState(version);
   const save = useKeyedWrite({
-    method: "PUT",
+    method: "PATCH",
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",

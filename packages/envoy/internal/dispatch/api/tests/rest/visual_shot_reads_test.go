@@ -225,15 +225,13 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/agent-tokens":                     "/api/v2/me/agent-tokens?limit=200&offset=0",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
-		"/api/v2/me/push":                             "/api/v2/me/push",
 		"/api/v2/me/signins":                          "/api/v2/me/signins",
 		"/api/v2/nodes":                               "/api/v2/nodes?person=" + shotPerson + "&limit=50&offset=0",
 		"/api/v2/priorities":                          "/api/v2/priorities?limit=200&offset=0",
 		"/api/v2/priorities/{id}/acts":                "/api/v2/priorities/" + c.priority + "/acts?limit=200&offset=0&sort=at",
 		"/api/v2/projects":                            "/api/v2/projects?include=default_assignee&limit=200&offset=0",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
-		"/api/v2/settings/credential-broker":          "/api/v2/settings/credential-broker",
-		"/api/v2/settings/delivery":                   "/api/v2/settings/delivery",
+		"/api/v2/settings":                            "/api/v2/settings",
 	}
 }
 

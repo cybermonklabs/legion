@@ -84,15 +84,16 @@ test("the people are read once the list opens, and it says so until they come", 
 test("a person past the server's longest page of people is offered and can be picked", async () => {
   const user = userEvent.setup();
   const everybody = Array.from({ length: 201 }, (_, index) => ({
-    login: `person-${String(index).padStart(3, "0")}@example.com`,
+    email: `person-${String(index).padStart(3, "0")}@example.com`,
+    name: null,
   }));
   answerRequests(
-    http.get("/api/v2/users", ({ request }) => {
+    http.get("/api/v2/people", ({ request }) => {
       const query = new URL(request.url).searchParams;
-      const limit = Math.min(Number(query.get("limit") ?? 50), 200);
-      const offset = Number(query.get("offset") ?? 0);
-      const items = everybody.slice(offset, offset + limit);
-      return Response.json({ items, limit, offset, total: everybody.length });
+      const later = query.get("page_token") === "second";
+      const items = later ? everybody.slice(200) : everybody.slice(0, 200);
+      const next = later ? null : "/api/v2/people?limit=200&page_token=second";
+      return Response.json({ items, left_out: ["member_kind"], next, total: everybody.length });
     })
   );
   const view = renderPicker(<One />);

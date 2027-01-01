@@ -50,15 +50,13 @@
     "/api/v2/me",
     "/api/v2/me/agent-tokens",
     "/api/v2/me/inbox",
-    "/api/v2/me/push",
     "/api/v2/me/signins",
     "/api/v2/nodes",
     "/api/v2/priorities",
     "/api/v2/priorities/{id}/acts",
     "/api/v2/projects",
     "/api/v2/projects/{key}/artifacts",
-    "/api/v2/settings/credential-broker",
-    "/api/v2/settings/delivery"
+    "/api/v2/settings"
   ],
   "live": ["events", "legion_issue", "measures", "pipeline", "timeline"],
   "auth": ["/auth/whoami"]

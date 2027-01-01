@@ -554,10 +554,10 @@ export const projectAccessQuery = (project: string) =>
     queryFn: () => api.getProjectAccess(project),
   });
 
-export const membersQuery = (limit: number, offset = 0) =>
+export const membersQuery = (limit: number, next: string | null = null) =>
   queryOptions({
-    queryKey: ["members", limit, offset],
-    queryFn: () => api.listMembers({ limit, offset }),
+    queryKey: ["members", limit, next],
+    queryFn: () => api.listMembers(limit, next),
     retry: (count, error) =>
       !(error instanceof ApiError && error.status === 403) && queryRetry(count, error),
   });
