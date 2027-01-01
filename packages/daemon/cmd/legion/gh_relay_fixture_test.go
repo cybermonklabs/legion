@@ -137,6 +137,7 @@ type ghRelayReply struct {
 	Arrived     chan<- struct{}
 	After       <-chan struct{}
 	Details     bool
+	Timed       func() ghRelayReply
 }
 
 func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelayReply) {
@@ -167,6 +168,9 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body 
 		p.relayAnswers[key] = replies[1:]
 	}
 	p.mu.Unlock()
+	if reply.Timed != nil {
+		reply = reply.Timed()
+	}
 	if reply.Arrived != nil {
 		select {
 		case reply.Arrived <- struct{}{}:

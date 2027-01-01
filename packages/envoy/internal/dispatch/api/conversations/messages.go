@@ -149,7 +149,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), w, session)
 	if err == nil && messageInput.InReplyTo != nil {
 		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
 	}
@@ -204,7 +204,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), r.PathValue("session_id"))
+	seen, err := s.SeesAgent(r.Context(), w, r.PathValue("session_id"))
 	if err == nil && message.ReplyBlock != nil {
 		var reads bool
 		if reads, err = s.ReadsRow(r.Context(), routing.ProjectPathMessage, core.StepPath{"id": message.ID}); !reads {

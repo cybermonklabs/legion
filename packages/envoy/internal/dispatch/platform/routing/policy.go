@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"net/url"
 	"reflect"
+	"time"
 )
 
 // String names what the rule holds a request to, for its refusal: `state answered`, `the member
@@ -34,9 +35,6 @@ const (
 	DelegationMessageReply    DelegationWrite = "message-reply"
 	DelegationResolve         DelegationWrite = "resolve"
 )
-
-// Deadline is how long a route's request may run. Its zero value is every route's today.
-type Deadline int
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
@@ -121,7 +119,7 @@ type Policy struct {
 	NoCommand               string
 	DataChecks              []DataCheck
 	Freshness               Freshness
-	Deadline                Deadline
+	Deadline                time.Duration
 	StatusChangeForm        bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
@@ -252,13 +250,11 @@ const (
 )
 
 const (
-	ScopeProject    WriteScope = "project"
-	ScopeSession    WriteScope = "session"
-	ScopeDeployment WriteScope = "deployment"
-	// withinProjectScope passes the row through by this class rather than by a name it compares.
+	ScopeProject       WriteScope = "project"
+	ScopeSession       WriteScope = "session"
+	ScopeDeployment    WriteScope = "deployment"
 	ScopeProjectInBody WriteScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	ScopeNoWrite WriteScope = "no-write"
+	ScopeNoWrite       WriteScope = "no-write"
 )
 
 func (rule ScopeRule) String() string {
@@ -305,7 +301,6 @@ type PositionField struct {
 
 type PositionType string
 
-// resolver the project check calls (withinProjectScope, projectResolver): the project of the
 type ProjectPath int
 
 type RequestBody struct {
@@ -357,8 +352,8 @@ const (
 )
 
 const (
-	PartBody RequestPart = "body"
-
+	PartBody  RequestPart = "body"
+	PartPath  RequestPart = "path"
 	PartQuery RequestPart = "query"
 )
 

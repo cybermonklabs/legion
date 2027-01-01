@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -160,7 +161,7 @@ type RouteRow struct {
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              routing.Freshness
-	Deadline               routing.Deadline
+	Deadline               time.Duration
 	GoingExempt            string
 }
 

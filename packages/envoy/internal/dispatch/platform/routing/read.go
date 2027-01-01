@@ -82,9 +82,7 @@ func asOfAbsentDescription(fields []absent.Field) string {
 const (
 	AsOfUnset AsOfKind = iota
 	AsOfAnswers
-	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
 	AsOfNoHistory
-	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
 	AsOfCaller
 	AsOfMemberReads
 )

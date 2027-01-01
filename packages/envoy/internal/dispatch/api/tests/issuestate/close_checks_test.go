@@ -47,12 +47,18 @@ func closeCheckNoChanges(t *testing.T, response *httptest.ResponseRecorder) {
 	}
 }
 
-func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc, records *apitest.ListenerCIRig) (http.Handler, *store.Store, *api.ServerForTest) {
+func closeCheckRunsOptions(t *testing.T, serve http.HandlerFunc) testserver.TestServerOptions {
 	t.Helper()
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: serve})
 	options.StagedCI = true
+	return options
+}
+
+func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc, records *apitest.ListenerCIRig) (http.Handler, *store.Store, *api.ServerForTest) {
+	t.Helper()
+	options := closeCheckRunsOptions(t, serve)
 	if records != nil {
 		options.CiRecords = records.Reader
 	}

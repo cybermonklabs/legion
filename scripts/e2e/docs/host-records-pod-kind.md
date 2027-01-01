@@ -21,8 +21,8 @@ Every read then runs a container of that image ID, with `--cpus 1 --memory 512m`
 
 - For Claude Code, `/opt/legion/claude-code/package.json` pins the `@anthropic-ai/claude-code` that `.claude-code-pin` names, `/opt/legion/claude-code/package-lock.json` installs that version, and `/opt/legion/claude-envoy/dist/build-commit` is `HEAD`.
 
-- For Oh My Pi, the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `18.18.6-sami.20261229-194819`.
-  `/opt/omp/bin/omp --version` prints `omp/` and that build's release, its version before any `-` suffix, since a fork build prints only `omp/18.18.6`.
+- For Oh My Pi, the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `19.9.0-sami.20261231-143107`.
+  `/opt/omp/bin/omp --version` prints `omp/` and that same full build, such as `omp/19.9.0-sami.20261231-143107`.
   `/opt/legion/pi-envoy/dist/build-commit` is `HEAD`.
 
 A selection of both hosts makes six reads; Claude alone makes four and Oh My Pi alone three.

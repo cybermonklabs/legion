@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dispatch_read import (DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION,
-                           SEARCH_USER_AGENT, _ProxyConnection)
+                           SEARCH_USER_AGENT, _ProxyConnection, read_bearer)
 from quality_output import (OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, phrase,
                             token as public_token)
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
@@ -510,17 +510,12 @@ def search_token(base_url, bearer_file, label, source):
 
 def read_search_token(path, label):
     try:
-        token = Path(path).read_text(encoding="utf-8").strip()
+        return read_bearer(path)
     except (OSError, UnicodeError) as error:
         raise with_diagnostics(RunRefused(f"{label}: cannot read bearer file {path}"),
                                Diagnostic(label, "cannot read bearer file")) from error
-    if not token:
-        reason = "bearer file is empty"
-        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
-    if not all("!" <= character <= "~" for character in token):
-        reason = "invalid bearer file contents"
-        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
-    return token
+    except ValueError as error:
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), Diagnostic(label, str(error))) from None
 
 
 def _check_output(path):
@@ -589,7 +584,7 @@ def server_address(url):
 def run_start(run):
     """When the run began, or None if its header names no time with a zone."""
     try:
-        at = _parse_time(run.header["started_at"])
+        at = parse_time(run.header["started_at"])
     except (KeyError, AttributeError, ValueError):
         return None
     return at if at.tzinfo is not None else None
@@ -620,7 +615,8 @@ def _rfc3339(at):
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_time(text):
+def parse_time(text):
+    """The time that text names in ISO 8601, where a final Z stands for UTC."""
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
@@ -689,7 +685,7 @@ class ProductionChecks:
             search_id = request.get("search_id")
             if search_id:
                 wanted[search_id] = request
-        self._read_records(wanted, _parse_time(runs[0].header["started_at"]))
+        self._read_records(wanted, parse_time(runs[0].header["started_at"]))
 
     def _read_records(self, wanted, start):
         query = {"from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),

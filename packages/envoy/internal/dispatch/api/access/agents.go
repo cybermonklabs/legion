@@ -112,7 +112,7 @@ func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order routin
 		return roster, nil, ok
 	}
 	sessionIDs := roster.SessionIDsIn(order)
-	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, sessionIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return roster, nil, false
@@ -245,7 +245,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), matchedIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
