@@ -1,7 +1,6 @@
 package hnswfreeze
 
 import (
-	"cmp"
 	"context"
 	"time"
 
@@ -60,7 +59,7 @@ func (w *Worker) cleanMeaningGraphs(ctx context.Context, conn *pgx.Conn, due []u
 	if due == nil {
 		due = []uint32{} // a nil slice is a null array, which equals nothing and differs from nothing
 	}
-	rows, err := conn.Query(ctx, meaningPartitionsToClean, due, cleanDeadRows, cmp.Or(w.rest, cleanRest).Seconds())
+	rows, err := conn.Query(ctx, meaningPartitionsToClean, due, cleanDeadRows, (cleanRest - w.ahead).Seconds())
 	if err != nil {
 		w.log().Error("dispatch: meaning graph vacuum pass", "error", err)
 		return false

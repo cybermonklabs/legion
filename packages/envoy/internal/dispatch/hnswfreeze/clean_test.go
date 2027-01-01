@@ -83,10 +83,10 @@ func cleanings(output string) (lines []string) {
 	return lines
 }
 
-// TestThePassVacuumsTheWornMeaningPartitions: a pass leaves the partitions that had a vacuum a moment
-// ago. Once their rest is over it vacuums those with 150 dead rows and their graphs, the smaller one
-// first, and leaves the one with 149 and, until its lock is free, one that another session holds. A
-// partition with no vacuum on record gets one at once.
+// TestThePassVacuumsTheWornMeaningPartitions: a pass leaves the partitions that had a vacuum 19 hours
+// ago. After 21 hours it vacuums those with 150 dead rows and their graphs, the smaller one first, and
+// leaves the one with 149 and, until its lock is free, one that another session holds. A partition
+// with no vacuum on record gets one at once.
 func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -105,16 +105,16 @@ func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 	partitions.remove(unknown, 150)
 	partitions.exec(`select pg_stat_reset_single_table_counters('public.` + unknown + `'::regclass)`)
 
-	pass := func(when string, rest time.Duration, want ...string) {
+	pass := func(when string, ahead time.Duration, want ...string) {
 		t.Helper()
 		var output logtest.Buffer
-		w := Worker{Pool: db.Pool, Threshold: math.MaxInt64, Logger: slog.New(slog.NewTextHandler(&output, nil)), rest: rest}
+		w := Worker{Pool: db.Pool, Threshold: math.MaxInt64, Logger: slog.New(slog.NewTextHandler(&output, nil)), ahead: ahead}
 		w.Pass(ctx)
 		if got := cleanings(output.String()); !slices.Equal(got, want) {
 			t.Fatalf("%s the pass vacuumed %q, want %q:\n%s", when, got, want, output.String())
 		}
 	}
-	pass("a moment after their vacuums", 0, "public."+unknown+" done 1")
+	pass("19 hours after their vacuums", 19*time.Hour, "public."+unknown+" done 1")
 	holder, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -123,12 +123,12 @@ func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table public.`+locked+` in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	pass("with one partition locked", time.Nanosecond, "public."+locked+" lock_not_taken", "public."+worn+" done 1")
+	pass("21 hours after them, with one partition locked", 21*time.Hour, "public."+locked+" lock_not_taken", "public."+worn+" done 1")
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pass("with the lock free", time.Nanosecond, "public."+locked+" done 1")
-	pass("with no worn partition left", time.Nanosecond)
+	pass("with the lock free", 21*time.Hour, "public."+locked+" done 1")
+	pass("with no worn partition left", 21*time.Hour)
 }
 
 // TestAPassFreezesAMeaningPartitionWithItsGraph: one vacuum freezes a partition whose freeze is due
@@ -143,14 +143,18 @@ func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 	partitions.make(due, 50)
 	partitions.exec(`vacuum public.` + due)
 	partitions.remove(due, 10)
-	frozenXID := func() (xid string) {
+	var deleted string // a transaction later than every one that wrote the partition
+	if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::xid::text`).Scan(&deleted); err != nil {
+		t.Fatal(err)
+	}
+	frozen := func() (frozen bool) {
 		t.Helper()
-		if err := db.Pool.QueryRow(ctx, `select relfrozenxid::text from pg_class where oid = $1::text::regclass`, "public."+due).Scan(&xid); err != nil {
+		if err := db.Pool.QueryRow(ctx, `select age(relfrozenxid) <= age($1::text::xid) from pg_class where oid = $2::text::regclass`,
+			deleted, "public."+due).Scan(&frozen); err != nil {
 			t.Fatal(err)
 		}
-		return xid
+		return frozen
 	}
-	before := frozenXID()
 	pass := func(when, want string) {
 		t.Helper()
 		var output logtest.Buffer
@@ -174,15 +178,15 @@ func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass("with the partition locked", " lock_not_taken freeze")
-	if after := frozenXID(); after != before {
-		t.Fatalf("control: a pass that left the locked partition moved its relfrozenxid from %s to %s", before, after)
+	if frozen() {
+		t.Fatal("control: the partition counts as frozen after a pass that left it")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	pass("with the lock free", " done 1 freeze")
-	if after := frozenXID(); after == before {
-		t.Fatalf("the vacuum left the partition's relfrozenxid at %s", after)
+	if !frozen() {
+		t.Fatal("the vacuum left rows of the partition unfrozen")
 	}
 }
 

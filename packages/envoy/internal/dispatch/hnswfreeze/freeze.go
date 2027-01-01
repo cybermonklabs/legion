@@ -45,8 +45,8 @@ type Worker struct {
 	LockWait    time.Duration
 	Logger      *slog.Logger
 	inventoried bool
-	// rest, when positive, stands in for cleanRest in a test of this package.
-	rest time.Duration
+	// ahead is how far a test of this package puts the meaning graph vacuums' clock forward.
+	ahead time.Duration
 }
 
 // lockTimeout is the VACUUM's lock_timeout: LockWait when a test set it, else LockTimeout.
