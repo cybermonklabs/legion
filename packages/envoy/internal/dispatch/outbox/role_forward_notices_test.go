@@ -5,10 +5,15 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -501,10 +506,23 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 // Before the settle runs, each other step is held in a transaction of its own: T-1's owner lock;
 // the session's node, written by the store's own writer and not committed; and project TT's row,
 // `for update`. The record is followed through them (lockstep.Follow): it must queue behind the
-// owner lock before it has written the forward's record, the receipt or the node, or locked T-1's
-// row, and then behind the node, at the statement that records the session, in that order, never
-// behind the project's row, and then commit the attempt sent to the session, with its one receipt
-// and the session's node, so the run followed is the one that committed.
+// owner lock, and then behind the node, at the statement that records the session, in that order,
+// never behind the project's row, and then commit the attempt sent to the session, with its one
+// receipt and the session's node, so the run followed is the one that committed.
+//
+// The wait at the owner lock cannot show what the settle wrote before it asked for that lock. The
+// opening only tries the lock, and on finding it busy its transaction is rolled back; the step then
+// stands in line for the lock at the start of a new transaction, before the opening runs again
+// (store.Pool.BeginInTurn). So the order is read at each statement instead: a tracer on the
+// record's connection (ownerLockWatch) reads, from another connection as each statement or batch
+// starts, whether the record's backend holds T-1's owner lock and which of the tables that the
+// owner lock's hold lists (lockstep.Hold.Unlocked) it holds a lock on. No statement may start with
+// such a lock while the backend lacks the owner lock: a settle that writes the forward's record
+// (kept_delivery_forwards) before it asks for the owner lock fails at the try that follows the
+// write, in the first transaction. The record must have tried the owner lock while it lacked it,
+// so a transaction whose order that lock decides was read, and some statement must start holding
+// both the owner lock and a lock on kept_delivery_forwards, so the reading sees the forward's
+// record.
 //
 // On a comment the settle reads events before the owner lock, so that table is left out of the
 // comment's list: the attempts query reads there whether a later release wrote the post
@@ -536,7 +554,12 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			}
 			instance := uuid.New()
 			holdRow(t, rig.database, instance)
-			single := storetest.SingleConnection(t, rig.database)
+			unlocked := append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"}, kind.unlockedBeforeOwner...)
+			watch := &ownerLockWatch{database: rig.database, owner: store.IssueOwner("T-1"), tables: unlocked}
+			single := storetest.Reopened(t, rig.database, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, watch)
+			})
 			setStepsStandInLineAtOnce(t, single.Pool)
 			var pid uint32
 			if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -545,9 +568,8 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 
 			owner := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{
 				Name: "issue T-1's owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: "T-1",
-				Statement: lockstep.OwnerLockStatement,
-				Unlocked:  append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"}, kind.unlockedBeforeOwner...),
-			}, store.IssueOwner("T-1"))
+				Statement: lockstep.OwnerLockStatement, Unlocked: unlocked,
+			}, watch.owner)
 			node := &lockstep.Hold{
 				Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
 				Kind: graphstore.KindSession, ID: holder, Statement: "with graph_nodes_written as (",
@@ -565,6 +587,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 				t.Errorf("the settle queued behind %s, want %s: the owner lock, then the session it reached under the receipt",
 					lockstep.HoldNames(queued), lockstep.HoldNames(want))
 			}
+			watch.requireOwnerLockFirst(t, "settleKeptForward")
 
 			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{deliveredAttempt(carried, holder)}; !slices.Equal(got, want) {
 				t.Errorf("%s %s's attempts are %+v, want %+v: the run followed is not one that committed", post.Kind, post.ID, got, want)
@@ -584,5 +607,95 @@ func holdStoreWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, no
 	lockstep.Begin(t, database, hold)
 	if err := graphstore.Write(context.Background(), hold.Tx, nodes, tuples); err != nil {
 		t.Fatalf("hold %s: %v", hold.Name, err)
+	}
+}
+
+type ownerLockWatch struct {
+	database *store.Store
+	owner    store.Owner
+	tables   []string
+
+	mu       sync.Mutex
+	readings []ownerLockReading
+}
+
+type ownerLockReading struct {
+	statement string
+	owned     bool
+	locked    []string
+	err       error
+}
+
+func (w *ownerLockWatch) read(pid uint32, statement string) {
+	reading := ownerLockReading{statement: strings.Join(strings.Fields(statement), " ")}
+	reading.err = w.database.Pool.QueryRow(context.Background(), `
+		select
+			exists (select from pg_locks where pid = $1 and locktype = 'advisory' and objsubid = 2 and granted
+				and classid::bigint = $2 and objid::bigint = (pg_catalog.hashtext($3::pg_catalog.text)::bigint & 4294967295)),
+			array(select distinct c.relname::text from pg_locks l join pg_class c on c.oid = l.relation
+				where l.pid = $1 and c.relname = any($4::text[]) order by 1)`,
+		pid, int64(store.OwnerLockNamespace), w.owner.LockKey(), w.tables).Scan(&reading.owned, &reading.locked)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.readings = append(w.readings, reading)
+}
+
+func (w *ownerLockWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.read(conn.PgConn().PID(), data.SQL)
+	return ctx
+}
+
+func (w *ownerLockWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (w *ownerLockWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, len(data.Batch.QueuedQueries))
+	for index, query := range data.Batch.QueuedQueries {
+		statements[index] = query.SQL
+	}
+	w.read(conn.PgConn().PID(), strings.Join(statements, "; "))
+	return ctx
+}
+
+func (w *ownerLockWatch) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (w *ownerLockWatch) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (w *ownerLockWatch) requireOwnerLockFirst(t *testing.T, run string) {
+	t.Helper()
+	w.mu.Lock()
+	readings := slices.Clone(w.readings)
+	w.mu.Unlock()
+	shown := func(statement string) string {
+		if len(statement) > 160 {
+			return statement[:160] + "..."
+		}
+		return statement
+	}
+	tried, wrote := 0, 0
+	for _, reading := range readings {
+		if reading.err != nil {
+			t.Errorf("read the locks of %s's backend as it sent %q: %v", run, shown(reading.statement), reading.err)
+			continue
+		}
+		if !reading.owned && len(reading.locked) > 0 {
+			t.Errorf("%s sent %q holding locks on %v before it held %s's owner lock: it ran a statement on those tables before it took that lock",
+				run, shown(reading.statement), reading.locked, w.owner.LockKey())
+		}
+		if !reading.owned && strings.Contains(reading.statement, "public.owner_lock('try'") {
+			tried++
+		}
+		if reading.owned && slices.Contains(reading.locked, "kept_delivery_forwards") {
+			wrote++
+		}
+	}
+	t.Logf("%s sent %d statements or batches: %d tried %s's owner lock without it, and %d started holding it and a lock on kept_delivery_forwards",
+		run, len(readings), tried, w.owner.LockKey(), wrote)
+	if tried == 0 {
+		t.Errorf("%s never tried %s's owner lock while it lacked it (%d statements read), so no transaction whose order that lock decides was read",
+			run, w.owner.LockKey(), len(readings))
+	}
+	if wrote == 0 {
+		t.Errorf("no statement of %s started holding %s's owner lock and a lock on kept_delivery_forwards (%d statements read), so the forward's record was never seen written",
+			run, w.owner.LockKey(), len(readings))
 	}
 }
