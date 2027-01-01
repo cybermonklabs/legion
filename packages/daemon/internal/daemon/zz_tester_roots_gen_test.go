@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"reflect"
@@ -486,6 +487,20 @@ func newGenRig(t *testing.T, start genStart) *genRig {
 	g.board.put(genParent, "in_progress", "", true)
 	g.board.put(genIdle, "in_progress", "", false)
 	g.show(start.state)
+	if start.unseen {
+		g.board.mu.Lock()
+		g.board.issues[xpRoot].seq = 0
+		g.board.mu.Unlock()
+		labels := []string{}
+		if start.state.labeled {
+			labels = append(labels, dispatch.LegionLabel)
+		}
+		g.board.store(xpRoot, "issue.created", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo,
+			"status": start.state.status, "parent": start.state.parent, "labels": labels})
+	}
+	if os.Getenv("GEN_TRACE") != "" {
+		g.w.log = slog.New(slog.NewTextHandler(genTrace{t}, nil))
+	}
 	switch start.row {
 	case "":
 	case "queued":
@@ -811,6 +826,9 @@ func (g *genRig) read(order string, steps [][]genEvent) {
 		var late []intake.IssueHint
 		for i, step := range steps {
 			late = append(late, g.play(which[min(i, len(which)-1)], step)...)
+			if os.Getenv("GEN_TRACE") != "" {
+				g.t.Logf("TRACE step %d of %s: %+v", i, which, g.end())
+			}
 		}
 		g.deliver(late...)
 	case "fail":
@@ -876,6 +894,13 @@ func genFinish(g *genRig) genEnd {
 	g.deliver()
 	g.admit()
 	return g.end()
+}
+
+type genTrace struct{ t *testing.T }
+
+func (w genTrace) Write(line []byte) (int, error) {
+	w.t.Log("TRACE " + string(line))
+	return len(line), nil
 }
 
 type genCase struct {
