@@ -168,7 +168,8 @@ select e.id, e.issue_key, e.seq, e.type, e.actor, e.payload, e.notify, e.created
        case when s.id is not null then s.publish_error else e.publish_error end as publish_error,
        case when s.id is not null then s.refused_destinations else e.refused_destinations end as refused_destinations,
        case when s.id is not null then s.owed_keys else e.owed_keys end as owed_keys,
-       case when s.id is not null then s.owed_seq else e.owed_seq end as owed_seq
+       case when s.id is not null then s.owed_seq else e.owed_seq end as owed_seq,
+       e.caused_by
 from events e left join event_delivery_state s on s.id = e.id;
 
 create or replace view event_delivery_outstanding with (security_invoker = true) as
