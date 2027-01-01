@@ -40,7 +40,7 @@ readonly evidence
 work_dir
 cli_env
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
-new_pid=""
+new_pid="" old_pid=""
 
 cleanup() {
   local code=$?
@@ -50,6 +50,7 @@ cleanup() {
       >"$evidence/fixture-requests-at-exit.json" 2>/dev/null || true
   fi
   [[ -z "$new_pid" ]] || baseline_stop_pid "$new_pid"
+  [[ -z "$old_pid" ]] || baseline_stop_pid "$old_pid"
   stop_processes
   rm -rf "$work"
   exit "$code"
@@ -208,6 +209,7 @@ pass guard "pull request 8 stays under $fork while a process of another build li
 pass guard "the new server logged that the move waits for the fleet to serve one build"
 
 baseline_stop_pid "$old_pid"
+old_pid=""
 server_pid="$new_pid"
 deadline=$((SECONDS + 90))
 while :; do
@@ -236,7 +238,7 @@ parent_id="$(jq -er --arg p "$parent" '.repositories[$p].database_id | numbers' 
   fail installed "read $parent's id from the fake GitHub" "$(head -c 600 "$work/requests.json")"
 readonly parent_id
 baseline_stop_pid "$new_pid"
-new_pid=""
+new_pid="" server_pid=""
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_E2E_NATS_URLS="$nats_url" \
   boot_server installed "the old server, again" "$OLD_SERVER_BIN"
 old_base="$base" old_pid="$server_pid"
@@ -278,13 +280,14 @@ await_value installed "the old server's event of $parent#10 writes it under $par
 
 DISPATCH_E2E_NATS_URLS="$nats_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s \
   DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s boot_server installed "the new server, again" "$NEW_SERVER_BIN"
-new_pid="$server_pid" server_pid="$old_pid"
+new_pid="$server_pid" server_pid=""
 db installed "the live processes' commits" \
   "select string_agg(coalesce(nullif(commit, ''), '<none>'), ' ' order by started_at) from server_processes where heartbeat_at > now() - interval '15 seconds'"
 [[ "$answer" == *" "* ]] || fail installed "two live processes" "read '$answer'"
 pass installed "two live processes of two builds: $answer"
 
 baseline_stop_pid "$old_pid"
+old_pid=""
 server_pid="$new_pid"
 deadline=$((SECONDS + 90))
 while :; do
