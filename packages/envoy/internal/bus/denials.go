@@ -805,17 +805,15 @@ func endedUnanswered(err error) bool {
 // shows. The server answers the flush's PING after it wrote the refusal's log line, and nats.go keeps
 // the refusal as nc's last error before the flush returns.
 func refusalOn(ctx context.Context, nc *nats.Conn, refusals *askRefusals) error {
-	behind := refusals.sentSubjects()
 	if nc.FlushWithContext(ctx) != nil {
 		return nil
 	}
-	refusals.flushedBehind(behind...)
 	afterDefiniteFlush(nc)
 	last := nc.LastError()
 	if subject, ok := publishRefusalOf(last); ok {
 		return deniedPublishError(subject, last)
 	}
-	return refusals.confirmedOnceHeard(ctx, nc, behind)
+	return nil
 }
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
