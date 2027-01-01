@@ -154,7 +154,7 @@ func seedGraphNode(t *testing.T, ctx context.Context, q revQueryer, kind, id, vi
 	t.Helper()
 	execSQL(t, ctx, q, "insert graph_nodes "+kind+"/"+id, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ($1, $2, $1, $3, 'live', now(), $4::jsonb, 0)
+		values ($1, $2, case $1 when 'artifact' then 'document' else $1 end, $3, 'live', now(), $4::jsonb, 0)
 	`, kind, id, visibility, madeBy)
 }
 

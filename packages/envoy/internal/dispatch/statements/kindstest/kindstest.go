@@ -17,7 +17,8 @@ import (
 )
 
 // Check makes t fail, when it ends, for each kind of node and of link in the database at databaseURL that has no
-// statement, but for a kind that the test invented (statements.InventedKind). Call it after the cleanup that drops the
+// statement, and for each node whose type is stated for another kind, but for a kind or a type that the test invented
+// (statements.InventedKind). Call it after the cleanup that drops the
 // database is registered, and before the one that closes the test's pool. A database that is gone, or that takes no
 // connections, is not read, and the test's log says so.
 //
@@ -37,7 +38,7 @@ func Check(t testing.TB, databaseURL string) {
 			return
 		}
 		for _, problem := range statements.KindRefusals(found) {
-			t.Errorf("the test left a kind in its database: %s", problem)
+			t.Errorf("the test left a kind in its database: %s. If the test invents the kind, begin its name with %s", problem, statements.InventedKind)
 		}
 	})
 }
@@ -150,20 +151,24 @@ func read(t testing.TB, databaseURL string) (statements.Kinds, error) {
 	if err := json.Unmarshal(results[len(results)-1].Rows[0][0], &rows); err != nil {
 		return found, err
 	}
+	invented := func(kind string) bool { return strings.HasPrefix(kind, statements.InventedKind) }
 	add := func(kinds *[]string, kind string) {
-		if kind != "" && !strings.HasPrefix(kind, statements.InventedKind) {
+		if kind != "" && !invented(kind) {
 			*kinds = append(*kinds, kind)
 		}
 	}
 	for _, row := range rows {
-		if row.Supertag != "" {
-			add(&found.Nodes, row.Kind)
-			add(&found.Nodes, row.Supertag)
-			continue
+		switch {
+		case row.Supertag == "":
+			add(&found.Links, row.Kind)
+			add(&found.Ends, row.FromKind)
+			add(&found.Ends, row.ToKind)
+		case invented(row.Kind) || invented(row.Supertag):
+			add(&found.Ends, row.Kind)
+			add(&found.Types, row.Supertag)
+		default:
+			found.Nodes = append(found.Nodes, statements.Node{Kind: row.Kind, Type: row.Supertag})
 		}
-		add(&found.Links, row.Kind)
-		add(&found.Nodes, row.FromKind)
-		add(&found.Nodes, row.ToKind)
 	}
 	return found, nil
 }

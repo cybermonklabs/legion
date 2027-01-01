@@ -356,7 +356,7 @@ func TestALensNamesItsParentAsTheParentsLoaderAnswersItInItsOneRoundTrip(t *test
 	t.Run("the places as they stand", requireParents)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select distinct kind, id, kind, 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+		select distinct kind, id, case kind when 'artifact' then 'document' else kind end, 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
 		from unnest($1::text[], $2::text[]) reserved (kind, id)
 		on conflict (kind, id) do update set visibility = 'author', made_by = excluded.made_by
 	`, []string{"issue", "artifact", "comment", "comment_block", "ask", "message_block", "result", "block"},

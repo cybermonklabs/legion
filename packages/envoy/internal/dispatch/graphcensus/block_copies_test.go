@@ -47,7 +47,7 @@ func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 	}
 	node := func(kind, id string) {
 		exec(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-			values ($1, $2, $1, 'project', 'live', '{}', '2026-12-01 12:00:00+00', '{"kind":"user","id":"alice"}', 0, 'COP')`, kind, id)
+			values ($1, $2, case $1 when 'artifact' then 'document' else $1 end, 'project', 'live', '{}', '2026-12-01 12:00:00+00', '{"kind":"user","id":"alice"}', 0, 'COP')`, kind, id)
 	}
 	row := func(fromKind, fromID, kind string, row valueRow) int64 {
 		var seq int64
@@ -944,7 +944,7 @@ func TestABatchReadsNoMoreOfTheLogThanItsRows(t *testing.T) {
 				select 'block', 'COP-' || document || '/spec#b' || block from generate_series(1, %d) document, generate_series(1, %d) block
 			), made as (
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-				select kind, id, kind, 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'COP' from node
+				select kind, id, case kind when 'artifact' then 'document' else kind end, 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'COP' from node
 			)
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select node.kind, node.id, stated.kind, 'value', stated.value, now(), '{"kind":"user","id":"alice"}', 0

@@ -43,12 +43,13 @@ type Words struct {
 
 // Set is every statement of one sort of names, and the names that need one. Exist are the names that there are: each has
 // a statement, and no other name has one. Sources are further names that a view can be made from, which have no
-// statement. Standing are the names that stood before the rule. Concepts are what a statement can give as its concept,
-// and a set without them has no concepts.
+// statement. Implied are names that there are with no statement of their own, because other statements name them: a
+// statement can name one, but not replace it, since it has no end. Standing are the names that stood before the rule.
+// Concepts are what a statement can give as its concept, and a set without them has no concepts.
 type Set struct {
-	Words                              Words
-	Stated                             []Statement
-	Standing, Exist, Sources, Concepts []string
+	Words                                       Words
+	Stated                                      []Statement
+	Standing, Exist, Sources, Implied, Concepts []string
 }
 
 // Refusals are the faults of a set of statements, each naming the thing and what it needs.
@@ -81,7 +82,8 @@ func (set Set) Refusals() []string {
 		statement := statements[name]
 		problems = append(problems, set.partRefusals(statement)...)
 		problems = append(problems, set.nameRefusals(statement)...)
-		if old, stands := statements[statement.Replaces]; stands && !old.Temporary && statement.Replaces != name {
+		old, stands := statements[statement.Replaces]
+		if (stands || slices.Contains(set.Implied, statement.Replaces)) && !old.Temporary && statement.Replaces != name {
 			refuse("%s replaces %s, which has no end: give %[2]s the part %s", name, statement.Replaces, words.Until)
 		}
 		if !slices.Contains(set.Standing, name) && statement.Replaces == "" && statement.Nearest == "" {
@@ -140,7 +142,9 @@ func (set Set) nameRefusals(statement Statement) []string {
 	var problems []string
 	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	name, words := statement.Name, set.Words
-	exists := func(named string) bool { return slices.Contains(set.Exist, named) }
+	exists := func(named string) bool {
+		return slices.Contains(set.Exist, named) || slices.Contains(set.Implied, named)
+	}
 	for _, named := range slices.Concat(statement.From, statement.Into, []string{statement.Replaces, statement.Nearest}) {
 		if named == name {
 			refuse("%s names itself: name another %s", name, words.Thing)
@@ -287,7 +291,7 @@ func readLine(path, line string, kinds bool) (Statement, []string) {
 			}
 		case "nearest":
 			statement.Nearest, statement.Why, _ = strings.Cut(text, ":")
-			if text == "" {
+			if statement.Nearest == "" && statement.Why == "" {
 				refuse("%s names no nearest one: write its name and the reason after \"nearest\", or take the part out", statement.Name)
 			}
 		default:

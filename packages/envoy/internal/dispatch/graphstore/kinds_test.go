@@ -13,7 +13,7 @@ func TestEveryDeclaredKindSaysWhatItIs(t *testing.T) {
 		declared.Links = append(declared.Links, name)
 	}
 	for nodeType := range declaredTypes {
-		declared.Nodes = append(declared.Nodes, nodeType.Kind(), nodeType.Supertag())
+		declared.Nodes = append(declared.Nodes, statements.Node{Kind: nodeType.Kind(), Type: nodeType.Supertag()})
 	}
 	if len(declared.Links) == 0 || len(declared.Nodes) == 0 {
 		t.Fatal("no link or no type of node is declared, so nothing was compared")

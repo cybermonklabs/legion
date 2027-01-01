@@ -730,6 +730,9 @@ At the end both tables hold what the last write of each item left, and each adde
 Without the trigger of step 5 or of step 7, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
 Without the lock on the row in new, writes are lost.
 PostgreSQL finds a deadlock only after a second, and other writes wait behind it, so far fewer writes than usual are a fault too.
+Under constant moves of one parent, about one write in 7,000 still ends as a deadlock and has to run again: a move that changed the parent in between makes the stamp wait for it.
+That is no fault of your form, but many more are.
+`for share` on the parent is no repair: two saves can hold it at once, and then wait for each other when each updates that parent.
 With triggers that ignore a delete, the function of step 6 finds that the tables differ.
 Then, in each release, write an item that has no row yet, delete a parent row, move an item that has a row in old to another project, and read both tables after it.
 

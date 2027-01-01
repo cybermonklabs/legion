@@ -484,7 +484,7 @@ func (s *referencedBySeed) storeNode(kind, id, project string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "write the "+kind+" "+id, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
-		values ($1, $2, $1, 'project', 'live', $3, '{"kind":"user","id":"alice"}', 0, nullif($4, ''))`, kind, id, at, project)
+		values ($1, $2, case $1 when 'artifact' then 'document' else $1 end, 'project', 'live', $3, '{"kind":"user","id":"alice"}', 0, nullif($4, ''))`, kind, id, at, project)
 }
 
 func (s *referencedBySeed) storeTuple(fromKind, fromID, kind, toKind, toID string, at time.Time) {

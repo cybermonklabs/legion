@@ -35,6 +35,8 @@
 #   nearest <kind>: <why it cannot say this>
 #
 # After "kind" stands a name without node/. After each other part stands a name of this file, with node/ or link/.
+# A type goes only with the kind that its line gives, or with the kind of its own name where the line gives none. So the
+# name of a type is no kind, unless its line gives none. "nearest" can name a kind that only the lines of its types give.
 #
 # A new kind has "replaces" or "nearest". The change that deletes the kind after "replaces" writes "nearest" in its place.
 # A new type whose nodes have a new kind needs a line for each of the two. The names of testdata/standing_kinds.txt stood
@@ -103,7 +105,7 @@ node/issue node | a piece of work, with its title, its status and who has it
 node/lens judgement | one analysis of a thing from one point of view, with its verdict
 node/lens_block text | one finding of an analysis, or a part of it | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
 node/lens_kind node | a point of view from which things can be analysed, such as the ways in which a plan can fail
-node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-9373 deletes it | into node/comment
+node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-10495 deletes it | into node/comment
 node/message_block text | one part of a message | until the messages are comments, then INFRA-10495 deletes it | into node/block
 node/page node | the place where everything for one role, or for one session without a role, stands together | until a role and a session are their own page, then INFRA-10503 deletes it | into node/role, node/session
 node/person actor | a person who can sign in

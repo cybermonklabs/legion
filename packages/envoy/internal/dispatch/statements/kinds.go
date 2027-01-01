@@ -1,7 +1,9 @@
 package statements
 
 import (
+	"cmp"
 	_ "embed"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -34,14 +36,20 @@ var kindWords = Words{
 	Nearest:  `"nearest <kind>: <why>"`,
 }
 
-// Kinds are the kinds of nodes and links that one place holds or declares. Nodes are the kinds of nodes, their types and
-// the kinds that stand at an end of a link.
-type Kinds struct{ Nodes, Links []string }
+// Kinds are the kinds of nodes and links that one place holds or declares. Ends are kinds of nodes that stand without a
+// type, as at the ends of a link. Types are types of nodes that stand without their kind.
+type Kinds struct {
+	Nodes              []Node
+	Ends, Types, Links []string
+}
+
+// Node is the kind and the type that some nodes have.
+type Node struct{ Kind, Type string }
 
 type kindStatements struct {
 	set    Set
 	faults []string
-	exist  map[string]bool
+	kindOf map[string]string
 }
 
 func readKinds(text, standing string) kindStatements {
@@ -49,42 +57,86 @@ func readKinds(text, standing string) kindStatements {
 	kinds := kindStatements{
 		set:    Set{Words: kindWords, Stated: stated, Standing: Lines(standing), Concepts: Concepts},
 		faults: faults,
-		exist:  map[string]bool{},
+		kindOf: map[string]string{},
 	}
 	for _, statement := range stated {
 		kinds.set.Exist = append(kinds.set.Exist, statement.Name)
-		kinds.exist[statement.Name] = true
-		if of := "node/" + statement.Kind; slices.Contains(kinds.set.Standing, of) {
-			kinds.exist[of] = true
+		if node, isNode := strings.CutPrefix(statement.Name, "node/"); isNode {
+			kinds.kindOf[node] = cmp.Or(statement.Kind, node)
+		}
+	}
+	for _, kind := range kinds.kindOf {
+		if name := "node/" + kind; kinds.kindOf[kind] == "" && slices.Contains(kinds.set.Standing, name) {
+			kinds.set.Implied = append(kinds.set.Implied, name)
 		}
 	}
 	return kinds
 }
 
+func (kinds kindStatements) isKind(name string) bool {
+	return kinds.kindOf[name] == name || slices.Contains(kinds.set.Implied, "node/"+name)
+}
+
 var theKinds = sync.OnceValue(func() kindStatements { return readKinds(kindsText, standingKindsText) })
 
 // KindRefusals gives one refusal for each kind and each type of found that has no statement, with the file where its
-// statement goes and the kinds that have the most words of its name, and for each name that begins with InventedKind.
+// statement goes and the kinds that have the most words of its name, for each name that begins with InventedKind, and for
+// each kind and type that the statements do not give together.
 func KindRefusals(found Kinds) []string { return theKinds().missing(found) }
 
 func (kinds kindStatements) missing(found Kinds) []string {
-	var names []string
-	for _, node := range found.Nodes {
-		names = append(names, "node/"+node)
-	}
-	for _, link := range found.Links {
-		names = append(names, "link/"+link)
-	}
-	slices.Sort(names)
 	var problems []string
-	for _, name := range slices.Compact(names) {
-		if problem := inventedRefusal(name); problem != "" {
-			problems = append(problems, problem)
-		} else if !kinds.exist[name] {
-			problems = append(problems, kinds.set.missingRefusal(name))
+	for _, link := range found.Links {
+		problems = append(problems, kinds.nameRefusal("link/"+link))
+	}
+	for _, kind := range found.Ends {
+		problems = append(problems, kinds.kindRefusal(kind))
+	}
+	for _, nodeType := range found.Types {
+		problems = append(problems, kinds.typeRefusal(nodeType))
+	}
+	for _, node := range found.Nodes {
+		kind, nodeType := kinds.kindRefusal(node.Kind), kinds.typeRefusal(node.Type)
+		problems = append(problems, kind, nodeType)
+		if of := kinds.kindOf[node.Type]; kind == "" && nodeType == "" && of != node.Kind {
+			problems = append(problems, fmt.Sprintf("node/%s is the type of nodes of the kind %s in %s, and here of the kind %s: give a new type a name of its own, or correct the line",
+				node.Type, of, kindsPath, node.Kind))
 		}
 	}
-	return problems
+	slices.Sort(problems)
+	return slices.DeleteFunc(slices.Compact(problems), func(problem string) bool { return problem == "" })
+}
+
+func (kinds kindStatements) nameRefusal(name string) string {
+	if problem := inventedRefusal(name); problem != "" || slices.Contains(kinds.set.Exist, name) {
+		return problem
+	}
+	return kinds.set.missingRefusal(name)
+}
+
+func (kinds kindStatements) kindRefusal(kind string) string {
+	if of := kinds.kindOf[kind]; of != "" && of != kind {
+		return fmt.Sprintf("node/%s is only a type in %s, of nodes of the kind %s, and here it is a kind: give a new kind a name of its own, or correct the line", kind, kindsPath, of)
+	}
+	if kinds.isKind(kind) {
+		return ""
+	}
+	return kinds.nameRefusal("node/" + kind)
+}
+
+func (kinds kindStatements) typeRefusal(nodeType string) string {
+	if !slices.Contains(kinds.set.Implied, "node/"+nodeType) {
+		return kinds.nameRefusal("node/" + nodeType)
+	}
+	var types []string
+	for other, kind := range kinds.kindOf {
+		if kind == nodeType {
+			types = append(types, "node/"+other)
+		}
+	}
+	slices.Sort(types)
+	return fmt.Sprintf("node/%s is only a kind in %s, and here it is a type: the types of its nodes are %s, so take one of them, or give a new type a name of its own",
+		nodeType, kindsPath, strings.Join(types, ", "))
 }
 
 func inventedRefusal(name string) string {

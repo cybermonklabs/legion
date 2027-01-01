@@ -29,7 +29,7 @@ func TestEveryNodeTypeSaysWhatItIs(t *testing.T) {
 		if len(types) == 0 {
 			t.Fatal("the schema has no type of node, so nothing was compared")
 		}
-		return statements.KindRefusals(statements.Kinds{Nodes: types})
+		return statements.KindRefusals(statements.Kinds{Types: types})
 	}
 	for _, problem := range refusals() {
 		t.Error(problem)
@@ -53,8 +53,6 @@ var (
 	fixedKind   = regexp.MustCompile(`(?m)^(?: SELECT|   ) '([^']+)'::text AS (from_kind|kind|to_kind),$`)
 )
 
-// kindsOfTheView reads the kinds that each arm of graph_edges gives. PostgreSQL says which column of a table an arm's
-// kind comes from, also through a subquery. It names none for any other expression, which has to be one fixed word.
 func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 	t.Helper()
 	var definition string
@@ -81,7 +79,7 @@ func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 			case isFixed && field.Name == "kind":
 				found.Links = append(found.Links, word)
 			case isFixed:
-				found.Nodes = append(found.Nodes, word)
+				found.Ends = append(found.Ends, word)
 			default:
 				var column string
 				if err := connection.QueryRow(t.Context(), `

@@ -67,7 +67,7 @@ func TestEveryCommandStatesItsJob(t *testing.T) {
 		t.Errorf("control, a command added to %s: no refusal", standingCommandsPath)
 	}
 	for _, problem := range commandRefusals(DispatchTools, string(standing)) {
-		t.Error(problem)
+		t.Errorf("%s. After a change of the declaration, run `bun run gen:go` in packages/contracts: this test reads the Go that it writes", problem)
 	}
 
 	added := DispatchTool{Name: planted, Description: "Do what no other command does."}

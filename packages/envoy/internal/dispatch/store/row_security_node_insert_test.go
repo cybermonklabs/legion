@@ -33,7 +33,7 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 					changeRow(t, database, WithoutInsertStepForTest(item.table))
 				}
 				changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-					values ($1::text, $2, $1::text, 'project', 'live', now(), '`+item.writer+`', -1)`, item.kind, item.id)
+					values ($1::text, $2, case $1::text when 'artifact' then 'document' else $1::text end, 'project', 'live', now(), '`+item.writer+`', -1)`, item.kind, item.id)
 				changeRow(t, database, item.insert)
 				requireRowSecurityExpectedKeys(t, database, []string{item.table})
 				metadata := rowSecurityMetadataOf(t, "graph_nodes")

@@ -28,15 +28,20 @@ func TestAKindLeftInADatabaseNeedsAStatement(t *testing.T) {
 			create table graph_tuples ` + tuples + `; insert into graph_tuples values ('mentions', 'comment', 'issue')`, nil},
 		{"kinds that the test invents", strings.ReplaceAll(`create table graph_nodes `+nodes+`; insert into graph_nodes values ('?parcel', '?box');
 			create table graph_tuples `+tuples+`; insert into graph_tuples values ('?carries', '?parcel', '?box')`, "?", statements.InventedKind), nil},
-		{"a new kind and a new type", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('parcel', 'document'), ('artifact', 'folder')`, []string{"node/folder", "node/parcel"}},
-		{"a priority", `create table priority_nodes ` + nodes + `; insert into priority_nodes values ('parcel', 'parcel')`, []string{"node/parcel"}},
-		{"a run", `create table workflow_nodes ` + nodes + `; insert into workflow_nodes values ('parcel', 'parcel')`, []string{"node/parcel"}},
-		{"a link and its ends", `create table graph_tuples ` + tuples + `; insert into graph_tuples values ('carries', 'parcel', 'folder')`, []string{"link/carries", "node/folder", "node/parcel"}},
-		{"a link of a priority", `create table priority_tuples ` + tuples + `; insert into priority_tuples values ('carries', 'issue', 'issue')`, []string{"link/carries"}},
-		{"a link of a run", `create table workflow_tuples ` + tuples + `; insert into workflow_tuples values ('carries', 'issue', 'issue')`, []string{"link/carries"}},
+		{"a new kind and a new type", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('parcel', 'document'), ('artifact', 'folder')`, []string{"node/folder has no line in ", "node/parcel has no line in "}},
+		{"an invented type of a kind that stands, and a type that stands of an invented kind", strings.ReplaceAll(`create table graph_nodes `+nodes+`; insert into graph_nodes values ('artifact', '?box'), ('?parcel', 'document'),
+			('document', '?box'), ('?parcel', 'artifact')`, "?", statements.InventedKind), []string{"node/artifact is only a kind in ", "node/document is only a type in "}},
+		{"a type of another kind, and a kind with the name of a type", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('issue', 'document'), ('decision', 'decision')`,
+			[]string{"node/decision is only a type in ", "node/document is the type of nodes of the kind artifact in "}},
+		{"a link to a type", `create table refs ` + tuples + `; insert into refs values ('mentions', 'artifact', 'callout')`, []string{"node/callout is only a type in "}},
+		{"a priority", `create table priority_nodes ` + nodes + `; insert into priority_nodes values ('parcel', 'parcel')`, []string{"node/parcel has no line in "}},
+		{"a run", `create table workflow_nodes ` + nodes + `; insert into workflow_nodes values ('parcel', 'parcel')`, []string{"node/parcel has no line in "}},
+		{"a link and its ends", `create table graph_tuples ` + tuples + `; insert into graph_tuples values ('carries', 'parcel', 'folder')`, []string{"link/carries has no line in ", "node/folder has no line in ", "node/parcel has no line in "}},
+		{"a link of a priority", `create table priority_tuples ` + tuples + `; insert into priority_tuples values ('carries', 'issue', 'issue')`, []string{"link/carries has no line in "}},
+		{"a link of a run", `create table workflow_tuples ` + tuples + `; insert into workflow_tuples values ('carries', 'issue', 'issue')`, []string{"link/carries has no line in "}},
 		{"an attribute is no link", `create table graph_tuples ` + tuples + `; insert into graph_tuples values ('weight', 'issue', 'value')`, nil},
-		{"a link that a text contains", `create table refs ` + tuples + `; insert into refs values ('carries', 'issue', 'folder')`, []string{"link/carries", "node/folder"}},
-		{"a link of a block", `create table block_refs (kind text, to_kind text); insert into block_refs values ('carries', 'folder')`, []string{"link/carries", "node/folder"}},
+		{"a link that a text contains", `create table refs ` + tuples + `; insert into refs values ('carries', 'issue', 'folder')`, []string{"link/carries has no line in ", "node/folder has no line in "}},
+		{"a link of a block", `create table block_refs (kind text, to_kind text); insert into block_refs values ('carries', 'folder')`, []string{"link/carries has no line in ", "node/folder has no line in "}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -45,8 +50,8 @@ func TestAKindLeftInADatabaseNeedsAStatement(t *testing.T) {
 				t.Fatalf("the test fails with %q, want one error for each of %q", ended.errors, row.want)
 			}
 			for i, want := range row.want {
-				if !strings.Contains(ended.errors[i], want+" has no line in ") {
-					t.Errorf("error %d is %q, want %s named", i, ended.errors[i], want)
+				if !strings.Contains(ended.errors[i], want) || !strings.HasSuffix(ended.errors[i], "begin its name with "+statements.InventedKind) {
+					t.Errorf("error %d is %q, want %q and the way out for an invented kind", i, ended.errors[i], want)
 				}
 			}
 		})

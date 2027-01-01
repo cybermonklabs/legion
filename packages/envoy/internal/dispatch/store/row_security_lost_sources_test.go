@@ -280,7 +280,7 @@ func TestTheNodeOfARemovedDocumentStaysInItsProject(t *testing.T) {
 	}
 	changeRow(t, database, `insert into artifacts (project_key, slug, name, kind, created_by) values ('HIDE', 'plan', 'Hidden', 'doc', '{"kind":"user","id":"dave"}')`)
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'artifact', id, 'artifact', 'project', 'live', now(), '{"kind":"user","id":"dave"}', 0 from unnest(array['HIDE/plan', 'HIDE-7/notes']) id`)
+		select 'artifact', id, 'document', 'project', 'live', now(), '{"kind":"user","id":"dave"}', 0 from unnest(array['HIDE/plan', 'HIDE-7/notes']) id`)
 	changeRow(t, database, `delete from artifacts where ref_key = 'HIDE/plan'`)
 	contentWant(t, database, `select string_agg(id || ' ' || coalesce(subject_project, 'no project') || ' '
 			|| case when (`+metadata.Complete+`) and not (`+rowSecurityExpectedKeyDifferenceSQL(metadata)+`) then 'agrees' else 'differs' end, ', ' order by id collate "C")

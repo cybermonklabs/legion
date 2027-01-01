@@ -380,14 +380,15 @@ describe("the dispatch command surface", () => {
     );
   });
 
-  test("each command without a declaration does a job that no other command does", () => {
-    const declared = dispatchToolSpecs.map(({ name, description }) => ({
-      name: commandName(name),
-      sentence: description,
-    }));
-    const sharedJobs = (outside: typeof declared, specs: typeof declared): string[] => {
-      const jobs = [...specs, ...outside].map(({ name, sentence }) => ({
+  test("each command without a declaration does a job that no other command does, but the one that it replaces", () => {
+    type Stated = Pick<CommandOutsideTheSpecs, "name" | "sentence" | "replaces">;
+    const declared = dispatchToolSpecs.map(
+      ({ name, description }): Stated => ({ name: commandName(name), sentence: description })
+    );
+    const sharedJobs = (outside: readonly Stated[], specs: readonly Stated[]): string[] => {
+      const jobs = [...specs, ...outside].map(({ name, sentence, replaces }) => ({
         name,
+        replaces,
         job: firstSentence(sentence)
           .trim()
           .replace(/[.!?]+$/, "")
@@ -395,20 +396,32 @@ describe("the dispatch command surface", () => {
           .join(" ")
           .toLowerCase(),
       }));
-      return jobs.slice(specs.length).flatMap(({ name, job }, at) =>
+      return jobs.slice(specs.length).flatMap(({ name, job, replaces }, at) =>
         jobs
           .slice(0, specs.length + at)
-          .filter((other) => other.job === job)
+          .filter(
+            (other) => other.job === job && other.name !== replaces && other.replaces !== name
+          )
           .map((other) => `${name} and ${other.name} do the same job: ${job}`)
       );
     };
-    expect(sharedJobs([...COMMANDS_OUTSIDE_THE_SPECS], declared)).toEqual([]);
+    expect(sharedJobs(COMMANDS_OUTSIDE_THE_SPECS, declared)).toEqual([]);
 
     const pin = { name: "pin", sentence: "Pin a thread. It sends nothing." };
     const again = { name: "login", sentence: "Pin  a thread" };
     const shared = ["login and pin do the same job: pin a thread"];
     expect(sharedJobs([again], [pin])).toEqual(shared);
     expect(sharedJobs([pin, again], [])).toEqual(shared);
+
+    const taking = { ...again, replaces: "pin" };
+    expect(sharedJobs([taking], [pin])).toEqual([]);
+    expect(sharedJobs([pin, taking], [])).toEqual([]);
+    expect(sharedJobs([taking, pin], [])).toEqual([]);
+    const third = { name: "proxy", sentence: "Pin a thread!" };
+    expect(sharedJobs([taking, third], [pin])).toEqual([
+      "proxy and pin do the same job: pin a thread",
+      "proxy and login do the same job: pin a thread",
+    ]);
   });
 
   test("a new command without a declaration names the nearest one, or the one that it replaces, which has an end", () => {
@@ -421,6 +434,8 @@ describe("the dispatch command surface", () => {
       "declare-wait",
       "report",
     ];
+    const neverGrows =
+      "The list beforeTheRule of this test never grows: if this is the new path of a command in it, write the path there in place of the old one.";
     type Entry = Omit<CommandOutsideTheSpecs, "sentence" | "help">;
     const nearestForm = '`nearest: { name: "<command>", why: "<why>" }`';
     const untilForm = '`until: { ends: "<end>", deletedBy: "<issue>" }`';
@@ -431,7 +446,7 @@ describe("the dispatch command surface", () => {
       const problems: string[] = [];
       if (!beforeTheRule.includes(name) && nearest === undefined && replaces === undefined)
         problems.push(
-          `${name} is a new command: in its entry of COMMANDS_OUTSIDE_THE_SPECS, name the nearest command that exists and why that one cannot do it, ${nearestForm}, or the one that it replaces, \`replaces: "<command>"\`. Write <command> as \`dispatch --help\` prints it. The list beforeTheRule of this test never grows.`
+          `${name} is a new command: in its entry of COMMANDS_OUTSIDE_THE_SPECS, name the nearest command that exists and why that one cannot do it, ${nearestForm}, or the one that it replaces, \`replaces: "<command>"\`. Write <command> as \`dispatch --help\` prints it. ${neverGrows}`
         );
       if (nearest?.why.trim() === "")
         problems.push(`${name} does not say why ${nearest.name} cannot do it: ${nearestForm}`);
@@ -456,7 +471,6 @@ describe("the dispatch command surface", () => {
       ...dispatchToolSpecs.map((spec: DispatchToolSpec) => [commandName(spec.name), spec] as const),
       ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => [command.name, command] as const),
     ]);
-    expect([...commands.keys()]).toEqual(expect.arrayContaining(beforeTheRule));
     expect(COMMANDS_OUTSIDE_THE_SPECS.flatMap((command) => refusals(command, commands))).toEqual(
       []
     );

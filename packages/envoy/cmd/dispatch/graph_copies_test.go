@@ -38,7 +38,7 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 	migrateSQL(t, database, `
 		with node as (
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-			select kind, id, kind, 'project', 'live', '{}', '2026-12-01 12:00:00+00', '{"kind":"user","id":"alice"}', 0, 'COP'
+			select kind, id, case kind when 'artifact' then 'document' else kind end, 'project', 'live', '{}', '2026-12-01 12:00:00+00', '{"kind":"user","id":"alice"}', 0, 'COP'
 			from (values ('artifact', 'COP-1/spec'), ('block', 'COP-1/spec#a'), ('block', 'COP-1/spec#b'), ('block', 'COP-1/gone#c')) node (kind, id)
 			returning kind, id, made_at, made_by
 		)

@@ -72,6 +72,7 @@ func TestAStatementIsRefused(t *testing.T) {
 		{"a temporary table without an end", []string{"old text | the posts of before | until , then ABC-1 deletes it", posts}, "old is temporary"},
 		{"a temporary table without an issue", []string{"old text | the posts of before | until posts holds its rows", posts}, "old is temporary"},
 		{"a temporary table with a word for an issue", []string{"old text | the posts of before | until posts holds its rows, then somebody deletes it", posts}, "old is temporary"},
+		{"a table of before with a nearest one that has neither a name nor a reason", []string{old + " | nearest :", posts}, "old names no nearest one"},
 		{"a table of before with a nearest one that has no name", []string{old + " | nearest", posts}, "old names no nearest one"},
 		{"its rows move and it has no end", []string{"old text | the posts of before | into posts", posts}, "old names what takes its rows, and no end"},
 		{"its rows move to a table that is not there", []string{"old text | the posts of before | until it is empty, then ABC-1 deletes it | into gone", posts}, "old names gone"},
