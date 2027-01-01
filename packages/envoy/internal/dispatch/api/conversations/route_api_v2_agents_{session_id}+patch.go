@@ -13,17 +13,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Versions: core.OnlyV2ForAPI, Sight: core.SightOwnForAPI,
 		Description: "Change one thing of an agent's session: the body names exactly one change, beside actor. The " +
 			"change held_messages, {count, reason}, is the report of the session's own program: how many messages the " +
-			"session holds because its own message records do not answer, and why. count is 0 or more, and reason, " +
-			"record_unsaved, comes with a count above 0 alone. The report states the whole value, so a count of 0 " +
-			"clears it, and a report of the stored value writes nothing. GET /api/v1/agents, GET /api/v2/agents and " +
-			"both routes of agent states show it as held_messages; nothing that decides a delivery reads it. Only the " +
+			"session holds, and why. The reason record_unsaved, which the session's plugin reports, counts the messages " +
+			"it holds because its own message records do not answer; turn_running, which a Claude Code session's " +
+			"bridge reports, counts those it holds while its agent is busy in a turn. Dispatch stores a count for each " +
+			"reason, and a report changes only the count of its own reason. count is 0 or more; a count above 0 takes " +
+			"a reason. A count of 0 clears the count of the reason it names, or that of record_unsaved where it names " +
+			"none, and a report of the stored count writes nothing. GET /api/v1/agents, GET /api/v2/agents and both " +
+			"routes of agent states show one held_messages: record_unsaved's count where it is above 0, else " +
+			"turn_running's; nothing that decides a delivery reads it. Only the " +
 			"session itself reports its held messages: a credential that proves no session names it in actor (400 " +
 			"ACTOR_KIND otherwise), and another session and a person are 403 SESSION_SCOPE. So is a credential that " +
 			"proves no session where a project of the session records proven sessions: the project Dispatch's record of " +
 			"the session places it in, one that a credential of the session listed, or one that it wrote in. Each " +
 			"refusal writes nothing. A body that names no change or a member the route does not take, a count that is " +
-			"missing, below 0 or above 2147483647, a count above 0 without a reason Dispatch knows, and a count of 0 " +
-			"with a reason are 400 INVALID_BODY. Answers 200 {outcome: set, held_messages}, with the value as it is " +
+			"missing, below 0 or above 2147483647, a reason Dispatch does not know, and a count above 0 without a reason " +
+			"are 400 INVALID_BODY. Answers 200 {outcome: set, held_messages}, with the count and reason reported, as " +
 			"now stored. 503 SESSION_UNRECORDED where Dispatch holds no record of the session, which it makes at the " +
 			"session's use and which this change never makes: send it again. A session_id that is no session id is " +
 			"400 INVALID_SESSION_ID.",

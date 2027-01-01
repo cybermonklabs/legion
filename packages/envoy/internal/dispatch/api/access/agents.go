@@ -18,6 +18,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
@@ -292,8 +293,10 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 }
 
 const sessionsHeldStatement = `
-	select id, held_count, held_reason from public.agent_sessions
-	where id = any($1::text[]) and held_count is not null`
+	select id, coalesce(held_count, held_turn_count),
+		case when held_count is not null then held_reason else '` + model.HeldTurnRunning + `' end
+	from public.agent_sessions
+	where id = any($1::text[]) and (held_count is not null or held_turn_count is not null)`
 
 func (s *Server) heldOfSessions(ctx context.Context, ids []string) (map[string]*core.HeldMessages, error) {
 	if len(ids) == 0 {

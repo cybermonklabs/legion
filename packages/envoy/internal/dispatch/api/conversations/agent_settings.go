@@ -67,9 +67,9 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 	switch countErr := json.Unmarshal(held["count"], &count); {
 	case countErr != nil || count == nil || *count < 0 || !core.FitsIntegerColumn(*count):
 		return core.Errorf(apicode.InvalidBody, "held_messages.count is the number of messages the session holds: an integer from 0 to %d.", core.MaxIntegerColumn)
-	case *count == 0 && reasoned:
-		return core.Errorf(apicode.InvalidBody, "A count of 0 holds nothing and takes no reason: leave held_messages.reason out.")
-	case *count > 0 && !slices.Contains(model.HeldMessageReasons, reason):
+	case reasoned && !slices.Contains(model.HeldMessageReasons, reason):
+		return core.Errorf(apicode.InvalidBody, "held_messages.reason is one of %v.", model.HeldMessageReasons)
+	case *count > 0 && !reasoned:
 		return core.Errorf(apicode.InvalidBody, "A count above 0 takes a reason in held_messages.reason, one of %v.", model.HeldMessageReasons)
 	}
 	input.HeldMessages = core.HeldMessages{Count: *count, Reason: reason}
@@ -103,7 +103,7 @@ func (s *Server) changeHeldMessages(w http.ResponseWriter, r *http.Request, acto
 }
 
 const lockSessionHeld = `
-	select coalesce(s.held_count, 0), coalesce(s.held_reason, ''), not $2::boolean and exists (
+	select coalesce(s.held_count, 0), coalesce(s.held_turn_count, 0), not $2::boolean and exists (
 		select from public.projects p
 		where p.proven_sessions and (p.key = s.project_key or p.key = any(s.target_project_keys)
 			or p.key in (select written.project_key from public.session_projects written where written.session_id = s.id)))
@@ -117,9 +117,13 @@ func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, hel
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var stored core.HeldMessages
+	var unsaved, turn int
 	var unproven bool
-	err = tx.QueryRow(ctx, lockSessionHeld, session.ID, session.Proven).Scan(&stored.Count, &stored.Reason, &unproven)
+	err = tx.QueryRow(ctx, lockSessionHeld, session.ID, session.Proven).Scan(&unsaved, &turn, &unproven)
+	stored, write := unsaved, writeHeldUnsaved
+	if held.Reason == model.HeldTurnRunning {
+		stored, write = turn, writeHeldTurn
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return core.Errorf(apicode.SessionUnrecorded, "Dispatch holds no record of the session %s yet, so its held messages were not written; send the report again", session.ID)
@@ -127,12 +131,17 @@ func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, hel
 		return fmt.Errorf("lock the row of the session %s: %w", session.ID, err)
 	case unproven:
 		return core.Errorf(apicode.SessionScope, "a project of the session %s records proven sessions, and this credential does not prove the session: report its held messages with the session's own credential", session.ID)
-	case stored == held:
+	case stored == held.Count:
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `update public.agent_sessions set held_count = nullif($2::bigint, 0), held_reason = nullif($3::text, '') where id = $1`,
-		session.ID, held.Count, held.Reason); err != nil {
+	if _, err := tx.Exec(ctx, write, session.ID, held.Count); err != nil {
 		return fmt.Errorf("write the held messages of the session %s: %w", session.ID, err)
 	}
 	return tx.Commit(ctx)
 }
+
+const (
+	writeHeldUnsaved = `update public.agent_sessions set held_count = nullif($2::bigint, 0),
+		held_reason = case when $2::bigint > 0 then '` + model.HeldRecordUnsaved + `' end where id = $1`
+	writeHeldTurn = `update public.agent_sessions set held_turn_count = nullif($2::bigint, 0) where id = $1`
+)

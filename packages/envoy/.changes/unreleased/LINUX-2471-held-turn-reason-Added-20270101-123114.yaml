@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A session can now report messages it holds while its agent is busy in a turn: `PATCH /api/v2/agents/{session_id}` takes the reason `turn_running` beside `record_unsaved`. Dispatch keeps a count for each reason, so a report changes only the count of the reason it names; a count of 0 with a reason clears that reason, and a count of 0 with no reason clears `record_unsaved`, as before. An unknown reason is refused `400 INVALID_BODY`, also at a count of 0.
+  The lists of agents and their states still show one `held_messages`: `record_unsaved` where the session holds messages for it, else `turn_running`.
+  The live agent view says "3 messages held: the agent is busy in a turn". While the session holds messages, a Send that it has not accepted, or has accepted and not yet confirmed in its conversation, says on its own line why it waits, at once and not after 30 seconds.
+time: 2027-01-01T12:31:14Z
+custom:
+  Issue: LINUX-2471

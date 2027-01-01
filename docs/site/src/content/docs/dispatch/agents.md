@@ -523,10 +523,13 @@ If a different row holds focus, it keeps focus.
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
 
-- While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
-  The session's plugin reports the count and the reason.
+- While a session holds messages that it received and has not given to its agent, a line above the conversation says how many and why.
+  `2 messages held: the session's record cannot be saved` comes from the session's plugin.
+  `3 messages held: the agent is busy in a turn` comes from the bridge of a Claude Code session, which gives the messages to its agent once the turn ends.
+  Where both hold messages, the line shows the record that cannot be saved.
   The line goes once the session holds none.
-  It offers no retry, since the session gives the messages to its agent itself when it can save its record again.
+  It offers no retry, since the session gives the messages to its agent itself.
+  While the line shows, a Send that the session has not yet accepted, or has accepted and not yet confirmed in its conversation, adds the same words to its own line at once, not after 30 seconds.
 
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
   The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.

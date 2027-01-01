@@ -4000,7 +4000,11 @@ test("while the session holds messages in a turn, a Send it has not accepted say
   const { row, view } = await steerBeforeLater(id, body);
   await nextRegistryRead(view, [{ ...agent, held_messages: TURN_HELD }]);
   await onFakeClock(async () => {
-    await view.storeThread([sendRead(id, body, storedAt, {})], storedAt + 1_000);
+    const opened = new Date(storedAt + 500).toISOString();
+    await view.storeThread(
+      [sendRead(id, body, storedAt, { created_at: opened })],
+      storedAt + 1_000
+    );
     await tick(0);
     expect(within(row).getByText(`${UNACCEPTED_SEND}. ${TURN_HELD_LINE}`)).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();

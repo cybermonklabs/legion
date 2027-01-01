@@ -12,8 +12,10 @@ const HeldRecordUnsaved = "record_unsaved"
 const HeldTurnRunning = "turn_running"
 
 // HeldMessageReasons is each reason that a session reports the messages it holds with (held_messages
-// of PATCH /api/v2/agents/{session_id}), and that the lists of agents and their states show.
-var HeldMessageReasons = []string{HeldRecordUnsaved}
+// of PATCH /api/v2/agents/{session_id}), and that the lists of agents and their states show. Each
+// reason has a writer and a stored count of its own: the session's plugin reports HeldRecordUnsaved,
+// and a Claude Code session's bridge HeldTurnRunning.
+var HeldMessageReasons = []string{HeldRecordUnsaved, HeldTurnRunning}
 
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
