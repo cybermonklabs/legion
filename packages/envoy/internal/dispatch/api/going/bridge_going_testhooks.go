@@ -238,6 +238,8 @@ var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
 
+var RenewGoingRunForTest = renewGoingRun
+
 type GoingRunSightForTest = goingRunSight
 
 func GoingRunSightHiddenForTest(v *goingRunSight) bool { return v.Hidden }
