@@ -203,8 +203,8 @@ got=$(grep '^replay-mix-second ' "$fake/runner-starts") || problems+="the step a
 for want in " -mix /work/steps/second/${after_mix_file##*/} " " -rate-multiple 11 -session-multiple 11 -duration 20m -warmup 300s "; do
   [[ $got == *"$want"* ]] || problems+="the step after the judged hour lacks '$want': $got"$'\n'
 done
-[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 4220s "* ]] ||
-  problems+="the step after the judged hour sent not its own day's webhooks for as long as its loadgen run may take: $(held_started webhooks-second)"$'\n'
+[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 7820s "* ]] ||
+  problems+="the step after the judged hour sent not its own day's webhooks for as long as its loadgen run may take, its 3600 s of lists included: $(held_started webhooks-second)"$'\n'
 [[ $got != *" -schedule "* && $got != *" -plan "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule, its plan or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
 [ "$(held_work)" = "$before" ] || problems+="the step after the judged hour loaded, multiplied, ranked or vacuumed the copy again: $(held_work), not $before"$'\n'
 { [ "$(held_first_files)" = "$shipped" ] && ! grep -q '^second ' "$fake/job-files-names"; } || problems+="the failed step changed the judged hour's files, or shipped its own"$'\n'
