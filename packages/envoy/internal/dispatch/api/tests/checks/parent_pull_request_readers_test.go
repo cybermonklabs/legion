@@ -111,7 +111,7 @@ func TestCoveredRepositoriesListAParentRowsFork(t *testing.T) {
 	apitest.WriteHead(t, database, matrixParent, 70, apitest.EachHeadH1, "open", "")
 	listed := func() []string {
 		t.Helper()
-		response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/covered-repositories", nil, token)
+		response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/covered-repositories", nil, token)
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the covered repositories: status=%d body=%s", response.Code, response.Body.String())
 		}
