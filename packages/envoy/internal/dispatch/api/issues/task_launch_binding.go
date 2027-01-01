@@ -118,7 +118,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
-		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
+		Placement: placement, ReadinessRevision: slot.ReadinessRevision, DefaultHead: write.launchDefaultHead(placement),
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {

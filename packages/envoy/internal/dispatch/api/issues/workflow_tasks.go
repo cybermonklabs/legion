@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -109,28 +110,45 @@ type taskLaunchHead struct {
 	revision     string
 }
 
+// prepareTaskLaunchHead reads the head of the default branch of a first launch's repository from
+// GitHub, before the binding transaction, in two cases. A task in its own workspace that the
+// binding gives no revision or pull request starts there (taskLaunchPlacement); a failed check or
+// read refuses the launch. A task whose work another task takes in (it produces work and does not
+// merge separately), in a repository that the merge window does not read, takes that head as its
+// review base (workflowstore.RunLaunch.DefaultHead), where the window's base_sha is its base
+// otherwise: a joined component passes only against the base it was reviewed on. For that base
+// alone, a failed check leaves the refusal to the binding transaction, and a failed read leaves the
+// launch with no review base, as before; the launch goes on.
 func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 	input := core.V2Body[report.Binding](write.request)
-	if input.TeamRun == "" || input.Revision != "" || input.PullRequest != 0 {
+	if input.TeamRun == "" {
+		return nil
+	}
+	startsAtHead := input.Revision == "" && input.PullRequest == 0
+	strict := startsAtHead
+	judge := func(err error) error {
+		if strict {
+			return err
+		}
 		return nil
 	}
 	team, err := core.RunReportUUID("team_run", input.TeamRun)
 	if err != nil {
-		return err
+		return judge(err)
 	}
 	if _, err := core.RunReportUUID("binding_id", input.BindingID); err != nil {
-		return err
+		return judge(err)
 	}
 	number, err := runReportLaunchNumber(write.request)
 	if err != nil {
-		return err
+		return judge(err)
 	}
 	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return err
+		return judge(err)
 	}
-	repository := ""
+	repository, startsThere, reviewBase := "", false, false
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.Issue)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -143,9 +161,15 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 			return err
 		}
 		attempt := workflow.Attempt(write.Run)
-		if attempt == nil || attempt.TeamRun != team || !write.writer.ProvesProjectDaemon(attempt.TeamProject) ||
-			attempt.Definition.Workspace == nil || *attempt.Definition.Workspace == "issue" ||
-			attempt.Definition.PullRequest != 0 {
+		if attempt == nil || attempt.TeamRun != team || !write.writer.ProvesProjectDaemon(attempt.TeamProject) {
+			return nil
+		}
+		startsThere = startsAtHead && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace != "issue" &&
+			attempt.Definition.PullRequest == 0
+		strict = startsThere
+		task := workflowstore.PlanTask(attempt.Definition)
+		joinedInto := workflow.Plan != nil && task.ProducesWork() && !workflow.SeparatelyMerges(task)
+		if !startsThere && !joinedInto {
 			return nil
 		}
 		turn, err := workflow.LaunchTurn(ctx, tx, attempt, number)
@@ -173,18 +197,48 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		repository, err = taskLaunchRepository(workflow, workflowstore.PlanTask(attempt.Definition), requested)
+		repository, err = taskLaunchRepository(workflow, task, requested)
+		if err != nil || repository == "" || !joinedInto {
+			return err
+		}
+		err = tx.QueryRow(ctx, `select not exists (select from merge_window_repositories where repo = lower($1))`,
+			repository).Scan(&reviewBase)
+		if !startsThere && (err != nil || !reviewBase) {
+			repository = ""
+		}
 		return err
 	})
 	if err != nil || repository == "" {
-		return err
+		return judge(err)
 	}
 	write.readGitHub = true
 	type defaultHeadOf struct{ repository string }
-	write.defaultHead, err = core.FirstAnswer(ctx, defaultHeadOf{repository}, func() (taskLaunchHead, error) {
+	head, err := core.FirstAnswer(ctx, defaultHeadOf{repository}, func() (taskLaunchHead, error) {
 		return s.readTaskLaunchHead(ctx, repository)
 	})
-	return err
+	if startsThere {
+		write.defaultHead = head
+	}
+	if err != nil && !startsThere {
+		s.Log().Warn("dispatch: task launch: the head of the default branch of a repository outside the merge window could not be read, so the launch has no review base",
+			"issue", write.Issue, "run", write.Run, "launch", number, "repository", repository, "error", err)
+	}
+	if err == nil && reviewBase {
+		write.outsideWindowHead = head
+	}
+	return judge(err)
+}
+
+// launchDefaultHead is the head of placement's default branch that prepareTaskLaunchHead read from
+// GitHub as a review base before the binding transaction, or "" where it read none. ConfirmTaskLaunch
+// takes it as the launch's review base only where neither the pull request nor the merge window
+// gives one.
+func (write *runReportWrite) launchDefaultHead(placement *report.Placement) string {
+	head := write.outsideWindowHead
+	if placement == nil || head.revision == "" || !strings.EqualFold(head.repository, placement.Repository) {
+		return ""
+	}
+	return head.revision
 }
 
 func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (taskLaunchHead, error) {

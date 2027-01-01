@@ -77,6 +77,7 @@ type runReportWrite struct {
 	open                 bool
 	events               []model.Event
 	defaultHead          taskLaunchHead
+	outsideWindowHead    taskLaunchHead
 	readGitHub           bool
 	review               reviewLaunchProof
 }

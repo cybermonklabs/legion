@@ -152,6 +152,13 @@ const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on 
 const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
 	then b.default_branch else r.default_branch end`
 
+// RecordedDefaultBranchTip is the head of h's default branch that Dispatch recorded last, with the
+// joins of PullRequestDefaultBranchJoins and tip, the row of workflow_task_readiness_base_tips of
+// h's base branch: the merge window's base_sha where the window reads h's repository, and otherwise
+// the newest commit of the branch that Dispatch knows, which the settle of a joined delivery reads
+// from GitHub for a repository outside the window.
+const RecordedDefaultBranchTip = `case when r.repo is not null then r.base_sha else tip.sha end`
+
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
 

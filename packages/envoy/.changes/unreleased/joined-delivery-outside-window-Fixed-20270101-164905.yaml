@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A joined delivery in a repository that the merge window does not read now settles, so its merger
+  can launch. Before, the settle of a joined pull request read only repositories with a merge
+  window row (`DISPATCH_MERGE_WINDOW_REPOS`), so it recorded no carry there and the merger waited
+  for ever. The settle now reads the head of the repository's default branch from GitHub, records
+  it as the newest commit of that branch that Dispatch knows (`workflow_task_readiness_base_tips`),
+  and the carry and joined-approval reads compare a carry with that head, as they compare one with
+  the window's `base_sha` inside the window. No push of such a branch reaches Dispatch, so a carry
+  stands at the head that a settle read last until a later settle reads another.
+  A first launch of a task whose work another task takes in, in such a repository, now takes the
+  head of the default branch that GitHub answers as its review base, where it had none: a joined
+  component passes only against that base. If the read fails, the launch has no review base, as
+  before, and still confirms. A task that merges its own work makes no read. Repositories that the
+  merge window reads keep every read as it was.
+time: 2027-01-01T16:49:05Z
+custom:
+    Issue: INFRA-4843
