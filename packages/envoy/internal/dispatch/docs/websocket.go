@@ -683,8 +683,8 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		state := s.lockState(room)
 		state.parked = append(state.parked, entries...)
 		for _, entry := range entries {
-			state.parkedUnstored += len(entry.update)
-			s.countTakenBytes(instance.resident, int64(len(entry.update)))
+			state.parkedUnstored += len(entry.update.Update)
+			s.countTakenBytes(instance.resident, int64(len(entry.update.Update)))
 		}
 		s.unlockState(room, state)
 	}

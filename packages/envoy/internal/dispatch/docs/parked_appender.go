@@ -79,7 +79,7 @@ func (s *Service) appendParked(room string, state *roomState) {
 		for _, entry := range batch {
 			s.storeParkedEntry(room, entry)
 			state.mu.Lock()
-			state.parkedUnstored -= len(entry.update)
+			state.parkedUnstored -= len(entry.update.Update)
 			state.mu.Unlock()
 		}
 	}
