@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -133,7 +134,7 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 			answer.Outcome, answer.Reason = "refused", refused.Reason
 		}
 		outcome = answer.Outcome
-		core.PartialWriteRecipients(r.Context())
+		conversationkit.PartialWriteRecipients(r.Context())
 		core.WriteJSON(w, http.StatusOK, answer)
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
