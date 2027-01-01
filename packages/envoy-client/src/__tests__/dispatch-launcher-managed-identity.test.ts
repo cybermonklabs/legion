@@ -7,31 +7,14 @@ import {
   cleanupAll,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
+  spawnDispatch,
   tempDir,
   trackServer,
 } from "./launcher-test-support";
 
 afterEach(() => cleanupAll());
 
-const DISPATCH_ENTRY = join(import.meta.dir, "../../bin/dispatch.ts");
 const MESSAGE_ID = "00000000-0000-0000-0000-000000000001";
-
-async function spawnDispatch(
-  args: string[],
-  env: Record<string, string>
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([process.execPath, DISPATCH_ENTRY, ...args], {
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code: code ?? 1, stdout, stderr };
-}
 
 function launcherWithSession(dir: string, session: string) {
   return mockLauncherSocket(dir, (kind) => {

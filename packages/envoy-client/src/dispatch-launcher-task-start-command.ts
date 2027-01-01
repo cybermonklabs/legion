@@ -10,14 +10,17 @@ import {
 import { TASK_START_COMMAND } from "./dispatch-launcher-commands";
 import { queryAgentIdentity } from "./dispatch-launcher-identity";
 import { resolveWorkerCredential } from "./dispatch-launcher-send";
-import { authenticatedTaskStart, type PendingLaunch } from "./dispatch-launcher-task-start";
 import {
-  listPendingReports,
+  authenticatedTaskStart,
+  type ConflictIdentity,
+  type PendingLaunch,
+} from "./dispatch-launcher-task-start";
+import {
+  listPendingRequests,
   newestEarlierWait,
   newestUncountedReport,
-  readSavedRequest,
   readTaskFile,
-  type TaskFile,
+  UnsafeSequence,
   writeTaskFile,
 } from "./dispatch-saved-request";
 import { LAUNCHER_SOCKET_VARIABLE, LauncherConnectionError } from "./launcher-client";
@@ -35,6 +38,27 @@ const HELP_TEXT = [
   "Without a started task, report and declare-wait direct the agent to run",
   "dispatch task start first.",
 ].join("\n");
+
+function recordTaskFailure(
+  savedDir: string,
+  session: string,
+  reason: string,
+  conflict?: ConflictIdentity
+): void {
+  const existing = readTaskFile(savedDir);
+  const started = existing?.state === "started";
+  if (
+    started &&
+    (!conflict || existing.attempt !== conflict.attempt || existing.launch !== conflict.launch)
+  )
+    return;
+  writeTaskFile(savedDir, {
+    ...(started ? existing : { session }),
+    state: "failed",
+    reason: conflict?.reason ?? reason,
+    at: new Date().toISOString(),
+  });
+}
 
 export async function runTaskStartCommand(
   argv: readonly string[],
@@ -95,22 +119,18 @@ export async function runTaskStartCommand(
       return REFUSED;
     }
 
-    const pending: PendingLaunch[] = [];
+    let pending: PendingLaunch[];
     try {
-      const reports = listPendingReports(savedDir);
-      for (const reportPath of reports) {
-        try {
-          const request = readSavedRequest(reportPath);
-          if (request.session === session) {
-            pending.push({
-              attempt: request.attempt,
-              launch: request.launch,
-            });
-          }
-        } catch {}
-      }
+      pending = listPendingRequests(savedDir, "report").filter(
+        (request) => request.session === session
+      );
     } catch (error) {
-      io.stderr(`dispatch ${TASK_START_COMMAND}: cannot list saved reports${errorSuffix(error)}\n`);
+      const reason =
+        error instanceof UnsafeSequence
+          ? error.message
+          : `cannot list saved reports${errorSuffix(error)}`;
+      io.stderr(`dispatch ${TASK_START_COMMAND}: ${reason}\n`);
+      recordTaskFailure(savedDir, session, reason);
       return REFUSED;
     }
 
@@ -124,38 +144,12 @@ export async function runTaskStartCommand(
     );
 
     if (!result.ok) {
-      if (!result.preserve) {
-        const existing = readTaskFile(savedDir);
-        const started = existing?.state === "started";
-        const conflict = result.conflict;
-        if (
-          !started ||
-          (conflict && existing.attempt === conflict.attempt && existing.launch === conflict.launch)
-        ) {
-          writeTaskFile(savedDir, {
-            ...(started ? existing : { session }),
-            state: "failed",
-            reason: conflict?.reason ?? result.reason,
-            at: new Date().toISOString(),
-          });
-        }
-      }
+      if (!result.preserve) recordTaskFailure(savedDir, session, result.reason, result.conflict);
       io.stderr(`dispatch ${TASK_START_COMMAND}: ${result.reason}\n`);
       return REFUSED;
     }
 
-    const startedState: TaskFile = {
-      state: "started",
-      issue: result.identity.issue,
-      task_key: result.identity.task_key,
-      attempt: result.identity.attempt,
-      launch: result.identity.launch,
-      binding_id: result.identity.binding_id,
-      team_run: result.identity.team_run,
-      session,
-      at: result.identity.read_at,
-    };
-    writeTaskFile(savedDir, startedState);
+    writeTaskFile(savedDir, result.identity);
 
     const notices: string[] = [];
     try {

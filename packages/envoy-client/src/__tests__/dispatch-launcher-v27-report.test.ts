@@ -26,15 +26,17 @@ describe("sendToDispatch: answer classification", () => {
     key: "test-key-1",
     body: '{"test": true}',
     savedDir: dir,
-    config: {
-      enabled: true as const,
-      url: "http://localhost:1",
-      credential: {
-        scheme: "Bearer" as const,
-        headers: async () => ({ Authorization: "Bearer test" }),
-        secret: () => "",
+    config: async () => ({
+      config: {
+        enabled: true as const,
+        url: "http://localhost:1",
+        credential: {
+          scheme: "Bearer" as const,
+          headers: async () => ({ Authorization: "Bearer test" }),
+          secret: () => "",
+        },
       },
-    },
+    }),
   };
 
   test("401 is no-answer", async () => {
@@ -168,16 +170,18 @@ describe("sendToDispatch: answer classification", () => {
   test("credential failure is no-answer", async () => {
     const outcome = await sendToDispatch({
       ...baseArgs,
-      config: {
-        ...baseArgs.config,
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => {
-            throw new Error("key not found");
+      config: async () => ({
+        config: {
+          ...(await baseArgs.config()).config,
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => {
+              throw new Error("key not found");
+            },
+            secret: () => "",
           },
-          secret: () => "",
         },
-      },
+      }),
       fetchImpl: async () => new Response("{}", { status: 200 }),
     });
     expect(outcome.kind).toBe("no-answer");

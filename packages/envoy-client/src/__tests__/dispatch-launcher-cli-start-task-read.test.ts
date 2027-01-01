@@ -374,6 +374,7 @@ describe("task start reads task from Dispatch", () => {
     );
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("route unavailable");
     expect(stderr.join("")).not.toContain("no task is ready");
   });
   test("successful repeat: identical bytes both times", async () => {

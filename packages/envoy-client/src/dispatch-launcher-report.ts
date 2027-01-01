@@ -1,9 +1,9 @@
 import type { WorkflowRunReportInput } from "@legion/contracts/dispatch-api-v2";
 import { cutText } from "@legion/contracts/text-cut";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { oneLineJson } from "./dispatch-commands/one-line-json";
 import { type LauncherCliIo, validateArgv } from "./dispatch-launcher-cli-shared";
 import { readBody, submit } from "./dispatch-launcher-submit";
-import { printableJson } from "./runner-log";
 
 const KNOWN_REPORT_FLAGS = new Set(["--body", "--body-file", "--help", "--dry-run"]);
 const reportFields = {
@@ -28,7 +28,7 @@ const pullFields = {
   merge_commit: true,
 } satisfies Record<keyof NonNullable<WorkflowRunReportInput["pull_request"]>, true>;
 function fieldName(key: string): string {
-  return printableJson(JSON.stringify(cutText(key, 200)));
+  return oneLineJson(cutText(key, 200));
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

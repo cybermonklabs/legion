@@ -6,30 +6,13 @@ import {
   cleanupAll,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
+  spawnDispatch,
   tempDir,
 } from "./launcher-test-support";
 
 afterEach(() => cleanupAll());
 
-const DISPATCH_ENTRY = join(import.meta.dir, "../../bin/dispatch.ts");
 const MESSAGE_ID = "00000000-0000-0000-0000-000000000001";
-
-async function spawnDispatch(
-  args: string[],
-  env: Record<string, string>
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([process.execPath, DISPATCH_ENTRY, ...args], {
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code: code ?? 1, stdout, stderr };
-}
 
 function launcherWithSession(dir: string, session: string) {
   return mockLauncherSocket(dir, (kind) => {
@@ -171,4 +154,26 @@ describe("managed command routing", () => {
       }
     });
   }
+});
+
+test("Claude with no local id records a refusal under the launcher session", async () => {
+  const dir = tempDir();
+  const { socketPath } = launcherWithSession(dir, launcher);
+  const refused = await spawnDispatch(
+    ["ask", "--issue", "DSP-1", "--question", "x".repeat(1001), "--option", "A"],
+    {
+      DISPATCH_HOST: "claude",
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_URL: "http://127.0.0.1:1",
+      DISPATCH_TOKEN: "test",
+      HOME: dir,
+      DISPATCH_STATE_DIR: dir,
+      PATH: process.env["PATH"] ?? "",
+    }
+  );
+  expect(refused.code).toBe(2);
+  expect(refused.stdout).toContain("1001 UTF-16 units");
+  const entry = JSON.parse(readFileSync(join(dir, "sessions", launcher, "results.jsonl"), "utf8"));
+  expect(entry.tool).toBe("dispatch_ask");
+  expect(entry.error).toBe(refused.stdout.trimEnd());
 });

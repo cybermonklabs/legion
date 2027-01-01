@@ -83,7 +83,7 @@ describe("report saves report to store before sending", () => {
     expect(output.sent).toBe(true);
   });
 
-  test("original attribution: saved request uses launcher identity fields", async () => {
+  test("the saved request uses the task and the launcher session", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
     writeStartedTask(dir);
@@ -125,7 +125,7 @@ describe("report saves report to store before sending", () => {
     );
   });
 
-  test("positive: when identity has task_issue, report path and issue use task_issue", async () => {
+  test("the saved task supplies the report path and issue for a cross-team task", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "agent") {
@@ -169,7 +169,7 @@ describe("report saves report to store before sending", () => {
     expect(saved.path).toBe("/api/v2/issues/PROJ-42/runs/attempt-abc/reports");
   });
 
-  test("negative: agent without launch triple refuses report", async () => {
+  test("a session without a started task refuses the report", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "agent") {
@@ -240,6 +240,21 @@ describe("report saves report to store before sending", () => {
   });
 });
 
+test("a saved task with a malformed timestamp cannot identify a report", async () => {
+  const dir = tempDir();
+  const { socketPath } = mockLauncherSocket(dir);
+  writeStartedTask(dir, { at: "broken" });
+  const { io, stderr } = collectIo();
+  const code = await runReportCommand(
+    ["--body", JSON.stringify({ summary: "DONE" })],
+    { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+    io
+  );
+  expect(code).toBe(1);
+  expect(stderr.join("")).toContain("no started task");
+  expect(readdirSync(dir).filter((f) => f.endsWith(".json"))).toEqual(["task.json"]);
+});
+
 describe("launcher absent (standalone mode)", () => {
   test("launcherIdentity returns undefined when no socket", async () => {
     const identity = await launcherIdentity({});
@@ -255,7 +270,7 @@ describe("launcher absent (standalone mode)", () => {
 });
 
 describe("launcherIdentity for managed session", () => {
-  test("returns identity from launcher socket with launch as number", async () => {
+  test("the launcher identifies the session and its saved directory", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
@@ -266,10 +281,7 @@ describe("launcherIdentity for managed session", () => {
     expect(identity).toBeDefined();
     expect(identity?.session).toBe(AGENT_IDENTITY.session);
     expect(identity?.issue).toBe(AGENT_IDENTITY.issue);
-    expect(identity?.task_issue).toBeUndefined();
-    expect(identity?.attempt).toBeUndefined();
-    expect(identity?.launch).toBeUndefined();
-    expect(identity?.binding_id).toBeUndefined();
+    expect(identity?.saved).toBe(dir);
   });
 
   test("returns undefined when socket env is empty", async () => {
@@ -279,63 +291,7 @@ describe("launcherIdentity for managed session", () => {
     expect(identity).toBeUndefined();
   });
 
-  test("negative: partial launch quad rejects (task_issue without attempt/launch/binding_id)", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "agent") {
-        return {
-          id: "",
-          state: "ok",
-          issue: "INFRA-100",
-          task_issue: "PROJ-42",
-          role: "implementer",
-          session: "s1",
-          saved: dir,
-        };
-      }
-      return { id: "", state: "refused", code: "unknown" };
-    });
-
-    try {
-      await launcherIdentity({
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-      });
-      expect(true).toBe(false);
-    } catch (e) {
-      expect(e instanceof Error ? e.message : "").toContain("must come together");
-    }
-  });
-
-  test("negative: partial launch quad rejects (attempt/launch/binding_id without task_issue)", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "agent") {
-        return {
-          id: "",
-          state: "ok",
-          issue: "INFRA-100",
-          attempt: "att-1",
-          launch: 1,
-          binding_id: "bind-1",
-          role: "implementer",
-          session: "s1",
-          saved: dir,
-        };
-      }
-      return { id: "", state: "refused", code: "unknown" };
-    });
-
-    try {
-      await launcherIdentity({
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-      });
-      expect(true).toBe(false);
-    } catch (e) {
-      expect(e instanceof Error ? e.message : "").toContain("must come together");
-    }
-  });
-
-  test("positive: identity with no launch quad (controller) is valid", async () => {
+  test("the controller has a session and no issue", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "agent") {
@@ -355,10 +311,7 @@ describe("launcherIdentity for managed session", () => {
     });
 
     expect(identity).toBeDefined();
-    expect(identity?.task_issue).toBeUndefined();
-    expect(identity?.attempt).toBeUndefined();
-    expect(identity?.launch).toBeUndefined();
-    expect(identity?.binding_id).toBeUndefined();
+    expect(identity?.issue).toBeUndefined();
     expect(identity?.session).toBe("ctrl-session");
   });
 });

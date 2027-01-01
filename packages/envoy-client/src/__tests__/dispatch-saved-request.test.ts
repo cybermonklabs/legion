@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,7 +17,6 @@ import {
   isFinalAnswer,
   isKeyCommitted,
   isSafeKey,
-  listPendingReports,
   listPendingRequests,
   newestUncountedReport,
   newIdempotencyKey,
@@ -18,6 +26,7 @@ import {
   type SavedWaitFields,
   saveAnswer,
   saveRequest,
+  writeTaskFile,
 } from "../dispatch-saved-request";
 
 const dirs: string[] = [];
@@ -117,7 +126,7 @@ describe("saveRequest and readSavedRequest", () => {
     expect(JSON.parse(readFileSync(join(dir, `${fields.key}.answer.json`), "utf8"))).toEqual(
       answer
     );
-    expect(listPendingReports(dir)).toEqual([]);
+    expect(listPendingRequests(dir, "report")).toEqual([]);
   });
   test("saves and reads a report round-trip with attempt field", () => {
     const dir = tempDir();
@@ -171,7 +180,7 @@ describe("saveRequest and readSavedRequest", () => {
     expect(read.body).toBe(fields.body);
     expect(read.kind === "wait" && read.own_job).toBe(false);
     expect(read.number).toBeUndefined();
-    expect(listPendingRequests(dir, "wait")).toEqual([file]);
+    expect(listPendingRequests(dir, "wait")).toEqual([read]);
   });
 
   test("invalid launch, verb, path, time and byte count cannot identify a saved request", () => {
@@ -202,7 +211,7 @@ describe("saveRequest and readSavedRequest", () => {
     ] as const) {
       const answer = { status, body: JSON.stringify({ code }), at: new Date().toISOString() };
       writeFileSync(join(dir, `${report.key}.answer.json`), JSON.stringify(answer));
-      expect(listPendingReports(dir)).toEqual([join(dir, `${report.key}.json`)]);
+      expect(listPendingRequests(dir, "report")).toEqual([report]);
     }
   });
 
@@ -424,20 +433,20 @@ describe("listPendingRequests", () => {
     saveAnswer(dir, r1.key, { status: 200, body: "ok", at: new Date().toISOString() });
     const pending = listPendingRequests(dir);
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(r2.key);
+    expect(pending[0]?.key).toBe(r2.key);
   });
 });
 
-describe("listPendingReports", () => {
+describe("listPendingRequests for reports", () => {
   test("returns only pending reports, not waits", () => {
     const dir = tempDir();
     const report = sampleReport();
     const wait = sampleWait();
     saveRequest(dir, report);
     saveRequest(dir, wait);
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(report.key);
+    expect(pending[0]?.key).toBe(report.key);
   });
 
   test("a malformed answer file does not hide a report from pending", () => {
@@ -445,9 +454,9 @@ describe("listPendingReports", () => {
     const report = sampleReport();
     saveRequest(dir, report);
     writeFileSync(join(dir, `${report.key}.answer.json`), "not valid json\n");
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(report.key);
+    expect(pending[0]?.key).toBe(report.key);
   });
 
   test("an answer file with missing required fields does not hide a report", () => {
@@ -455,9 +464,9 @@ describe("listPendingReports", () => {
     const report = sampleReport();
     saveRequest(dir, report);
     writeFileSync(join(dir, `${report.key}.answer.json`), JSON.stringify({}) + "\n");
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(report.key);
+    expect(pending[0]?.key).toBe(report.key);
   });
 
   test("a valid answer file correctly hides a report from pending", () => {
@@ -465,7 +474,7 @@ describe("listPendingReports", () => {
     const report = sampleReport();
     saveRequest(dir, report);
     saveAnswer(dir, report.key, { status: 200, body: '{"ok":true}', at: new Date().toISOString() });
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(0);
   });
 });
@@ -479,7 +488,7 @@ describe("listPendingRequests for waits", () => {
     saveRequest(dir, wait);
     const pending = listPendingRequests(dir, "wait");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(wait.key);
+    expect(pending[0]?.key).toBe(wait.key);
   });
 });
 
@@ -674,4 +683,34 @@ describe("key validation in saveAnswer", () => {
       saveAnswer(dir, "../escape", { status: 200, body: "ok", at: "2026-12-28T00:00:00Z" })
     ).toThrow("not a safe filename component");
   });
+});
+
+test("a directory open failure cannot replace the task before the error", () => {
+  const dir = tempDir();
+  const path = join(dir, "task.json");
+  writeFileSync(path, "prior task");
+  chmodSync(dir, 0o300);
+  try {
+    let readable = false;
+    try {
+      closeSync(openSync(dir, "r"));
+      readable = true;
+    } catch {}
+    const save = () =>
+      writeTaskFile(dir, {
+        state: "failed",
+        session: "new",
+        reason: "test failure",
+        at: new Date().toISOString(),
+      });
+    if (readable) {
+      save();
+      expect(JSON.parse(readFileSync(path, "utf8")).state).toBe("failed");
+    } else {
+      expect(save).toThrow();
+      expect(readFileSync(path, "utf8")).toBe("prior task");
+    }
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });

@@ -651,3 +651,38 @@ test("a lost launcher socket identifies the connection failure", async () => {
   expect(stderr.join("")).toContain("launcher socket");
   expect(stderr.join("")).not.toContain("task.json");
 });
+
+for (const started of [false, true]) {
+  test(`an unsafe saved number stops the task read and ${started ? "protects the started task" : "records the failure"}`, async () => {
+    const dir = tempDir();
+    const { socketPath } = sock(dir);
+    const { io, stderr, stdout } = collectIo();
+    const task = join(dir, "task.json");
+    const { read_at, text: _text, ...assigned } = VALID_200_BODY;
+    const original = JSON.stringify({
+      ...assigned,
+      state: "started",
+      session: SESSION_ID,
+      at: read_at,
+    });
+    if (started) writeFileSync(task, original);
+    makeReport(dir, "overflow", 1, { number: Number.MAX_SAFE_INTEGER + 1 });
+    let calls = 0;
+    io.fetchImpl = async () => {
+      calls++;
+      return Response.json(VALID_200_BODY);
+    };
+    expect(await runTaskStartCommand(["task", "start"], env(socketPath), io)).toBe(1);
+    expect(calls).toBe(0);
+    expect(stdout.join("")).toBe("");
+    if (started) expect(readFileSync(task, "utf8")).toBe(original);
+    else {
+      const failure = readTaskFile(dir);
+      if (failure?.state !== "failed") throw new Error("expected a failure record");
+      expect(failure?.session).toBe(SESSION_ID);
+      expect(failure?.reason).toContain("number");
+      expect(stderr.join("")).toContain(failure?.reason ?? "missing failure");
+    }
+    expect(stderr.join("")).not.toContain("cannot list");
+  });
+}

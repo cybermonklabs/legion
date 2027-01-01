@@ -765,20 +765,20 @@ import {
   LauncherConversationNotOpenSchema,
   LauncherConversationOpenSchema,
   LauncherConversationRequestSchema,
+  LauncherDeclareWaitAnswerSchema,
   LauncherDeclareWaitRequestSchema,
   LauncherExistingMessageSchema,
-  LauncherMayStartSchema,
-  LauncherMustWaitSchema,
-  LauncherNoTaskSchema,
   LauncherRequestSchema,
   LauncherSavedAnswerSchema,
   LauncherSavedReportSchema,
   LauncherSavedRequestSchema,
   LauncherSavedWaitSchema,
-  LauncherStartTaskAnswerSchema,
-  LauncherStartTaskRequestSchema,
+  LauncherStopAnswerSchema,
   LauncherStopRequestSchema,
   LauncherStopResultSchema,
+  LauncherTaskFailedSchema,
+  LauncherTaskStartedSchema,
+  LauncherTaskStateSchema,
   LauncherTurnAnswerSchema,
   LauncherTurnBusySchema,
   LauncherTurnRefusedSchema,
@@ -802,10 +802,6 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   StopResult: LauncherStopResultSchema,
   AgentRequest: LauncherAgentRequestSchema,
   AgentIdentity: LauncherAgentIdentitySchema,
-  StartTaskRequest: LauncherStartTaskRequestSchema,
-  MayStart: LauncherMayStartSchema,
-  MustWait: LauncherMustWaitSchema,
-  NoTask: LauncherNoTaskSchema,
   VersionRefused: LauncherVersionRefusedSchema,
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
   WaitSaved: LauncherWaitSavedSchema,
@@ -813,6 +809,8 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   SavedReport: LauncherSavedReportSchema,
   SavedWait: LauncherSavedWaitSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
+  TaskStarted: LauncherTaskStartedSchema,
+  TaskFailed: LauncherTaskFailedSchema,
   ExistingMessage: LauncherExistingMessageSchema,
 };
 
@@ -820,16 +818,16 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
   TurnAnswer: LauncherTurnAnswerSchema,
   ConversationAnswer: LauncherConversationAnswerSchema,
   AgentAnswer: LauncherAgentAnswerSchema,
-  StartTaskAnswer: LauncherStartTaskAnswerSchema,
   Request: LauncherRequestSchema,
   SavedRequest: LauncherSavedRequestSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
+  TaskState: LauncherTaskStateSchema,
 };
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(52);
-    expect(fixtureData.refused.length).toBe(26);
+    expect(fixtureData.lines.length).toBe(48);
+    expect(fixtureData.refused.length).toBe(25);
   });
 
   for (const entry of fixtureData.lines) {

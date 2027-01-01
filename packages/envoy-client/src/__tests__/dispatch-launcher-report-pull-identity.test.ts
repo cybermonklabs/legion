@@ -28,7 +28,6 @@ function tempDir(): string {
 
 const IDENTITY = {
   issue: "INFRA-100",
-  task_issue: "INFRA-100",
   task_key: "do-the-thing",
   team_run: "run-uuid-1",
   role: "implementer",
@@ -54,7 +53,9 @@ function mockLauncherSocket(savedDir: string): { socketPath: string; server: Net
           const answer: LauncherWireLine = {
             id: request.id,
             state: "ok",
-            ...IDENTITY,
+            issue: IDENTITY.issue,
+            role: IDENTITY.role,
+            session: IDENTITY.session,
             saved: savedDir,
           };
           conn.write(`${JSON.stringify(answer)}\n`);

@@ -15,6 +15,7 @@ import {
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
   STARTED_TASK,
+  spawnDispatch,
   tempDir,
   trackServer,
   writeStartedTask,
@@ -30,25 +31,6 @@ const TASK_IDENTITY = {
   binding_id: STARTED_TASK.binding_id,
   team_run: STARTED_TASK.team_run,
 };
-
-const DISPATCH_ENTRY = join(import.meta.dir, "../../bin/dispatch.ts");
-
-async function spawnDispatch(
-  args: string[],
-  env: Record<string, string>
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([process.execPath, DISPATCH_ENTRY, ...args], {
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code: code ?? 1, stdout, stderr };
-}
 
 describe("spawned dispatch command integration", () => {
   test("contradictory switches refused: --body with --waiting-on", async () => {

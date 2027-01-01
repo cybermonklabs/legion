@@ -80,7 +80,7 @@ export interface SendToDispatchArgs {
   readonly key: string;
   readonly body: string;
   readonly savedDir: string;
-  readonly config: ActiveDispatchConfig | (() => ReturnType<typeof resolveWorkerCredential>);
+  readonly config: () => ReturnType<typeof resolveWorkerCredential>;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readonly timerImpl?: DeadlineTimer;
 }
@@ -103,24 +103,23 @@ async function sendWithDeadline(
 ): Promise<SendOutcome> {
   const { method, path, key, body, savedDir } = args;
   let config: ActiveDispatchConfig;
-  if (typeof args.config === "function") {
-    try {
-      const login = await raceAbort(args.config(), signal);
-      if ("reason" in login) return { kind: "no-answer", detail: login.reason };
-      config = login.config;
-    } catch (error) {
-      return {
-        kind: "no-answer",
-        detail: signal.aborted
-          ? "send timed out"
-          : `cannot read the worker login${errorSuffix(error)}`,
-      };
-    }
-  } else config = args.config;
+  try {
+    const login = await raceAbort(args.config(), signal);
+    if ("reason" in login) return { kind: "no-answer", detail: login.reason };
+    config = login.config;
+  } catch (error) {
+    return {
+      kind: "no-answer",
+      detail: signal.aborted
+        ? "send timed out"
+        : `cannot read the worker login${errorSuffix(error)}`,
+    };
+  }
   const credential = config.credential;
   const secrets = new Set<string>();
 
   function redact(text: string): string {
+    text = text.replace(/\p{Cc}/gu, "");
     for (const s of secrets) {
       text = text.replaceAll(s, "[REDACTED]");
     }
@@ -160,6 +159,7 @@ async function sendWithDeadline(
         headers: reqHeaders,
         body,
         redirect: "manual",
+        keepalive: false,
         signal,
       }),
       signal
@@ -268,7 +268,8 @@ async function sendWithDeadline(
 
   function leaksSecret(value: unknown): boolean {
     if (typeof value === "string") {
-      return [...secrets].some((s) => value.includes(s));
+      const visible = value.replace(/\p{Cc}/gu, "");
+      return [...secrets].some((s) => value.includes(s) || visible.includes(s));
     }
     if (Array.isArray(value)) {
       return value.some(leaksSecret);

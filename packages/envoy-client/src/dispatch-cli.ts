@@ -408,6 +408,7 @@ export async function runDispatchCli(
       sleep: io.sleep,
     });
   }
+  let managedSession: string | undefined;
   let resolvedHost: { readonly name: string | undefined } | undefined;
   const ledgerHost = (): string | undefined => {
     resolvedHost ??= {
@@ -420,9 +421,10 @@ export async function runDispatchCli(
       ledgerHost() === "codex"
         ? (registeredCodexSession(env) ?? env["CODEX_THREAD_ID"])
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
-    if (sessionId === undefined) return;
+    const localSessionId = sessionId ?? managedSession;
+    if (localSessionId === undefined) return;
     try {
-      appendResult(sessionDirectory(env, sessionId), {
+      appendResult(sessionDirectory(env, localSessionId), {
         tool: tool ?? "dispatch",
         error: text.trimEnd(),
       });
@@ -504,7 +506,8 @@ export async function runDispatchCli(
   }
   if (parsed.kind === "retired") {
     const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
-    return refuse(retiredCommandRefusal(parsed.command, session), USAGE);
+    const caller = "problem" in session ? session : { sessionId: session.localSessionId };
+    return refuse(retiredCommandRefusal(parsed.command, caller), USAGE);
   }
   if (parsed.kind === "refused") {
     const problems = job ? parsed.problems.map(printable) : parsed.problems;
@@ -520,7 +523,7 @@ export async function runDispatchCli(
 
   const managed = await managedDispatchSession(rawEnv);
   if ("problem" in managed) return refuse(managed.problem, REFUSED);
-  const managedSession = managed.session;
+  managedSession = managed.session;
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];
   if (parsed.kind === "unstorable") {
@@ -733,7 +736,7 @@ export async function runDispatchCli(
     cwd: io.cwd,
     host,
     sessionId,
-    ...defined("localSessionId", session.sessionId),
+    ...defined("localSessionId", session.localSessionId),
     sessionTitle:
       env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir)),
     config,
@@ -770,7 +773,7 @@ export async function runDispatchCli(
       const envoy = await sessionEnvoySettings(session.file, env, {
         cwd: io.cwd,
         nats: false,
-        session: session.sessionId,
+        session: session.localSessionId,
       });
       if (!envoy.enabled || envoy.credential === undefined) return null;
       const listener = createEnvoyClient({
@@ -780,7 +783,7 @@ export async function runDispatchCli(
         timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
         retry: false,
       });
-      return (await listener.getInterest(session.sessionId)).topics;
+      return (await listener.getInterest(session.localSessionId)).topics;
     } catch (error) {
       return error instanceof EnvoyApiError && error.details.status === 404 ? [] : null;
     }
@@ -794,7 +797,7 @@ export async function runDispatchCli(
   if (session.dir !== undefined) {
     try {
       pruneSessions(sessionStateRoot(env), Date.now());
-      follows = loadSessionMemory(session.dir, session.sessionId);
+      follows = loadSessionMemory(session.dir, session.localSessionId);
     } catch (error) {
       return refuseUnset(`dispatch: ${messageFor(error)}`, parsed.tool);
     }
@@ -875,7 +878,7 @@ export async function runDispatchCli(
   }
   if (session.dir !== undefined) {
     try {
-      recordOutcome(session.dir, session.sessionId, follows, entry);
+      recordOutcome(session.dir, session.localSessionId, follows, entry);
     } catch (error) {
       problems.push(messageFor(error));
     }

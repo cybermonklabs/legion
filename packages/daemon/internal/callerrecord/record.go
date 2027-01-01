@@ -148,7 +148,8 @@ func (w *Writer) Read(ctx context.Context) (*corev1.ConfigMap, error) {
 // Write updates read, the record as a Read returned it, to hold exactly callers and writtenAt at,
 // with read's resourceVersion, so a write that another writer's change overtook is refused with a
 // 409 Conflict. It keeps the object's other metadata as the deployment made it, and sets the two
-// labels the gateway's reader selects by.
+// labels the gateway's reader selects by. `writtenAt` is the time of the last write of the daemon,
+// in RFC 3339 format and in UTC.
 func (w *Writer) Write(ctx context.Context, read *corev1.ConfigMap, callers string, at time.Time) error {
 	if read == nil || read.Name != w.Name() {
 		return fmt.Errorf("caller records: the write of %s/%s needs the object a read returned", Namespace, w.Name())

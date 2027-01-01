@@ -22,11 +22,16 @@ import {
   LauncherSavedReportSchema,
   type LauncherSavedWait,
   LauncherSavedWaitSchema,
+  LauncherTaskStateSchema,
   LAUNCHER_SAVED_REQUEST_BYTES as SAVED_REQUEST_SIZE_LIMIT,
   LAUNCHER_SAVED_VERSION as SAVED_VERSION,
   type LauncherSavedAnswer as SavedAnswer,
   type LauncherSavedRequest as SavedRequest,
+  LAUNCHER_TASK_FILE as TASK_FILE,
+  type LauncherTaskState as TaskFile,
 } from "@legion/contracts/launcher";
+
+import { hasErrnoCode } from "./errors";
 
 export { SAVED_REQUEST_SIZE_LIMIT, type SavedAnswer, type SavedRequest };
 export type SavedReportFields = Omit<LauncherSavedReport, "v" | "number">;
@@ -34,7 +39,6 @@ export type SavedWaitFields = Omit<LauncherSavedWait, "v" | "number">;
 export type SavedRequestFields = SavedReportFields | SavedWaitFields;
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
-const TASK_FILE = "task.json";
 
 export function isHistoricalStatus(bodyText: string): boolean {
   try {
@@ -91,14 +95,17 @@ export function writeAtomicSync(filePath: string, content: string): void {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
   const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const directory = openSync(dir, "r");
   try {
     writeFileSync(temporary, content, { mode: PRIVATE_FILE });
     syncFd(temporary);
     renameSync(temporary, filePath);
-    syncFd(dir);
+    fdatasyncSync(directory);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
+  } finally {
+    closeSync(directory);
   }
 }
 
@@ -106,14 +113,14 @@ export function newIdempotencyKey(): string {
   return randomUUID();
 }
 
-class UnsafeSequence extends Error {}
+export class UnsafeSequence extends Error {}
 
 function* savedRequests(savedDir: string) {
   let files: string[];
   try {
     files = readdirSync(savedDir);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    if (hasErrnoCode(error, "ENOENT")) return;
     throw error;
   }
   for (const file of files) {
@@ -250,17 +257,13 @@ export function isAnswerNotKept(status: number, code: string | undefined): boole
   return status >= 200 && status < 300 && code === "ANSWER_NOT_KEPT";
 }
 
-export function listPendingRequests(savedDir: string, kind?: SavedRequest["kind"]): string[] {
-  const pending: string[] = [];
-  for (const { path, request } of savedRequests(savedDir)) {
+export function listPendingRequests(savedDir: string, kind?: SavedRequest["kind"]): SavedRequest[] {
+  const pending: SavedRequest[] = [];
+  for (const { request } of savedRequests(savedDir)) {
     if (kind !== undefined && request.kind !== kind) continue;
-    if (readSavedAnswer(savedDir, request.key) === undefined) pending.push(path);
+    if (readSavedAnswer(savedDir, request.key) === undefined) pending.push(request);
   }
   return pending;
-}
-
-export function listPendingReports(savedDir: string): string[] {
-  return listPendingRequests(savedDir, "report");
 }
 
 function compareSavedOrder(a: SavedRequest, b: SavedRequest): number {
@@ -313,19 +316,6 @@ export function newestEarlierWait(savedDir: string, attempt: string, currentLaun
   return newestEarlier(savedDir, attempt, currentLaunch, "wait");
 }
 
-export interface TaskFile {
-  readonly state: "started" | "failed";
-  readonly issue?: string;
-  readonly task_key?: string;
-  readonly attempt?: string;
-  readonly launch?: number;
-  readonly binding_id?: string;
-  readonly team_run?: string;
-  readonly session?: string;
-  readonly at?: string;
-  readonly reason?: string;
-}
-
 export function taskFilePath(savedDir: string): string {
   return join(savedDir, TASK_FILE);
 }
@@ -335,11 +325,7 @@ export function readTaskFile(savedDir: string): TaskFile | undefined {
   if (!existsSync(filePath)) return undefined;
   try {
     const text = readFileSync(filePath, "utf8");
-    const parsed: unknown = JSON.parse(text);
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    const obj = parsed as Record<string, unknown>;
-    if (obj["state"] !== "started" && obj["state"] !== "failed") return undefined;
-    return parsed as TaskFile;
+    return LauncherTaskStateSchema.safeParse(JSON.parse(text)).data;
   } catch {
     return undefined;
   }

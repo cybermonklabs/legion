@@ -600,6 +600,7 @@ describe("no secret leakage during credential failure", () => {
     let headersCalled = 0;
     let fetchCalled = 0;
     const credential = {
+      ...bearerCredential(canary),
       secret() {
         return canary;
       },
@@ -615,7 +616,7 @@ describe("no secret leakage during credential failure", () => {
       key: "test-key",
       body: "{}",
       savedDir: tempDir(),
-      config: { url: "http://127.0.0.1:1", credential } as never,
+      config: async () => ({ config: { enabled: true, url: "http://127.0.0.1:1", credential } }),
       fetchImpl() {
         fetchCalled++;
         throw new Error("unexpected fetch");
@@ -637,6 +638,7 @@ describe("no secret leakage during credential failure", () => {
     let fetchCalled = 0;
     let sawAbort = false;
     const credential = {
+      ...bearerCredential(canary),
       secret() {
         return canary;
       },
@@ -658,7 +660,7 @@ describe("no secret leakage during credential failure", () => {
       key: "test-key",
       body: "{}",
       savedDir: tempDir(),
-      config: { url: "http://127.0.0.1:1", credential } as never,
+      config: async () => ({ config: { enabled: true, url: "http://127.0.0.1:1", credential } }),
       timerImpl: clock.timer,
       fetchImpl() {
         fetchCalled++;

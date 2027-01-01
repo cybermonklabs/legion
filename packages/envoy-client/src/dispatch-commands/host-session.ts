@@ -35,7 +35,7 @@ const NO_FILE: EnvoyConfig = {
 export type HostSession =
   | {
       readonly host: DispatchHost;
-      readonly sessionId: string;
+      readonly localSessionId: string;
       readonly file: SessionConfigFile;
     }
   | { readonly problem: string };
@@ -63,8 +63,8 @@ function hostSession(
       : host === "codex"
         ? [registeredCodexSession(env) ?? env["CODEX_THREAD_ID"], "CODEX_THREAD_ID"]
         : [env["DISPATCH_SESSION_ID"], "DISPATCH_SESSION_ID"];
-  const sessionId = localSession ?? fallbackSession;
-  if (sessionId === undefined) {
+  const localSessionId = localSession ?? fallbackSession;
+  if (localSessionId === undefined) {
     return {
       problem: `dispatch: ${sessionVariable} is not set, so this call has no session to act as. The host plugin sets it in an agent's shell.`,
     };
@@ -72,7 +72,7 @@ function hostSession(
   const file =
     (env["DISPATCH_HOST"] === undefined ? null : handedConfigFile(env)) ??
     sessionConfigFile(host, env);
-  return { host, sessionId, file };
+  return { host, localSessionId, file };
 }
 
 export type HostSessionDirectory =
@@ -87,7 +87,7 @@ export function hostSessionDirectory(
   const hosted = hostSession(hostName, env, fallbackSession);
   if ("problem" in hosted) return hosted;
   try {
-    return { ...hosted, dir: sessionDirectory(env, hosted.sessionId) };
+    return { ...hosted, dir: sessionDirectory(env, hosted.localSessionId) };
   } catch (error) {
     return { problem: messageFor(error) };
   }
@@ -156,7 +156,7 @@ export type CallSession =
   | {
       readonly host: undefined;
       readonly dispatchSessionId: string | undefined;
-      readonly sessionId: string | undefined;
+      readonly localSessionId: string | undefined;
       readonly file: undefined;
       readonly dir: undefined;
     };
@@ -168,18 +168,18 @@ export function callSession(
   managedSession?: string
 ): CallSession | { readonly problem: string } {
   if (hostless) {
-    const sessionId = managedSession ?? env["DISPATCH_SESSION_ID"];
+    const localSessionId = managedSession ?? env["DISPATCH_SESSION_ID"];
     return {
       host: undefined,
-      sessionId,
-      dispatchSessionId: sessionId,
+      localSessionId,
+      dispatchSessionId: localSessionId,
       file: undefined,
       dir: undefined,
     };
   }
   const local = hostSessionDirectory(hostName, env, managedSession);
   if ("problem" in local) return local;
-  return { ...local, dispatchSessionId: managedSession ?? local.sessionId };
+  return { ...local, dispatchSessionId: managedSession ?? local.localSessionId };
 }
 
 export async function callDispatch(

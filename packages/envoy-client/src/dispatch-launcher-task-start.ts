@@ -1,3 +1,4 @@
+import { type LauncherTaskStarted, LauncherTaskStartedSchema } from "@legion/contracts/launcher";
 import type { RequestCredential } from "./bearer";
 import {
   DeadlineExceeded,
@@ -11,18 +12,6 @@ import { parseV2Error } from "./dispatch-launcher-send";
 const TASK_START_BASE_DELAY_MS = 1_000;
 const TASK_START_TIMEOUT_MS = 90_000;
 
-const TASK_JSON = "task.json";
-
-export interface TaskStartIdentity {
-  readonly issue: string;
-  readonly task_key: string;
-  readonly attempt: string;
-  readonly launch: number;
-  readonly binding_id: string;
-  readonly team_run: string;
-  readonly read_at: string;
-}
-
 export interface PendingLaunch {
   readonly attempt: string;
   readonly launch: number;
@@ -32,7 +21,7 @@ export type TaskStartResult =
   | {
       readonly ok: true;
       readonly text: string;
-      readonly identity: TaskStartIdentity;
+      readonly identity: LauncherTaskStarted;
     }
   | {
       readonly ok: false;
@@ -181,6 +170,7 @@ export async function authenticatedTaskStart(
             headers,
             signal: ac.signal,
             redirect: "manual",
+            keepalive: false,
           }),
           ac.signal
         );
@@ -237,7 +227,7 @@ export async function authenticatedTaskStart(
         }
         if (
           typeof obj["launch"] !== "number" ||
-          !Number.isInteger(obj["launch"]) ||
+          !Number.isSafeInteger(obj["launch"]) ||
           obj["launch"] < 1
         ) {
           return {
@@ -245,27 +235,16 @@ export async function authenticatedTaskStart(
             reason: redact("task start: response has invalid launch"),
           };
         }
-        if (
-          typeof obj["read_at"] !== "string" ||
-          Number.isNaN(Date.parse(obj["read_at"] as string))
-        ) {
-          return {
-            ok: false as const,
-            reason: redact("task start: response has invalid read_at"),
-          };
+        const identity = LauncherTaskStartedSchema.safeParse({
+          ...obj,
+          state: "started",
+          session: sessionId,
+          at: obj["read_at"],
+        });
+        if (!identity.success) {
+          return { ok: false as const, reason: redact("task start: response has invalid read_at") };
         }
-
-        const identity: TaskStartIdentity = {
-          issue: obj["issue"] as string,
-          task_key: obj["task_key"] as string,
-          attempt: obj["attempt"] as string,
-          launch: obj["launch"] as number,
-          binding_id: obj["binding_id"] as string,
-          team_run: obj["team_run"] as string,
-          read_at: obj["read_at"] as string,
-        };
-
-        return { ok: true, text: obj["text"] as string, identity };
+        return { ok: true, text: obj["text"] as string, identity: identity.data };
       }
 
       if (response.status === 401) {
@@ -324,4 +303,4 @@ export async function authenticatedTaskStart(
   }
 }
 
-export { buildQueryString, TASK_JSON, TASK_START_TIMEOUT_MS };
+export { buildQueryString, TASK_START_TIMEOUT_MS };

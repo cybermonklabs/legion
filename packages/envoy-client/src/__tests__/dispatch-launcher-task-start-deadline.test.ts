@@ -199,12 +199,14 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
     const clock = createFakeTimers();
     let callCount = 0;
     const delays: number[] = [];
+    const reuse: Array<boolean | undefined> = [];
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
       async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
-      async () => {
+      async (_url, init) => {
+        reuse.push(init?.keepalive);
         callCount++;
         return new Response("unavailable", { status: 503 });
       },
@@ -220,6 +222,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
       expect(result.reason).toContain("timed out");
     }
     expect(callCount).toBe(7);
+    expect(reuse).toEqual(Array(7).fill(false));
     expect(delays[0]).toBe(1000);
     expect(delays[1]).toBe(2000);
     expect(delays[2]).toBe(4000);

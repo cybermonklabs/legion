@@ -6,8 +6,8 @@ import {
   LauncherRequestSchema,
   LauncherSavedAnswerSchema,
   LauncherSavedRequestSchema,
-  LauncherStartTaskAnswerSchema,
   LauncherStopAnswerSchema,
+  LauncherTaskStateSchema,
   LauncherTurnAnswerSchema,
 } from "@legion/contracts/launcher";
 import { LauncherSocket, type LauncherWireLine, TurnDelivery } from "./launcher-client";
@@ -20,7 +20,7 @@ describe("fixture validation against contract schemas", () => {
     ConversationAnswer: LauncherConversationAnswerSchema,
     StopAnswer: LauncherStopAnswerSchema,
     AgentAnswer: LauncherAgentAnswerSchema,
-    StartTaskAnswer: LauncherStartTaskAnswerSchema,
+    TaskState: LauncherTaskStateSchema,
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
@@ -43,7 +43,7 @@ describe("refused fixtures reject through contract schemas", () => {
     ConversationAnswer: LauncherConversationAnswerSchema,
     StopAnswer: LauncherStopAnswerSchema,
     AgentAnswer: LauncherAgentAnswerSchema,
-    StartTaskAnswer: LauncherStartTaskAnswerSchema,
+    TaskState: LauncherTaskStateSchema,
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,

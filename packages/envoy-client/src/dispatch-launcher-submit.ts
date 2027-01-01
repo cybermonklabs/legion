@@ -66,20 +66,7 @@ export function readBody(
 
 function startedTask(savedDir: string, session: string, command: string, io: LauncherCliIo) {
   const task = readTaskFile(savedDir);
-  if (
-    task?.state !== "started" ||
-    task.session !== session ||
-    typeof task.issue !== "string" ||
-    typeof task.attempt !== "string" ||
-    typeof task.binding_id !== "string" ||
-    typeof task.launch !== "number" ||
-    !Number.isSafeInteger(task.launch) ||
-    task.launch < 1 ||
-    typeof task.task_key !== "string" ||
-    !task.task_key ||
-    typeof task.team_run !== "string" ||
-    !task.team_run
-  ) {
+  if (task?.state !== "started" || task.session !== session || !task.task_key || !task.team_run) {
     io.stderr(`dispatch ${command}: no started task. Run dispatch task start first.\n`);
     return undefined;
   }

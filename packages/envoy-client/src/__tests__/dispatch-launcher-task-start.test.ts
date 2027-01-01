@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildQueryString, TASK_JSON } from "../dispatch-launcher-task-start";
+import { buildQueryString } from "../dispatch-launcher-task-start";
 import { runTaskStartCommand } from "../dispatch-launcher-task-start-command";
 import { readTaskFile, writeTaskFile } from "../dispatch-saved-request";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
@@ -59,10 +59,6 @@ describe("dispatch task start: query string", () => {
     expect(values).toHaveLength(2);
     expect(values).toContain("attempt-abc:1");
     expect(values).toContain("attempt-xyz:3");
-  });
-
-  test("TASK_JSON constant is task.json", () => {
-    expect(TASK_JSON).toBe("task.json");
   });
 });
 
@@ -137,6 +133,31 @@ describe("dispatch task start: 200 through real command", () => {
 
     expect(code).not.toBe(0);
     expect(stderr.join("")).toContain("invalid launch");
+  });
+
+  test("a date without a time cannot start a task", async () => {
+    const dir = tempDir();
+    const { socketPath } = socket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ ...VALID_200_BODY, read_at: VALID_200_BODY.read_at.split("T")[0] }),
+        { status: 200 }
+      );
+
+    const code = await runTaskStartCommand(
+      ["task", "start"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    expect(readTaskFile(dir)?.state).toBe("failed");
+    expect(stderr.join("")).toContain("invalid read_at");
   });
 
   test("repeat read returns same read_at", async () => {
@@ -291,6 +312,9 @@ describe("dispatch task start: error responses through real command", () => {
       issue: "INFRA-100",
       attempt: "attempt-abc",
       launch: 1,
+      task_key: VALID_200_BODY.task_key,
+      team_run: VALID_200_BODY.team_run,
+      binding_id: VALID_200_BODY.binding_id,
       session: SESSION_ID,
       at: "2027-01-01T00:00:00.000Z",
     });
@@ -391,6 +415,8 @@ describe("dispatch task start: error responses through real command", () => {
       task_key: "do-the-thing",
       attempt: "attempt-abc",
       launch: 2,
+      team_run: VALID_200_BODY.team_run,
+      binding_id: VALID_200_BODY.binding_id,
       session: SESSION_ID,
       at: "2027-01-01T00:00:00.000Z",
     });
@@ -485,6 +511,9 @@ describe("dispatch task start: error responses through real command", () => {
       issue: "INFRA-100",
       attempt: "attempt-abc",
       launch: 1,
+      task_key: VALID_200_BODY.task_key,
+      team_run: VALID_200_BODY.team_run,
+      binding_id: VALID_200_BODY.binding_id,
       session: SESSION_ID,
       at: "2027-01-01T00:00:00.000Z",
     });
@@ -778,6 +807,9 @@ describe("dispatch task start: task.json excluded from scans", () => {
       issue: "INFRA-100",
       attempt: "attempt-abc",
       launch: 1,
+      task_key: VALID_200_BODY.task_key,
+      team_run: VALID_200_BODY.team_run,
+      binding_id: VALID_200_BODY.binding_id,
       session: SESSION_ID,
       at: "2027-01-01T00:00:00.000Z",
     });
@@ -873,7 +905,8 @@ describe("dispatch task start: 409 nonstarted and malformed state", () => {
 
     const task = readTaskFile(dir);
     expect(task!.state).toBe("failed");
-    expect(task!.reason).not.toBe("previous failure");
+    if (task?.state !== "failed") throw new Error("expected the saved failure");
+    expect(task.reason).not.toBe("previous failure");
   });
 
   test("corrupt task.json is treated as absent on 409", async () => {

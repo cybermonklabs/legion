@@ -4,8 +4,8 @@ import type { Server } from "node:http";
 import { createServer as createUnixServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { LauncherTaskStarted as StartedTaskFile } from "@legion/contracts/launcher";
 import type { DeadlineTimer } from "../dispatch-launcher-task-start";
-import type { TaskFile } from "../dispatch-saved-request";
 import type { LauncherWireLine } from "../launcher-client";
 
 export const SESSION_ID = "test-session-1";
@@ -15,18 +15,6 @@ export const AGENT_IDENTITY = {
   session: SESSION_ID,
   issue: "INFRA-100",
 };
-
-export interface StartedTaskFile {
-  readonly state: "started";
-  readonly issue: string;
-  readonly task_key: string;
-  readonly attempt: string;
-  readonly launch: number;
-  readonly binding_id: string;
-  readonly team_run: string;
-  readonly session: string;
-  readonly at: string;
-}
 
 export const STARTED_TASK: StartedTaskFile = {
   state: "started",
@@ -40,7 +28,10 @@ export const STARTED_TASK: StartedTaskFile = {
   at: "2027-01-01T00:00:00.000Z",
 };
 
-export function writeStartedTask(savedDir: string, overrides?: Partial<TaskFile>): TaskFile {
+export function writeStartedTask(
+  savedDir: string,
+  overrides?: Partial<StartedTaskFile>
+): StartedTaskFile {
   const task = { ...STARTED_TASK, ...overrides };
   writeFileSync(join(savedDir, "task.json"), `${JSON.stringify(task)}\n`);
   return task;
@@ -242,4 +233,23 @@ export function sendClock() {
       expect(signal.aborted).toBe(true);
     },
   };
+}
+
+const DISPATCH_ENTRY = join(import.meta.dir, "../../bin/dispatch.ts");
+
+export async function spawnDispatch(
+  args: string[],
+  env: Record<string, string>
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = Bun.spawn([process.execPath, DISPATCH_ENTRY, ...args], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code: code ?? 1, stdout, stderr };
 }
