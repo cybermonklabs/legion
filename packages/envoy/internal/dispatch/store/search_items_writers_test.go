@@ -271,33 +271,47 @@ func TestTwoWritersCountTheWordsOfOneProjectExactly(t *testing.T) {
 
 // PostgreSQL counts the words of one batch's changed items first and those of its new items after them.
 // The first writer has counted one word of its changed comment when the second writer counts a new
-// comment with that word.
+// comment with that word, alone or after a changed comment of its own.
 //
 // Negative control: without the lock of the project's counts the second writer holds the project's row
 // and waits for the word, the first then waits for the row, and PostgreSQL ends one batch for a deadlock.
 func TestTwoWritersOfOneProjectNeverWaitForEachOther(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	database := searchItemsWithComments(t, "mango zebra", "changed")
-	drainSearchItems(t, database)
-	if _, err := database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name    string
+		changed int
+	}{
+		{"the second batch holds a new comment", 0},
+		{"both batches hold a changed and a new comment", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := searchItemsWithComments(t, "mango zebra", "changed", "also changed")
+			drainSearchItems(t, database)
+			if _, err := database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
+				t.Fatal(err)
+			}
+			rewriteSearchItemsComment(t, database, "changed", "changed mango zebra")
+			addSearchItemsComments(t, database, "new beside the changed")
+			word, release := holdUntil(t, database, `select from search_word_counts where project_key = 'SRCH' and word = 'zebra' for update`)
+			writer := func() *SearchItemsWriter {
+				return firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
+			}
+			first := startSearchItemsBatch(ctx, writer())
+			holder := awaitASessionBlockedBy(t, database, word)
+			if row.changed > 0 {
+				rewriteSearchItemsComment(t, database, "also changed", "also changed walnut")
+			}
+			addSearchItemsComments(t, database, "another mango")
+			second := startSearchItemsBatch(ctx, writer())
+			awaitASessionBlockedBy(t, database, holder)
+			release()
+			requireBatchOf(t, "the first batch, of a changed and a new comment", first, 2)
+			requireBatchOf(t, "the second batch", second, row.changed+1)
+			requireWordCountsHoldTheirRows(t, database, "both batches", "SRCH")
+		})
 	}
-	rewriteSearchItemsComment(t, database, "changed", "changed mango zebra")
-	addSearchItemsComments(t, database, "new beside the changed")
-	word, release := holdUntil(t, database, `select from search_word_counts where project_key = 'SRCH' and word = 'zebra' for update`)
-	writer := func() *SearchItemsWriter {
-		return firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
-	}
-	mixed := startSearchItemsBatch(ctx, writer())
-	holder := awaitASessionBlockedBy(t, database, word)
-	addSearchItemsComments(t, database, "another mango")
-	added := startSearchItemsBatch(ctx, writer())
-	awaitASessionBlockedBy(t, database, holder)
-	release()
-	requireBatchOf(t, "the batch of a changed and a new comment", mixed, 2)
-	requireBatchOf(t, "the batch of another new comment", added, 1)
-	requireWordCountsHoldTheirRows(t, database, "both batches", "SRCH")
 }
 
 func aCommentOf(name string, bytes int) string {
