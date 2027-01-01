@@ -617,6 +617,21 @@ func WithCutParameters(r *http.Request, cut url.Values) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), cutParametersKey{}, cut))
 }
 
+type takenParametersKey struct{}
+
+// WithTakenParameters notes on a request those of its cut parameters that its case lists in Takes: no
+// wildcard of the entry holds them, and the entry declares none of them.
+func WithTakenParameters(r *http.Request, taken url.Values) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), takenParametersKey{}, taken))
+}
+
+// TakenParameters are what WithTakenParameters noted. Two requests of one entry that differ in them alone
+// are two requests, so the digest of a keyed request counts them.
+func TakenParameters(r *http.Request) url.Values {
+	taken, _ := r.Context().Value(takenParametersKey{}).(url.Values)
+	return taken
+}
+
 // SentQuery is the query of a request as its sender wrote it, which a list keeps in the address of
 // its next page and in the digest of its filters. The query that the handler decodes lacks what a
 // route with cases took out of it to choose the case, such as the issue that a list is of.

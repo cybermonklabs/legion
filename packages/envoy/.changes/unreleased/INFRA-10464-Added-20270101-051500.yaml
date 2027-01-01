@@ -11,9 +11,17 @@ body: |-
     `agent=`. `dry_run=true` writes nothing and answers what the upload would store. It needs no owner,
     and then `new_document=true` judges the text as that of a new document.
 
-  An upload under a name that the owner already holds names as `precondition` the token of the version
-  it replaces, and is answered 428 `PRECONDITION_REQUIRED` without one. It names none where Dispatch
-  holds none. A dry run answers the same.
+  An upload under a name that the owner already holds names as `precondition` the token of what it
+  replaces. Without one it is answered 428 `PRECONDITION_REQUIRED`, and a dry run answers the same.
+  Over a file or an image the answer names the version that stands, who wrote it and when, and the read
+  that answers its token. A session whose credential proves its id names no token over a file or an image
+  whose newest version it made itself. Nobody names one where Dispatch holds none: over a document that it
+  cannot read, over a file version stored without a hash, and over a file that the upload turns into the
+  issue's plan or verification. The answer to each upload gives the token of what it stored as
+  `version.token`.
+
+  `free_name=true` stores an upload as a new artifact that replaces nothing. Where the owner already
+  holds the name, the upload takes the first free one, such as `image-2.png`, and the answer names it.
 
   They take the place of the lists and uploads under `/api/v2/issues/{key}/artifacts`,
   `/api/v2/projects/{key}/artifacts` and `/api/v2/agents/{session_id}/artifacts`, and of

@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,21 +34,31 @@ var heldUploads = []heldUpload{
 	{"view.png", "image/png", [3]string{string(apitest.PngBytes("one")), string(apitest.PngBytes("two")), string(apitest.PngBytes("three"))}},
 }
 
-func (file heldUpload) send(t *testing.T, handler http.Handler, target, content, token string) *httptest.ResponseRecorder {
-	t.Helper()
-	base := map[string]string{"document": token}
-	if file.contentType == "" {
-		body := map[string]any{"name": file.name, "content": content}
-		if token != "" {
-			body["precondition"] = base
-		}
-		return apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+func (file heldUpload) document() bool { return strings.HasSuffix(file.name, ".md") }
+
+func (file heldUpload) body(content, token string) map[string]any {
+	body := map[string]any{"name": file.name, "content": content}
+	if token != "" {
+		body["precondition"] = map[string]string{"document": token}
 	}
+	return body
+}
+
+func (file heldUpload) fields(t *testing.T, token string) map[string]string {
+	t.Helper()
 	fields := map[string]string{"name": file.name}
 	if token != "" {
-		fields["precondition"] = apitest.EncodeUploadBase(t, base)
+		fields["precondition"] = apitest.EncodeUploadBase(t, map[string]string{"document": token})
 	}
-	return apitest.MultipartRequest(t, handler, target, fields, file.name, file.contentType, []byte(content), "alice")
+	return fields
+}
+
+func (file heldUpload) send(t *testing.T, handler http.Handler, target, content, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	if file.contentType == "" {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, target, file.body(content, token), "alice")
+	}
+	return apitest.MultipartRequest(t, handler, target, file.fields(t, token), file.name, file.contentType, []byte(content), "alice")
 }
 
 func (file heldUpload) first(t *testing.T, handler http.Handler, target string) string {
@@ -58,8 +70,8 @@ func (file heldUpload) first(t *testing.T, handler http.Handler, target string) 
 
 func (file heldUpload) token(t *testing.T, handler http.Handler, artifact string) string {
 	t.Helper()
-	target, document := "/api/v2/artifacts/"+artifact, strings.HasSuffix(file.name, ".md")
-	if document {
+	target := "/api/v2/artifacts/" + artifact
+	if file.document() {
 		target += "?include=text"
 	} else {
 		target += "/versions?sort=-number&limit=1"
@@ -70,22 +82,36 @@ func (file heldUpload) token(t *testing.T, handler http.Handler, artifact string
 		Token string
 		Items []struct{ Token string }
 	}](t, answer)
-	if document {
+	if file.document() {
 		return read.Token
 	}
 	return read.Items[0].Token
 }
 
-var tokenRead = regexp.MustCompile(`GET (/api/v2/artifacts/[^ "]+) answers`)
+// tokenAtOldAddresses is what an upload over file at an address other than the final one names: the token
+// of a document, and nothing for a file.
+func (file heldUpload) tokenAtOldAddresses(t *testing.T, handler http.Handler, artifact string) string {
+	t.Helper()
+	if file.document() {
+		return file.token(t, handler, artifact)
+	}
+	return ""
+}
 
-func tokenAtTheReadNamedBy(t *testing.T, handler http.Handler, refusal string) string {
+var (
+	tokenRead  = regexp.MustCompile("GET (/api/v2/artifacts/[^ \"]+) answers|`dispatch doc-read`")
+	tokenNamed = regexp.MustCompile(`sha256:[0-9a-f]`)
+)
+
+func tokenAtTheReadNamedBy(t *testing.T, handler http.Handler, refusal, artifact string) string {
 	t.Helper()
 	read := tokenRead.FindStringSubmatch(strings.ReplaceAll(refusal, `\u0026`, "&"))
-	if read == nil || strings.Contains(refusal, "sha256:") {
+	if read == nil || tokenNamed.MatchString(refusal) {
 		t.Fatalf("the refusal without a token says %s, want the read that answers the token, and no token", refusal)
 	}
-	answer := apitest.DispatchRequest(t, handler, http.MethodGet, read[1], nil, "alice")
-	apitest.RequireTaken(t, "the read that the refusal names, "+read[1], answer, http.StatusOK)
+	target := cmp.Or(read[1], "/api/v2/artifacts/"+artifact+"?include=text")
+	answer := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	apitest.RequireTaken(t, "the read that the refusal names, "+target, answer, http.StatusOK)
 	answered := apitest.DecodeBody[struct {
 		Token string
 		Items []struct{ Token string }
@@ -145,7 +171,7 @@ func TestAnUploadUnderAHeldNameNamesTheTokenThatItsSenderRead(t *testing.T) {
 					return refused
 				}
 				missing := requireBoth("without a token", "", http.StatusPreconditionRequired, "PRECONDITION_REQUIRED").Body.String()
-				read := tokenAtTheReadNamedBy(t, handler, missing)
+				read := tokenAtTheReadNamedBy(t, handler, missing, artifact)
 				apitest.RequireTaken(t, "a dry run with the token", file.send(t, handler, owner.one+"&dry_run=true", file.contents[1], read), http.StatusOK)
 				if after := storedRows(t, database); after != before {
 					t.Errorf("the dry run took the store from %v to %v", before, after)
@@ -160,7 +186,7 @@ func TestAnUploadUnderAHeldNameNamesTheTokenThatItsSenderRead(t *testing.T) {
 				if now := file.token(t, handler, artifact); stale.Current.Document != now {
 					t.Errorf("the refusal of an old token names %s as the one that stands, want %s", stale.Current.Document, now)
 				}
-				apitest.RequireTaken(t, "a second upload without a token at the old address", file.send(t, handler, owner.old, file.contents[2], ""), http.StatusCreated)
+				apitest.RequireTaken(t, "a third upload at the old address", file.send(t, handler, owner.old, file.contents[2], file.tokenAtOldAddresses(t, handler, artifact)), http.StatusCreated)
 			})
 		}
 	}
@@ -203,10 +229,10 @@ func TestAnUploadOverWhatHasNoTokenIsAskedForNone(t *testing.T) {
 		if after := storedRows(t, database); after != before {
 			t.Errorf("%s: the refusals and the dry run took the store from %v to %v", what, before, after)
 		}
-		apitest.RequireTaken(t, "an upload over "+what+" without a token", upload.send(t, handler, one, upload.contents[1], ""), http.StatusCreated)
+		stored := requireStored(t, "an upload over "+what+" without a token", upload.send(t, handler, one, upload.contents[1], ""))
 		next := upload.send(t, handler, one, upload.contents[2], "")
 		requireCode(t, "the next upload over "+what+" without a token", next, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED")
-		apitest.RequireTaken(t, "the next upload over "+what+" with the token", upload.send(t, handler, one, upload.contents[2], tokenAtTheReadNamedBy(t, handler, next.Body.String())), http.StatusCreated)
+		apitest.RequireTaken(t, "the next upload over "+what+" with the token", upload.send(t, handler, one, upload.contents[2], tokenAtTheReadNamedBy(t, handler, next.Body.String(), stored.Artifact.ID)), http.StatusCreated)
 	}
 }
 
@@ -257,6 +283,42 @@ func TestAnUploadUnderTheNameOfADeletedDocumentIsRefusedAsDeletedWhateverItNames
 	}
 }
 
+func uploadsAtOnce(t *testing.T, handler http.Handler, database *store.Store, issue model.Issue, file heldUpload, target, token string) []*httptest.ResponseRecorder {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := testserver.UploadOwners[0].Hold(ctx, holder, issue); err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	answers := make(chan *httptest.ResponseRecorder, 2)
+	for _, content := range file.contents[1:] {
+		go func() { answers <- file.send(t, handler, target, content, token) }()
+	}
+	testwait.Until(t, "both uploads to wait for the issue (how many wait at the lock and in memory)", func() ([2]int, bool) {
+		select {
+		case early := <-answers:
+			t.Fatalf("an upload was answered while the issue was held: %d %s", early.Code, early.Body.String())
+		default:
+		}
+		atLock, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return [2]int{atLock, inMemory}, atLock > 0 && atLock+inMemory > 1
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the issue: %v", err)
+	}
+	return []*httptest.ResponseRecorder{
+		testwait.Receive(t, "the answer of one of the two uploads", answers), testwait.Receive(t, "the answer of the other", answers),
+	}
+}
+
 // Of two uploads that wait for the owner at once, one is stored: under one new name the other names no
 // token, and under a held name the token that both name no longer stands.
 func TestOfTwoUploadsAtOnceOneIsStored(t *testing.T) {
@@ -275,33 +337,8 @@ func TestOfTwoUploadsAtOnceOneIsStored(t *testing.T) {
 				if held {
 					token = file.token(t, handler, file.first(t, handler, target))
 				}
-				ctx := context.Background()
-				holder, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the holder: %v", err)
-				}
-				defer func() { _ = holder.Rollback(ctx) }()
-				if err := testserver.UploadOwners[0].Hold(ctx, holder, issue); err != nil {
-					t.Fatalf("hold the issue: %v", err)
-				}
-				answers := make(chan *httptest.ResponseRecorder, 2)
-				for _, content := range file.contents[1:] {
-					go func() { answers <- file.send(t, handler, target, content, token) }()
-				}
-				testwait.Until(t, "both uploads to wait for the issue (how many wait at the lock and in memory)", func() ([2]int, bool) {
-					atLock, err := storetest.LockWaiters(ctx, holder)
-					if err != nil {
-						t.Fatal(err)
-					}
-					inMemory := database.Pool.WritersInMemoryForTest()
-					return [2]int{atLock, inMemory}, atLock > 0 && atLock+inMemory > 1
-				})
-				if err := holder.Rollback(ctx); err != nil {
-					t.Fatalf("release the issue: %v", err)
-				}
 				stored := 0
-				for range 2 {
-					answer := testwait.Receive(t, "an answer of the two uploads", answers)
+				for _, answer := range uploadsAtOnce(t, handler, database, issue, file, target, token) {
 					if answer.Code == http.StatusCreated {
 						stored++
 						continue
@@ -309,7 +346,7 @@ func TestOfTwoUploadsAtOnceOneIsStored(t *testing.T) {
 					requireCode(t, "the upload that came second", answer, status, code)
 				}
 				var artifacts, written int
-				if err := database.Pool.QueryRow(ctx, `select count(distinct a.id), count(*) from artifacts a join artifact_versions v on v.artifact_id = a.id where a.name = $1`, file.name).Scan(&artifacts, &written); err != nil {
+				if err := database.Pool.QueryRow(t.Context(), `select count(distinct a.id), count(*) from artifacts a join artifact_versions v on v.artifact_id = a.id where a.name = $1`, file.name).Scan(&artifacts, &written); err != nil {
 					t.Fatalf("count the versions of %s: %v", file.name, err)
 				}
 				if stored != 1 || artifacts != 1 || written != versions {

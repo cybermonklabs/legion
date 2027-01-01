@@ -94,10 +94,14 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	})
 	t.Run("an upload over the plan and its dry run judge the writer alike", func(t *testing.T) {
 		const text = "An upload over the official plan."
+		standing := apitest.DecodeBody[struct{ Token string }](t, apitest.WantStatus(t, "read the token of the official plan",
+			apitest.DispatchRequest(t, source.Handler, http.MethodGet, "/api/v2/artifacts/"+official.ID+"?include=text", nil, "alice"), http.StatusOK)).Token
 		send := func(actor testserver.TourCaller, query url.Values) (int, string) {
 			query.Set("issue", source.Issue.Key)
 			response := source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/artifacts"}}),
-				testserver.TourRequest{As: actor, Query: query, Body: map[string]any{"name": "plan.md", "content": text}}, ""))
+				testserver.TourRequest{As: actor, Query: query, Body: map[string]any{
+					"name": "plan.md", "content": text, "precondition": map[string]any{"document": standing},
+				}}, ""))
 			return response.Code, response.Body.String()
 		}
 		status, refusal := send(worker, url.Values{})
