@@ -1440,10 +1440,11 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base and a new subscription owe a read.
-  A push uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
+  The work after the answer uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
   The listener copies the selected pull requests, applied sequence, and count of all watched subjects before asking the leader.
   When the leader confirms the sequence, each stored subject also appears in the watch, and the bucket holds one message per subject, including delete markers.
-  Equal counts prove that the watch holds the same subjects, so an ordinary push needs one leader reply.
+  Equal counts prove that the watch holds the same subjects, so a push needs one leader reply once the watch has applied the push's own note.
+  Where the watch has not applied the note yet, the listener waits for it and asks the leader again.
   A physical purge sends no watch entry and can leave an extra subject in the watch.
   Once a full watch read finishes, it can credit the stream sequence at the start of that read, including a purged tail.
   A purge can leave that sequence beyond the last entry JetStream delivers during the full read.
@@ -1457,6 +1458,17 @@ The four share one module, which pins their dependency versions, and one image; 
   A copy that the form cannot name leaves the queue with one ERROR line, because no later try can store it and the copies behind it wait for it.
   One Dispatch process reads at a time and paces each installation of the App, so no number of pushes or subscribed pull requests raises its GraphQL queries past a fixed limit; a second reader beside it would double that limit.
   Its hold runs on the shared connection pool, because a pool that stalls may lose the hold: one of the processes then takes it again.
+
+- The listener answers a push to a branch once it has stored one note of that push in the `envoy_merge_state` bucket, so GitHub's answer waits for no list of the bucket, no index and no write to a pull request's record.
+  A push that arrives before the pod has opened its merge-state store is answered at once and leaves no note: the pod marks every subscribed pull request once the store is open, and a pod that ends before that leaves the push unmarked.
+  The process that answered then marks each open pull request on the branch, whether it holds the delivery lease or not, and takes the note out after the last mark.
+  At its stop it works the notes off once more after its web server has closed: a listing then ends after 5 seconds, and the stop waits for this work only within the 10 seconds that it gives its web server and its loops.
+  The lease holder's scan works off a note whose process ended before that, so no change may take a note out before each of its pull requests is marked.
+  A record that is too large to store counts as marked, with one ERROR line that names it, since no answer could be stored in it either.
+  The notes live under 64 fixed keys (`merge_push.00` to `merge_push.63`), each the list of the pushes whose branch falls to it, and no listener removes a key.
+  A key for each push would need a purge at its end, and each purge makes the next push list the keys of the bucket.
+  A listener overwrites a value under these keys that it cannot read, so a build that changes the form of the notes must use a new key prefix.
+  Dispatch and a listener that does not know the notes pass over them.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
@@ -1855,8 +1867,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where every due mark of an issue is such a mark and none of its `before_merge` checks rests on CI, the settler deletes the marks and settles nothing, since no state of the issue can have changed; one statement does that for all such issues of a pass.
   It drops them before it lists the issues it settles, because a pass settles a limited number of issues, and the dropped ones must not take those places.
   It knows that no check rests on CI from its own last settle of the issue, and only while the same version of the same document stands, approved or not as before, so a new version, an approval, another document and a restart each bring a whole settle first.
-  Where no approval applies, an edit that is stored does too.
+  Where no approved version stands, an edit that is stored does too.
   There a settle reads the live text, so the settler remembers this only if the stored version names no CI check either: when somebody takes an edit back, the text is the stored version again and no mark follows.
+  If that version can't be read, the settle still stands, and the settler only remembers nothing.
   An issue with a task workflow is always settled whole, because its joined merges and its reviews read CI whatever its checks rest on.
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
@@ -3034,7 +3047,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
   A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
   The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
-  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that holds none of these views read for them.
+  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that was never answered from one of these views.
   A subscriber whose sight is not known at the moment of a `freshness` frame is treated as such a reader, and gets the whole verdict with its next answer.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
@@ -3045,8 +3058,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
   The limit of three seconds also covers the wait for another view of the socket that is reading the same reader.
-  While the database answers slowly, the check itself can take five seconds more, so the bound is then 13 seconds, also if the check gets no answer.
-  The check keeps that limit, because a shorter one would never get an answer from a database that needs four seconds, and the view would stay open.
+  Where the check before found something restricted, the check closes the epoch before it asks, so the bound also holds while the database answers slowly or not at all.
+  The check waits five seconds for its answer, because with a shorter limit it would never get one from a database that needs four, and a first restriction would go unseen.
   Only the first restriction has no such bound: if its notice is lost while each check fails, no earlier answer says that anything is restricted, and the view waits for the next check that gets an answer.
   A view that has ended asks nothing more, so however it ends, it first keeps back its frames that still wait for the socket's writer, and the page's next view gives the new answer.
 
@@ -3567,6 +3580,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
   It also defines the bodies of the writes of a run's step, plan and attestation: the daemon sends them, and Dispatch's handlers decode into them.
   Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
+  `workflowstore` holds no server setting: a rule there that depends on one reads it from the context (`workflowstore.WithForwardMergeManualResults`).
+  The API's outermost handler and each background loop that reads a task workflow put it there from `core.Deps` (`core.Deps.WorkflowContext`), so every reader of a workflow decides alike.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
