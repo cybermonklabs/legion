@@ -94,7 +94,6 @@ type refusalTemplate struct {
 var refusalTemplates = []refusalTemplate{
 	{text: "The Google account this token was minted for no longer holds {person}: another account holds that address now, and the broker takes no sign-in of the account it replaced.", general: true},
 	{text: sessionHeld + ": the one the broker's configuration fixes it for" + ownName, general: true},
-	{text: sessionHeld + ": one the broker's configuration fixes it for, or one that has written under it within the last {days} days" + ownName, general: true},
 	{text: sessionHeld + " of {person}: one of their Dispatch sign-ins, which holds" + untilExpiry + ". Trade under it with that sign-in" + orOwnName, general: true},
 	{text: sessionHeld + " of {person}: their sign-in on a machine or their machine login, which holds" + untilExpiry + ". Trade under it as that identity" + orOwnName, general: true},
 	{text: sessionHeld + ": another person, who holds" + untilExpiry + ownName, general: true},
@@ -142,9 +141,7 @@ var refusalTemplates = []refusalTemplate{
 	{text: brokerBusy},
 	{text: brokerFailed},
 	{text: invalidScope},
-	{text: "no entry lists the account this token names"},
 	{text: "too many token requests; try again later", code: "RATE_LIMITED"},
-	{text: "the proof's iat is outside the broker's skew window"},
 	{text: "Token is not valid or has expired."},
 	{text: "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key."},
 	{text: "{person} revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."},

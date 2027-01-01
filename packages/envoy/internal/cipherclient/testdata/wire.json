@@ -767,14 +767,14 @@
       "answer": {
         "status": 400,
         "body": {
-          "error": "invalid_grant",
-          "error_description": "no entry lists the account this token names"
+          "error": "invalid_request",
+          "error_description": "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker."
         }
       },
       "expect": {
         "outcome": "refuse",
         "permanent": true,
-        "error_contains": "no entry lists the account this token names"
+        "error_contains": "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker."
       }
     },
     {
@@ -932,13 +932,13 @@
         "status": 400,
         "body": {
           "error": "invalid_dpop_proof",
-          "error_description": "the proof's iat is outside the broker's skew window"
+          "error_description": "The DPoP proof is missing or invalid. The DPoP proof 'iat' claim is outside of the acceptable time window."
         }
       },
       "expect": {
         "outcome": "refuse",
         "permanent": false,
-        "error_contains": "the proof's iat is outside the broker's skew window"
+        "error_contains": "HTTP 400 invalid_dpop_proof"
       }
     },
     {

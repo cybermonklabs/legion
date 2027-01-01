@@ -2,9 +2,7 @@ import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
-  "no entry lists the account this token names",
   "too many token requests; try again later",
-  "the proof's iat is outside the broker's skew window",
 ]);
 
 const PERSON_SLOT =
@@ -341,7 +339,6 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
-  `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' was released; a pod trades only under a registration its registrar has not released\\.`,

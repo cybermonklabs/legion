@@ -45,21 +45,6 @@ describe("the broker's refusals as it writes them", () => {
     }
   );
 
-  test("an earlier broker's held-name refusal prints whole", () => {
-    const current = sentAs(
-      "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
-    );
-    const earlier = current.replace(
-      "the one the broker's configuration fixes it for.",
-      "one the broker's configuration fixes it for, or one that has written under it within the last 90 days."
-    );
-    expect(earlier).not.toBe(current);
-    expect(isKnownBrokerRefusal(earlier, sent)).toBe(true);
-    expect(new BrokerRefusedError(400, "invalid_grant", earlier, "probe", sent).said).toBe(earlier);
-    const token = randomBytes(20).toString("hex");
-    expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
-  });
-
   describe("fixed-session refusal slots", () => {
     const before = (hint: string) => sentAs(hint).slice(0, -hint.length);
     const account = before(

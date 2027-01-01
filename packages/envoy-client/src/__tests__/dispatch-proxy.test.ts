@@ -62,7 +62,8 @@ const DEAD = {
 };
 const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 
-const BROKER_REFUSAL = "no entry lists the account this token names";
+const BROKER_REFUSAL =
+  "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.";
 
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
 
