@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,12 +163,12 @@ func Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("encode block schema: %w", err)
 	}
-	if bytes.Equal(active.Load().source, encoded) {
-		return nil
-	}
 	compiled, err := compileManifest(encoded)
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
+	}
+	if active.Load().digest == compiled.digest {
+		return nil
 	}
 	compiled.install()
 	return nil
@@ -382,6 +381,10 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	if err := validateBlockSchema(value); err != nil {
 		return nil, fmt.Errorf("invalid: %w", err)
 	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode effective schema: %w", err)
+	}
 	compiled := &compiledManifest{
 		schema:                   value,
 		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
@@ -399,7 +402,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		json:                     raw,
 		source:                   raw,
 		serial:                   manifestSerials.Add(1),
-		digest:                   contentDigest(raw),
+		digest:                   contentDigest(canonical),
 	}
 	linkKinds := map[string]struct{}{}
 	declare := func(element Element, versions BlockElementVersions) error {
