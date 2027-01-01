@@ -2507,7 +2507,6 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateRepository = open.Repository
 	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
 	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
-	m.wantPodRound()
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
