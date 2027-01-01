@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,5 +267,68 @@ func TestADefiniteCallReturnsWithinItsBudgetWhileItsCloseIsHeld(t *testing.T) {
 	case <-closing:
 	default:
 		t.Fatal("the definite call never closed its connection, so the row held no close")
+	}
+}
+
+func TestADefiniteCallReturnsWithinItsBudgetWhileItsFallbackFlushIsHeld(t *testing.T) {
+	t.Parallel()
+	const budget, slack = 2 * time.Second, 3 * time.Second
+	client := connectRefused(t, refusingGrant())
+	flushing, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	hold := func(*nats.Conn) {
+		select {
+		case flushing <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	client.definiteFlush.Store(&hold)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := definiteCall(ctx, client, func(context.Context, *nats.Conn) (struct{}, error) { return struct{}{}, io.EOF })
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if !errors.Is(err, errNoDefiniteAnswer) {
+			t.Fatalf("the definite call whose flush after the call is held = %v, want no definite answer", err)
+		}
+	case <-time.After(budget + slack):
+		t.Fatalf("the definite call has not returned %s after its %s budget began while its flush after the call is held", budget+slack, budget)
+	}
+	select {
+	case <-flushing:
+	default:
+		t.Fatal("the definite call never flushed after its call, so the row held no flush")
+	}
+}
+
+type callerMark struct{}
+
+func TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext(t *testing.T) {
+	t.Parallel()
+	client, _ := probedServer(t, jsAPI("STREAM.INFO", Stream))
+	var dials atomic.Int64
+	var marked atomic.Bool
+	seen := func(ctx context.Context) {
+		dials.Add(1)
+		if ctx.Value(callerMark{}) == t.Name() {
+			marked.Store(true)
+		}
+	}
+	client.definiteDialIn.Store(&seen)
+	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), callerMark{}, t.Name()), 10*time.Second)
+	defer cancel()
+	if client.readDeployedSubjectsAs(ctx, client.Connection(), time.Second, 0) {
+		t.Fatal("the read of the stream's subjects, which the grant refuses, went on as if it had read them or could not tell")
+	}
+	if dials.Load() == 0 {
+		t.Fatal("the read of the stream's subjects dialed no connection for a definite answer, so the row tested no repeat")
+	}
+	if !marked.Load() {
+		t.Fatal("the definite repeat of the stream's subjects read ran outside its caller's context")
 	}
 }

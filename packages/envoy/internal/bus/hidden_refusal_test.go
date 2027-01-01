@@ -651,3 +651,47 @@ func TestAClientRefusesTheOptionThatHidesRefusedSubscriptions(t *testing.T) {
 		t.Fatalf("a client that hides refused subscriptions from itself connects: %v, want %v", err, errRefusalsNeedDial)
 	}
 }
+
+func TestARoleSendIsNotAloneWhileAPublishLeftBehindCanStillGoOut(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	requester, err := ConnectEndpointRequester(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false }, "_INBOX_left")
+	if err != nil {
+		t.Fatalf("connect the requester: %v", err)
+	}
+	t.Cleanup(requester.Close)
+	t.Cleanup(func() {
+		hold.Release()
+		hold.Restore()
+	})
+	if err := requester.AwaitReplies(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the replies: %v", err)
+	}
+	conn := requester.readReplies().probed.conn
+	stalled := hold.FreezeWrite(t, conn)
+	stalled.Thaw()
+	if err, _ := stalled.Ended(t); err != nil {
+		t.Fatalf("the publishes that shrank the send buffer ended with %v", err)
+	}
+	hold.Freeze()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, _, err := requester.Request(ctx, hiddenSubject, []byte(strings.Repeat("s", int(conn.MaxPayload()))), nil); err == nil {
+		t.Fatal("the request whose write stalled answered, want it ended at its deadline")
+	}
+	testnats.RequireLockHeld(t, conn)
+	requester.sends.end(requester.sends.begin(), true)
+	if requester.sends.end(requester.sends.begin(), true) {
+		t.Fatal("a send was alone after another send's verdict while the stalled request's publish, left behind, could still go out")
+	}
+	hold.Restore()
+	testwait.Eventually(t, "the publish left behind to go out", func() bool {
+		requester.sends.mu.Lock()
+		defer requester.sends.mu.Unlock()
+		return requester.sends.onTheWay == 0
+	})
+	requester.sends.end(requester.sends.begin(), true)
+	if !requester.sends.end(requester.sends.begin(), true) {
+		t.Fatal("a send after a verdict read once the publish left behind went out was not alone")
+	}
+}

@@ -62,7 +62,9 @@ func (*clientTestHooks) beforeCoreSendFlushForTest() {}
 
 func (*clientTestHooks) afterCoreSendFlushForTest() {}
 
-func (*clientTestHooks) beforeDefiniteDialForTest() {}
+func (*clientTestHooks) beforeDefiniteDialForTest(context.Context) {}
+
+func (*clientTestHooks) beforeDefiniteFlushForTest(*nats.Conn) {}
 
 func (*clientTestHooks) closeDefiniteForTest(nc *nats.Conn) { nc.Close() }
 

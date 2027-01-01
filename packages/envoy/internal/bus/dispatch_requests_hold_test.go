@@ -365,6 +365,14 @@ func TestARoleSendIsAloneOnlyOnceEveryEarlierVerdictIsRead(t *testing.T) {
 	require("a send beside one whose verdict was not read", sends.end(second, true), false)
 	require("a send after it, whose flush is the first after that send", sends.end(sends.begin(), true), false)
 	require("a send after that flush", sends.end(sends.begin(), true), true)
+
+	sends.begin()
+	wentOut := sends.leaveBehind()
+	require("a send beside a publish left behind", sends.end(sends.begin(), true), false)
+	require("a send after that verdict, before the publish left behind goes out", sends.end(sends.begin(), true), false)
+	wentOut()
+	require("the first send after the publish left behind went out", sends.end(sends.begin(), true), false)
+	require("a send after that send's verdict", sends.end(sends.begin(), true), true)
 }
 
 type laggingContext struct {

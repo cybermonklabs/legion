@@ -43,16 +43,6 @@ type consumerNamesPage struct {
 // ensures the stream on (consumerNamesOn), or a test's own.
 type consumerNamesPages func(ctx context.Context, offset int) (consumerNamesPage, error)
 
-// consumerNamesOn is the page sender of the stream's consumer names on conn, the connection owner
-// ensures the stream on: the one it is installing, before conn is owner's Conn and before
-// clientOwning can find owner by it (install), or the one a reconnect hook was handed
-// (ensureStreamOn). Each page is one request on conn (RequestWithContext), sent with the offset it
-// starts at, open to the server's refusal of the subject (refusedByMatch): a refusal while the page
-// waits makes it uncertain, and the page goes out again on a connection of its own for the definite
-// answer (answeredDefinitely), so a page the grant refuses ends naming the refusal. Its wait is the
-// start's context, which ends a page whose connection the reconnect's run gave up on, bounded by
-// owner's request wait (WithRequestWait), the wait of each request of the context the start sends its
-// other requests through. An owner nil gets no definite answer.
 func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
 	wait := owner.jetStreamWait()
 	return func(ctx context.Context, offset int) (consumerNamesPage, error) {

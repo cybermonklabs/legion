@@ -144,6 +144,15 @@ func (s *roleSends) end(send roleSend, verdictRead bool) (alone bool) {
 	return send.alone && s.begun == send.turn
 }
 
+func (s *roleSends) leaveBehind() (wentOut func()) {
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.onTheWay--
+		s.unread = s.begun
+	}
+}
+
 // EndpointRequester asks Envoy's endpoints for Dispatch on a core connection of its own: the requester
 // behind envoybus.RoleService and envoybus.DispatchSessions. It is no Client, whose own JetStream
 // requests could be refused beside a request and hide the server's refusal of it. A presence read
@@ -465,12 +474,22 @@ func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWat
 				return ErrRequestLimitPassed
 			}
 			send := r.sends.begin()
-			sent := unowned.publishConfirmedOn(ctx, requestCtx, watch, message)
+			var left <-chan struct{}
+			sent := unowned.publishConfirmedOn(ctx, withLeftPublish(requestCtx, &left), watch, message)
 			denied, unconfirmed := errors.Is(sent, ErrPublishDenied), errors.Is(sent, ErrPublishUnconfirmed)
 			if denied || unconfirmed {
 				doubt.Store(&sent)
 			}
-			alone := r.sends.end(send, sent == nil || denied || unconfirmed)
+			var alone bool
+			if left != nil {
+				wentOut := r.sends.leaveBehind()
+				go func() {
+					<-left
+					wentOut()
+				}()
+			} else {
+				alone = r.sends.end(send, sent == nil || denied || unconfirmed)
+			}
 			if uncertain, ok := errors.AsType[*publishUncertain](sent); ok && alone {
 				return deniedPublishError(uncertain.subject, uncertain.violation)
 			}

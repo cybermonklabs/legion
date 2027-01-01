@@ -101,7 +101,9 @@ type clientTestHooks struct {
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
 	beforeDefiniteDial     atomic.Pointer[func()]
+	definiteDialIn         atomic.Pointer[func(context.Context)]
 	definiteClose          atomic.Pointer[func(*nats.Conn)]
+	definiteFlush          atomic.Pointer[func(*nats.Conn)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -237,9 +239,18 @@ func (h *clientTestHooks) beforeCoreSendFlushForTest() { calledForTest(h.beforeC
 
 func (h *clientTestHooks) afterCoreSendFlushForTest() { calledForTest(h.afterCoreSendFlush) }
 
-func (h *clientTestHooks) beforeDefiniteDialForTest() {
+func (h *clientTestHooks) beforeDefiniteDialForTest(ctx context.Context) {
 	if hook := h.beforeDefiniteDial.Load(); hook != nil {
 		(*hook)()
+	}
+	if hook := h.definiteDialIn.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteFlushForTest(nc *nats.Conn) {
+	if hook := h.definiteFlush.Load(); hook != nil {
+		(*hook)(nc)
 	}
 }
 

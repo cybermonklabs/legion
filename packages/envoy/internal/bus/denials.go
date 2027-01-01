@@ -624,7 +624,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		ctx, cancel = context.WithTimeout(ctx, owner.confirmedWait())
 		defer cancel()
 	}
-	owner.beforeDefiniteDialForTest()
+	owner.beforeDefiniteDialForTest(ctx)
 	nc, refused, err := owner.definiteConn(ctx)
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
@@ -644,7 +644,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
 			return got.value, got.err
 		}
-		if denial := refusalOn(ctx, nc); denial != nil {
+		if denial := refusalOn(ctx, owner, nc); denial != nil {
 			return none, denial
 		}
 		if ctx.Err() != nil || endedUnanswered(got.err) {
@@ -656,7 +656,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	case <-refused:
 		calls := (<-chan answer)(answered)
 		flushed := make(chan error, 1)
-		go func(verdict chan<- error) { verdict <- refusalOn(ctx, nc) }(flushed)
+		go func(verdict chan<- error) { verdict <- refusalOn(ctx, owner, nc) }(flushed)
 		for calls != nil || flushed != nil {
 			select {
 			case got := <-calls:
@@ -694,15 +694,19 @@ func endedUnanswered(err error) bool {
 		errors.Is(err, nats.ErrStaleConnection) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-func refusalOn(ctx context.Context, nc *nats.Conn) error {
-	if nc.FlushWithContext(ctx) != nil {
+func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn) error {
+	denial, _ := readWithin(ctx, func() error {
+		owner.beforeDefiniteFlushForTest(nc)
+		if nc.FlushWithContext(ctx) != nil {
+			return nil
+		}
+		last := nc.LastError()
+		if subject, ok := publishRefusalOf(last); ok {
+			return deniedPublishError(subject, last)
+		}
 		return nil
-	}
-	last := nc.LastError()
-	if subject, ok := publishRefusalOf(last); ok {
-		return deniedPublishError(subject, last)
-	}
-	return nil
+	})
+	return denial
 }
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")

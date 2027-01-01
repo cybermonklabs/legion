@@ -167,10 +167,23 @@ func flushUnder(ctx context.Context, conn *nats.Conn) error {
 	return err
 }
 
+type leftPublishKey struct{}
+
+func withLeftPublish(ctx context.Context, out *<-chan struct{}) context.Context {
+	return context.WithValue(ctx, leftPublishKey{}, out)
+}
+
 func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
-	err, answered := readWithin(ctx, func() error { return conn.PublishMsg(msg) })
+	out := make(chan struct{})
+	err, answered := readWithin(ctx, func() error {
+		defer close(out)
+		return conn.PublishMsg(msg)
+	})
 	if !answered {
 		// The publish that is left behind can still go out once nats.go's connection lock is free.
+		if left, ok := ctx.Value(leftPublishKey{}).(*<-chan struct{}); ok {
+			*left = out
+		}
 		return flushFailed{subject: msg.Subject, err: ctx.Err()}
 	}
 	return err

@@ -240,9 +240,6 @@ func writeRetryableStoredError(w http.ResponseWriter, message, code string) int 
 	return http.StatusServiceUnavailable
 }
 
-// mayHaveStored reports whether err leaves the stream possibly holding the message: the stream did not
-// acknowledge it (bus.ErrUnacknowledged), or a refusal of its subject made the send uncertain
-// (bus.ErrPublishUncertain), which the listener answers 503 maybe_stored rather than 403.
 func mayHaveStored(err error) bool {
 	return errors.Is(err, bus.ErrUnacknowledged) || errors.Is(err, bus.ErrPublishUncertain)
 }
