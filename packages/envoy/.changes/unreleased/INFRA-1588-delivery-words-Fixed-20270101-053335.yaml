@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A command-bar message row now says what became of its message after the run: "Sent, not undone", "Queued, not undone", "Sending, not undone" or "Not delivered", in the delivery words that the issue page uses. Each read of the plan takes the state of the message's latest delivery attempt and gives it on the row as delivery_state. Before, every sent message row said "Sent, not undone", also when the message was queued or not delivered.
+  A command-bar message row now says what became of what it sent after the run, from what the server reads on each read of the plan. A message stands sent where any attempt of it was sent, queued where any was queued, sending where one is still pending, and not delivered where every attempt failed. A post on an issue's thread with no target says "Posted, not undone", a message with a target and no attempt says "Delivery not known", and a broadcast says it for each recipient with numbers, such as "Sent to 3, not delivered to 1". The words are the same after Undo. The plan row gives it as delivered, and the page never reads a missing fact as sent.
 time: 2027-01-01T05:33:35.000000000Z
 custom:
   Issue: INFRA-1588

@@ -1,5 +1,6 @@
 import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
 import { inheritedPriorityWords } from "../../issue/issue-priority";
+import { DELIVERY_STATE_WORDS } from "../../issue-page/page-words";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -714,8 +715,44 @@ export type LastingAt = "waiting" | "done" | "kept";
 
 export function lastingWords(row: PlanRow, at: LastingAt): string {
   if (row.leaves === "stays") return "Stays after Undo";
-  if (isMessage(row)) return at === "waiting" ? "Cannot be undone once sent" : "Sent, not undone";
+  if (isMessage(row)) {
+    return at === "waiting" ? "Cannot be undone once sent" : deliveredWords(row.delivered ?? []);
+  }
   return at === "kept" ? "Not undone" : "Cannot be undone";
+}
+
+type Delivered = NonNullable<PlanRow["delivered"]>[number];
+
+const DELIVERY_NOT_KNOWN = "Delivery not known";
+
+function outcomeWords(outcome: Delivered["outcome"]): string {
+  switch (outcome) {
+    case "posted":
+      return "Posted";
+    case "unknown":
+      return DELIVERY_NOT_KNOWN;
+    default:
+      return DELIVERY_STATE_WORDS[outcome];
+  }
+}
+
+function deliveredWords(delivered: readonly Delivered[]): string {
+  const [only, ...more] = delivered;
+  if (only === undefined || (more.length === 0 && only.outcome === "unknown")) {
+    return DELIVERY_NOT_KNOWN;
+  }
+  if (more.length === 0) {
+    return only.outcome === "failed"
+      ? DELIVERY_STATE_WORDS.failed
+      : `${outcomeWords(only.outcome)}, not undone`;
+  }
+  const said = delivered
+    .map(
+      ({ count, outcome }) =>
+        `${outcomeWords(outcome).toLowerCase()} ${outcome === "unknown" ? "for" : "to"} ${count}`
+    )
+    .join(", ");
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
 }
 
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
