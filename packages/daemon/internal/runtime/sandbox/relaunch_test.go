@@ -2271,13 +2271,15 @@ type scriptedStartLauncher struct {
 
 func (g *rig) scriptedStartLauncher(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult,
+	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
-	return g.scriptedStartLauncherOver(token, running, answer, nil)
+	return g.scriptedStartLauncherOver(token, running, answer, nil, agentPrograms...)
 }
 
 func (g *rig) scriptedStartLauncherOver(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult, wrap func(net.Conn) net.Conn,
+	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
 	old := launcherSessionOf(g, token)
@@ -2291,6 +2293,7 @@ func (g *rig) scriptedStartLauncherOver(
 	pod := g.pod(SandboxName(token))
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "scripted-" + string(token), PodUID: string(pod.UID), ResumesBySession: g.resumesBySession,
+		AgentPrograms: agentPrograms,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	scripted := &scriptedStartLauncher{

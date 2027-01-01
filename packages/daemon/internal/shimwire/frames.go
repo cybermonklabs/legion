@@ -401,12 +401,20 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                string         `json:"id"`
-	OK                bool           `json:"ok"`
-	RunningGeneration uint64         `json:"runningGeneration,omitempty"`
-	Error             string         `json:"error,omitempty"`
-	Session           SessionRefusal `json:"session,omitempty"`
+	ID                string           `json:"id"`
+	OK                bool             `json:"ok"`
+	RunningGeneration uint64           `json:"runningGeneration,omitempty"`
+	Error             string           `json:"error,omitempty"`
+	Session           SessionRefusal   `json:"session,omitempty"`
+	Disposition       StartDisposition `json:"disposition,omitempty"`
 }
 
 type LauncherStop struct {

@@ -13,12 +13,18 @@ const (
 )
 
 type Locator struct {
-	Runtime     string          `json:"runtime"`
-	Claim       claim.Token     `json:"claim"`
-	Incarnation string          `json:"incarnation"`
-	OutsideTask bool            `json:"outsideTask,omitempty"`
-	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
-	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
+	Runtime     string              `json:"runtime"`
+	Claim       claim.Token         `json:"claim"`
+	Incarnation string              `json:"incarnation"`
+	OutsideTask bool                `json:"outsideTask,omitempty"`
+	Tmux        *TmuxLocator        `json:"tmux,omitempty"`
+	Sandbox     *SandboxLocator     `json:"sandbox,omitempty"`
+	PreparedOn  *LauncherConnection `json:"preparedOn,omitempty"`
+}
+
+type LauncherConnection struct {
+	LauncherID   string `json:"launcherId"`
+	ConnectionID string `json:"connectionId"`
 }
 
 // LauncherID is what the launcher of the process says hello as: its pod, or its pane's run. It is

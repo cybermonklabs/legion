@@ -500,6 +500,39 @@ func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 }
 
+func TestCredentialWriteFailureProvesTheGenerationStartedNoProcess(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	const generation = 8
+	bad := g.childStart(generation, marker, map[string]string{strings.Repeat("x", 256): "value"})
+	refused := g.start(bad)
+	if refused.OK || refused.Disposition != shimwire.StartNotStarted || !strings.Contains(refused.Error, "write credential") {
+		t.Fatalf("Start = %+v, want a credential write refusal that proves no process started", refused)
+	}
+	if g.latest.Child != nil || g.latest.LastExit != nil {
+		t.Fatalf("launcher state = %+v, want no child or exit", g.latest)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused generation's marker exists or could not be checked: %v", err)
+	}
+
+	older := g.start(g.childStart(generation-1, marker, nil))
+	if older.OK || !strings.Contains(older.Error, "older than generation") {
+		t.Fatalf("the earlier generation's Start = %+v, want the scope to stay at generation %d", older, generation)
+	}
+	good := g.childStart(generation, marker, nil)
+	good.ID += "-retry"
+	if got := g.start(good); !got.OK || got.RunningGeneration != generation {
+		t.Fatalf("retry Start = %+v, want generation %d running", got, generation)
+	}
+	published(t, marker)
+	if got := g.start(bad); got.OK || got.Disposition != shimwire.StartMayHaveRun {
+		t.Fatalf("replayed refusal = %+v after generation %d ran, want it to carry no absence proof", got, generation)
+	}
+	g.stop(generation)
+}
+
 func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)

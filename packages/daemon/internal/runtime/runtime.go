@@ -49,7 +49,7 @@ type TaskProcessAbsenceVerifier interface {
 }
 
 type PreparedTaskPodReader interface {
-	PreparedTaskPodAbsent(context.Context, Locator) (bool, error)
+	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
 }
 
 type MissingCheckout interface {

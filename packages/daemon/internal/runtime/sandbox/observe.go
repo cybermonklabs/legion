@@ -80,17 +80,21 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	return runtime.Locator{}, false, nil
 }
 
-func (r *Runtime) PreparedTaskPodAbsent(ctx context.Context, loc runtime.Locator) (bool, error) {
+func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator) (found, absent bool, err error) {
 	if err := r.checkOwnLocator(loc); err != nil {
-		return false, err
+		return false, false, err
 	}
 	ctx, cancel := call(ctx)
 	defer cancel()
-	_, err := r.recordedPod(ctx, loc)
+	_, err = r.recordedPod(ctx, loc)
 	if errors.Is(err, runtime.ErrPodGone) {
-		return true, nil
+		return false, true, nil
 	}
-	return false, err
+	if err != nil {
+		return false, false, err
+	}
+	found, absent = r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, loc.PreparedOn)
+	return found, absent, nil
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {

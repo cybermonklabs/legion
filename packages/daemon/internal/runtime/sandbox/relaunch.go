@@ -709,7 +709,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("keep the selected issue pod", err)
 		}
 	}
-	if err := prepareTaskPodStart(starting, spec, loc); err != nil {
+	prepared := loc
+	if !taskPod && spec.PrepareTaskPodStart != nil {
+		connection := session.ConnectionIdentity()
+		prepared.PreparedOn = &connection
+	}
+	if err := prepareTaskPodStart(starting, spec, prepared); err != nil {
 		return fail("confirm the task in its selected role slot", err)
 	}
 	if taskPod {
@@ -745,8 +750,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
 		var notWritten launcherconn.RequestNotWritten
-		if !taskPod && spec.PrepareTaskPodStart != nil && errors.As(err, &notWritten) {
-			return fail("start through its authenticated launcher", errors.Join(runtime.ErrTaskPreparation, runtime.ErrTaskPodHeld, err))
+		if errors.As(err, &notWritten) {
+			issued = false
+			if !taskPod && spec.PrepareTaskPodStart != nil {
+				return fail("start through its authenticated launcher", errors.Join(runtime.ErrTaskPreparation, runtime.ErrTaskPodHeld, err))
+			}
 		}
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {

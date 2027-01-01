@@ -678,6 +678,33 @@ func TestArchitectStopBeforeAuthenticatedStart(t *testing.T) {
 	}
 }
 
+func TestProjectReleaseCancellationBeforeStartWriteProvesNoProcessStarted(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	spec := rootSpec(t)
+	g.launcher(spec.Claim)
+	ctx, cancel := context.WithCancel(g.ctx)
+	defer cancel()
+	var ordered, finished bool
+	spec.OrderProcessStart = func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+		ordered = true
+		return func(unresolved func(context.Context) error) { finished = unresolved == nil }, nil
+	}
+	g.r.launchers.beforeStart = func(context.Context, claim.Token) {
+		if !ordered {
+			t.Fatal("the Start reached the write before the release ordered it")
+		}
+		cancel()
+	}
+	_, err := g.r.Spawn(ctx, spec)
+	if got := commandsOf(g.sent(spec.Claim)); strings.Contains(got, "start ") {
+		t.Errorf("the launcher received %q after the project-release context was canceled before the write", got)
+	}
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, runtime.ErrNoProcessStarted) || !finished {
+		t.Fatalf("spawn = %v, settled = %t, want cancellation with proof that no process started", err, finished)
+	}
+}
+
 func TestUnansweredArchitectStartNeedsItsGenerationStop(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())

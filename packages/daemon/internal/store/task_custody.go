@@ -1181,6 +1181,45 @@ func recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLa
 	})
 }
 
+func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
+	prepared, loc := saved.PreparedPod, observed.Locator
+	if observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || loc.OutsideTask ||
+		prepared == nil || prepared.OutsideTask || prepared.Sandbox == nil || loc.Sandbox == nil ||
+		loc.Claim != saved.Claim || prepared.Claim != saved.Claim || loc.Incarnation != prepared.Incarnation ||
+		*loc.Sandbox != *prepared.Sandbox || loc.Sandbox.Generation != saved.ProcessGeneration {
+		return ErrTaskCustodyChanged
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var held claim.Token
+		err := tx.QueryRow(ctx, `select token from claims where token = $1 and issue = $2 and generation = $3
+			and state = 'queued' and locator is null for update`, saved.Claim, saved.Issue, saved.ProcessGeneration).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		var session string
+		err = tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
+			process_generation = case when $12 and session = '' then 0 else process_generation end,
+			process_locator = $6::jsonb, prepared_pod = null
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid
+			  and process_generation = $5 and task_key = $8 and team_run = $9::uuid and claim_token = $10
+			  and ((process_locator is null and prepared_pod = $11::jsonb)
+			    or (ended_at is not null and process_locator = $6::jsonb))
+			returning session`, saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration,
+			loc, observed.At, saved.Task, saved.TeamRun, saved.Claim, prepared,
+			observed.Cause.Kind == runtime.DeathMissingCheckout).Scan(&session)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil || session == "" {
+			return err
+		}
+		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
+	})
+}
+
 func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	return s.recordObservedTaskExit(ctx, saved, observed, false)
 }
