@@ -558,6 +558,14 @@ func drainSearchItemsIn(ctx context.Context, tx pgx.Tx, form versions.Form, file
 	}
 	if claimed != nil {
 		query, asked = claimed.takeQuery()
+	} else {
+		waits := false
+		if err := tx.QueryRow(ctx, `select exists (select from search_items_queue)`).Scan(&waits); err != nil {
+			return batch, fmt.Errorf("read whether the search items queue holds a row: %w", err)
+		}
+		if !waits {
+			return batch, nil
+		}
 	}
 	queued, err := tx.Query(ctx, query, asked...)
 	if err != nil {
