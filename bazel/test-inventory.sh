@@ -107,6 +107,7 @@ import atexit
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -143,34 +144,87 @@ def report_errors(problems):
 # check does that part again, as it would without it, and reports what went wrong.
 # - The change base's rule graph, which the size ratchet compares. Its query runs in a worktree of the
 #   base and changes directory, so it runs in a process of its own.
-# - In GitHub Actions, the build of the TypeScript compiler that the Bun timeout ratchet loads when
-#   the change can move the limit of every Bun test source (registration_scope), so it parses them all.
+# - Beside Build and test, where each Bazel server of the inventory has an output base of its own, so
+#   that it takes no lock from this tree's query: the build of the TypeScript compiler that the Bun
+#   timeout ratchet loads when the change can move the limit of every Bun test source
+#   (registration_scope), so it parses them all.
 early = []
 early_base_rules = None
 EARLY_BASE_GRAPH = """
 import os
+import signal
+import subprocess
 import sys
 from pathlib import Path
 sys.path.insert(0, "bazel")
-from size_ratchet import base_graph
+from size_ratchet import base_graph, base_tree
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def descendants():
+    children = {}
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            pid, parent = int(entry.parent.name), int(entry.read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(parent, []).append(pid)
+    found, todo = [], [os.getpid()]
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            found.append(pid)
+            todo.append(pid)
+    return found
+
+
+def stop(signum, frame):
+    # On the first signal, end the processes this one started (the Bazel query), so that the query
+    # returns at once and the worktree is removed below; later signals do not cut that short.
+    for each in SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    for pid in descendants():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    raise SystemExit(128 + signum)
+
+
+for each in SIGNALS:
+    signal.signal(each, stop)
 base, scratch, answer = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
-graph = base_graph(base, scratch)
+try:
+    graph = base_graph(base, scratch)
+finally:
+    # base_graph removes its worktree, unless a signal came while Git added or removed it.
+    tree = base_tree(scratch)
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], capture_output=True, text=True)
+    if f"worktree {tree}" in listed.stdout.split("\\0"):
+        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], capture_output=True)
 with open(answer + ".partial", "w") as out:
     out.writelines(f"{rule.line}\\n" for rule in graph.rules.values())
 os.replace(answer + ".partial", answer)
 """
 
 
-def start_early(args, log):
+def start_early(args, log, stop_signal):
     with open(scratch / log, "w") as out:
-        early.append(subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL))
-    return early[-1]
+        child = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    early.append((child, stop_signal))
+    return child
 
 
 def stop_early():
-    for child in early:
+    # Each process started ahead that still runs is stopped, and waited for: the worker of the base
+    # graph ends its query and removes its worktree first, and a Bazel client cancels its build on SIGINT.
+    for child, stop_signal in early:
         if child.poll() is None:
-            child.terminate()
+            child.send_signal(stop_signal)
+    for child, _ in early:
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
 
 
 atexit.register(stop_early)
@@ -182,13 +236,14 @@ try:
         early_base_rules = scratch / "early" / "base-rules.jsonl"
         early_base_rules.parent.mkdir()
         early_base = start_early([sys.executable, "-c", EARLY_BASE_GRAPH, early_change_base,
-                                  str(early_base_rules.parent), str(early_base_rules)], "early-base-graph.log")
-    if early_change_base and size_lists and os.environ.get("GITHUB_ACTIONS") == "true":
+                                  str(early_base_rules.parent), str(early_base_rules)], "early-base-graph.log",
+                                 signal.SIGTERM)
+    if early_change_base and size_lists and os.environ.get("LEGION_INVENTORY_OWN_OUTPUT_BASES") == "true":
         changed = set(subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", early_change_base, "--"],
                                      capture_output=True, text=True, check=True).stdout.split("\0")) - {""}
         if registration_scope(changed, introduced=BUN_TIMEOUTS_CHECK in tracked_files(early_change_base)) is None:
             early_compiler = start_early([os.environ.get("BAZEL", "bazel"), "build", "//bazel/bun:typescript"],
-                                         "early-typescript.log")
+                                         "early-typescript.log", signal.SIGINT)
 except (OSError, ValueError, subprocess.CalledProcessError) as error:
     print(f"test inventory: nothing starts ahead of the rule graph query: {error}", file=sys.stderr)
 
@@ -367,9 +422,12 @@ elif all(old_lists):
     if early_base is not None and early_base.wait() == 0 and early_base_rules.is_file():
         saved_base_rules = early_base_rules
     elif early_base is not None:
+        try:
+            early_log = (scratch / "early-base-graph.log").read_text(errors="replace")[-2000:]
+        except OSError as error:
+            early_log = f"unreadable: {error}"
         print(f"test inventory: the early query of the change base's rule graph failed, so the size ratchet "
-              f"queries it again (log: {(scratch / 'early-base-graph.log').read_text(errors='replace')[-2000:]})",
-              file=sys.stderr)
+              f"queries it again (log: {early_log})", file=sys.stderr)
     result = check_test_sizes(graph, scratch, check_cases=check_test_cases, base_rules=saved_base_rules)
     problems.extend(result.errors)
     for warning in result.warnings:

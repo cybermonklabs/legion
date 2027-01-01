@@ -1,10 +1,14 @@
 """bazel/test-inventory.sh itself, run on a repository of one Bun target with a saved graph: the runner
-of a command that files_run does not judge fails the inventory, which names the target."""
+of a command that files_run does not judge fails the inventory, which names the target. And the query
+of the change base's rule graph that starts beside the tree's own query leaves no process and no
+worktree behind when the inventory fails or is cancelled first."""
 
 import json
 import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
@@ -17,13 +21,18 @@ FILES = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_rat
          "go/go_name_lists.py")
 
 
+def copy_inventory(root):
+    """The inventory and every module it imports, copied into root/bazel."""
+    for name in FILES:
+        Path(root, "bazel", name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(BAZEL / name, Path(root, "bazel", name))
+
+
 def inventory(words):
     """(exit status, the last line, the ::error lines) of the inventory, where //pkg:t runs `bun test`
     with words."""
     with TemporaryDirectory() as root:
-        for name in FILES:
-            Path(root, "bazel", name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(BAZEL / name, Path(root, "bazel", name))
+        copy_inventory(root)
         files = {
             "bazel/go/testhooks_off.py": "",
             "package.json": json.dumps({"name": "root", "workspaces": ["pkg"]}),
@@ -56,6 +65,92 @@ def inventory(words):
                              env={**env, "BAZEL": "/bin/false"}, capture_output=True, text=True, timeout=120)
         lines = run.stdout.splitlines()
         return run.returncode, lines[-1:], [line for line in lines if line.startswith("::error")], run.stderr
+
+
+# A stand-in for Bazel: the query of the change base's rule graph (a --batch query) writes its PID and
+# holds; the tree's own query waits until that one runs, then fails, or with HOLD_HEAD set holds too.
+STAND_IN = """#!/usr/bin/env bash
+marks=$STAND_IN_MARKS
+case " $* " in
+  *" --batch "*" query "*) echo $$ > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"; exec sleep 60 ;;
+  *" query "*)
+    for _ in $(seq 300); do [[ -s $marks/base.pid ]] && break; sleep 0.1; done
+    if [[ -n ${HOLD_HEAD:-} ]]; then echo $$ > "$marks/head.pid"; exec sleep 60; fi
+    echo 'ERROR: the query of this tree fails' >&2
+    exit 1 ;;
+esac
+exit 1
+"""
+
+
+def alive(pid_file):
+    """Whether the process whose PID the file holds still runs a stand-in's sleep."""
+    try:
+        return b"sleep" in Path("/proc", Path(pid_file).read_text().strip(), "cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+class EarlyBaseGraphTest(TestCase):
+    def setUp(self):
+        self.root = self.enterContext(TemporaryDirectory())
+        self.marks = Path(self.enterContext(TemporaryDirectory()))
+        copy_inventory(self.root)
+        for path, text in {"bazel/go/testhooks_off.py": "", "bazel/test-size-exceptions.tsv": "",
+                           "bazel/test-case-exceptions.tsv": "", "pkg/BUILD.bazel": ""}.items():
+            Path(self.root, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(self.root, path).write_text(text)
+        Path(self.marks, "bazel").write_text(STAND_IN)
+        Path(self.marks, "bazel").chmod(0o755)
+        self.git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", self.root]
+        subprocess.run([*self.git, "init", "-q"], check=True)
+        subprocess.run([*self.git, "add", "-A"], check=True)
+        subprocess.run([*self.git, "commit", "-qm", "base"], check=True)
+        base = subprocess.run([*self.git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
+        Path(self.root, "pkg/BUILD.bazel").write_text("# head\n")
+        subprocess.run([*self.git, "commit", "-qam", "head"], check=True)
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("GITHUB_ACTIONS", "CI_COMPARISON_KIND", "LEGION_INVENTORY_FINDINGS",
+                              "LEGION_INVENTORY_OWN_OUTPUT_BASES")}
+        self.env = {**env, "BAZEL": str(self.marks / "bazel"), "STAND_IN_MARKS": str(self.marks),
+                    "LEGION_BASE_SHA": base.strip()}
+
+    def worktrees(self):
+        listed = subprocess.run([*self.git, "worktree", "list", "--porcelain"], check=True, capture_output=True,
+                                text=True).stdout
+        return [line for line in listed.splitlines() if line.startswith("worktree ")]
+
+    def assert_nothing_left(self, pid_files, wait):
+        # Where the inventory was cancelled, nothing waits for the early query's process, so it gets a
+        # few seconds to end its query and remove its worktree.
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and (any(map(alive, pid_files)) or len(self.worktrees()) > 1):
+            time.sleep(0.2)
+        self.assertEqual([str(path) for path in pid_files if alive(path)], [])
+        self.assertEqual(self.worktrees(), [f"worktree {Path(self.root).resolve()}"])
+
+    def test_a_failed_query_of_the_tree_ends_the_early_query_and_removes_its_worktree(self):
+        run = subprocess.run(["bash", "bazel/test-inventory.sh"], cwd=self.root, env=self.env, capture_output=True,
+                             text=True, timeout=120)
+        self.assertEqual(run.returncode, 1, run.stderr[-2000:])
+        self.assertIn("the query of this tree fails", run.stderr)
+        self.assertTrue(Path(self.marks, "base.pid").is_file(), run.stderr[-2000:])
+        # The inventory waited for the early query's process: nothing is left when it returns.
+        self.assert_nothing_left([self.marks / "base.pid"], 0)
+
+    def test_a_cancelled_inventory_leaves_no_query_and_no_worktree(self):
+        # A cancelled job and bazel/check-inventory.sh's timeout each send SIGTERM to the process group.
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                                     env={**self.env, "HOLD_HEAD": "1"}, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not Path(self.marks, "head.pid").is_file() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid") and alive(self.marks / "head.pid"))
+        os.killpg(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=60)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid", self.marks / "head.pid"], 10)
 
 
 class InventoryTest(TestCase):
