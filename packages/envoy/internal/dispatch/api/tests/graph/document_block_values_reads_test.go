@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -57,6 +58,8 @@ type writtenBlocks struct {
 }
 
 func writeBlocksToRead(t *testing.T) writtenBlocks {
+	began := time.Now()
+	defer func() { t.Logf("TIMED the corpus in %s", time.Since(began)) }()
 	t.Helper()
 	rig := testserver.NewAsOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -147,6 +150,34 @@ const readsAtOnceOfACaller = 4
 
 func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[string]string {
 	t.Helper()
+	began, over, most := time.Now(), make(chan struct{}), make(chan int)
+	go func() {
+		peak := 0
+		defer func() { most <- peak }()
+		watch, err := pgx.Connect(context.Background(), rigs[0].Database.Pool.Config().ConnString())
+		if err != nil {
+			t.Errorf("connect the count of connections: %v", err)
+			return
+		}
+		defer watch.Close(context.Background())
+		for {
+			held := 0
+			if err := watch.QueryRow(context.Background(), `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle'`).Scan(&held); err != nil {
+				t.Errorf("count the connections: %v", err)
+				return
+			}
+			peak = max(peak, held)
+			select {
+			case <-over:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	defer func() {
+		close(over)
+		t.Logf("TIMED %d reads on %d databases in %s, at most %d connections at work at once in one database", len(w.reads), len(rigs), time.Since(began), <-most)
+	}()
 	var reading sync.WaitGroup
 	var held sync.Mutex
 	answers := make([]map[string]string, len(rigs))
@@ -191,6 +222,8 @@ func requireTheSameAnswers(t *testing.T, what string, want, got map[string]strin
 }
 
 func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
+	began := time.Now()
+	defer func() { t.Logf("TIMED the census in %s", time.Since(began)) }()
 	t.Helper()
 	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
 	if err != nil {
