@@ -53,6 +53,8 @@ const (
 	windowOffContentsFetch             = "origin accepted a contents-token upload-pack"
 	windowOffReaderFetchDenied         = "origin denied a reader-token fetch"
 	windowOffReadinessRead             = "POST /graphql (readiness)"
+	windowOffRepositoryID              = 1
+	windowOffPullID                    = 9007199254740993
 )
 
 // TestWindowWithNoRepositoryPostsNothing: with acme/window named, the window reads the merge
@@ -112,6 +114,13 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	})
 }
 
+// TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey: with no App key, the window reads acme/window
+// through the broker's scoped reader grant. The open pull requests' events carry GitHub's ids, and
+// ACME records acme/window's id, so #7 and #8 carry their issues' ranks: #8 (ACME-2, rank T) is
+// queued and ready above #7 (ACME-1, rank U), and under R12 it holds #7 where the two conflict. So
+// the window asks the conflict worker about the pair, and the worker fetches with the Contents
+// grant and answers a conflict in shared.txt. Fails when the window sends the worker no question,
+// sends it the reader token, or makes a request outside its grant.
 func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	t.Parallel()
 	process, github, database := startWindowOffRun(t, true, true)
@@ -333,6 +342,11 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T')`); err != nil {
 			t.Fatalf("seed the issue for the queued peer: %v", err)
 		}
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into project_repository_ids (project, repo, repository_id) values ('ACME', $1, $2)`,
+			windowOffRepo, windowOffRepositoryID); err != nil {
+			t.Fatalf("record GitHub's id of %s for ACME: %v", windowOffRepo, err)
+		}
 	}
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
@@ -485,6 +499,9 @@ func windowOffPullRequestEnvelope(t *testing.T, github *windowOffGitHub, number 
 	if merged {
 		pull["merged"], pull["labels"] = true, []any{map[string]any{"name": "non-task"}}
 		pull["created_at"], pull["updated_at"], pull["merged_at"] = "2024-01-01T00:00:00Z", "2024-01-01T02:00:00Z", "2024-01-01T02:00:00Z"
+	}
+	if github.broker != nil && !merged {
+		repo["id"], pull["id"] = int64(windowOffRepositoryID), windowOffPullID+int64(number-7)
 	}
 	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
@@ -814,8 +831,8 @@ func (f *windowOffBrokerFixture) pull(number int, rollups bool) string {
 	}
 	withHead := ""
 	if rollups {
-		withHead = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"1"},"baseRefOid":%q,"readinessHead":%s`,
-			9007199254740993+int64(number-7), f.base, f.rollup(head, 7001+(number-7)*2))
+		withHead = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"%d"},"baseRefOid":%q,"readinessHead":%s`,
+			windowOffPullID+int64(number-7), windowOffRepositoryID, f.base, f.rollup(head, 7001+(number-7)*2))
 	}
 	return fmt.Sprintf(`{"number":%d,"state":"OPEN","updatedAt":%q,"headRefOid":%q,"headRefName":%q,
 		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":%t,
