@@ -1256,6 +1256,18 @@ describe("the save of a request", () => {
     expect(savedFollows(again).state).toEqual({ topics: [TOPIC] });
   });
 
+  test.each([
+    ["was asked for", T0 - HOUR_MS, T0 - HOUR_MS],
+    ["is saved, where Dispatch's clock is ahead", T0 + HOUR_MS, T0],
+    ["is saved, where it does not say when it was asked for", undefined, T0],
+  ])("ends its topics at the time at which it %s", async (_when, askedAt, leftAt) => {
+    const saved: HostRecord[] = [followed];
+    const records = followRecords(saved, (batch) => saved.push(...batch));
+    await createFollowWriter(records).claim({ ...REQUEST, askedAt });
+    expect(savedFollows(viewOf(saved)).leftAt.get(TOPIC)).toBe(leftAt);
+    expect(saved.at(-1)).toMatchObject({ kind: "removal", recordedAt: T0 });
+  });
+
   test("leaves a topic that the agent asked for by a name that no save holds yet", async () => {
     const saved: HostRecord[] = [followRecord([ISSUE, TOPIC])];
     const writer = createFollowWriter({

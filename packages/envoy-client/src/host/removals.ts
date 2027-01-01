@@ -161,10 +161,16 @@ export interface RemovalClaim {
   readonly may: MayWrite;
 }
 
-export function removalClaim(binding: Binding, removal: Removal, now: number): RemovalClaim {
+export function removalClaim(
+  binding: Binding,
+  removal: Removal,
+  now: number,
+  askedAt = now
+): RemovalClaim {
+  const leftAt = Math.min(Math.max(askedAt, 0), now);
   const own = hostRecord(binding, "removal", removal, now);
   return {
-    records: [hostRecord(binding, "follow-change", unfollowChange(removal.topics), now), own],
+    records: [hostRecord(binding, "follow-change", unfollowChange(removal.topics), leftAt), own],
     may: ({ records }) =>
       !records.some(
         ({ record }) =>
@@ -579,7 +585,7 @@ async function refusedBy(
 
 async function claimIn(
   records: FollowRecords,
-  { eventId, topics: named }: RemovalRequest,
+  { eventId, topics: named, askedAt }: RemovalRequest,
   known: LedgerState | undefined,
   unsaved: FollowPayload | undefined,
   isKept: (topic: string) => boolean
@@ -597,7 +603,7 @@ async function claimIn(
   for (;;) {
     const topics = endedIn(saved);
     const removal: Removal = { eventId, topics, state: "taken-out" };
-    const claim = removalClaim(records.binding, removal, records.now());
+    const claim = removalClaim(records.binding, removal, records.now(), askedAt);
     const newer = await refusedBy(
       records,
       claim.records,
@@ -855,7 +861,7 @@ export function createRemovals(
     let claimed: Removal;
     try {
       claimed = await host.claim(
-        { eventId, topics: named },
+        { eventId, topics: named, askedAt },
         (topic) => isNewer(topic) || isFollowedSince(topic)
       );
       ended = claimed.topics.filter((topic) => !isFollowedSince(topic));

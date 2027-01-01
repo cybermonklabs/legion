@@ -1099,3 +1099,70 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     expect(await end(three)).toEqual(ends)
   })
 })
+
+describe("a removal by Dispatch that comes late, while the other process is asked for the topic", () => {
+  async function removedLate(
+    wasAskedFirst: boolean,
+    reaches: "the first one" | "both",
+    hasFirstEnded: boolean,
+  ) {
+    const world = await twoProcesses()
+    const { scheduler, first, one, second, two, pass, follow, isOnRow } = world
+    await follow(ISSUE)
+    await pass(HEARTBEAT_MS, first, second)
+    const ask = () => acted(scheduler, second, "follow", () => two.follow([ISSUE]))
+    if (wasAskedFirst) await ask()
+    await scheduler.advance(10_000)
+    const removedAt = first.process.now()
+    await scheduler.advance(10_000)
+    if (!wasAskedFirst) await ask()
+    await scheduler.advance(10_000)
+    for (const claude of reaches === "both" ? [first, second] : [first]) {
+      await scheduler.inject(`${claude.process.name}:removal`, async () =>
+        dispatchRemoval(claude, SESSION, "removed-late", removedAt, [ISSUE]),
+      )
+      await takeFrame(scheduler, claude)
+      await scheduler.settle()
+    }
+    if (hasFirstEnded) await scheduler.kill(first.process)
+    for (let beat = 0; beat < 2; beat += 1) {
+      await pass(HEARTBEAT_MS, second, ...(hasFirstEnded ? [] : [first]))
+    }
+    return {
+      row: isOnRow(ISSUE),
+      followed: (hasFirstEnded ? [two] : [one, two]).map((session) =>
+        session.topics().includes(ISSUE),
+      ),
+    }
+  }
+
+  test.each([
+    ["lives on", false],
+    ["then ends", true],
+  ])(
+    "stays where it was asked for after the removal, which reaches only the first one, and that one %s",
+    async (_what, hasFirstEnded) => {
+      expect(await removedLate(false, "the first one", hasFirstEnded)).toEqual({
+        row: true,
+        followed: hasFirstEnded ? [true] : [true, true],
+      })
+    },
+  )
+
+  test("a known loss: ends in both where it was asked for after the removal, which reaches the first one and then the other", async () => {
+    expect(await removedLate(false, "both", false)).toEqual({
+      row: false,
+      followed: [false, false],
+    })
+  })
+
+  test.each(["the first one", "both"] as const)(
+    "ends in both where it was asked for before the removal, which reaches %s",
+    async (reaches) => {
+      expect(await removedLate(true, reaches, false)).toEqual({
+        row: false,
+        followed: [false, false],
+      })
+    },
+  )
+})
