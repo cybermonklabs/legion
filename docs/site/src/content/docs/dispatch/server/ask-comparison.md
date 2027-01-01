@@ -100,9 +100,9 @@ A `not_made` row has one of these reasons:
 
 | `reason` | What to look at |
 | --- | --- |
-| `time` | The comparison took 15 seconds, the search had no turn within 3 seconds, or the process held 32 comparisons. Compare `embed_ms`, `search_ms` and `model_ms` in `detail`, and look at the quota. |
+| `time` | The comparison took 15 seconds, the model took 14 seconds, the search had no turn within 3 seconds, or the process held 32 comparisons. Compare `embed_ms`, `search_ms` and `model_ms` in `detail`, and look at the quota. |
 | `unread` | The command heard no result, as when the server restarts. |
-| `search` | The search for earlier questions failed. Look at the embedder. |
+| `search` | The search for earlier questions failed, or, after the model, the second check of what the asker may see or the second read of the earlier questions did. Look at the embedder and the database. |
 | `model` | The model failed or gave a reply that names nothing readable. |
 | `private` | The project is private. |
 | `off` | The model group is unset. |
