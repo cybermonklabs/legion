@@ -25,7 +25,7 @@ func requireClosedByTheHeartbeatAfter(t *testing.T, fake *clocktest.Fake, client
 		fake.Set(at)
 		after := at.Add(heartbeat)
 		testwait.Until(t, what+": the socket's end, or its heartbeat armed for "+after.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
-			armed := fake.Armed()
+			armed := fake.ArmedChannelTimers()
 			return armed, !client.open() || slices.ContainsFunc(armed, after.Equal)
 		})
 		if !client.open() {

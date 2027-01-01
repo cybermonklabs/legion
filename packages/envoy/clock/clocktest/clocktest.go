@@ -283,6 +283,21 @@ func (c *Fake) Armed() []time.Time {
 	return c.armedLocked()
 }
 
+// ArmedChannelTimers reports deadlines of timers read through C, excluding AfterFunc and
+// context deadlines. A context and its caller's next timer can have the same deadline.
+func (c *Fake) ArmedChannelTimers() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var deadlines []time.Time
+	for _, t := range c.pending {
+		if t.c != nil {
+			deadlines = append(deadlines, t.at)
+		}
+	}
+	slices.SortFunc(deadlines, time.Time.Compare)
+	return deadlines
+}
+
 func (c *Fake) armedLocked() []time.Time {
 	pending := make([]*timer, len(c.pending))
 	for i, t := range c.pending {

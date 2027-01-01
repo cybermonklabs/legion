@@ -59,7 +59,7 @@ func awaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time)
 func awaitArmedCountAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time, count int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
-		armed := fake.Armed()
+		armed := fake.ArmedChannelTimers()
 		return armed, armedCountAt(armed, at) >= count
 	})
 }
