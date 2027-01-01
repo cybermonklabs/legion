@@ -1851,6 +1851,11 @@ Before the release that runs the controller in namespaces of its own (dispatch:/
 So a rollback across that release goes image first, then daemon, or both together.
 A daemon from before it starts the launcher of a newer image without that flag: in a microVM whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` that launcher exits with `launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir`, and otherwise it runs the controller with no memory guard or guest memory watch, and no line says so.
 
+The release that runs the controller's pod in the project's sandbox, daemon API contract 217, whose entry names `dispatch://INFRA-4567`, refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
+In that release the path is the daemon's own: a microVM controller pod mounts the metadata endpoint's token there.
+The path is free again since the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), whose pod mounts that token in the roles directory.
+A deployment that mounts a volume there since then moves it to another path before it rolls back to a release that reserves the path.
+
 ### On your machine
 
 The controller runs in your terminal as an interactive Oh My Pi session. It reads a small file of
