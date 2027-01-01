@@ -534,7 +534,11 @@ func (c storeCopy) noteDifferences(ctx context.Context, tx pgx.Tx, held *store.T
 	if err != nil {
 		return err
 	}
-	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[store.OpenTableCopyItem])
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.OpenTableCopyItem, error) {
+		item := store.OpenTableCopyItem{Why: store.TableCopyDiffers}
+		err := row.Scan(&item.Kind, &item.ID, &item.Detail)
+		return item, err
+	})
 	if err != nil {
 		return fmt.Errorf("compare the graph with the old stores: %w", err)
 	}
@@ -542,7 +546,7 @@ func (c storeCopy) noteDifferences(ctx context.Context, tx pgx.Tx, held *store.T
 		return nil
 	}
 	held.Counts["differences"] += int64(len(items))
-	return store.MarkTableCopyOpen(ctx, tx, storeCopyName, store.TableCopyDiffers, items[:min(len(items), storeCopyOpenItems)])
+	return store.MarkTableCopyOpen(ctx, tx, storeCopyName, items[:min(len(items), storeCopyOpenItems)])
 }
 
 func analyzeCopied(ctx context.Context, tx pgx.Tx, table string, copied int64) error {
