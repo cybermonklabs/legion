@@ -210,7 +210,8 @@ A name, the stored one and the one a query types, reads each `-`, `_`, `.` and `
 The same holds for a number inside a key, which the parser reads as a signed number: the vector of `SRCH-1042 follow-up` holds `-1042`, and its name the word `1042`, so `1042` finds that title.
 A title can therefore hold every word of a name query while its item's vector holds none, so the BM25 title scans ask for no query word in the vector, and the built-in read takes such a row in a second arm, for its title list alone.
 That arm runs in each search with a word to rank by whose kinds include issues or documents, reads every row of those kinds, since no index holds the names' words, and tests the name before the vector: on a scratch database of 30,293 issues, 61,250 documents and 1.4 million items, testing the out-of-line vector first cost about 172,000 buffers and 690 ms a search, and the name first 13,000 to 65,000 buffers.
-A document's stored name leaves out the ending of its file name (`store.SearchNameOfDocument`), so for documents alone the title scans read each word of the query without an ending `.md` or `.markdown` (`store.SearchDocumentNameWords`).
+A document's stored name leaves out the ending of its file name (`store.SearchNameOfDocument`), so for documents alone the title scans read each word of the query without an ending `.md` or `.markdown`, also where a space stands before the ending, as in `Quokka .md` (`store.SearchDocumentNameWords`).
+The name without that ending, which a document's vector holds beside the whole name, is cut by the same list of endings (`store.SearchDocumentNameStemSQL`).
 Every other ending stays a word of the query, so `go.mod` and `package.json` keep their meaning, and a search for the full file name of a document with another ending, such as `notes.txt`, does not find it by its name, since its stored name leaves that ending out too.
 A query for `runbook.md` can also list `runbook.txt` by its name, which holds the words typed.
 A document's vector holds its text alone, so a quoted name meets its quotes in the document's own name, set before that vector where the two fit under PostgreSQL's limit on a vector's size as read, not as stored.
@@ -221,6 +222,7 @@ A quoted name that a document's name meets is a match as written, so the search 
 A search for a document's file name finds that document, with or without quotes.
 An issue's title is scored with the query's `md`, so an issue whose title writes the file name can come before the document.
 A name made only of stop words, as `about.md`, finds no title; a name with a dash after a space, as `Release plan - December.md`, reads its last part as a word to leave out; a further word that the name does not hold, quoted or not, a path before the name, a line number after it, as `lq73-reindex-playbook.md:12`, an ending outside the quotes, as `"Copy (1)".md`, two file names joined by `OR`, a name whose `.md` the parser reads as a word of its own in a search that writes `OR` or a `-word`, a search at a past time, the built-in ranker and a name that more than 100 documents hold may still miss the document by its name.
+A phrase near the end of a text of over about 16,000 words can match or miss wrongly in the title list, since the name set before the text's vector moves the text's places by about 100 to 300 and PostgreSQL stops counting places at 16,383.
 Stored word counts can spare a long candidate the parse of its whole text when it is scored.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
 A scan inside a CTE also scores the whole text of each row that it gives a second time.
@@ -249,8 +251,6 @@ Block windows give a passage late in a long document its own vector rather than 
 Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
-It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
-Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
 Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again about ten minutes after one that failed or that skipped an item whose lock another session held.
@@ -288,7 +288,7 @@ The last group of a recount writes a row of the kind `recounted` for this, which
 The row of a counted kind would not prove it, since a fold writes that row too.
 A server that starts on a database without the row `recounted` can write this error once before its first recount ends, so an alert on the error itself needs two in a row.
 Once search upkeep is active, the report reads the counts of the upkeep, which its activation fills, and asks for no row `recounted`.
-A round between the drop of the older triggers and that activation writes the error, with the cause that the counts are not filled yet.
+After the permanent switch or the drop of the older triggers, a round that runs while search upkeep is not active writes the error, with the cause that the counts are not filled yet.
 The error gives its cause from a closed list, and the `sqlstate` where PostgreSQL gave one, but never the text of PostgreSQL's error, because that text can quote a value or a key.
 The report starts only after the registry of live server processes has admitted its process, so a process that the registry refuses takes no round from the workers that serve.
 The lines of a round reach the log together or not at all, so a round is whole when its last line, `search coverage reported`, is written.
@@ -304,6 +304,10 @@ After an identity change, meaning search finds only text embedded under the new 
 During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 An `api` process still embeds search queries with its own embedder.
 The holder of the embedding queue's hold gives it up once its own identity is no longer active, so that a process of the active identity can take it.
+It reads its identity and the search upkeep gate each second, and one failed read does not end the hold, because the model calls in flight would be lost and paid for again.
+It gives the hold up when no such read has passed for 15 seconds, which is as long as a hold lives without renewal.
+A failed model call that the holder cannot record at once stays in its memory, and it records the failure before it sends that text to the model again.
+That memory ends with the hold, so the next holder can send such a text once more with no record of the failure.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
@@ -319,7 +323,7 @@ Coverage fold and recount take one transaction-scoped lock, so a fold cannot add
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
 
-### Preparing the permanent search-upkeep switch
+### The switch to search upkeep
 
 Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
 Every serving process and the oldest permitted rollback release must hold those changes.
@@ -355,16 +359,16 @@ The repair then stores the cause as the owner's `reason`, leaves the windows as 
 A later edit of such a document writes its windows as usual.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
 
+A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
+The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
+While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed without a reason until the room closes.
+Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
+
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
-Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
-The older trigger functions and their probe still behave as before; the record alone does not stop them.
+None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
 
-A rollback of the application image needs no schema downgrade.
-The down files of the record and of the window writer refuse once the record exists.
-Before the activation, undo the record's migration before the window writer's.
-Remove the repair's tables only after every process that uses them has stopped.
-
-Before a later deployment changes the probe, record the version of the window writer's migration and the database time after its commit.
+Before the deployment that changes the probe, record the version of the window writer's migration and the database time after its commit.
 From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
 A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
 
@@ -383,6 +387,41 @@ order by count(*) desc;
 
 A row with no reason is an owner that the repair still tries.
 Ordinary indexing does not touch this list, so it can hold documents that were edited since and are right again: each count is an upper limit.
+
+In that later deployment, `20261230232000_search_upkeep_switch_functions` makes the older trigger functions return before their work once the permanent record exists, and the compatibility probe then answers false.
+It does not replace the window writer.
+Until a database has switched, the older triggers copy changed issue text into `embeddings` and maintain `search_coverage_counts` inside each write's transaction.
+Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding, recounting and reading the older counts.
+To see whether a database has switched, run `select public.search_upkeep_has_switched();`.
+A look in `pg_trigger` cannot tell, because it finds the older triggers before and after the switch.
+A migration that replaces the function of an older trigger must keep its test of the switch ahead of its work.
+
+Never delete the record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
+`dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
+Until that refill finishes, the coverage routes of a switched database answer `503 SEARCH_COVERAGE_NOT_FILLED`.
+No serving process clears the activation of a switched database.
+
+**Rolling back a switched database.**
+An image rollback needs no schema change, but go back only to a release that holds search upkeep (cybermonklabs/legion#6816) and both of these fixes (cybermonklabs/legion#16141):
+
+- The embedding state of a block counts text that waits in `embedding_queue`.
+  A release without this fix reports a block as embedded while its newer text still waits.
+
+- An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
+  A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
+
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 65.6.0 holds search upkeep and both fixes.
+
+A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
+The down files of the switch, its functions and the writer repair refuse before they change anything once the record exists.
+Before the switch, undo the conditional functions first, then the record, then the window writer.
+Remove the window repair's tables only after every process that uses them has stopped.
+
+**Removing the older triggers.**
+A later release can remove the older triggers and their functions, tables and columns once no release that still runs, or that a rollback may go back to, needs them, and can remove an index once no such release reads it.
+Each of those releases must also hold a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
+Each removal step must take that table in `exclusive` mode first and keep it until its commit.
+The removal must refuse a database that has not switched while text waits in its `embeddings` rows, because no server would move that text to `embedding_queue` afterwards.
 
 ### Meaning search by project
 
@@ -432,6 +471,14 @@ The cause says which part, and where several apply, the first in this order is n
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
+Once the fill is done, a search with the setting on, or with the header, finds no item by a vector whose new text is queued.
+Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
+The edit of a comment, message, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
+That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
+On a switched database the edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
+Where a comment or document holds the same text twice and the first place is edited, a search by meaning can miss the second until the first has its new vector and the next maintenance pass has run, usually within about a minute.
+A text that failed 10 times gets no vector, and then the second place stays missed: `select count(*) from embedding_queue where dead` counts such texts.
 
 ### Meaning slots
 
@@ -465,11 +512,33 @@ Each goes as a batch on the pool, and on a connection that has not prepared its 
 What is left is counted before such a read waits for a free connection, so on a full pool it can end later than the search's deadline by the length of that wait.
 The reads that complete a found page have at least `searchAfterPageBound` of their own, so that a page found at the last moment is still answered.
 They read the caller's access again in their own snapshot: an item that the caller lost during the search stays on the page as it was found and gets nothing newer.
+The second connection of a search at a past time can sit idle for as long as its stage by meaning may take, which is 9 s (`SearchBoundsAtACut`), and PostgreSQL ends a transaction that sits idle for 15 s (`store.IdleTransactionTimeout`).
+Whoever raises that limit to near 15 s must give this connection `store.AllowIdleSetting` too, as the first one has it (`BeginMeaningRead`).
 
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
+With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker when its request sends the header `Dispatch-Reranker: on`, and every such search does with `DISPATCH_RERANK_EVERY_SEARCH=on` too.
+The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, as with `Dispatch-Meaning-Vector-Arms`, and without `DISPATCH_RERANKER` the header changes nothing.
+The issues that the query names by key stay first, in their order, and the reranker orders the rest.
+An issue still stands above its own documents.
+Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.
+The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its text as the item holds it now), so the step reads nothing of its own.
+An issue's text there is its key, its title and its specification, not its indexed text, which can be older than the issue.
+A comment's text there is the text its reader may see, as in the snippet.
+In a document's or an issue's text there, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
+The step cuts each text at its blank lines into passages of at most 1,600 characters.
+It sends the first 600 characters and the later passage that best matches the query's words, or, when the first passage matches best or no passage matches, the longer of the first 600 characters and the first passage.
+The call ends at its timeout or 5 seconds before the search's own deadline, whichever comes first, so a slow search still has time to read its page's marks.
+If the reranker fails, answers no result or is out of time, the page keeps the fused order and the answer sets `rerank_fallback`, which says nothing about the meaning half (`degraded`).
+Keyword-only searches, past-time searches and pages from hit 51 on are never reranked.
+Nor is a search whose every word is a key written with its hyphen, in any case, of a project its caller can read, such as `SAIL-1` or `SAIL-1, SAIL-2`, since it lists the named issues and then what references them: it has no `rerank` step in its record and no `rerank_fallback`.
+Nor is a search of a bare run ID, one number of at least 10 digits with no kind named, since it lists the items that hold that number first; with a kind named, it keeps the fused order and can be reranked.
+A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
+An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
+The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so the test adds no statement.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
+A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
@@ -526,6 +595,21 @@ It reads the ranks of the issues from one `jsonb` object, because PostgreSQL exp
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
 Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
+Such a search shares its reads with a second connection when the pool has one that is free at once (`shareSearchReads`): the ranking of the documents, the nearest messages, and the nearest issues and asks.
+The second connection opens in the snapshot of the first, as the same reader, and each takes the next read that the other has not taken.
+The connection that finds none left plans the page's statement while the other still reads, and runs it (`Pool.PlanTxStatement`).
+Without a free connection the search reads on its own, with the same answer.
+It waits at most 10 ms for one (`SearchBesideWait`), because it holds a connection meanwhile, and searches that wait longer for each other's connections could stop every search of a full pool.
+A search whose second connection cannot open its transaction reads on its own too, and logs a warning.
+So does one that cannot export its snapshot: it begins its transaction again, and asks for no second connection.
+With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, such a search asks for no second connection, because its vector queue has helper connections of its own.
+Until that fill is done there is no queue, and the search shares its reads as with the setting off.
+The step `second_connection` of the search's record says which it was: `ok`, `timed_out` where none was free, or `failed` where the transaction did not open.
+With a second connection the step `words_read` leaves out the ranking of the documents, which has no step of its own, so a shorter `words_read` there is no gain by itself.
+A statement planned ahead holds its known arguments in its text, which PostgreSQL logs when the statement fails, so the arguments with the search's words come with the late ones (`SearchTypedParams`).
+So that text, and with it PostgreSQL's log, can hold the caller's login, the keys of the projects that the caller may read, the project that the search names and the time that it asks for, but none of the search's words.
+A search by status, author or written time plans no statement ahead.
+At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 With the setting on or its header sent, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
@@ -535,7 +619,7 @@ On the graphs of `meaning_vectors`, a search of either time makes that check for
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
-Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh`.
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -576,7 +660,10 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 ### Search records
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
-Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
+Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment, keep-warm setting, reranker, reranker timeout or `DISPATCH_RERANK_EVERY_SEARCH`.
+Turning the reranker on or off changes it too; the header `Dispatch-Reranker` does not, so a search with it and one without it on one server record the same version.
+A search that the reranker does not run for, because no reranker is set or the search did not ask, has no `rerank` step.
+A search that asks and could be reranked but has no hits, or whose page starts after its last hit, makes no model call, and records its `rerank` step as `skipped`.
 Once any project is private, the record of a search that names no project filter, a search from the page of a project or an issue among them, is listed only to whoever sees every project and to the one who made it, because the search ran over every project.
 A restricted member gets no record of a search that names neither a project filter nor the project of a page, and of a search from the page of a project only their own, where they see that project.
 For a person at their own sign-in, the one who made it is the person, whichever of their credentials sent the search.

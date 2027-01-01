@@ -313,8 +313,8 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
+	read.issues, read.ancestors = board.issueKeys(), board.ancestors()
 	computing := time.Now()
-	read.issues = board.issueKeys()
 	body := LegionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)
 	read.times.board = board.times

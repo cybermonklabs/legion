@@ -1144,7 +1144,7 @@ test("a kept snooze made again after a kept un-snooze is a snooze to its own mom
     await waitFor(() => expect(hook.result.current.kept?.note).toContain("the un-snooze"));
     const landed = Promise.withResolvers<void>();
     unsnoozed.mockImplementation(() => landed.promise);
-    act(() => hook.result.current.kept?.retry());
+    act(() => hook.result.current.kept?.retry?.());
     await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
     expect(hook.result.current.pendingUntil).toBeNull();
     await act(async () => landed.resolve());

@@ -70,7 +70,7 @@ export const ROLE_STATE_WORDS = freeze({
   starting: "starting",
 } as const);
 
-const { unsent_answer, ...cardWords } = ASK_CARD_WORDS;
+const { unsent_after_answer, unsent_answer, ...cardWords } = ASK_CARD_WORDS;
 const { diff_failed, diff_loading, ...approvalWords } = ASK_APPROVAL_WORDS;
 const {
   answering,
@@ -108,7 +108,7 @@ const ASK_BODY_WORDS = freeze({
 
 const ASK_BODY_ANSWERS = freeze({
   approval: { diff_failed, diff_loading },
-  card: { unsent_answer },
+  card: { unsent_after_answer, unsent_answer },
   decline: { again: declineAgain, declining, failed: declineFailed, stopped: declineStopped },
   form: {
     answering,

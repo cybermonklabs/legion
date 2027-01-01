@@ -61,9 +61,7 @@
     "suppress_route": false,
     "project_key": "ACME",
     "artifact_slug": "widget-notes",
-    "reply_block_projects": [
-      "ACME"
-    ],
+    "reply_block_projects": ["ACME"],
     "thread_root_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
     "thread_logins": [],
     "references_changed": [
@@ -83,8 +81,6 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ]
+    "references_changed_truncated_kinds": ["block"]
   }
 }

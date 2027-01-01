@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,15 +17,19 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
@@ -147,12 +152,40 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	project := apitest.BrokerTestProject
 	candidate := rig.Issue(t, project, "Prerequisite", nil)
 	middle := rig.Issue(t, project, "Issue at the middle of the board", nil)
-	previous := candidate
-	for link := 1; link <= 33; link++ {
-		previous = rig.Issue(t, project, fmt.Sprintf("Dependent %d", link), map[string]any{"blocked_by": []string{previous}})
-		apitest.SetBoardRank(t, rig.Database, previous, fmt.Sprintf("y%02d", link))
+	const links = 33
+	first := rig.Issue(t, project, "Dependent 1", map[string]any{"blocked_by": []string{candidate}})
+	apitest.SetBoardRank(t, rig.Database, first, "y01")
+	var previous string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		with reserved as (
+			update projects set next_number = next_number + $3::int where key = $1
+			returning next_number - $3::int as first_number, next_number - 1 as last_number
+		), dependents as (
+			insert into issues (key, project_key, number, title, created_by, rank, last_seq)
+			select $1::text || '-' || n, $1, n, 'Dependent ' || (n - first_number + 2),
+			       (select created_by from issues where key = $2), 'z', 1
+			from reserved cross join lateral generate_series(first_number, last_number) as n
+			returning key, number
+		), links as (
+			insert into issue_links (issue_key, kind, target_key)
+			select key, 'blocked_by', case when number = first_number then $2::text else $1 || '-' || (number - 1) end
+			from dependents cross join reserved
+			returning issue_key
+		)
+		select issue_key from links cross join reserved where issue_key = $1 || '-' || last_number
+	`, project, first, links-2).Scan(&previous); err != nil {
+		t.Fatalf("seed the middle delivery rank links: %v", err)
 	}
-	apitest.SetBoardRank(t, rig.Database, previous, "a")
+	apitest.SeedExec(t, rig.Database, "the delivery rank board ranks", `
+		update issues as dependent
+		set rank = 'y' || lpad((dependent.number - first.number + 1)::text, 2, '0')
+		from issues as first, issues as terminal
+		where first.key = $1 and terminal.key = $2 and dependent.project_key = first.project_key
+		  and dependent.number between first.number + 1 and terminal.number
+	`, first, previous)
+	last := rig.Issue(t, project, fmt.Sprintf("Dependent %d", links), map[string]any{"blocked_by": []string{previous}})
+	apitest.SetBoardRank(t, rig.Database, last, fmt.Sprintf("y%02d", links))
+	apitest.SetBoardRank(t, rig.Database, last, "a")
 	apitest.SetBoardRank(t, rig.Database, middle, "m")
 	apitest.SetBoardRank(t, rig.Database, candidate, "z")
 	request := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{middle, candidate}}
@@ -162,7 +195,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	if !reflect.DeepEqual(answer.Holders, []issueswire.RankHolder{}) || answer.First != nil || !strings.Contains(response.Body.String(), `"first":null`) {
 		t.Errorf("omitting holding and waiting must return an empty holders array and a null first, got %s", response.Body.String())
 	}
-	if len(answer.ReadSet.Issues) != 35 || answer.ReadSet.Issues[previous] == 0 {
+	if len(answer.ReadSet.Issues) != 35 || answer.ReadSet.Issues[last] == 0 {
 		t.Fatalf("read set = %+v, want all 35 issues including the last dependent", answer.ReadSet)
 	}
 }
@@ -294,7 +327,7 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 			t.Fatalf("read the rank order after %s: %d %s", what, response.Code, response.Body.String())
 		}
 		contract.Hold(t, route, response)
-		if read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, response); read.Project != "CORE" || !slices.Equal(read.Keys, keys) {
+		if read := apitest.DecodeBody[apiissues.ProjectRankOrderAnswerForTest](t, response); read.Project != "CORE" || !slices.Equal(read.Keys, keys) {
 			t.Errorf("after %s, the rank-order read answered %+v, want CORE with keys %v", what, read, keys)
 		}
 	}
@@ -307,6 +340,55 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 	own := apitest.RecordedProject(t, database, "CORE", map[string]any{"rank_order.keys": []string{c, a, b}})
 	own["rank_order.revision"] = own["rank_revision"]
 	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"project.updated-writer.json", own)
+}
+
+func TestAnOrderThatFailedToPublishIsPublishedOneSecondLater(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake})
+	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
+	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
+	apitest.SeedExec(t, database, "a first publish that fails", `
+		create sequence rank_order_publishes;
+		create function fail_first_rank_order_publish() returns trigger language plpgsql as $$
+		begin
+			if nextval('rank_order_publishes') = 1 then
+				raise exception 'the first publish fails';
+			end if;
+			return old;
+		end $$;
+		create trigger fail_first_rank_order_publish before delete on delivery_rank_order_wakes
+			for each row execute function fail_first_rank_order_publish()`)
+	apitest.SetBoardRank(t, database, c, "a")
+	apitest.SeedExec(t, database, "a committed order to publish", `insert into delivery_rank_order_wakes (project_key) values ('CORE')`)
+
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.ServerRunRankOrdersFuncForTest(served)(ctx, wake)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the publisher of the orders to stop", stopped)
+	})
+
+	due := fake.Now().Add(time.Second)
+	fake.AwaitArmedAt(t, "the wait after the failed publish", due)
+	fake.Set(due.Add(-time.Nanosecond))
+	if published := apitest.RankOrderPublications(t, database, "CORE"); len(published) != 1 {
+		t.Fatalf("CORE holds %d order publications before the wait ends, want the first alone", len(published))
+	}
+	fake.Set(due)
+	testwait.Until(t, "the publish tried again", func() (int, bool) {
+		published := len(apitest.RankOrderPublications(t, database, "CORE"))
+		return published, published > 1
+	})
+	testserver.RequirePublishedOrder(t, handler, database, "the publish tried again", "CORE", 2, c, a, b)
 }
 
 func TestAWriteThatKeepsTheOrderPublishesNothing(t *testing.T) {
@@ -344,7 +426,7 @@ func TestAClosedIssueLeavesTheOrder(t *testing.T) {
 	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
 	a, b, c := keys[0], keys[1], keys[2]
 	empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-	if read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, empty); empty.Code != http.StatusOK || read.Project != "CORE" || read.Keys == nil || len(read.Keys) != 0 {
+	if read := apitest.DecodeBody[apiissues.ProjectRankOrderAnswerForTest](t, empty); empty.Code != http.StatusOK || read.Project != "CORE" || read.Keys == nil || len(read.Keys) != 0 {
 		t.Errorf("the rank-order read of a project with no issue in its order answered %d %s, want keys []", empty.Code, empty.Body.String())
 	}
 	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
@@ -498,7 +580,7 @@ func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {
 		"the shared agent token":    apitest.BearerRequest(t, rig.Handler, http.MethodGet, path, nil),
 	} {
 		apitest.RequireTaken(t, name+"'s read of "+apitest.BrokerTestProject+"'s committed order", response, http.StatusOK)
-		read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, response)
+		read := apitest.DecodeBody[apiissues.ProjectRankOrderAnswerForTest](t, response)
 		if read.Project != apitest.BrokerTestProject || !slices.Equal(read.Keys, []string{issue}) {
 			t.Errorf("%s read %+v, want project %s and keys [%s]", name, read, apitest.BrokerTestProject, issue)
 		}

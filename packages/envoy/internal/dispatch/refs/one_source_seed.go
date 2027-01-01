@@ -181,7 +181,7 @@ func (r oneSourceEveryCandidate) Issues(keys []string) (map[string]bool, error) 
 
 // Questions answers each run of block-id bytes after a `#` in the text as a question block, the
 // run mentions.Mentions reads as a `#id` (bareCandidates).
-func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
+func (r oneSourceEveryCandidate) Questions() (mentions.Questions, error) {
 	ids := map[string]text.Ref{}
 	for index := 0; index < len(r.body); index++ {
 		if r.body[index] != '#' {
@@ -197,7 +197,7 @@ func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
 		}
 		index = end - 1
 	}
-	return ids, nil
+	return mentions.NewQuestions(ids), nil
 }
 
 func (r oneSourceEveryCandidate) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

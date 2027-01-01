@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -101,7 +100,7 @@ type RosterCache struct {
 	fetch       *rosterFetch
 	storing     *rosterStorage
 	pending     *rosterStorage
-	waiting     atomic.Int32
+	Hooks       rosterCacheHooks `json:"-" dispatch:"private"`
 }
 
 type rosterFetch struct {
@@ -225,8 +224,7 @@ func (s *Server) currentRouteRoster(ctx context.Context, read *QueuedRouteRoster
 }
 
 func (c *RosterCache) await(ctx context.Context, done <-chan struct{}) error {
-	c.waiting.Add(1)
-	defer c.waiting.Add(-1)
+	defer c.Hooks.BeforeWait()()
 	select {
 	case <-done:
 		return nil

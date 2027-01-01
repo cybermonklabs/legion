@@ -41,8 +41,13 @@ import {
   issueDocumentAsksQuery,
   type SignedInUser,
 } from "../../api/queries";
-import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import {
+  invalidateWaitingForPaused,
+  lastReadContext,
+  replaceQueryData,
+} from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Artifact,
   ArtifactText,
@@ -91,6 +96,7 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   DOCUMENT_PLACE,
   heldKeysNow,
@@ -121,6 +127,7 @@ import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
@@ -713,7 +720,11 @@ export function ProofDocument({
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
+      if (
+        !blockLink.startsWith("#b-") ||
+        blockLink === followedHashRef.current ||
+        theReaderCameBack()
+      ) {
         return;
       }
       followedHashRef.current = blockLink;
@@ -1101,7 +1112,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(admit, delay);
+            refusalTimer = window.setTimeout(() => readingAs(backgroundRead(), admit), delay);
             return;
           }
           if (block !== undefined) {
@@ -1307,7 +1318,7 @@ export function ProofDocument({
         })
         .catch(reportLoadFailure);
     };
-    const reopen = () => admit(true);
+    const reopen = () => readingAs(backgroundRead(), () => admit(true));
     admit();
 
     return () => {
@@ -1343,10 +1354,12 @@ export function ProofDocument({
 
   const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;
   useEffect(() => {
-    if (textReadAt !== undefined && admission !== undefined) {
-      readmitRef.current?.();
-    }
-  }, [admission, textReadAt]);
+    if (textReadAt === undefined || admission === undefined) return;
+    const { queryKey } = liveTextQueryOptions(artifact.id);
+    const text = queryClient.getQueryCache().find({ exact: true, queryKey });
+    const refreshed = text !== undefined && lastReadContext(text)?.purpose === "background";
+    readingAs(refreshed ? backgroundRead() : readContext(), () => readmitRef.current?.());
+  }, [admission, artifact.id, queryClient, textReadAt]);
 
   useTextAgainOnFocus({
     artifact,
@@ -1619,6 +1632,12 @@ export function ProofDocument({
           }
         >
           <DocumentReferences editor={editorHandle} source={textSource} />
+          {version === undefined && !admissionHidesEditor ? (
+            <DocumentParagraphs
+              classifier={page ? undefined : classifyIssueQueryParagraph}
+              editor={editorHandle}
+            />
+          ) : null}
           <DocumentRefPicker
             editor={editorHandle}
             enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}

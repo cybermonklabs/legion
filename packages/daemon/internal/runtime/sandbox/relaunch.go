@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -494,6 +495,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		switch {
 		case live:
+			if kind == roundReplacement {
+				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
+					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+						Reason: "the eviction of the update round's pod did not land: " + err.Error(),
+					})
+				}
+			}
 			suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
 			if err != nil {
 				return fail("suspend its sandbox", err)
@@ -631,6 +640,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
+		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")
+		if task.Revision != "" {
+			err = &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
+		}
+		return fail("prepare its assigned worktree", err)
+	}
 	var owners []string
 	if !replace || l.spec.TaskRepositoryCredential != nil {
 		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.CredentialWait, deadline)
@@ -678,6 +694,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
+	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
+		dir, err := workspace.TaskDir(l.workspace, task.Name)
+		if err != nil {
+			return fail("locate its assigned worktree", err)
+		}
+		command.Agent.Directory = dir
+	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
@@ -737,6 +760,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
+		}
+		var refused launcherconn.StartRefusal
+		if spec.TaskWorktree != nil && errors.As(err, &refused) && refused.CheckoutUnavailable {
+			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}
@@ -1145,7 +1172,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 	ended := false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
-	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
+	err := r.awaitChange(ctx, backstop, what, true, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			return false, nil

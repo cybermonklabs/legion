@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -32,18 +31,13 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
-}
-
-func lostEveryProject(caller ciphertoken.Caller) bool {
-	return len(caller.Projects) == 0 && len(caller.RefusedProjects()) > 0
+	return boundToItsList(caller.ProjectScope, caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: lostEveryProject(caller), Broker: true}
-	if heldToOneProject(caller) {
-		use.Project = caller.Projects[0]
-	}
+	actor := BrokerSessionActor(caller)
+	use := namedSessionUse(actor, caller.Session)
+	use.Project, use.Broker = Deref(actor.Project), true
 	return s.recordSessionUse(ctx, use, nil)
 }
 
@@ -157,7 +151,7 @@ func missedRecordReason(err error) string {
 	switch {
 	case state.Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected):
 		return "lock"
-	case state.Is(pgerrcode.QueryCanceled, "25P04"), errors.Is(err, context.DeadlineExceeded):
+	case state.Is(pgerrcode.QueryCanceled, store.TransactionTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "time"
 	}
 	return "error"
@@ -193,10 +187,13 @@ func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	tx, err := s.Begin(ctx)
 	settled := false
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err == nil {
-		settled, err = s.writeSessionUse(ctx, tx, use)
+		defer tx.Rollback(ctx)
+		if err = limitToTransactionBound(ctx, tx); err == nil {
+			settled, err = s.writeSessionUse(ctx, tx, use)
+		}
 	}
 	if stoppedBeforeCommit(ctx, err) {
 		return false, Errorf(apicode.TransactionTimeout,
@@ -222,41 +219,42 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 	return settled, nil
 }
 
-func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string) error {
+func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string, proof access.SessionProof) (bool, error) {
 	ctx = store.AsideFromRequest(asof.WithoutCut(ctx))
-	err := writeSessionTie(ctx, pool, sessionUseSettings, session, person)
+	newest, err := writeSessionTie(ctx, pool, sessionUseSettings, session, person, proof)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return err
+		return newest, err
 	}
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	err = writeSessionTie(ctx, pool, "", session, person)
+	newest, err = writeSessionTie(ctx, pool, "", session, person, proof)
 	if stoppedBeforeCommit(ctx, err) {
-		return Errorf(apicode.TransactionTimeout,
+		return false, Errorf(apicode.TransactionTimeout,
 			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
 			ServerTransactionBound)
 	}
-	return err
+	return newest, err
 }
 
-func writeSessionTie(ctx context.Context, pool *store.Pool, settings, session, person string) error {
+func writeSessionTie(ctx context.Context, pool *store.Pool, settings, session, person string, proof access.SessionProof) (bool, error) {
 	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	if err := limitToTransactionBound(ctx, tx); err != nil {
-		return err
+		return false, err
 	}
 	if underTransactionBound(ctx) {
 		if _, err := tx.Exec(ctx, sessionTieRetry); err != nil {
-			return err
+			return false, err
 		}
 	}
-	if err := access.TieSessionIn(ctx, tx, session, person); err != nil {
-		return err
+	newest, err := access.TieSessionIn(ctx, tx, session, person, proof)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return newest, tx.Commit(ctx)
 }
 
 func (records *sessionRecords) recorded(use store.SessionUse) bool {
@@ -269,7 +267,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Lost == use.Lost && last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && slices.Equal(last.Lost, use.Lost)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {
