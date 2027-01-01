@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -899,11 +900,10 @@ func TestConversationShowsAMessage(t *testing.T) {
 func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	program := prepareWith(t, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1", environment(t.TempDir(), "/tmp/a7/sessions-url"))
-	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
-	if found, err := program.Shows(conversation, sought); err == nil {
+	if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
 		t.Errorf("Shows without the database = %+v and no error: the launcher then gives the message again", found)
 	}
-	if place, err := program.Place(conversation, sought); err == nil {
+	if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
 		t.Errorf("Place without the database = %+v and no error", place)
 	}
 }
@@ -911,8 +911,8 @@ func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
 func showsAMessage(t *testing.T, url func(dsn string) string) {
 	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
 	program, keep := inTheDatabase(t, url)
-	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); found || err != nil {
-		t.Fatalf("a conversation that is not kept yet: %t, %v", found, err)
+	if found, err := program.Shows(conversation, []string{"m-1"}); found.ID != "" || err != nil {
+		t.Fatalf("a conversation that is not kept yet: %+v, %v", found, err)
 	}
 	keep(question, good, mixed, steered, own)
 	all := []acp.ContentBlock{
@@ -924,24 +924,19 @@ func showsAMessage(t *testing.T, url func(dsn string) string) {
 	none := agentrun.Place{}
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
-		want   bool
 		place  agentrun.Place
 	}{
-		"a text":                        {agentrun.Sought{Blocks: text("What is the role word?")}, true, agentrun.Place{Row: "205cda59", Later: 2}},
-		"a text after a limit":          {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, false, none},
-		"a part of a text":              {agentrun.Sought{Blocks: text("What is")}, false, none},
-		"a part, and any others":        {agentrun.Sought{Blocks: text("What is"), More: true}, false, none},
-		"each kind of block":            {agentrun.Sought{Blocks: all}, true, agentrun.Place{Row: "b653de91", Later: 1}},
-		"the first block and others":    {agentrun.Sought{Blocks: all[:1], More: true}, true, agentrun.Place{Row: "b653de91", Later: 1}},
-		"the texts without the picture": {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], all[2], all[3]}}, false, none},
-		"a message during a turn":       {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, agentrun.Place{Row: "9d930ff7"}},
-		"the ID of its row":             {agentrun.Sought{ID: "9d930ff7"}, true, agentrun.Place{Row: "9d930ff7"}},
-		"a message that nobody sent":    {agentrun.Sought{Blocks: text("The job ended.")}, false, none},
-		"nothing to look for":           {agentrun.Sought{}, false, none},
+		"a text":                        {agentrun.Sought{Blocks: text("What is the role word?")}, agentrun.Place{Row: "205cda59", Later: 2}},
+		"a text after a limit":          {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, none},
+		"a part of a text":              {agentrun.Sought{Blocks: text("What is")}, none},
+		"the first block alone":         {agentrun.Sought{Blocks: all[:1]}, none},
+		"each kind of block":            {agentrun.Sought{Blocks: all}, agentrun.Place{Row: "b653de91", Later: 1}},
+		"the texts without the picture": {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], all[2], all[3]}}, none},
+		"a message during a turn":       {agentrun.Sought{Blocks: text("Say also the word STEER.")}, agentrun.Place{Row: "9d930ff7"}},
+		"the ID of its row":             {agentrun.Sought{ID: "9d930ff7"}, agentrun.Place{Row: "9d930ff7"}},
+		"a message that nobody sent":    {agentrun.Sought{Blocks: text("The job ended.")}, none},
+		"nothing to look for":           {agentrun.Sought{}, none},
 	} {
-		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
-			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)
-		}
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
@@ -958,6 +953,47 @@ func showsAMessage(t *testing.T, url func(dsn string) string) {
 	keep(shorter)
 	if place, err := program.Place(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); place != none || err != nil {
 		t.Errorf("after a compaction the place is %+v (%v), want none", place, err)
+	}
+}
+
+// If this regresses, a message that the model never read counts as read and is lost, or one that it read comes again.
+func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	message := func(row, tag string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"message":{"role":"user","content":[{"type":"text","text":"Go on."}],"tag":%q,"attribution":"user"}}`, row, tag)
+	}
+	answer := func(row, reason string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"message":{"role":"assistant","content":[],"stopReason":%q}}`, row, reason)
+	}
+	compacted := func(row, kept string) string {
+		return fmt.Sprintf(`{"type":"compaction","id":%q,"firstKeptEntryId":%q,"summary":"Before."}`, row, kept)
+	}
+	skill := `{"type":"custom_message","id":"u7","customType":"skill-prompt","content":"The skill.","display":true,"attribution":"user","tag":"m-7"}`
+	for _, step := range []struct {
+		name string
+		rows []string
+		sent []string
+		want agentrun.Shown
+	}{
+		{"its row alone", []string{message("u1", "m-1")}, []string{"m-1"}, agentrun.Shown{ID: "m-1"}},
+		{"an ID that no row has", nil, []string{"m-9"}, agentrun.Shown{}},
+		{"an answer that failed", []string{answer("e1", "error")}, []string{"m-1"}, agentrun.Shown{ID: "m-1"}},
+		{"an answer that a stop ended", []string{answer("e2", "aborted")}, []string{"m-1"}, agentrun.Shown{ID: "m-1"}},
+		{"an answer", []string{answer("g1", "toolUse")}, []string{"m-1"}, agentrun.Shown{ID: "m-1", Read: true}},
+		{"a later message, after that answer", []string{message("u2", "m-2")}, []string{"m-2"}, agentrun.Shown{ID: "m-2"}},
+		{"a compaction that kept it, and an answer", []string{compacted("c1", "u2"), answer("g2", "stop")}, []string{"m-2"}, agentrun.Shown{ID: "m-2", Read: true}},
+		{"a compaction that took it away, and an answer", []string{message("u3", "m-3"), answer("e3", "error"), message("u4", "m-4"), compacted("c2", "u4"), answer("g3", "stop")},
+			[]string{"m-3"}, agentrun.Shown{ID: "m-3"}},
+		{"the message that this compaction kept", nil, []string{"m-4"}, agentrun.Shown{ID: "m-4", Read: true}},
+		{"a compaction after the answer", nil, []string{"m-1"}, agentrun.Shown{ID: "m-1", Read: true}},
+		{"a second try of a message", []string{message("u5", "m-5"), answer("g4", "stop"), message("u6", "m-6")}, []string{"m-5", "m-6"}, agentrun.Shown{ID: "m-6"}},
+		{"a command of a skill, and an answer", []string{skill, answer("g5", "length")}, []string{"m-7"}, agentrun.Shown{ID: "m-7", Read: true}},
+	} {
+		keep(step.rows...)
+		if shown, err := program.Shows(conversation, step.sent); err != nil || !reflect.DeepEqual(shown, step.want) {
+			t.Errorf("%s: %+v (%v), want %+v", step.name, shown, err, step.want)
+		}
 	}
 }
 
