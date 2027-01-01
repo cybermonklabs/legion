@@ -569,6 +569,7 @@ var planSettings = []string{
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
+	refstest.EmptyMessageTables(t, fixture.database)
 	ctx := context.Background()
 
 	for _, toKind := range nodeKinds {

@@ -31,6 +31,7 @@ import (
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	refstest.EmptyMessageTables(t, database)
 	fixtureHandler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour})
 	fixture := testserver.BuildFullIssueRead(t, fixtureHandler)
 	plans := &explainedStatements{}
