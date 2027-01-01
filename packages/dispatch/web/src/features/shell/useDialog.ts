@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { type DialogProps, holdModal, innermostModal, moveAcrossModal } from "@legion/design/ui";
 import {
   type RefObject,
@@ -41,7 +42,7 @@ export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 export const READING_PANE_QUERY = "(min-width: 80rem)";
 export const TOUCH_QUERY = "(any-pointer: coarse)";
 export const INBOX_SPLIT_WIDTH = 1024;
-export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
+export const INBOX_PHONE_VIEWPORT_QUERY = fault("split") ? "(width < 64rem)" : "(width < 1024px)";
 export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 function isTextField(element: HTMLElement): boolean {

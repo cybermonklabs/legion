@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import type { KeyBinding, ShortcutEffect } from "../../features/shell/keymap";
 import { loadWholePage } from "../../lib/page-address";
 
@@ -149,7 +150,10 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       keys: "Enter",
       label: "Open the focused row",
       suppressRepeat: true,
-      run: (event) => page.openRow(event),
+      run: (event) => {
+        page.openRow(event);
+        if (fault("enter")) setTimeout(() => (document.activeElement as HTMLElement)?.blur(), 600);
+      },
       when: page.opensRow,
     },
     reply: {
@@ -203,7 +207,7 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       effect: "moves the reader",
       id: "back",
       inEditable: page.backFromText,
-      keys: "Escape",
+      keys: fault("escape") ? "F9" : "Escape",
       label: "Back to the row, then clear the focused row",
       ...acts.back,
     },
@@ -211,7 +215,7 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       effect: "moves the reader",
       id: "leave-reading",
       inEditable: page.backFromText,
-      keys: "Escape",
+      keys: fault("escape") ? "F9" : "Escape",
       label: "Back to the list",
       palette: false,
       ...acts.leaveReading,
@@ -234,7 +238,7 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       effect: "moves the reader",
       id: "leave-search",
       inEditable: true,
-      keys: "Escape",
+      keys: fault("escape") ? "F9" : "Escape",
       label: "Back to the list from the search box",
       ...acts.leaveSearch,
     },

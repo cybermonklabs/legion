@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -678,9 +679,9 @@ export default function ThreadsTab({
   );
   const location = useLocation();
   const [box, boxRef, width] = useBox();
-  const columns = width !== undefined && width >= SPLIT_WIDTH;
+  const columns = width === undefined ? fault("early") : width >= SPLIT_WIDTH;
   const mark = inboxEntryState(location.state);
-  const record = openInLayout(named, columns, mark);
+  const record = fault("narrowfirst") ? named : openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const list = useIssueThreads(issue, view.section, viewer, record);
@@ -899,16 +900,20 @@ export default function ThreadsTab({
       if (pickedFrom.current.named === named) return;
       pickedFrom.current = undefined;
     }
-    if (!tabShown || composing || width === undefined) return;
+    if (!tabShown || composing || (width === undefined && !fault("early"))) return;
     const pick = (threadId: string | undefined) => {
+      if (fault("first")) return;
       pickedFrom.current = { named };
       navigate(
         `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}${location.search}`,
-        { replace: true, state: threadId === undefined ? undefined : pickEntry(true, viewer) }
+        {
+          replace: !fault("push"),
+          state: threadId === undefined ? undefined : pickEntry(true, viewer),
+        }
       );
     };
     if (!columns) {
-      if (automatic) pick(undefined);
+      if (automatic && !fault("narrowfirst")) pick(undefined);
       return;
     }
     if (!rowsRead || (named !== undefined && (!automatic || place !== -1 || !steady))) return;
@@ -916,7 +921,7 @@ export default function ThreadsTab({
     const next =
       named !== undefined && near !== undefined && shownRecords.includes(near)
         ? near
-        : shownRecords[0];
+        : shownRecords[fault("second") ? 1 : 0];
     if (next !== undefined) pick(next);
     else if (named !== undefined && !list.rows.some((each) => entryRecord(each) === named)) {
       pick(undefined);
