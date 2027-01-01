@@ -3604,10 +3604,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			if machine.WaitedForTaskStart(row.ID) {
 				// The row stays open while the start it asked of the task roster stands (TaskStartWait), so it can run
-				// again after its own retry failed: it retries the claim once, as before it stayed open.
-				r.log.Info("outbox start row already waited for its claim's start, and the claim ended failed or exhausted again; finished without another retry",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
-				return nil
+				// again after its own retry failed: it retries the claim once, as before it stayed open. A row that
+				// carries its task dealt with it at its first run (it gave it to the claim, or found the claim holding
+				// its phase's task), and a failed or exhausted claim keeps its task and refuses a delivery, so the row
+				// finishes.
+				if !byCommand {
+					r.log.Info("outbox start row already waited for its claim's start, and the claim ended failed or exhausted again; finished without another retry",
+						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+					return nil
+				}
+				// A by-command row recorded its words' entry as given at its first run, and kept the words back while it
+				// waited (TaskStartWaitOf), so it goes on to queue them (queueStartWords), as main queues them whatever
+				// the start did.
+				r.log.Info("outbox by-command start row already waited for its claim's start, and the claim ended failed or exhausted again; "+
+					"it queues its start words without another retry", "row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+				break
 			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
