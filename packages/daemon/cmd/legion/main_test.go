@@ -194,6 +194,9 @@ func TestMain(m *testing.M) {
 		if script := os.Getenv(testGhEventsEnv); script != "" {
 			ghKeyedEventWait = ghRelayScriptedEvents(script)
 		}
+		if gate := os.Getenv(testLauncherGateEnv); gate != "" {
+			beforeLauncherRun = func() { holdLauncherRun(gate) }
+		}
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
