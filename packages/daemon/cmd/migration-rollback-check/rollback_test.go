@@ -1759,7 +1759,10 @@ func checkUncoveredSummary(t *testing.T, out, release string) {
 			names = append(names, pkg+" package")
 		}
 	}
-	want := fmt.Sprintf("%d previous daemon tests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	want := fmt.Sprintf("%d previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) == 1 {
+		want = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	}
 	if len(names) > 0 {
 		want += ": " + strings.Join(names, ", ")
 	}
@@ -1769,22 +1772,27 @@ func checkUncoveredSummary(t *testing.T, out, release string) {
 }
 
 // TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover writes the line that ends the replay's
-// comparison, with no name and with two, off and on GitHub Actions. On GitHub Actions a count above 0
-// also becomes a warning annotation, whose text escapes the characters that GitHub reads as its own.
+// comparison, with no name, one and three, off and on GitHub Actions. A parent test and its failing
+// subtest count one each, and one name takes the singular. On GitHub Actions a count above 0 also
+// becomes a warning annotation, whose text escapes the characters that GitHub reads as its own.
 func TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover(t *testing.T) {
-	const words = " previous daemon tests or package outputs fail the same way on both schemas, so the replay does not cover them"
+	const many = " previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them"
+	const one = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
 	const annotation = "::warning title=Daemon rollback replay::"
 	for _, tc := range []struct {
 		name, actions string
 		names, want   []string
 	}{
-		{"none off GitHub Actions", "", nil, []string{"0" + words}},
-		{"none on GitHub Actions", "true", nil, []string{"0" + words}},
-		{"a test and a package off GitHub Actions", "", []string{"a/TestOne", "b package"}, []string{"2" + words + ": a/TestOne, b package"}},
-		{"a test and a package on GitHub Actions", "true", []string{"a/TestOne", "b package"},
-			[]string{"2" + words + ": a/TestOne, b package", annotation + "2" + words + ": a/TestOne, b package"}},
+		{"none off GitHub Actions", "", nil, []string{"0" + many}},
+		{"none on GitHub Actions", "true", nil, []string{"0" + many}},
+		{"one test off GitHub Actions", "", []string{"a/TestOne"}, []string{one + ": a/TestOne"}},
+		{"one package on GitHub Actions", "true", []string{"b package"}, []string{one + ": b package", annotation + one + ": b package"}},
+		{"a test, its subtest and a package off GitHub Actions", "", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a test, its subtest and a package on GitHub Actions", "true", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package", annotation + "3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
 		{"a name with a percent sign and a line break on GitHub Actions", "true", []string{"a/TestOne/100%\rrest\nend"},
-			[]string{"1" + words + ": a/TestOne/100%\rrest", "end", annotation + "1" + words + ": a/TestOne/100%25%0Drest%0Aend"}},
+			[]string{one + ": a/TestOne/100%\rrest", "end", annotation + one + ": a/TestOne/100%25%0Drest%0Aend"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GITHUB_ACTIONS", tc.actions)

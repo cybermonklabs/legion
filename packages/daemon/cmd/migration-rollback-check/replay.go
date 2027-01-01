@@ -1074,12 +1074,16 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	return errors.Join(problems...)
 }
 
-// reportUncovered ends the replay's output with how many previous tests and package outputs it
-// leaves out because each fails the same way on both schemas, and their names. Each also has its
-// own line in the long output above; this line holds them all, even when there are none. On GitHub
-// Actions the same words are a warning annotation of the run.
+// reportUncovered ends the replay's output with how many previous tests, subtests and package
+// outputs it leaves out because each fails the same way on both schemas, and their names. A parent
+// test and each of its subtests that fails count one each, as each has its own line in the long
+// output above; this line holds them all, even when there are none. On GitHub Actions the same
+// words are a warning annotation of the run.
 func reportUncovered(out io.Writer, names []string) {
-	line := fmt.Sprintf("%d previous daemon tests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	line := fmt.Sprintf("%d previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) == 1 {
+		line = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	}
 	if len(names) > 0 {
 		line += ": " + strings.Join(names, ", ")
 	}
