@@ -55,6 +55,16 @@ import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-clie
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
+import {
+  type FollowTool,
+  followRefusal,
+  RefusedFollows,
+  type SubscribeAnswer,
+  subscribeAnswer,
+  type UnsubscribeAnswer,
+  unsubscribeAnswer,
+} from "@legion/envoy-client/host/follow-answers"
+import { FollowedTopics, noLongerFollowed } from "@legion/envoy-client/host/followed-topics"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
@@ -86,7 +96,11 @@ import {
   registrationLane,
   settledWithin,
 } from "@legion/envoy-client/registration-lane"
-import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
+import {
+  RegistrationStoppingError,
+  refusedTopicsNoticeText,
+  registerWithRelay,
+} from "@legion/envoy-client/relay-registration"
 import { ServerClock } from "@legion/envoy-client/server-clock"
 import {
   type SessionConfigFile,
@@ -1051,18 +1065,6 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
   status(content: string, line?: StatusLine): Promise<void>
 }
 
-export interface FollowResult {
-  readonly added: readonly string[]
-  readonly warnings: readonly string[]
-  readonly registrationError?: string
-}
-
-export interface UnfollowResult {
-  readonly removed: readonly string[]
-  readonly warnings?: readonly string[]
-  readonly registrationError?: string
-}
-
 interface ChannelTurnStop {
   readonly capability:
     | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
@@ -1111,8 +1113,8 @@ interface ChannelSessionOf<Event> {
   readonly turnStop?: ChannelTurnStop
   ensureRegistered(): Promise<void>
   topics(): readonly string[]
-  follow(topics: readonly string[]): Promise<FollowResult>
-  unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
+  follow(topics: readonly string[]): Promise<SubscribeAnswer>
+  unfollow(topics: readonly string[] | undefined): Promise<UnsubscribeAnswer>
   rememberRole(role: string, isWanted?: () => boolean): Promise<void>
   whileClaiming<Answer>(
     role: string,
@@ -2703,7 +2705,7 @@ function installChannelSetup<Host extends object, Mod>(
   const lostConnections = new WeakSet<ChannelConnection>()
   const watchedConnections = new WeakSet<ChannelConnection>()
   const { reply, deliveryReply } = dispatchReplies({ identity, options })
-  const userTopics = new Set<string>()
+  const userTopics = new FollowedTopics()
   const vars = newChannelSessionState({
     directSubject,
     connection,
@@ -2850,6 +2852,7 @@ function installChannelSetup<Host extends object, Mod>(
       sessionID: () =>
         vars.shuttingDown || vars.ledgerBound !== identity.id ? undefined : identity.id,
       followedSubjects: () => replayFollowedSubjects(vars.directSubject, userTopics),
+      ...(options.hostRecords === undefined ? {} : { askedSubjects: () => userTopics.asked() }),
       showFailureNotice: (addressed, notice) =>
         showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
       failureNoticeFailed: (notice, error) => {
@@ -3130,6 +3133,7 @@ function installRelay(
     { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
   >()
   later.closingRelays = closingRelays
+  const refusedFollows = new RefusedFollows()
   const relayOpen = (owner: Relay): boolean =>
     !vars.shuttingDown && vars.relay === owner && owner.sessionID === identity.id
   const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch")
@@ -3145,6 +3149,7 @@ function installRelay(
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
       relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
+      endedBy: (named) => userTopics.endedBy(named),
       close: (topic) => userTopics.delete(topic),
       unregister: unfollowRemovedTopics,
       followedChanged: (closed) => ledger.followedChanged(closed),
@@ -3560,7 +3565,7 @@ function installRelay(
     inTurn: (_topics, ask) => serialized(ask),
     async unfollow(topics) {
       try {
-        await releaseAtListener(topics, [], [], "exact")
+        await releaseAtListener(topics)
         return vars.replaced ? "unanswered" : "committed"
       } catch (error) {
         removalStays(error)
@@ -3569,13 +3574,13 @@ function installRelay(
     },
     drop(topics) {
       for (const topic of topics) userTopics.delete(topic)
-      dropFromTopics(topics, "exact")
+      dropFromTopics(topics)
     },
   }
 
-  function dropFromTopics(topics: readonly string[], named: "widened" | "exact" = "widened"): void {
+  function dropFromTopics(topics: readonly string[]): void {
     if (topics.length === 0) return
-    followedTopics.unfollow(topics, named)
+    followedTopics.unfollow(topics)
     if (vars.relay?.sessionID !== identity.id) return
     setRelayFollowed(
       vars.relay.delivery,
@@ -3595,7 +3600,11 @@ function installRelay(
       if (exactShortKeys.length > 0 && identity.id !== sessionID) {
         throw new LoggableError("the session changed before unsubscribing")
       }
-      return releaseAtListener(unregistered, exactShortKeys)
+      const followed = new Set(followedTopics.topics())
+      const released = noLongerFollowed(expandSubscriptionTopics(unregistered), (topic) =>
+        followed.has(topic),
+      )
+      return releaseAtListener(released, exactShortKeys)
     })
   }
 
@@ -3603,7 +3612,6 @@ function installRelay(
     topics: readonly string[],
     exactShortKeys: readonly string[] = [],
     settledShortKeys = exactShortKeys,
-    named: "widened" | "exact" = "widened",
   ): Promise<void> {
     if (vars.replaced) return
     if (topics.length === 0 && exactShortKeys.length === 0) {
@@ -3614,14 +3622,13 @@ function installRelay(
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
-      ...(named === "exact" ? { exactTopics: true } : {}),
+      exactTopics: true,
       ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
       ...(exactShortKeys.length === 0 ? {} : { exactShortKeys }),
       clientInstanceID: options.clientInstanceID,
     })
     if (observed !== undefined) {
-      const released = named === "exact" ? topics : expandSubscriptionTopics(topics)
-      for (const topic of released) observed.delete(topic)
+      for (const topic of topics) observed.delete(topic)
       for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
     }
     await refusalOf(ledger.released(topics, settledShortKeys))
@@ -3754,8 +3761,9 @@ function installRelay(
       },
       drop: (topics, reason) => {
         if (identity.id !== sessionID) return
+        refusedFollows.refuse(topics, reason)
         for (const topic of topics) userTopics.delete(topic)
-        followedTopics.unfollow(topics)
+        followedTopics.unfollow(expandSubscriptionTopics(topics))
         ledger.followedChanged().catch((error: unknown) => {
           sessionStderr(
             `envoy-channel: the topics the listener refused stay in the delivery state until it is written next — ${messageFor(error)}\n`,
@@ -3780,6 +3788,7 @@ function installRelay(
     closeRelay,
     renewRelayEpoch,
     followedTopics,
+    refusedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
     inboundOutage,
@@ -3976,7 +3985,10 @@ function installRecordRestore(
         signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
         dispatch: async (ms) => await options.dispatch?.(ms),
         isFollowed: (topic) => later.removalFollows.isFollowed(topic),
-        claim: (removal) => writer.claimRemoval(removal),
+        async claim(request) {
+          await ledger.followedChanged()
+          return await writer.claimRemoval(request)
+        },
         async takeOut(topics) {
           later.removalFollows.drop(topics)
           await ledger.followedChanged(topics)
@@ -4050,6 +4062,7 @@ function installDeliveryOpening(
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
+    userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
       sessionID,
       state: vars.stateWriter,
@@ -4954,6 +4967,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     closeRelay,
     renewRelayEpoch,
     followedTopics,
+    refusedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
     inboundOutage,
@@ -5005,11 +5019,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     if (registered === undefined) return
     const { topics, state, exactShortKeys, shortReleases } = registered
     const followed = new Set(followedTopics.topics())
-    const drifted = topics.filter(
-      (topic) =>
-        topic !== vars.directSubject &&
-        !topic.startsWith(ROLE_TOPIC_PREFIX) &&
-        !followed.has(topic),
+    const drifted = noLongerFollowed(topics, (topic) => followed.has(topic)).filter(
+      (topic) => topic !== vars.directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX),
     )
     const released = releasedOnResume(shortReleases, state, userTopics)
     await releaseAtListener([...drifted, ...released], exactShortKeys, state.unreleasedShortKeys)
@@ -5225,6 +5236,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
 
   options.startSignal?.removeEventListener("abort", closeRecords)
 
+  const refuseWhileStopping = (tool: FollowTool): void => {
+    const refusal = followRefusal(tool, { stopping: vars.shuttingDown })
+    if (refusal !== undefined) throw new Error(refusal)
+  }
+
   const channel: ChannelSession = {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
@@ -5233,55 +5249,62 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       if (vars.roleTransferFrom !== undefined) return "not known"
       return vars.heldRole === undefined ? "none" : "held"
     },
-    async follow(topics) {
-      if (vars.shuttingDown) return { added: [], warnings: [] }
-      const sessionID = identity.id
-      const fresh: string[] = []
-      for (const topic of expandSubscriptionTopics(topics)) {
-        if (topic === vars.directSubject || userTopics.has(topic)) continue
-        userTopics.add(topic)
-        followedTopics.follow(topic)
-        fresh.push(topic)
-      }
-      if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
-      else if (vars.unopened?.sessionID === sessionID) {
-        for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= Date.now()
-      }
-      let isSaved = fresh.length === 0 || (await ledger.followedChanged())
-      const sameSession = (): void => {
-        if (identity.id !== sessionID) {
-          throw new Error("the session changed before the listener registered the follow")
+    follow: (topics) =>
+      refusedFollows.during(async (refused) => {
+        refuseWhileStopping("envoy_subscribe")
+        const sessionID = identity.id
+        const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
+        for (const topic of fresh) followedTopics.follow(topic)
+        const isChanged = userTopics.ask(topics) || fresh.length > 0
+        if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
+        else if (vars.unopened?.sessionID === sessionID) {
+          for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= Date.now()
         }
-      }
-      let warnings: readonly string[] = []
-      let registrationError: string | undefined
-      try {
-        if (!vars.connection.isClosed()) await vars.connection.flush()
-        sameSession()
-        const answer = await registrations.register()
-        sameSession()
-        if (answer !== undefined) warnings = warningsForNamedTopics(answer, topics)
-      } catch (error) {
-        registrationError = messageFor(error)
-      }
-      if (fresh.length > 0 && identity.id === sessionID) {
-        isSaved = (await ledger.followedChanged()) || isSaved
-      }
-      if (!isSaved) warnings = [...warnings, FOLLOW_NOT_SAVED]
-      return registrationError === undefined
-        ? { added: fresh, warnings }
-        : { added: fresh, warnings, registrationError }
-    },
+        let isSaved = !isChanged || (await ledger.followedChanged())
+        const sameSession = (): void => {
+          if (identity.id !== sessionID) {
+            throw new Error("the session changed before the listener registered the follow")
+          }
+        }
+        let warnings: readonly string[] = []
+        let error: string | undefined
+        try {
+          if (!vars.connection.isClosed()) await vars.connection.flush()
+          sameSession()
+          const answer = await registrations.register()
+          sameSession()
+          if (answer === undefined) throw new RegistrationStoppingError()
+          warnings = warningsForNamedTopics(answer, topics)
+        } catch (failure) {
+          error = messageFor(failure)
+        }
+        const stays = identity.id === sessionID
+        if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
+        return subscribeAnswer({
+          requested: stays ? requested : [],
+          followedBefore,
+          refused,
+          warnings: isSaved ? warnings : [...warnings, FOLLOW_NOT_SAVED],
+          error,
+        })
+      }),
     async unfollow(topics) {
-      if (vars.shuttingDown) return { removed: [] }
-      const requested = topics === undefined ? [...userTopics] : expandSubscriptionTopics(topics)
+      refuseWhileStopping("envoy_unsubscribe")
+      const requested = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
+      const answered = {
+        named: topics === undefined ? undefined : requested,
+        inbox: vars.directSubject,
+        role: vars.heldRole,
+      }
       const removed = requested.filter((topic) => userTopics.delete(topic))
       const registryOnly = namedShortRegistryRemovals(
         topics === undefined ? undefined : requested,
         removed,
         vars.shortRegistryKeys,
       )
-      if (removed.length === 0 && registryOnly === undefined) return { removed }
+      if (removed.length === 0 && registryOnly === undefined) {
+        return unsubscribeAnswer({ ...answered, removed })
+      }
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
       const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
       const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
@@ -5289,13 +5312,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         messageFor,
       )
       const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
-      const noted = isSaved ? {} : { warnings: [FOLLOW_NOT_SAVED] }
-      const registrationError = await unsubscribing
-      if (registrationError !== undefined) return { removed, registrationError, ...noted }
-      return {
-        removed: registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()],
-        ...noted,
-      }
+      const error = await unsubscribing
+      return unsubscribeAnswer({
+        ...answered,
+        removed:
+          registryOnly === undefined || error !== undefined
+            ? removed
+            : [...removed, ...registryOnly.keys()],
+        warnings: isSaved ? [] : [FOLLOW_NOT_SAVED],
+        error,
+      })
     },
     onRoleRegained(hook) {
       rememberRegainHook({ vars, hook })
@@ -5343,9 +5369,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         options.hostRecords === undefined
           ? undefined
           : endRecords(
-              [...closing, ...writers.map(([, writer]) => writer.idle())],
-              savedBy,
-              answersBy,
+              { closing, saves: writers.map(([, writer]) => writer.idle()) },
+              { settleBy, savedBy, answersBy },
             )
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
@@ -5453,21 +5478,12 @@ export async function executeEnvoyTool(
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
-      const { added, warnings, registrationError } = await runtime.session.follow(named)
-      const told = [...refusals, ...warnings]
-      const noted = told.length === 0 ? {} : { warnings: told }
-      if (registrationError !== undefined) return { added, registrationError, ...noted }
-      return { ...(await runtime.client.getInterest(identity.id)), ...noted }
+      const answer = await runtime.session.follow(named)
+      return { ...answer, warnings: [...refusals, ...answer.warnings] }
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const { removed, registrationError, warnings } = await runtime.session.unfollow(args.topics)
-      return {
-        removed,
-        kept: [],
-        ...(warnings === undefined ? {} : { warnings }),
-        ...(registrationError === undefined ? {} : { registrationError }),
-      }
+      return runtime.session.unfollow(args.topics)
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)
@@ -5849,18 +5865,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
     handoffFile: sessionHandoffFile(stateDirectory, process.ppid),
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
     attribute: (row) => claude.attributeRow(row),
-  }).then(
-    (link) => {
-      modLink = link
-      if (stopping) void link.close().catch(() => undefined)
-      else linked.resolve(link)
-    },
-    (error: unknown) => {
-      serverStderr(
-        `envoy-channel: no link to this session's Claude Code mod — ${messageFor(error)}; the session runs on without one\n`,
-      )
-    },
-  )
+  }).then((link) => {
+    modLink = link
+    link.onGivenUp(() => claude.modGivenUp())
+    if (stopping) void link.close().catch(() => undefined)
+    else void link.bound.then(() => linked.resolve(link))
+  })
 
   const commandWaitingMs = shorterInterval(
     process.env,

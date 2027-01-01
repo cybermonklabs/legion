@@ -61,6 +61,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"a colleague after a limited member", []SessionUse{carol, dave, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA,BETA}"},
 		{"a limited member after a credential of no person", []SessionUse{{}, carol}, []bool{true, true}, "- - - {ALPHA}"},
 		{"a credential of no person after a limited member", []SessionUse{carol, {}, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA}"},
+		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: true, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA}"},
 		{"a limited member after a worker", []SessionUse{worker("BETA"), carol}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
 		{"wrote-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"acted-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
@@ -152,7 +153,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 			})
 			testwait.Eventually(t, "the second credential's use to wait for the first", func() bool {
 				var waiting bool
-				if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, second.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, BackendPID(second)).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				return waiting
@@ -252,10 +253,10 @@ func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t 
 func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, row := range []struct{ name, begin, want string }{
-		{"no limits", `begin`, "5s 4s"},
-		{"longer limits", `begin; set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
-		{"stricter limits", `begin; set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
+	for _, row := range []struct{ name, limits, want string }{
+		{"no limits", ``, "5s 4s"},
+		{"longer limits", `set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
+		{"stricter limits", `set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -268,12 +269,8 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			}
 			t.Cleanup(opened.Close)
 			pool := NewPool(opened)
-			held, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-			conn := held.Conn()
+			held := beginUnderLimits(t, ctx, pool, row.limits)
+			conn := pgxConnOf(held)
 			ended := conn.PgConn().PID()
 			use := SessionUse{Session: row.name, Person: "carol"}
 			if _, err := RecordSessionUse(ctx, held, use); err != nil {
@@ -306,12 +303,27 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	}
 }
 
+func beginUnderLimits(t *testing.T, ctx context.Context, pool *Pool, limits string) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if limits != "" {
+		if _, err := tx.Exec(ctx, limits); err != nil {
+			t.Fatalf("%s: %v", limits, err)
+		}
+	}
+	return tx
+}
+
 func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, row := range []struct{ name, begin string }{
-		{"no limits", `begin`},
-		{"a stricter transaction limit", `begin; set local transaction_timeout = '3s'`},
+	for _, row := range []struct{ name, limits string }{
+		{"no limits", ``},
+		{"a stricter transaction limit", `set local transaction_timeout = '3s'`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -324,12 +336,8 @@ func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testi
 			if _, err := names.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'carol')`, row.name); err != nil {
 				t.Fatal(err)
 			}
-			waiter, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
-			conn := waiter.Conn()
+			waiter := beginUnderLimits(t, ctx, database.Pool, row.limits)
+			conn := pgxConnOf(waiter)
 			use := SessionUse{Session: row.name, Person: "carol"}
 			if _, err := RecordSessionUse(ctx, waiter, use); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("a first use that waits for what names its session answered %v, want its lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
@@ -366,7 +374,8 @@ func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
 }
 
 // TestTheRowKeepsWhoUsedTheSessionWithoutAList: each person stays, and a use by no person is kept as an empty text. A use
-// with a list adds nobody, and leaves a row for which no use is recorded as it is.
+// with a list adds nobody, and leaves a row for which no use is recorded as it is. So does a use whose list lost every
+// project.
 func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -376,20 +385,24 @@ func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
 	for _, step := range []struct {
 		session, person string
 		projects        []string
-		broker          bool
+		lost, broker    bool
 		want            string
 	}{
-		{"new", "dave", listed, true, "{}"},
-		{"new", "dave", nil, true, "{dave}"},
-		{"new", "erin", listed, false, "{dave}"},
-		{"new", "erin", nil, false, "{dave,erin}"},
-		{"new", "", nil, false, `{"",dave,erin}`},
-		{"new", "dave", nil, false, `{"",dave,erin}`},
-		{"new-by-nobody", "", nil, false, `{""}`},
-		{"from-before", "dave", listed, false, "nothing recorded"},
-		{"from-before", "dave", nil, false, "{dave}"},
+		{"new", "dave", listed, false, true, "{}"},
+		{"new", "dave", nil, false, true, "{dave}"},
+		{"new", "erin", listed, false, false, "{dave}"},
+		{"new", "erin", nil, true, true, "{dave}"},
+		{"new", "erin", nil, false, false, "{dave,erin}"},
+		{"new", "", nil, false, false, `{"",dave,erin}`},
+		{"new", "dave", nil, false, false, `{"",dave,erin}`},
+		{"new-by-nobody", "", nil, false, false, `{""}`},
+		{"new-by-a-lost-list", "dave", nil, true, true, "{}"},
+		{"new-by-a-lost-list", "erin", nil, true, true, "{}"},
+		{"from-before", "dave", listed, false, false, "nothing recorded"},
+		{"from-before", "dave", nil, true, true, "nothing recorded"},
+		{"from-before", "dave", nil, false, false, "{dave}"},
 	} {
-		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Broker: step.broker}); err != nil {
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Lost: step.lost, Broker: step.broker}); err != nil {
 			t.Fatal(err)
 		}
 		contentWant(t, database, `select coalesce(used_without_list_by::text, 'nothing recorded') from agent_sessions where id = '`+step.session+`'`, step.want)

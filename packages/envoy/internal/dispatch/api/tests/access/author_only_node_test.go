@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -321,7 +322,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	projectConstraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, created("the project constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, alice), http.StatusCreated))
 	created("the requirement's constrained_by to the project constraint", rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-		"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": projectConstraint.Address,
+		"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": projectConstraint.Address,
 	}, alice), http.StatusOK)
 
 	counted := []countedNode{
@@ -335,8 +336,16 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	read := func(reads *credentialReads) keptPage {
 		t.Helper()
 		page := keptPage{references: map[string][]string{}, counts: map[string]int{}}
-		for _, row := range apitest.DecodeBody[issues.IssueConstraintsForTest](t, reads.ok("/api/v1/issues/"+rig.Issue+"/constraints")).Constraints {
-			page.constraints = append(page.constraints, row.Address)
+		constraintsOn := func(version string) (addresses []string) {
+			routes := apitest.NodeRoutes{Version: version}
+			for _, row := range testserver.ConstraintsOf(t, routes, rig.Issue, reads.get(routes.Constraints(rig.Issue))) {
+				addresses = append(addresses, row.Address)
+			}
+			return addresses
+		}
+		page.constraints = constraintsOn("v1")
+		if listed := constraintsOn("v2"); !slices.Equal(listed, page.constraints) {
+			t.Errorf("%s: the constraint list is %v on /api/v2, against %v on /api/v1", reads.name, listed, page.constraints)
 		}
 		page.specLines = lensReadLines(reads.Lenses(rig.Spec))
 		page.projectLensLines = lensReadLines(reads.Lenses(project.Address))
@@ -386,7 +395,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	}
 	pointed := apitest.DecodeBody[issues.PointerWrittenForTest](t, created("the requirement's constrained_by to her constraint",
 		rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": hiddenConstraint.Address,
+			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": hiddenConstraint.Address,
 		}, alice), http.StatusOK))
 	if pointed.To.Address != hiddenConstraint.Address || pointed.To.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("the requirement's second constrained_by answers the far end %+v, want her constraint at author", pointed.To)

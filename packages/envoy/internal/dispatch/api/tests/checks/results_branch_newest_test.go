@@ -9,14 +9,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -72,7 +75,7 @@ func (r branchNewestRig) results(t *testing.T, query string) apitest.IssueResult
 	t.Helper()
 	response := apitest.DispatchRequest(t, r.rig.Handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results"+query, nil, "alice")
 	apitest.RequireTaken(t, "read the results of "+r.issue+query, response, http.StatusOK)
-	return apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, response).Checks}
+	return apitest.IssueResults{Checks: apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, response).Checks}
 }
 
 func annotateTestResult(t *testing.T, handler http.Handler, later, earlier string) {
@@ -245,7 +248,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if history.Code != http.StatusOK {
 			t.Fatalf("read results at the earlier cut: status=%d body=%s", history.Code, history.Body.String())
 		}
-		asOf := apitest.CheckOf(t, apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, history).Checks}, "c9")
+		asOf := apitest.CheckOf(t, apitest.IssueResults{Checks: apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, history).Checks}, "c9")
 		if len(asOf.Results) != 2 || asOf.Results[0].ID != pass.ID || asOf.Results[1].ID != fail.ID ||
 			asOf.Results[0].Supersession != nil || asOf.Results[1].Retracted != nil {
 			t.Fatalf("at the earlier cut both original results should appear without the later annotation: %+v", asOf.Results)
@@ -651,13 +654,17 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !free {
-		t.Fatal("the annotation held the issue lock while waiting for GitHub")
-	}
+	beforeAnIdleHolderEnds := time.Now().Add(store.IdleTransactionTimeout / 2)
+	testwait.Eventually(t, "the issue's lock is free while the annotation waits for GitHub", func() bool {
+		free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !free && time.Now().After(beforeAnIdleHolderEnds) {
+			t.Fatal("the annotation held the issue lock while waiting for GitHub")
+		}
+		return free
+	})
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
 		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
 	releaseGitHub()

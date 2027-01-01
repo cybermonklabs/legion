@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -74,9 +75,9 @@ func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *tes
 			}
 			var refusal *runtime.AwaitingPodRound
 			if !errors.As(err, &refusal) || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-				!strings.Contains(refusal.Reason, "64-digit") || !strings.Contains(refusal.Reason, "contract 245") ||
+				!strings.Contains(refusal.Reason, "SHA-256 repository's head") || !strings.Contains(refusal.Reason, "contract 245") ||
 				!strings.Contains(refusal.Reason, "contract 240") {
-				t.Fatalf("the reviewer's launch at a 64-digit head into a pod recorded at 240 = %+v, %v; want a wait for pod %s's round that names the 64-digit head and both contracts",
+				t.Fatalf("the reviewer's launch at a 64-digit head into a pod recorded at 240 = %+v, %v; want a wait for pod %s's round that names the SHA-256 repository's head and both contracts",
 					started, err, loc.Sandbox.PodUID)
 			}
 		})
@@ -253,7 +254,7 @@ func TestAPodLaunchCarriesTheSuppliedCommitsForAnyRole(t *testing.T) {
 		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
 			env[entry.Name] = entry.Value
 		}
-		shared, err := WorkspaceDir(spec.Repository, spec.Issue)
+		shared, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 		if err != nil || env["LEGION_WORKSPACE"] != shared {
 			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
 		}

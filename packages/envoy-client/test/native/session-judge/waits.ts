@@ -49,6 +49,11 @@ export function withPage(waits: Facts["waits"], store: string, wait: NamedWait):
 export const isPageWaiting = ({ store, waits }: Pick<Facts, "store" | "waits">, now: number) =>
   [...waits].some(([key, wait]) => isPageOf(key, store) && waitUntil(wait) > now);
 
+/** @internal The last page has said that it is not the end of the mail, so the next one is owed. Until that has come the library hands on
+ * no live copy, also where the wait of the page is over and a sign-in holds the read. */
+export const isPageOpen = ({ fullOn, page }: Pick<Facts, "fullOn" | "page">): boolean =>
+  fullOn !== undefined || page?.page.more === true || page?.page.retry_after_ms !== undefined;
+
 /** @internal The key of a wait that the answer to an older try has named. It may count, or be lost like that answer. */
 export const olderOf = (key: string): string => `older ${key}`;
 
@@ -89,6 +94,16 @@ export const waitsAt = (waits: Facts["waits"], store: string, isPast = false): F
       if (!key.startsWith(PAGE)) return [[key, wait]];
       return isPageOf(key, store) ? [[key, isPast ? { ...wait, isPast } : wait]] : [];
     })
+  );
+
+/** @internal A page ends the waits that its own read has waited out, and those of other mailboxes. One that this mailbox has named since that
+ * read went out holds the next read all the same. */
+export const waitsStill = (waits: Facts["waits"], store: string, sent: Moment): Facts["waits"] =>
+  new Map(
+    [...waits].filter(
+      ([key, { isPast, nth = 0 }]) =>
+        !key.startsWith(PAGE) || (isPageOf(key, store) && isPast !== true && nth > sent.waits)
+    )
   );
 
 /** @internal A heartbeat, or an answer `other_mailbox`, ends the wait of a page that had come before that call went out and that names

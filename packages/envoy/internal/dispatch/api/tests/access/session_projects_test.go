@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var sessionProjectsMigrations = []int{20261231020937, 20261231034559}
@@ -59,7 +60,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 					delete from schema_migrations where version in (%d, %d)`, sessionProjectsMigrations[0], sessionProjectsMigrations[1]))
 			},
 			after: func(t *testing.T, database *store.Store) {
-				if applied, err := database.MigrateVersions(t.Context(), nil, sessionProjectsMigrations); err != nil || !slices.Equal(applied, sessionProjectsMigrations) {
+				if applied, err := storetest.MigrateVersions(t.Context(), database, sessionProjectsMigrations); err != nil || !slices.Equal(applied, sessionProjectsMigrations) {
 					t.Fatalf("the migrations applied %v: %v", applied, err)
 				}
 			},

@@ -84,8 +84,9 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
 // behind the server's clock alone. The take's own statement answers the clock at its grant
 // (timedStatement). The takes of another part of the same write batch are another send's. A part
-// with no take goes out as it is. A sender may send the part's queued queries, in their order, as
-// several pgx batches on one transaction, each under the context that Send hands it: a take whose
+// with no take goes out as it is. A sender may send the part's queued queries, or copies of them,
+// in their order, as several pgx batches on one transaction, each under the context that Send
+// hands it, since a take is known by its timed text (openTake): a take whose
 // statement a later one runs is timed and recorded there, and a take whose statement has not run
 // when its transaction ends, or when the returned results close, is not (TraceBatchEnd).
 // Close the returned results as usual. Before the last take,
@@ -215,7 +216,19 @@ func (p *sentPart) read(a *attempt, err error) error {
 	return nil
 }
 
+// openTake is the first take of the part that has not run and whose timed statement is sql, nil
+// for a statement that is no take's.
+func (p *sentPart) openTake(sql string) *attempt {
+	for _, a := range p.attempts {
+		if !a.done && a.take.timedSQL() == sql {
+			return a
+		}
+	}
+	return nil
+}
+
 type clockArm struct {
+	conn  *pgx.Conn
 	clock *writeClock
 	id    uint64
 }
@@ -224,6 +237,7 @@ type clockArm struct {
 // calls a batch query's rewriter after deallocating invalidated statements, before preparation
 // and execution, even on connections without the registry's tracer.
 func (c *clockArm) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
+	c.conn = conn
 	if c.clock = writeClockOf(conn.PgConn().Conn()); c.clock != nil {
 		c.id = c.clock.armFor(conn)
 	}
@@ -244,7 +258,7 @@ func (p *sentPart) readT0(results pgx.BatchResults) error {
 		return err
 	}
 	var final net.Conn
-	if conn := rows.Conn(); conn != nil {
+	if conn := p.arm.conn; conn != nil {
 		final = conn.PgConn().Conn()
 	}
 	if err = scanRow(rows, &p.t0); err != nil {

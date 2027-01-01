@@ -69,22 +69,6 @@ start_fakes() {
   github_port="$fake_port"
 }
 
-record_fixture_repository_id() {
-  local project_key="$1" repo="$2" id="$3" path actual
-  path="/api/v2/projects/$project_key"
-  person_send PATCH "$path" "$(jq -cn --arg repo "$repo" '{default_repository: $repo}')"
-  want_status 200 setup "record $repo as $project_key's default repository"
-  person_send PATCH "$path" '{"default_repository": null}'
-  want_status 200 setup "clear $project_key's default repository so the issue uses its explicit repository"
-  psql_run setup "read the GitHub repository ID recorded for $repo" -v project="$project_key" -v repo="$repo" <<'SQL'
-select repository_id from project_repository_ids where project = :'project' and repo = lower(:'repo');
-SQL
-  actual="$(<"$work/psql.out")"
-  [[ "$actual" == "$id" ]] ||
-    fail setup "Dispatch records GitHub repository ID $id for $project_key's $repo" "read '${actual:-no ID}'"
-  pass setup "Dispatch recorded GitHub repository ID $id for $project_key's $repo"
-}
-
 start_nats() {
   local pid line
   mkdir -p "$work/bin" "$work/nats-store"

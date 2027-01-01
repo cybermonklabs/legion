@@ -29,6 +29,7 @@ export function connectedFacts(facts: Facts, now: number): Facts {
     beats: new Map(),
     trying: new Set(),
     pageThrough: undefined,
+    receiptOwedAt: undefined,
     isElsewhere: false,
     liveThrough: undefined,
     page: undefined,
