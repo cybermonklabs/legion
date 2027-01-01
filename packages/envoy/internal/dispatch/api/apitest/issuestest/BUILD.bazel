@@ -25,7 +25,6 @@ go_library(
         "priority_newest_event.go",
         "priority_speed.go",
         "project_artifacts.go",
-        "rank_across_projects_list.go",
         "v2_issue_list_eligibility.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest",

@@ -21,7 +21,7 @@ type NoAttributes struct{}
 func (NoAttributes) HasSupertag(name string) bool {
 	switch name {
 	case SupertagIssue, SupertagDocument, "document version", "block", "callout", SupertagAsk,
-		"requirement", "plan_task", "check", "result", "decision", "reading",
+		"requirement", KindSupersession, "plan_task", "check", "result", "decision", "reading",
 		"criterion", KindComment, SupertagMessage, KindPerson,
 		KindSession, KindRole, KindPage, "delivery_attempt", "component", "conclusion", "plan_role":
 		return true

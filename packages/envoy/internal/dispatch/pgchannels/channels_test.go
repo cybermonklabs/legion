@@ -66,6 +66,10 @@ var entries = map[string]entry{
 		form:  `\{"last_event_at" : [^,]+, "last_reconcile_at" : [^,]+, "last_error" : (?:null|"The last delivery reconcile failed\.")\}`,
 		why:   "two times, and one fixed sentence while the last reconcile failed",
 	},
+	"dispatch_block_index_owed": {
+		sends: []string{"artifact_id::text"}, form: randomID,
+		why: "the random id of a document whose block index is behind",
+	},
 	"dispatch_check_states_owed": {
 		sends: []string{"'review_checks'"}, form: `(?:review_checks)?`,
 		why: "one fixed word, or nothing",

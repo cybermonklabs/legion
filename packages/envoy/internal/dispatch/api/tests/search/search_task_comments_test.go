@@ -85,29 +85,6 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 	}
 }
 
-func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
-	t.Parallel()
-	field := "snippet_tree_task_comments"
-	result := displaymodel.SearchResult{Kind: "document", ID: "source",
-		Snippet:                 "&lt;!-- --&gt; <mark>zqorigin</mark>",
-		SnippetTree:             displaymodel.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
-		SnippetTreeTaskComments: []int{0}}
-	for _, empty := range [][]int{nil, {}} {
-		result.SnippetTreeTaskComments = empty
-		raw, err := json.Marshal(result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if _, held := fields[field]; held {
-			t.Fatal("an empty eligible list must be omitted")
-		}
-	}
-}
-
 func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

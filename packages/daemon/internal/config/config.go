@@ -275,6 +275,7 @@ type loadPurpose uint8
 const (
 	loadRuntime loadPurpose = iota
 	loadValidation
+	loadConfigCheck
 	loadLookup
 )
 
@@ -284,6 +285,11 @@ func Load(path string, env func(string) string) (Config, error) {
 
 func LoadForValidation(path string, env func(string) string) (Config, error) {
 	return load(path, env, loadValidation)
+}
+
+// LoadForConfigCheck loads the configuration with the stricter checks for legion config check.
+func LoadForConfigCheck(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadConfigCheck)
 }
 
 func LoadForLookup(path string, env func(string) string) (Config, error) {
@@ -314,6 +320,9 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
 	if err != nil {
+		return Config{}, err
+	}
+	if err := checkDefaultStepAttestations(&cfg, purpose); err != nil {
 		return Config{}, err
 	}
 	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {

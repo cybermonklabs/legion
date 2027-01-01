@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -1132,15 +1133,18 @@ func TestReadinessRepairRetriesConfirmationAfterExpiryBeforeSend(t *testing.T) {
 	before := fake.requests.Load()
 	var confirmations atomic.Int32
 	var expired atomic.Bool
-	guarded := githubapp.WithRESTRequestPermit(ctx, func(asked context.Context) error {
+	guarded := githubapp.WithRESTRequestPermit(ctx, func(asked context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
 		if readinessByNumberReads(fake, 7) == 0 {
-			return nil
+			return func(bool) {}, nil, nil
 		}
 		confirmations.Add(1)
 		clock.Set(windowTestStart.Add(windowPassTimeout))
 		err := asked.Err()
 		expired.Store(errors.Is(err, context.DeadlineExceeded))
-		return err
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(bool) {}, nil, nil
 	})
 	if _, err := r.refreshGitHubReadiness(guarded); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("readiness pass interrupted before REST confirmation: %v", err)

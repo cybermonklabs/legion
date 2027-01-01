@@ -831,11 +831,10 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Three
-// connections dial through it - the event stream relay's listener, held only while something
-// subscribes to it, the events outbox's listener, and the process's shared listener hub
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Two
+// connections dial through it - the events outbox's listener and the process's shared listener hub
 // (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
-// background loops are registered, one connection for all of their channels) - and a fourth, the
+// background loops are registered, one connection for all of their channels) - and a third, the
 // test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
 // that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
 // with its caller and the pool holds none between dials: what one bounds is dials in flight, not
@@ -1324,7 +1323,7 @@ const outboxPoolSize = 2
 const registryPoolSize = 1
 
 // ListenerConnections counts the production listener rows for all roles: the shared hub, event
-// relay and outbox LISTEN. The event relay holds its listener only while subscribed.
+// relay and outbox LISTEN. The event relay opens none (RelayListenerApplicationName).
 // The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
