@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/whoami",
-	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:        core.SightOwnForAPI,
+	Caller:       routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:        routing.SightOwn,
 	DeploysScope: true,
 	Description: "Who the server takes the caller for. A browser session returns kind user and its lowercase login. " +
 		"An agent returns kind agent and owner, the lowercase email its personal or broker-issued token acts for, " +
@@ -18,6 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"the machine's fleet, a read entry's service, an exchange entry's Kubernetes account or a job's identity. " +
 		"session is the session a broker-issued token proves, or null. project is the project the token names, or null. " +
 		"project_scope is the broker-issued token's scope: named, public, person or none; it is absent for other credentials. " +
+		"project_lost is true for a token that lost its project; it is absent for other credentials. " +
 		"cut is the read-only credential's past read time in RFC 3339 UTC, or null. sign_in_required is true when " +
 		"Dispatch refuses a machine's broker token's writes until a person signs in on it. " +
 		"origins lists the canonical, served and former origins, and is absent when none are configured. If the CLI " +
@@ -41,9 +43,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).Whoami(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfCallerForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfCaller},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: whoamiUser{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: whoamiAgent{}}},
+		Also: []routing.StatusBody{{Status: http.StatusOK, Body: whoamiAgent{}}},
 	},
 })

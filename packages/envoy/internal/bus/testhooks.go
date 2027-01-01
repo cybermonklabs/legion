@@ -72,7 +72,6 @@ func beforeHeldStateRead(conn *nats.Conn) {
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
-	beforeFailedRelease   func()
 	reconnectWaitTick     func()
 	jetStreamWatchTaken   func()
 	watchRead             func(read func() connWatch) connWatch
@@ -308,12 +307,6 @@ func (c *Client) SubjectsRereadEnded() time.Time {
 func (c *Client) afterInstallForTest(nc *nats.Conn) {
 	if c.afterInstall != nil {
 		c.afterInstall(nc)
-	}
-}
-
-func (c *Client) beforeFailedReleaseForTest() {
-	if c.beforeFailedRelease != nil {
-		c.beforeFailedRelease()
 	}
 }
 
@@ -592,6 +585,10 @@ func (s *SessionConsumers) afterStreamReadForTest(state sessionStreamState) sess
 type requeueHooks struct {
 	fault func() bool
 	hold  func(ctx context.Context) error
+}
+
+func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
+	setForTest(s, &s.recordFault, fault)
 }
 
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }

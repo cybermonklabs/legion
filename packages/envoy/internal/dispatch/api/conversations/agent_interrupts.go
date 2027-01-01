@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -108,7 +109,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), sessionID)
+	seen, err := s.SeesAgent(r.Context(), w, sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -158,7 +159,9 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
 		core.OutsideWriteMayStand(ctx)
-		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
+		s.answerStop(ctx, w, r, sessionID, func() {
+			writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
+		})
 		return
 	case err != nil:
 		cause = "transport"
@@ -169,7 +172,9 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		cause = "unreadable"
 		core.OutsideWriteMayStand(ctx)
-		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
+		s.answerStop(ctx, w, r, sessionID, func() {
+			writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
+		})
 		return
 	}
 	conversationkit.PartialWriteRecipients(r.Context())
@@ -183,12 +188,24 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
 		if err != nil {
 			recordError = true
-			s.WriteHandlerError(w, r, err)
+			s.answerStop(ctx, w, r, sessionID, func() { s.WriteHandlerError(w, r, err) })
 			return
 		}
 		response.Withdrawn = &withdrawn
 	}
-	core.WriteJSON(w, http.StatusOK, response)
+	s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
+}
+
+func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
+	seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case !seen[sessionID]:
+		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
+	default:
+		answer()
+	}
 }
 
 const noStopResponder = "no session is listening for the stop request"

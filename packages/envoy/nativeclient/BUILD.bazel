@@ -19,6 +19,7 @@ go_library(
         "follows.go",
         "follows_recovery.go",
         "follows_removal.go",
+        "handover.go",
         "heartbeat.go",
         "holder.go",
         "host.go",
@@ -30,11 +31,18 @@ go_library(
         "mail_mode.go",
         "mailbox.go",
         "mailcore.go",
+        "mailhost.go",
         "mailjudge.go",
+        "mailloop.go",
+        "mailpace.go",
+        "mailwatch.go",
         "messages.go",
         "nats.go",
+        "otherboxes.go",
         "reactions.go",
+        "replaced.go",
         "session.go",
+        "sessionmail.go",
         "status.go",
         "times.go",
     ],
@@ -61,6 +69,12 @@ EVEN_FAULT_RUNS = ["TestEveryFaultRunHoldsOnTheLibraryEvenScripts"]
 
 # keep
 ODD_FAULT_RUNS = ["TestEveryFaultRunHoldsOnTheLibraryOddScripts"]
+
+# keep
+EVEN_MAIL_RUNS = ["TestEveryMailRunHoldsOnTheLibraryEvenScripts"]
+
+# keep
+ODD_MAIL_RUNS = ["TestEveryMailRunHoldsOnTheLibraryOddScripts"]
 
 # keep
 HOST_WORDS = [
@@ -116,6 +130,7 @@ go_test(
         "cases_pushes_test.go",
         "cases_reading_test.go",
         "cases_receipts_test.go",
+        "cases_restored_test.go",
         "cases_rights_test.go",
         "clock_test.go",
         "close_test.go",
@@ -130,6 +145,7 @@ go_test(
         "follows_test.go",
         "follows_tries_test.go",
         "forms_test.go",
+        "handover_test.go",
         "heartbeat_test.go",
         "holder_test.go",
         "inbox_cases_test.go",
@@ -150,10 +166,12 @@ go_test(
         "lease_rows_test.go",
         "lease_runs_test.go",
         "lease_scripts_test.go",
+        "lease_slow_test.go",
         "lease_steady_test.go",
         "lease_test.go",
         "lease_wishes_test.go",
         "lease_words_test.go",
+        "lost_watch_test.go",
         "mail_mode_test.go",
         "mailbox_test.go",
         "mailcore_loop_test.go",
@@ -162,13 +180,37 @@ go_test(
         "mailcore_recovery_test.go",
         "mailcore_routes_test.go",
         "mailcore_test.go",
+        "mailhost_test.go",
         "mailjudge_test.go",
         "nats_live_test.go",
         "orders_test.go",
+        "otherboxes_test.go",
+        "real_claims_test.go",
+        "real_restored_test.go",
+        "real_runs_test.go",
+        "real_service_test.go",
+        "replaced_test.go",
         "rights_test.go",
         "role_mail_runs_test.go",
         "searches_test.go",
         "service_test.go",
+        "session_mail_cases_test.go",
+        "session_mail_ending_test.go",
+        "session_mail_gaps_test.go",
+        "session_mail_handover_test.go",
+        "session_mail_host_test.go",
+        "session_mail_lasting_test.go",
+        "session_mail_list_test.go",
+        "session_mail_live_test.go",
+        "session_mail_order_test.go",
+        "session_mail_pace_test.go",
+        "session_mail_pauses_test.go",
+        "session_mail_plays_test.go",
+        "session_mail_replaced_test.go",
+        "session_mail_rig_test.go",
+        "session_mail_runs_test.go",
+        "session_mail_watch_test.go",
+        "session_mail_wire_test.go",
         "settling_test.go",
         "status_test.go",
         "wire_live_test.go",
@@ -176,10 +218,12 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS + MAIL_ORDERS + MORE_MAIL_ORDERS + TOPIC_ORDERS + TOPIC_ANSWERS + MORE_TOPIC_ANSWERS + LEASE_ANSWERS + LEASE_FAULTS + LEASE_ORDERS),
+        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + EVEN_MAIL_RUNS + ODD_MAIL_RUNS + HOST_WORDS + EVENT_ORDERS + MAIL_ORDERS + MORE_MAIL_ORDERS + TOPIC_ORDERS + TOPIC_ANSWERS + MORE_TOPIC_ANSWERS + LEASE_ANSWERS + LEASE_FAULTS + LEASE_ORDERS),
     ],
     data = [
+        "testdata/mailbox-stream.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-mail-runs.json",  # keep
         "//packages/contracts:fixtures/native-session-grant.json",  # keep
     ],
     deadline = 60,
@@ -189,12 +233,19 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailruns",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/roleservice/storetest",
+        "//packages/envoy/internal/sessionmailruns",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -221,6 +272,34 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ODD_FAULT_RUNS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_even_mail_runs_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(EVEN_MAIL_RUNS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_odd_mail_runs_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(ODD_MAIL_RUNS),
     ],
     deadline = 60,
     env = {"GOGC": "800"},

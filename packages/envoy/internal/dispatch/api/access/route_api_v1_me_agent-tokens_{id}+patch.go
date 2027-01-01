@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,14 +20,14 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).updateAgentTokenScopes(arg0, arg1)
 	},
-	AuthorizeStoredSuccess: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) bool {
+	AuthorizeStoredSuccess: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) ([]byte, bool) {
 		return (&Server{Server: s}).authorizeStoredAgentTokenV1(arg0, arg1, arg2)
 	},
 	GoingExempt:       core.GoingWriteNoToolYet,
 	CreatesCredential: true,
 	Successor:         core.SuccessorIs(http.MethodPatch, "/me/agent-tokens/{id}"),
-	WriteClass:        core.ScopeSessionForAPI,
-	ID:                &core.IdRoute{Reason: "a personal agent token id"},
+	WriteClass:        routing.ScopeSession,
+	ID:                &routing.IDRoute{Reason: "a personal agent token id"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.AgentToken{}, Request: updateAgentTokenScopesInput{},
 	},

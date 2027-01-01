@@ -1,0 +1,525 @@
+//go:build testhooks
+
+package rest_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	matrixAsks        = "MXASK"
+	matrixAsksPrivate = "MXASKP"
+)
+
+const (
+	matrixAskedIssue = iota + 1
+	matrixAskClosedIssue
+	matrixAskHolder
+)
+
+func matrixAskIssue(number int) string {
+	return matrixAsks + "-" + strconv.Itoa(number)
+}
+
+const matrixAskQuoted = "A passage the matrix quotes."
+
+const (
+	matrixAskReword         = "Which wording does the matrix reword?"
+	matrixAskEditActor      = "Which edit names another session?"
+	matrixAskAnswered       = "Which answer did the matrix give?"
+	matrixAskResolveOpen    = "Which ask does the matrix resolve?"
+	matrixAskResolveActor   = "Which resolve names another session?"
+	matrixAskResolveBlank   = "Which resolve gives a blank reason?"
+	matrixAskRepeated       = "Which resolve does its setter repeat?"
+	matrixAskAnotherReason  = "Which resolve gives another reason?"
+	matrixAskFollow         = "Which ask does the session follow?"
+	matrixAskFollowActor    = "Which follow names another session?"
+	matrixAskFollowed       = "Which ask does the session unfollow?"
+	matrixAskNotFollowed    = "Which ask does the session not follow?"
+	matrixAskUnfollowActor  = "Which unfollow names another session?"
+	matrixAskOnClosed       = "Which ask stands on the closed issue?"
+	matrixAskOnDeleted      = "Which ask stands on the deleted document?"
+	matrixAskOnPrivate      = "Which ask stands on the private project?"
+	matrixAskRewordSession  = "Which question by another session does the pod reword?"
+	matrixAskResolveSession = "Which question by another session does the person resolve?"
+)
+
+const matrixAskNearBound = "Near the bound: "
+
+const matrixAskResolvedReason = "The matrix settled this elsewhere."
+
+const (
+	matrixAskResolvedThenClosed  = "Which ask did its setter resolve before its issue closed?"
+	matrixAskResolvedThenDeleted = "Which ask did its setter resolve before its document went?"
+)
+
+const matrixAskBlockID = "matrix-resolved-block"
+
+const (
+	matrixAskedDocument      = "matrix-asked.md"
+	matrixAskDeletedDocument = "matrix-deleted.md"
+)
+
+func matrixAskBy(question string) map[string]string {
+	return map[string]string{"ask": "select id::text from asks where question = '" + question + "'"}
+}
+
+func matrixAskedArtifact(name string) map[string]string {
+	return map[string]string{"artifact": "select id::text from artifacts where project_key = '" + matrixAsks + "' and issue_key is null and name = '" + name + "'"}
+}
+
+var (
+	matrixAskApproval = map[string]string{"ask": "select id::text from asks where kind = 'approval' and issue_key = '" + matrixAskIssue(matrixAskHolder) + "'"}
+	matrixAskBounded  = map[string]string{"ask": "select id::text from asks where question like '" + matrixAskNearBound + "%'"}
+	matrixAskedSpec   = map[string]string{"artifact": "select id::text from artifacts where issue_key = '" + matrixAskIssue(matrixAskedIssue) + "' and is_primary"}
+	matrixAskOfBlock  = map[string]string{"ask": "select id::text from asks where block_id = '" + matrixAskBlockID + "'"}
+)
+
+var _ = registerWriteMatrixFamily(writeMatrixFamily{
+	name:    "asks",
+	private: matrixAsksPrivate,
+	public:  matrixAsks,
+	fill:    fillWriteMatrixAsks,
+	cases:   writeMatrixAsksCases,
+	tests:   []func(*testing.T){TestWriteMatrixAsks1, TestWriteMatrixAsks2},
+	unreadableTests: []func(*testing.T){
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1,
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2,
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3,
+	},
+})
+
+func TestWriteMatrixAsks1(t *testing.T) {
+	fillWriteMatrixAlone(t, "asks")
+	t.Parallel()
+	runWriteMatrix(t, "asks")
+}
+
+func TestWriteMatrixAsks2(t *testing.T) {
+	fillWriteMatrixAlone(t, "asks")
+	t.Parallel()
+	runWriteMatrix(t, "asks")
+}
+
+func TestAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
+	fillWriteMatrixAlone(t, "asks")
+	t.Parallel()
+	family := writeMatrixFamilies["asks"]
+	for _, writer := range []struct {
+		class string
+		want  model.Actor
+	}{
+		{"person-pod", model.Actor{Kind: "session", ID: apitest.BrokerTestSession}},
+		{"person-broker", model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}},
+	} {
+		t.Run(writer.class, func(t *testing.T) {
+			rig := newWriteMatrixRig(t, family, writer.class)
+			askID := func(question string) string {
+				t.Helper()
+				var id string
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from asks where question = $1`, question).Scan(&id); err != nil {
+					t.Fatalf("read the ask %q: %v", question, err)
+				}
+				return id
+			}
+			requireActor := func(what string, actor model.Actor) {
+				t.Helper()
+				if actor.Kind != writer.want.Kind || actor.ID != writer.want.ID {
+					t.Errorf("%s names %s:%s, want %s:%s", what, actor.Kind, actor.ID, writer.want.Kind, writer.want.ID)
+				}
+				if writer.want.Kind == "user" && (actor.Act == nil || actor.Act.Session != apitest.BrokerTestSession) {
+					t.Errorf("%s has acting session %+v, want %s", what, actor.Act, apitest.BrokerTestSession)
+				}
+			}
+			reworded := askID(matrixAskRewordSession)
+			targets := map[string]string{"ask": reworded}
+			policy := map[string]any{"question": "The credential rewords another session's question."}
+			apitest.RequireCall(t, "the reword", rig.MakeCall(t, rig.class, "dispatch_edit_ask", callArguments(targets, policy), nil), apitest.CallTaken())
+			requireActor("ask.edited", apitest.LatestAskEventActor(t, rig.Database, reworded, "ask.edited"))
+
+			resolved := askID(matrixAskResolveSession)
+			targets = map[string]string{"ask": resolved}
+			policy = map[string]any{"kind": "resolved", "reason": "The credential settles another session's question."}
+			for range 2 {
+				apitest.RequireCall(t, "the close and its repeat", rig.MakeCall(t, rig.class, "dispatch_resolve_ask", callArguments(targets, policy), nil), apitest.CallTaken())
+			}
+			requireActor("the stored resolution", apitest.StoredAskResolution(t, rig.Database, resolved).Actor)
+			requireActor("ask.resolved", apitest.LatestAskEventActor(t, rig.Database, resolved, "ask.resolved"))
+			asClass := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rig.Handler.ServeHTTP(w, rig.class.Request(t, r.Method, r.URL.RequestURI(), nil))
+			})
+			if count := apitest.AskEventCounts(t, asClass, matrixAskIssue(matrixAskHolder), resolved)["ask.resolved"]; count != 1 {
+				t.Errorf("the repeated close stored %d ask.resolved events, want one", count)
+			}
+		})
+	}
+	t.Run("a-hidden-v1-ask-is-read-before-person-promotion", func(t *testing.T) {
+		rig := newWriteMatrixRig(t, family, "person-broker")
+		var id string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from asks where question = $1`, matrixAskOnPrivate).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		close := func(id string) *httptest.ResponseRecorder {
+			return rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve",
+				map[string]any{"kind": "resolved", "reason": "A hidden question cannot be closed."}))
+		}
+		hidden, missing := close(id), close(writeMissingID)
+		if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("the hidden ask answered %d %s and the missing ask %d %s, want the same 404",
+				hidden.Code, hidden.Body, missing.Code, missing.Body)
+		}
+		apitest.RequireAskState(t, rig.Database, "after the hidden close", id, "open")
+	})
+}
+
+func fillWriteMatrixAsks(t *testing.T, fill writeMatrixFill) error {
+	for _, project := range []string{matrixAsks, matrixAsksPrivate} {
+		apitest.RequireTaken(t, "create project "+project, fill.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
+	}
+	for number, issue := range []map[string]any{
+		matrixAskedIssue:     {"title": "The issue the matrix opens asks on", "spec": "# Asked\n\n" + matrixAskQuoted + "\n"},
+		matrixAskClosedIssue: {"title": "The issue the matrix closes over an ask"},
+		matrixAskHolder:      {"title": "The issue whose asks the matrix edits, resolves and follows"},
+	} {
+		if number == 0 {
+			continue
+		}
+		issue["project"], issue["force"] = matrixAsks, true
+		if created := apitest.CreatedIssue(t, "file "+matrixAskIssue(number), fill.AsPerson(t, http.MethodPost, "/api/v1/issues", issue)); created.Key != matrixAskIssue(number) {
+			return fmt.Errorf("filed %s, want %s", created.Key, matrixAskIssue(number))
+		}
+	}
+	privateIssue := apitest.CreatedIssue(t, "file the private issue", fill.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": matrixAsksPrivate, "title": "The private issue an ask stands on", "force": true,
+	}))
+	open := func(path, question string) string {
+		t.Helper()
+		opened := fill.AsPerson(t, http.MethodPost, path, map[string]any{"question": question})
+		apitest.RequireTaken(t, "open "+question, opened, http.StatusCreated)
+		return apitest.DecodeBody[model.Ask](t, opened).ID
+	}
+	asks := map[string]string{}
+	for _, question := range []string{
+		matrixAskReword, matrixAskEditActor, matrixAskAnswered, matrixAskResolveOpen, matrixAskResolveActor,
+		matrixAskResolveBlank, matrixAskRepeated, matrixAskAnotherReason, matrixAskFollow, matrixAskFollowActor,
+		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor,
+	} {
+		asks[question] = open("/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", question)
+	}
+	for _, question := range []string{matrixAskRewordSession, matrixAskResolveSession} {
+		opened := apitest.SessionRequest(t, fill.handler, http.MethodPost, "/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", map[string]any{
+			"question": question, "actor": map[string]any{"kind": "session", "id": "matrix-question-author"},
+		})
+		apitest.RequireTaken(t, "open "+question+" as another session", opened, http.StatusCreated)
+	}
+	open("/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue)+"/asks", matrixAskOnClosed)
+	open("/api/v1/issues/"+privateIssue.Key+"/asks", matrixAskOnPrivate)
+	resolveFirst := func(id string) {
+		t.Helper()
+		apitest.RequireTaken(t, "resolve the ask before its owner went", fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve", map[string]any{
+			"kind": "resolved", "reason": matrixAskResolvedReason,
+		}), http.StatusOK)
+	}
+	resolveFirst(open("/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue)+"/asks", matrixAskResolvedThenClosed))
+	apitest.RequireTaken(t, "open the ask near the combined wording bound", fill.AsPerson(t, http.MethodPost, "/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", map[string]any{
+		"question": matrixAskNearBound,
+		"options": []map[string]string{{
+			"label": "Keep", "description": strings.Repeat("w", contracts.DispatchEventBodyMax-10-len(matrixAskNearBound)-len("Keep")),
+		}},
+	}), http.StatusCreated)
+	apitest.RequireTaken(t, "answer "+matrixAskAnswered, fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+asks[matrixAskAnswered]+"/answer", map[string]any{
+		"text": "The matrix answers it.", "expected_edited_at": nil,
+	}), http.StatusOK)
+	for _, question := range []string{matrixAskRepeated, matrixAskAnotherReason} {
+		apitest.RequireTaken(t, "resolve "+question, fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+asks[question]+"/resolve", map[string]any{
+			"kind": "resolved", "reason": matrixAskResolvedReason,
+		}), http.StatusOK)
+	}
+	apitest.RequireTaken(t, "follow "+matrixAskFollowed, fill.AsPerson(t, http.MethodPut, "/api/v1/asks/"+asks[matrixAskFollowed]+"/followers/"+apitest.BrokerTestSession, nil), http.StatusNoContent)
+	approved := testserver.CreateIssueDocument(t, fill.handler, matrixAskIssue(matrixAskHolder), "matrix-approval.md", "# Approval\n\nA passage the person approves.\n")
+	apitest.RequestApproval(t, fill.handler, approved.ID)
+	testserver.CreateProjectDocument(t, fill.handler, matrixAsks, matrixAskedDocument, "# Asked\n\nA document the matrix asks on.\n")
+	deleted := testserver.CreateProjectDocument(t, fill.handler, matrixAsks, matrixAskDeletedDocument, "# Deleted\n\nA document an earlier build deleted.\n")
+	open("/api/v1/artifacts/"+deleted.ID+"/asks", matrixAskOnDeleted)
+	resolveFirst(open("/api/v1/artifacts/"+deleted.ID+"/asks", matrixAskResolvedThenDeleted))
+	apitest.MarkDeleted(t, fill.database, deleted.ID, 1)
+	var holderSpec string
+	if err := fill.database.Pool.QueryRow(fill.ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, matrixAskIssue(matrixAskHolder)).Scan(&holderSpec); err != nil {
+		return err
+	}
+	apitest.RequireTaken(t, "write the block ask", fill.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+holderSpec+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#" + matrixAskBlockID + "}\nWhich block ask does the matrix resolve?\n\n- Yes: Settled\n- No: Open\n:::\n"}},
+	}), http.StatusOK)
+	testwait.Until(t, "the settlement to index the matrix's block ask", func() (int, bool) {
+		var indexed int
+		err := fill.database.Pool.QueryRow(fill.ctx, `select count(*) from asks where block_id = $1`, matrixAskBlockID).Scan(&indexed)
+		return indexed, err == nil && indexed == 1
+	})
+	apitest.RequireTaken(t, "close "+matrixAskIssue(matrixAskClosedIssue), fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue), map[string]any{"status": "done"}), http.StatusOK)
+	apitest.AccessWrite(t, fill.database, "make "+matrixAsksPrivate+" private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
+	for _, each := range writeMatrixAsksCases {
+		for name, statement := range each.lookup {
+			var id string
+			if err := fill.database.Pool.QueryRow(fill.ctx, statement).Scan(&id); err != nil {
+				return fmt.Errorf("the lookup of %s/%s's %s: %w", each.tool, each.state, name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func matrixAskFollowWant(writer apitest.CallWant, byClass map[string]apitest.CallWant) func(apitest.CredentialClass) apitest.CallWant {
+	want := matrixIssuesWant(writer, byClass)
+	return func(class apitest.CredentialClass) apitest.CallWant {
+		if class.Session == "" {
+			return apitest.CallWant{NoRoute: true}
+		}
+		return want(class)
+	}
+}
+
+var (
+	matrixFollowDottedSession = writeMatrixCase{tool: "dispatch_follow", state: "session-of-no-literal-token",
+		lookup: matrixAskBy(matrixAskFollow), want: matrixAskFollowWant(apitest.CallRefused("FOLLOWER_INPUT"), nil)}
+	matrixUnfollowBlankSession = writeMatrixCase{tool: "dispatch_unfollow", state: "session-blank-once-trimmed",
+		lookup: matrixAskBy(matrixAskFollowed), want: matrixAskFollowWant(apitest.CallRefused("FOLLOWER_INPUT"), nil)}
+)
+
+func TestAnOddFollowerSessionIsRefused(t *testing.T) {
+	fillWriteMatrixAlone(t, "asks")
+	t.Parallel()
+	for _, each := range []struct {
+		session string
+		state   writeMatrixCase
+	}{{"ses_matrix.dotted", matrixFollowDottedSession}, {" ", matrixUnfollowBlankSession}} {
+		t.Run(each.state.state, func(t *testing.T) {
+			t.Parallel()
+			matrix := newWriteMatrixRig(t, writeMatrixFamilies["asks"], "person-broker")
+			caller := testserver.NewBrokerCaller(t)
+			answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+			answer.Session = each.session
+			matrix.Broker.Says("odd-session", answer)
+			matrix.class = apitest.CredentialClass{Name: "odd-session", Session: each.session, Request: func(t *testing.T, method, path string, body any) *http.Request {
+				return caller.Presenting(t, method, path, "odd-session", body)
+			}}
+			matrix.Run(t, each.state)
+		})
+	}
+}
+
+var matrixAskNotAuthor = map[string]apitest.CallWant{
+	"project-scoped": apitest.CallRefused("NOT_AUTHOR"), "shared-agent": apitest.CallRefused("NOT_AUTHOR"), "service-token": apitest.CallRefused("NOT_AUTHOR"),
+}
+
+var matrixAskPodDecision = apitest.CallRefused("PERSON_POD_TOKEN")
+
+var matrixAskOtherSession = map[string]apitest.CallWant{
+	"person-broker": apitest.CallRefused("ACTOR_SESSION_MISMATCH"), "project-scoped": apitest.CallRefused("ACTOR_SESSION_MISMATCH"),
+	"box-sign-in":  apitest.CallRefused("ACTOR_SESSION_MISMATCH"),
+	"shared-agent": apitest.CallRefused("NOT_AUTHOR"), "service-token": apitest.CallRefused("NOT_AUTHOR"),
+}
+
+var matrixAskPrivate = map[string]apitest.CallWant{
+	"browser": apitest.CallTaken(), "project-scoped": apitest.CallRefused("PROJECT_SCOPE"),
+}
+
+var writeMatrixAsksCases = []writeMatrixCase{
+	{tool: "dispatch_ask", state: "open",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, arguments: map[string]any{"question": "Which way does the matrix go?"},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_ask", state: "question-at-the-input-bound",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, arguments: map[string]any{"question": strings.Repeat("x", 998) + "\U0001F600"},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_ask", state: "question-past-the-input-bound",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, arguments: map[string]any{"question": strings.Repeat("x", 999) + "\U0001F600"},
+		want:       matrixIssuesWant(apitest.CallRefused("CAP_EXCEEDED"), nil),
+		restricted: matrixBodyBeforeTheTarget("CAP_EXCEEDED")},
+	{tool: "dispatch_ask", state: "raw-question-past-the-input-bound",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, arguments: map[string]any{"question": strings.Repeat("\r\n", 500) + "x"},
+		want:       matrixIssuesWant(apitest.CallRefused("CAP_EXCEEDED"), nil),
+		restricted: matrixBodyBeforeTheTarget("CAP_EXCEEDED")},
+	{tool: "dispatch_ask", state: "on-a-closed-issue",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskClosedIssue)}, arguments: map[string]any{"question": "Does a closed issue take a question?"},
+		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
+	{tool: "dispatch_ask", state: "anchor-of-an-empty-quote",
+		targets:   map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
+		arguments: map[string]any{"question": "Which passage is this?", "anchor": map[string]any{"artifact": "spec", "quote": ""}},
+		want:      matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil)},
+	{tool: "dispatch_ask", state: "anchored",
+		targets:   map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
+		arguments: map[string]any{"question": "Does this passage hold?", "anchor": map[string]any{"artifact": "spec", "quote": matrixAskQuoted}},
+		want:      matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_ask", state: "artifact-of-the-anchored-document",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
+		arguments: map[string]any{"question": "Does the spec's passage hold?", "artifact": "spec",
+			"anchor": map[string]any{"artifact": "matrix-no-such-document", "quote": matrixAskQuoted}},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_ask", state: "artifact-of-no-document",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
+		arguments: map[string]any{"question": "Which document holds this passage?", "artifact": "matrix-no-such-document",
+			"anchor": map[string]any{"artifact": "spec", "quote": matrixAskQuoted}},
+		want: matrixIssuesWant(targetHidden, nil)},
+	{tool: "dispatch_ask", state: "actor-of-another-session",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, arguments: map[string]any{"question": "Who asks this?"},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixIssuesWant(apitest.CallTaken(), matrixProvingSession)},
+	{tool: "dispatch_ask", state: "on-a-project-document",
+		lookup: matrixAskedArtifact(matrixAskedDocument), arguments: map[string]any{"question": "Which way does the document go?"},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_ask", state: "anchor-of-another-document",
+		lookup:    matrixAskedArtifact(matrixAskedDocument),
+		arguments: map[string]any{"question": "Which passage of the other document?", "anchor": map[string]any{"artifact": "matrix-another-document", "quote": "A passage"}},
+		want:      matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil)},
+	{tool: "dispatch_ask", state: "on-an-issue-document",
+		lookup: matrixAskedSpec, arguments: map[string]any{"question": "Which way does the issue's spec go?"},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_LINKED"), nil)},
+	{tool: "dispatch_ask", state: "on-a-deleted-document",
+		lookup: matrixAskedArtifact(matrixAskDeletedDocument), arguments: map[string]any{"question": "Does a deleted document take a question?"},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
+	{tool: "dispatch_ask", state: "on-a-private-project",
+		targets: map[string]string{"issue": matrixAsksPrivate + "-1"}, arguments: map[string]any{"question": "Which way does the private work go?"},
+		want: matrixIssuesWant(targetHidden, matrixAskPrivate)},
+
+	{tool: "dispatch_edit_ask", state: "reword",
+		lookup: matrixAskBy(matrixAskReword), arguments: map[string]any{"question": "Which wording did the matrix reword?"},
+		want: matrixIssuesWant(apitest.CallTaken(), matrixAskNotAuthor)},
+	{tool: "dispatch_edit_ask", state: "another-sessions-question",
+		lookup: matrixAskBy(matrixAskRewordSession), arguments: map[string]any{"question": "The pod reworded another session's question."},
+		want: matrixIssuesWant(apitest.CallTaken(), matrixAskNotAuthor)},
+	{tool: "dispatch_edit_ask", state: "actor-of-another-session",
+		lookup: matrixAskBy(matrixAskEditActor), arguments: map[string]any{"urgency": "high"},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixIssuesWant(apitest.CallTaken(), matrixAskOtherSession)},
+	{tool: "dispatch_edit_ask", state: "answered",
+		lookup: matrixAskBy(matrixAskAnswered), arguments: map[string]any{"urgency": "high"},
+		want: matrixIssuesWant(apitest.CallRefused("ASK_NOT_OPEN"), nil)},
+	{tool: "dispatch_edit_ask", state: "approval-request",
+		lookup: matrixAskApproval, arguments: map[string]any{"question": "Approve this other text?"},
+		want: matrixIssuesWant(apitest.CallRefused("ASK_KIND_FIXED"), nil)},
+	{tool: "dispatch_edit_ask", state: "on-a-closed-issue",
+		lookup: matrixAskBy(matrixAskOnClosed), arguments: map[string]any{"urgency": "high"},
+		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
+	{tool: "dispatch_edit_ask", state: "on-a-deleted-document",
+		lookup: matrixAskBy(matrixAskOnDeleted), arguments: map[string]any{"urgency": "high"},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
+	{tool: "dispatch_edit_ask", state: "wording-past-the-bound",
+		lookup: matrixAskBounded, arguments: map[string]any{"options": []any{map[string]any{
+			"label": "Keep", "description": strings.Repeat("w", contracts.DispatchEventBodyMax+1-len(matrixAskNearBound)-len("Keep")),
+		}}},
+		want: matrixIssuesWant(apitest.CallRefused("CAP_EXCEEDED"), matrixAskNotAuthor)},
+
+	{tool: "dispatch_edit_ask", state: "question-of-a-block-ask",
+		lookup: matrixAskOfBlock, arguments: map[string]any{"question": "Which block ask did the matrix reword?"},
+		want: matrixIssuesWant(apitest.CallAnswers(http.StatusOK, ""), matrixAskNotAuthor)},
+	{tool: "dispatch_resolve_ask", state: "another-reason-on-a-closed-issue",
+		lookup: matrixAskBy(matrixAskResolvedThenClosed), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
+		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
+	{tool: "dispatch_resolve_ask", state: "another-reason-on-a-deleted-document",
+		lookup: matrixAskBy(matrixAskResolvedThenDeleted), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
+
+	{tool: "dispatch_resolve_ask", state: "same-reason-on-a-closed-issue",
+		lookup: matrixAskBy(matrixAskResolvedThenClosed), arguments: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
+		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), map[string]apitest.CallWant{
+			"browser": apitest.CallAnswers(http.StatusOK, ""), "person-broker": apitest.CallAnswers(http.StatusOK, ""),
+			"box-sign-in": apitest.CallAnswers(http.StatusOK, ""), "writing-personal": apitest.CallAnswers(http.StatusOK, ""),
+		}), pod: new(apitest.CallRefused("ISSUE_CLOSED"))},
+	{tool: "dispatch_resolve_ask", state: "same-reason-on-a-deleted-document",
+		lookup: matrixAskBy(matrixAskResolvedThenDeleted), arguments: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), map[string]apitest.CallWant{
+			"browser": apitest.CallAnswers(http.StatusOK, ""), "person-broker": apitest.CallAnswers(http.StatusOK, ""),
+			"box-sign-in": apitest.CallAnswers(http.StatusOK, ""), "writing-personal": apitest.CallAnswers(http.StatusOK, ""),
+		}), pod: new(apitest.CallRefused("ARTIFACT_DELETED"))},
+
+	{tool: "dispatch_resolve_ask", state: "open",
+		lookup: matrixAskBy(matrixAskResolveOpen), arguments: map[string]any{"kind": "resolved", "reason": "The matrix settled it."},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_resolve_ask", state: "another-sessions-question",
+		lookup: matrixAskBy(matrixAskResolveSession), arguments: map[string]any{"kind": "resolved", "reason": "The person settled another session's question."},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_resolve_ask", state: "block-ask",
+		lookup: matrixAskOfBlock, arguments: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_resolve_ask", state: "actor-of-another-session",
+		lookup: matrixAskBy(matrixAskResolveActor), arguments: map[string]any{"kind": "retracted", "reason": "Asked in error."},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixIssuesWant(apitest.CallTaken(), matrixProvingSession)},
+	{tool: "dispatch_resolve_ask", state: "blank-reason",
+		lookup: matrixAskBy(matrixAskResolveBlank), arguments: map[string]any{"kind": "resolved", "reason": "   "},
+		want: matrixIssuesWant(apitest.CallRefused("INVALID_RESOLUTION"), nil)},
+	{tool: "dispatch_resolve_ask", state: "setter-repeat",
+		lookup: matrixAskBy(matrixAskRepeated), arguments: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
+		want: matrixIssuesWant(apitest.CallRefused("ASK_RESOLVED"), matrixPersonScoped), pod: new(apitest.CallRefused("ASK_RESOLVED"))},
+	{tool: "dispatch_resolve_ask", state: "setter-gives-another-reason",
+		lookup: matrixAskBy(matrixAskAnotherReason), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
+		want: matrixIssuesWant(apitest.CallRefused("ASK_RESOLVED"), nil)},
+	{tool: "dispatch_resolve_ask", state: "approval-request-of-another-session",
+		lookup: matrixAskApproval, arguments: map[string]any{"kind": "retracted", "reason": "Asked for in error."},
+		want: matrixIssuesWant(apitest.CallTaken(), matrixAskNotAuthor), pod: &matrixAskPodDecision},
+	{tool: "dispatch_resolve_ask", state: "on-a-closed-issue",
+		lookup: matrixAskBy(matrixAskOnClosed), arguments: map[string]any{"kind": "resolved", "reason": "The issue closed."},
+		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
+	{tool: "dispatch_resolve_ask", state: "on-a-deleted-document",
+		lookup: matrixAskBy(matrixAskOnDeleted), arguments: map[string]any{"kind": "resolved", "reason": "The document went."},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
+	{tool: "dispatch_resolve_ask", state: "on-a-private-project",
+		lookup: matrixAskBy(matrixAskOnPrivate), arguments: map[string]any{"kind": "resolved", "reason": "Settled in private."},
+		want: matrixIssuesWant(targetHidden, matrixAskPrivate)},
+	{tool: "dispatch_resolve_ask", state: "missing-ask",
+		targets: map[string]string{"ask": writeMissingID}, arguments: map[string]any{"kind": "resolved", "reason": "Settled where no ask stands."},
+		want: matrixIssuesWant(targetHidden, matrixUnreadableTarget)},
+
+	{tool: "dispatch_follow", state: "open",
+		lookup: matrixAskBy(matrixAskFollow),
+		want:   matrixAskFollowWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_follow", state: "actor-of-another-session",
+		lookup: matrixAskBy(matrixAskFollowActor),
+		added:  map[string]any{"actor": matrixOtherSession},
+		want:   matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_follow", state: "missing-ask",
+		targets: map[string]string{"ask": writeMissingID},
+		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
+	{tool: "dispatch_follow", state: "on-a-private-project",
+		lookup: matrixAskBy(matrixAskOnPrivate),
+		want:   matrixAskFollowWant(targetHidden, matrixAskPrivate)},
+
+	{tool: "dispatch_unfollow", state: "followed",
+		lookup: matrixAskBy(matrixAskFollowed),
+		want:   matrixAskFollowWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_unfollow", state: "not-followed",
+		lookup: matrixAskBy(matrixAskNotFollowed),
+		want:   matrixAskFollowWant(apitest.CallRefused("FOLLOWER_NOT_FOUND"), nil)},
+	{tool: "dispatch_unfollow", state: "actor-of-another-session",
+		lookup: matrixAskBy(matrixAskUnfollowActor),
+		added:  map[string]any{"actor": matrixOtherSession},
+		want:   matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_unfollow", state: "missing-ask",
+		targets: map[string]string{"ask": writeMissingID},
+		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
+	{tool: "dispatch_unfollow", state: "on-a-private-project",
+		lookup: matrixAskBy(matrixAskOnPrivate),
+		want:   matrixAskFollowWant(targetHidden, matrixAskPrivate)},
+}

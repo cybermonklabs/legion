@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,8 +21,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt:       core.GoingWriteNoToolYet,
 	Successor:         core.SuccessorIs(http.MethodPut, "/credential-requests/{id}/state"),
-	WriteClass:        core.ScopeDeploymentForAPI,
-	ID:                &core.IdRoute{Reason: "a credential request id"},
+	WriteClass:        routing.ScopeDeployment,
+	ID:                &routing.IDRoute{Reason: "a credential request id"},
 	ApproveOnly:       true,
 	CreatesCredential: true,
 	Shape: core.RouteShape{

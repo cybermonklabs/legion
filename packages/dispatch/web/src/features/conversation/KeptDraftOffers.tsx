@@ -6,7 +6,7 @@ import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendInterruptedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
@@ -120,7 +120,7 @@ export function KeptReplyOffer({
         note={
           refused?.refusal instanceof SendInterruptedError
             ? KEPT_REPLY_NOTE.interrupted
-            : refused?.refusal instanceof SendStoppedError
+            : endedWithoutVerdict(refused?.refusal)
               ? KEPT_REPLY_NOTE.unconfirmed
               : undefined
         }
@@ -205,7 +205,7 @@ export function KeptDraftOffers({
         <DraftOffer
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
-          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} ${offered.anchor === undefined ? "on a saved version" : `for other words: “${offered.anchor.quote}”`}. It is kept here:`}
           left={left}
           note={offered.note}
           replacement={offered.draft.replacement}

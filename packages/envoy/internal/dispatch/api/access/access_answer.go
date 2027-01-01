@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectAccessAnswerQuery struct {
@@ -29,7 +30,7 @@ func (s *Server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 		s.writeAccessError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
@@ -52,5 +53,5 @@ func (s *Server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 		answer.Held = new(standing.Held)
 		answer.AsOf = standing.AsOf
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

@@ -380,7 +380,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row := &revokeRow{name: "a personal token's revoke", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
 		row.began = time.Now()
-		revokeCall(t, a, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, "", person, http.StatusNoContent)
+		revokeCall(t, a, http.MethodDelete, "/api/v2/tokens/"+minted.ID, "", person, http.StatusNoContent)
 		row.revoked = time.Now()
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 		await(t, row)
@@ -446,7 +446,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			}
 			revokeCall(t, b, http.MethodGet, "/api/v1/whoami", "", bearer, http.StatusOK)
 			row.began = time.Now()
-			answer, err := revokeSend(a, http.MethodDelete, "/api/v2/agent-tokens/"+id, "", revoker)
+			answer, err := revokeSend(a, http.MethodDelete, "/api/v2/tokens/"+id, "", revoker)
 			row.revoked = time.Now()
 			if err != nil {
 				t.Fatalf("the administrator's revoke on A: %v", err)
@@ -483,11 +483,11 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		for how, revoker := range map[string]http.Header{"browser": other, "token": otherToken} {
 			for _, scopes := range [][]string{{model.ScopePerson}, {model.ScopeRead, model.ScopePerson}} {
 				id, bearer := mintOn(t, owner, scopes...)
-				held, err := revokeSend(a, http.MethodDelete, "/api/v2/agent-tokens/"+id, "", revoker)
+				held, err := revokeSend(a, http.MethodDelete, "/api/v2/tokens/"+id, "", revoker)
 				if err != nil {
 					t.Fatalf("the revoke of a token that holds %v, from their %s: %v", scopes, how, err)
 				}
-				absent, err := revokeSend(a, http.MethodDelete, "/api/v2/agent-tokens/"+missing, "", revoker)
+				absent, err := revokeSend(a, http.MethodDelete, "/api/v2/tokens/"+missing, "", revoker)
 				if err != nil {
 					t.Fatalf("the revoke of a missing token, from their %s: %v", how, err)
 				}

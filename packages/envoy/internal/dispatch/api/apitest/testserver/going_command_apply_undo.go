@@ -160,11 +160,16 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
+	return w.ProposeAsked(t, going.GoingRunInputForTest{Words: words}, changes...)
+}
+
+func (w CommandWitness) ProposeAsked(t *testing.T, input going.GoingRunInputForTest, changes ...agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
-	request.Proposal = &agentwire.PlanProposal{Summary: words, Changes: changes}
+	request.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: changes}
 	answer, err := client.Call(t.Context(), request)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
 		t.Fatalf("store real E4 proposal: HTTP %d %s, %v", answer.Status, answer.Body, err)

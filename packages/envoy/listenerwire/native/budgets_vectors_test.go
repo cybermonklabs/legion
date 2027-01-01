@@ -341,7 +341,7 @@ func TestCopyHeaderBound(t *testing.T) {
 		t.Errorf("the largest item encodes to %d bytes, its bound is %d", itemSize, itemMax)
 	}
 	encoded, err := native.EncodeStoredReadPage(native.StoredReadPage{
-		StreamID: longestStreamID,
+		StreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		Messages: []native.StoredReadItem{item},
 		NextSeq:  native.JSONSequenceMax,
 		Gap:      &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: native.JSONSequenceMax},

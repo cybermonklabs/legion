@@ -88,7 +88,7 @@ var ServerRelayBrokerResponseForTest = func(s *server, arg0 http.ResponseWriter,
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
-var ServerRecheckBrokerWriterForTest = func(s *server, arg0 *http.Request, arg1 apicore.Queryer, arg2 model.Actor) error {
+var ServerRecheckBrokerWriterForTest = func(s *server, arg0 *http.Request, arg1 core.Queryer, arg2 model.Actor) error {
 	return (&apiissues.Server{Server: s.Server}).RecheckBrokerWriter(arg0, arg1, arg2)
 }
 

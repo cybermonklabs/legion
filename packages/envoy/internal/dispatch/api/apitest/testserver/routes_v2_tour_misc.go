@@ -160,6 +160,10 @@ func miscTourSteps() []TourStep {
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/openapi", Internal: true, Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
+		},
+		{
 			Method: http.MethodGet, Pattern: "/search-results", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"q": {"toured issue"}}),
 		},
@@ -331,6 +335,10 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/schema", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{
@@ -349,13 +357,6 @@ func miscTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/dashboard-builds", Status: http.StatusOK,
 			Setup: asAlice(nil),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"file": apitest.TourSourceMap}, As: alice}
-			},
-			Missing: []TourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,

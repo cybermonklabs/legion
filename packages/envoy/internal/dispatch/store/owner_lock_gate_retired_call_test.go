@@ -2,13 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,9 +151,8 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 		if err == nil {
 			return pgerrcode.SuccessfulCompletion
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			return pgErr.Code
+		if refused := ReadSQLState(err).PgError(); refused != nil {
+			return refused.Code
 		}
 		return "non-PostgreSQL error"
 	}
@@ -169,9 +166,8 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 		{"retiredBuild SELECT", readState, readErr},
 		{"gate retirement", migrationState, migrationErr},
 	} {
-		var pgErr *pgconn.PgError
-		if errors.As(result.err, &pgErr) {
-			t.Logf("%s detail=%s where=%s", result.name, pgErr.Detail, pgErr.Where)
+		if refused := ReadSQLState(result.err).PgError(); refused != nil {
+			t.Logf("%s detail=%s where=%s", result.name, refused.Detail, refused.Where)
 		}
 		if result.err != nil {
 			t.Errorf("%s failed with SQLSTATE=%s: %v", result.name, result.state, result.err)

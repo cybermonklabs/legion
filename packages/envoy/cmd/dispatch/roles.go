@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/push"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,6 +43,7 @@ const (
 	jobCommentListWarm
 	jobEmbedderKeepWarm
 	jobSocketAccessRefresh
+	jobRecipientsCatchUp
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobEventWakes
@@ -65,6 +65,7 @@ const (
 	jobOwedIndexBuild
 	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
+	jobSearchPagesWarm
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -76,7 +77,6 @@ const (
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
-	jobDecisionStep
 	jobRefsFormsReconciliation
 	jobIssueAskRepair
 	jobGitHubReadsCopy
@@ -103,7 +103,6 @@ const (
 	jobSearchUpkeepRecount
 	jobSuggestionOutcomeSweep
 	jobCheckStates
-	jobLegionFacts
 	jobDeliveryChangesAge
 	jobMaintenanceSweep
 	jobDeliveryResume
@@ -145,6 +144,7 @@ var jobs = [...]struct {
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
+	jobRecipientsCatchUp:              {"recipients' catch-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
@@ -166,6 +166,7 @@ var jobs = [...]struct {
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
 	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
+	jobSearchPagesWarm:                {"search pages warm-up", workerRole, nil, []string{"search-pages-warm"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
@@ -177,7 +178,6 @@ var jobs = [...]struct {
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
-	jobDecisionStep:                   {"decision step", workerRole, nil, nil},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
@@ -193,7 +193,7 @@ var jobs = [...]struct {
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
-	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
@@ -204,7 +204,6 @@ var jobs = [...]struct {
 	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
-	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
 	jobDeliveryChangesAge:             {"delivery changes age", workerRole, nil, nil},
 	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{conversations.DeliveryResumeLease}},

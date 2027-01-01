@@ -78,7 +78,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 	})
 
-	t.Run("control: a 503 that sent nothing says bus_unanswered, not maybe_stored, and is no ErrStoreUnconfirmed", func(t *testing.T) {
+	t.Run("control: a 503 that sent nothing says not_sent, not maybe_stored, and is no ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
 		if err := send(t, "sent_nothing"); errors.Is(err, ErrStoreUnconfirmed) || !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("Dispatch's client read it as %v; want ErrUnavailable and not ErrStoreUnconfirmed", err)

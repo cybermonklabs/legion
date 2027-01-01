@@ -12,6 +12,7 @@ It names test settings it refuses at startup when they are set to a value, for e
 It ignores one that is set but empty.
 Only the tagged build reads `DISPATCH_TEST_HOLD_BOUND_DIVISOR`.
 A variable such as `DISPATCH_TEST_DATABASE_URL` is read by the tests themselves.
+The production build also refuses `DISPATCH_RERANKER=reverse`, the test reranker that reverses a full search's first 50 results without a model call; only `dispatchd-test` takes it.
 
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line ([`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_testhooks.go)).
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.

@@ -190,7 +190,7 @@ type cacheEntry struct {
 type handler struct {
 	gitDir, origin string
 	gitSpace       func() error
-	parallel       int
+	subBatches     int
 	unchanged      bool
 	mux            *http.ServeMux
 	slots          chan struct{}
@@ -216,20 +216,43 @@ type deadlineClock interface {
 }
 
 // NewHandler serves the conflict worker's API over git repositories that it keeps in gitDir and
-// fetches from origin. A parallel of 0 is GOMAXPROCS.
+// fetches from origin. A parallel of 0 or less is GOMAXPROCS.
 //
-// Questions that need one result at one time share its computation, by a flight of its own and not by
-// singleflight: the leader computes under the locks and the slot that its own goroutine holds, and a
-// waiter leaves on its own context, or computes for itself once the leader's context ended.
-// singleflight's Do would keep each waiter until the end, and its DoChan computes on a goroutine that
-// can outlive what the leader holds.
-func NewHandler(gitDir, origin string, parallel int) http.Handler {
-	return newHandler(gitDir, origin, parallel, false)
+// Questions that need one result at one time share its computation, by a flight of its own
+// (memoCache.get) and not by singleflight: the leader computes under the locks and the slot that its
+// own goroutine holds, and a waiter leaves on its own context, or computes for itself once the
+// leader's context ended. singleflight's Do would keep each waiter until the end, and its DoChan
+// computes on a goroutine that can outlive what the leader holds.
+func NewHandler(gitDir, origin string, parallel int, options ...Option) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	for _, option := range options {
+		option(h)
+	}
+	return h
 }
 
-func NewDiskGuardedHandler(gitDir, origin string, parallel int) http.Handler {
+// An Option changes a handler that NewHandler or NewDiskGuardedHandler makes.
+type Option func(*handler)
+
+// SubBatches has the handler split a request's conflict questions into at most n sub-batches
+// instead of one per comparison slot. Each sub-batch holds one slot and starts its own git
+// processes for the steps of all its questions, so fewer, larger sub-batches start fewer git
+// processes per question; a client then keeps more requests in flight to fill the slots. n of 0
+// or less keeps one sub-batch per slot.
+func SubBatches(n int) Option {
+	return func(h *handler) {
+		if n > 0 {
+			h.subBatches = n
+		}
+	}
+}
+
+func NewDiskGuardedHandler(gitDir, origin string, parallel int, options ...Option) http.Handler {
 	h := newHandler(gitDir, origin, parallel, false)
 	h.gitSpace = func() error { return checkGitVolume(h.gitDir, syscall.Statfs) }
+	for _, option := range options {
+		option(h)
+	}
 	return h
 }
 
@@ -248,13 +271,13 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	h := &handler{
 		gitDir:      dir,
 		origin:      strings.TrimRight(origin, "/"),
-		parallel:    parallel,
 		unchanged:   unchanged,
 		slots:       make(chan struct{}, parallel),
 		reviewSlots: make(chan struct{}, parallel),
 		repos:       make(map[string]*repository),
 		cache:       make(map[cacheKey]*list.Element),
 		stall:       defaultStall,
+		subBatches:  parallel,
 	}
 	h.maintenanceEnd, h.endMaintenance = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
@@ -262,6 +285,7 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
 	mux.HandleFunc("POST /v1/file-list-bases", h.fileListBases)
+	mux.HandleFunc("POST /v1/ancestry", h.ancestry)
 	mux.HandleFunc("POST /v1/review-comparison", h.reviewComparison)
 	mux.HandleFunc("POST /v1/staging", h.stage)
 	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
@@ -474,7 +498,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 	h.runBeforeBaseEntered(req)
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)
-	subBatches := min(len(prepared), h.parallel)
+	subBatches := min(len(prepared), h.subBatches)
 	baseSize := len(prepared) / subBatches
 	extra := len(prepared) % subBatches
 	var wg sync.WaitGroup
@@ -535,7 +559,7 @@ func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request
 	if len(toRunQ) == 0 {
 		return
 	}
-	repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ, func(j int, res judgeResult) {
+	repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ, req.Deadline.IsZero(), func(j int, res judgeResult) {
 		q := toRunQ[j]
 		put(toRunIdx[j], h.finalizeAnswer(cacheKeyOf(req, q), q, res))
 	})

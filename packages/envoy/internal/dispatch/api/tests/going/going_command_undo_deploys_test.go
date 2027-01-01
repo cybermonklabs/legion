@@ -91,7 +91,7 @@ func (rig undoDeployRig) stop(t *testing.T) {
 		apitest.CommandBarRuns+"/"+rig.run.ID+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
 }
 
-func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecorder, uint32) {
+func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecorder, storetest.CurrentPID) {
 	t.Helper()
 	served, handler, pid := rig.Serve(t, nil)
 	alice := testserver.HeaderCommandWitness(handler, rig.Database, served, t.Context()).Alice
@@ -124,7 +124,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	if response, early := storetest.WaitForQueuedBehind(t, guard, pid, answered); early {
 		t.Fatalf("the undo answered %d %s before it waited for its run", response.Code, response.Body)
 	}
-	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid) {
+	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid()) {
 		t.Error("while the undo waits for its run, its backend holds a deploy key")
 	}
 	recorder, recorderPID := apitest.OneConnectionStoreOn(t, rig.Database.Pool.Config())
@@ -180,7 +180,7 @@ func TestAnUndoAndACallInFlightOfItsRunBothFinish(t *testing.T) {
 		}
 		var behind bool
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (
-			select from pg_locks where not granted and $1::integer = any(pg_blocking_pids(pid)))`, pid).Scan(&behind); err != nil {
+			select from pg_locks where not granted and $1::integer = any(pg_blocking_pids(pid)))`, pid()).Scan(&behind); err != nil {
 			t.Fatal(err)
 		}
 		return behind, behind

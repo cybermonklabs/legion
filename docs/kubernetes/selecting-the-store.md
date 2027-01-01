@@ -418,7 +418,7 @@ On a fresh session the launcher writes `<transcript>.legion-saved` beside the tr
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
-This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+This save is best effort: a store that does not take it within that deadline does not get it.
 A last save that cannot save the list leaves the transcript as the save before it did.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
@@ -428,6 +428,7 @@ A Claude Code worker reports only at its Stop hook, so its newest report is olde
 
 The recreated-workspace notice reaches a Claude Code role too:
 its own MCP server (`packages/claude-envoy`) reads `LEGION_WORKSPACE_RECREATED` at start and writes the same text into the session over the bridge's inbox, once per launch, recorded beside the phase reminder's state so a restarted server does not repeat it.
+A Claude Code role that takes its tasks by command always has `LEGION_WORKSPACE_RECREATED=false`: its launcher makes the same comparison with the conversation that the run goes on with, and says it once, in front of the next prompt.
 
 The variables are a generation's, but the store a pod was created under is the pod's:
 the providers volume's session item under `postgres`, and under `cloudsql-iam` the session-proxy flags the pod's launcher container carries: three, a fourth when `impersonate_service_account` is set, and a fifth when `writer_audience` is set (`sessionStoreInPod`).
@@ -451,7 +452,8 @@ An image update does not replace kept pods, and an earlier worker binary refuses
 The setting defaults to `false`.
 Leave it off in production: the prompt and turn records can contain private data.
 
-For each Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
+A role that the pod's launcher runs has no worker shim and records no evidence.
+For each other Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
 The `composed_prompt` row has sequence `0` and holds the exact appended prompt file.
 Subsequent `agent_end` rows start at sequence `1` and hold whole RPC objects, including any child session pointers, after transport reassembly and before normalization.
 `payload` is `bytea`, and `captured_at` is the database's timestamp for the write.

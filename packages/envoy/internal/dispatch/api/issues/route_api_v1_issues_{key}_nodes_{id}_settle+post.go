@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -17,10 +18,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/nodes/{id}/state"),
 	GoingExempt: core.GoingWriteLeftOutToolCall,
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
+	WriteClass:  routing.ScopeProject,
+	ID:          &routing.IDRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: nodeStateWritten{}, Request: core.ActorInput{}, OptionalRequest: true,
-		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	WithholdsStoredSuccess: withholdsStoredNodeState,
 })

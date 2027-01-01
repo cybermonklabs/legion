@@ -64,11 +64,13 @@ func TestTheSessionOwnersBackfillTiesEachSessionTheGraphProvedToItsPerson(t *tes
 	// (migratedTemplates), which this binary has loaded already. Loading the shipped set again
 	// (shippedMigrations, pgmigrate.Load) takes about 10 s with -race, as long as the template.
 	var applied []string
-	applyAboveWith(t, st, migratedTemplates.migrations(t), sessionOwnersFromGraphVersion-1, sessionOwnersFromGraphVersion,
+	if err := applyAboveWith(context.Background(), st, migratedTemplates.migrations(t), sessionOwnersFromGraphVersion-1, sessionOwnersFromGraphVersion,
 		func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
 			applied = append(applied, migration.Name)
 			return s.applyMigration(ctx, all, migration)
-		})
+		}); err != nil {
+		t.Fatal(err)
+	}
 	if len(applied) != 1 {
 		t.Fatalf("the backfill step applied %d migrations, want the backfill alone: %q", len(applied), applied)
 	}

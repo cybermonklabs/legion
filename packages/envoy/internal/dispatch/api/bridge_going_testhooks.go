@@ -39,7 +39,7 @@ var ServerCreateGoingRequestV2ForTest = func(s *server, arg0 http.ResponseWriter
 	(&apigoing.Server{Server: s.Server}).CreateGoingRequestV2(arg0, arg1)
 }
 
-var ServerGoingCandidateReadForTest = func(s *server, arg0 context.Context, arg1 apigoing.GoingDoer, arg2 model.Actor, arg3 string, arg4 json.RawMessage) (agentwire.CallAnswer, error) {
+var ServerGoingCandidateReadForTest = func(s *server, arg0 context.Context, arg1 core.GoingDoer, arg2 model.Actor, arg3 string, arg4 json.RawMessage) (agentwire.CallAnswer, error) {
 	return (&apigoing.Server{Server: s.Server}).GoingCandidateRead(arg0, arg1, arg2, arg3, arg4)
 }
 
@@ -47,7 +47,7 @@ var ServerGoingGrantCallerOnForTest = func(s *server, ctx context.Context, q cor
 	return apigoing.Of(s.Server).GoingGrantCallerOn(ctx, q, run, budgetEnds, hold)
 }
 
-var ServerGoingPeopleCandidatesForTest = func(s *server, arg0 context.Context, arg1 apigoing.GoingDoer, arg2 string, arg3 int) (agentwire.CallAnswer, error) {
+var ServerGoingPeopleCandidatesForTest = func(s *server, arg0 context.Context, arg1 core.GoingDoer, arg2 string, arg3 int) (agentwire.CallAnswer, error) {
 	return (&apigoing.Server{Server: s.Server}).GoingPeopleCandidates(arg0, arg1, arg2, arg3)
 }
 
@@ -55,7 +55,7 @@ var ServerGoingPlanReaderForTest = func(s *server, ctx context.Context, q core.Q
 	return apigoing.Of(s.Server).GoingPlanReader(ctx, q, person)
 }
 
-var ServerGoingReadCandidatesForTest = func(s *server, arg0 context.Context, arg1 apigoing.GoingDoer, arg2 string, arg3 json.RawMessage, arg4 func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+var ServerGoingReadCandidatesForTest = func(s *server, arg0 context.Context, arg1 core.GoingDoer, arg2 string, arg3 json.RawMessage, arg4 func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	return (&apigoing.Server{Server: s.Server}).GoingReadCandidates(arg0, arg1, arg2, arg3, arg4)
 }
 
@@ -71,4 +71,8 @@ var ServerReadGoingRequestForTest = func(s *server, arg0 context.Context, arg1 s
 
 var ServerReadGoingStreamAtForTest = func(s *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]core.GoingEvent, apigoing.GoingRunState, error) {
 	return (&apigoing.Server{Server: s.Server}).ReadGoingStreamAt(arg0, arg1, arg2, arg3)
+}
+
+func ServerKeepUnchangedGoingUndoForTest(v *server, ctx context.Context, mutation *core.GoingRouteMutation) error {
+	return apigoing.ServerKeepUnchangedGoingUndoForTest(&apigoing.Server{Server: v.Server}, ctx, mutation)
 }

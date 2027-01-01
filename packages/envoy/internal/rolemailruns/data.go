@@ -5,6 +5,7 @@ package rolemailruns
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -127,18 +128,26 @@ var (
 	}
 	callName  = regexp.MustCompile(`^((claim|read|catchup|receipt|refuse|release|host|push) [ab]|heartbeat|end) [1-9][0-9]*$`)
 	stepNames = []string{
-		"start", "store", "gap", "lose_leases", "own_name", "claims_wait", "take", "let_go", "hand_back", "other_ends", "host_claim", "host_release", "host_hand_back", "rights",
-		"break", "new_session", "stop", "take_own", "end_own", "open", "crash",
+		"start", "store", "gap", "lose_mail", "lose_leases", "own_name", "claims_wait", "take", "let_go", "hand_back", "other_ends", "host_claim", "host_release", "host_hand_back", "rights",
+		"own_lease_back", "other_lease_back", "break", "new_session", "stop", "take_own", "end_own", "open", "crash",
 	}
 	rightsNames = []string{"", "full", "other", "narrow"}
 )
 
-// Read reads the shared file, and refuses a name in it that means nothing.
+//go:embed more-runs.json
+var moreRuns []byte
+
+// Read reads the shared file and adds the scripts of more-runs.json, whose steps only this player knows. It refuses a name in
+// either that means nothing.
 func Read(raw []byte) (Runs, error) {
-	var runs Runs
+	var runs, more Runs
 	if err := json.Unmarshal(raw, &runs); err != nil {
 		return runs, err
 	}
+	if err := json.Unmarshal(moreRuns, &more); err != nil {
+		return runs, err
+	}
+	runs.Scripts = append(runs.Scripts, more.Scripts...)
 	for _, f := range runs.Faults {
 		if i := slices.IndexFunc(f.On, func(kind string) bool { return !slices.Contains(faultCalls[f.Name], kind) }); i >= 0 || len(f.On) == 0 {
 			return runs, fmt.Errorf("the fault %q on %q is none that a run can bring about", f.Name, f.On)

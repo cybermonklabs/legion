@@ -9,6 +9,8 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// MergeBotCommitInvalid is a target report query that does not name a full staging commit.
+	MergeBotCommitInvalid = Condition{"merge bot commit invalid"}
 )
 
 var (

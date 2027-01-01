@@ -42,7 +42,7 @@ import (
 // pass that finds another process's batch holding it ends without waiting. No notification says that
 // the other batch ended, or that its process stopped and left its rows, so the refused worker passes
 // again after searchkit.SearchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
-// lease. With the lease, a batch takes the one advisory lock every writer of search_items and of its
+// lease. With the lease, a batch takes the one advisory lock every writer of an item's text and of the
 // counts takes before it reads (store's lockSearchItemsQuery), so it still waits behind a transaction
 // that takes that lock without the lease: a batch of the BM25 counts fill or of the search word
 // counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
@@ -68,9 +68,9 @@ import (
 // only with a batch's commit, and the worker tries again after a wait of its own that grows the same
 // way until a pass succeeds. The rows that stay keep waking the worker, so a wake inside that wait
 // starts a pass only where the queue is not as the worker read it before the batch that failed
-// (store.SearchItemsQueue): a row joined it, or another process wrote one. A pass that another
-// process's batch refused leaves both waits as they were. ctx ending is how the loop stops and is no
-// failure.
+// (store.SearchItemsQueue): a row joined it, or another process wrote one. After a read that failed
+// before a batch, any row counts as new. A pass that another process's batch refused leaves both waits
+// as they were. ctx ending is how the loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }

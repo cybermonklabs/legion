@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type Runtime interface {
@@ -41,6 +42,13 @@ type Freezer interface {
 
 type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
+// then fetches instead of waiting for its backstop. An empty branch means the repository
+// itself changed: a rename, a transfer or a new default branch.
+type RepositoryCacheNotifier interface {
+	NoteRepositoryChange(repo ghrepo.Repository, branch string)
 }
 
 type MissingCheckout interface {
@@ -79,6 +87,11 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
+
+// ErrEvictionRefused is Kubernetes refusing the eviction of a pod that is still there, by a
+// disruption budget or by the daemon's permission. The pod stands, and a later try asks again for
+// the same pod UID.
+var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
@@ -171,6 +184,19 @@ var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
+
+// PodFailure is one failed start of an issue's pod, or one pod whose launcher stopped answering (Frozen),
+// which the daemon then ends. A failure of one agent in a pod that runs is none.
+type PodFailure struct {
+	Issue string
+	// Claim is the agent whose start waited for the pod, and empty for a frozen pod and an update round.
+	Claim claim.Token
+	// Pod is the namespace and name. PodUID and Node are empty when there is no pod.
+	Pod, PodUID, Node string
+	Frozen            bool
+	At                time.Time
+	Cause             string
+}
 
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
@@ -294,8 +320,8 @@ type UnsentReportReader interface {
 }
 
 // UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
-// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
-// for five minutes, since a pod does not wait for ever for a launcher that is gone.
+// has one reason for each launcher whose reports are not in Count. It is empty again UnknownReportsBound after the
+// last moment at which a launcher of the pod could still tell.
 type UnsentReports struct {
 	Count   int
 	Unknown []string
@@ -310,6 +336,17 @@ func (u UnsentReports) Keeps(podUID string) string {
 		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
 	}
 	return ""
+}
+
+// UnknownReportsBound is how long a pod stays, or an ended launch stays open, for reports that nobody knows of: where
+// no launcher can tell of them any more, where a start needs another pod, and while the launcher of an ended process
+// is away.
+const UnknownReportsBound = 5 * time.Minute
+
+// UnansweredReportReader reads what the launcher of an ended process said of the reports that the process left
+// and that Dispatch has not answered. known is false while that launcher can still tell and has not.
+type UnansweredReportReader interface {
+	UnansweredReports(loc Locator) (count int, known bool)
 }
 
 type LaunchSessionNamer interface {
@@ -365,12 +402,6 @@ type IssueVolumeRecoveryReader interface {
 type IssueVolumeRecovery struct {
 	Kept      bool
 	BlockedBy string
-}
-
-// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
-// the issue's pod record and found no kept volume. It answers false where it could not read one.
-type IssueDiskReader interface {
-	IssueDiskEndsWithPod(issue string) bool
 }
 
 type GatewayClassWriter interface {
@@ -433,10 +464,8 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }
@@ -633,6 +662,10 @@ type OrderProcessStart func(ctx context.Context, issue string, revoke func(conte
 type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
+
+// ErrReportsWait says that the launcher starts no run yet, because Dispatch has not answered a report that the
+// run before saved. Only the login of that run can send it, and the next run ends that login.
+var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
 
 var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
 

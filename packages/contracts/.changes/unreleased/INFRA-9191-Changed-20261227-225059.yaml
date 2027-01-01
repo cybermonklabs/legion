@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The OpenAPI entry for `POST /api/v2/session-moves/assign` lists `SESSION_MOVE_SOURCE_REGISTERED` (409) in its `x-refusal-codes`, and its description says when Dispatch answers it: a legacy move whose source session still has an Envoy registration. `schemas/dispatch-openapi-v2/components/x-refusal-codes/` gains the code.
+time: 2026-12-27T22:50:59Z
+custom:
+  Issue: INFRA-9191

@@ -123,7 +123,6 @@
 ["TestAViewerWhoSeesARowWritesIt"]	300
 ["TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession"]	300
 ["TestAWriteToAHiddenRowAnswersAsMissing"]	300
-["TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
 ["TestAfterWithMaxCharsIs400"]	300
 ["TestAgentTokensArePrivateRevocableAndAttributeSessionWrites"]	300
 ["TestAnAcceptanceListsOnlyThePublicChild"]	300
@@ -186,8 +185,6 @@
 ["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
 ["TestRevokingAReadOnlyPersonalTokenEndsIt"]	300
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
-["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
-["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300
 ["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300
 ["TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens"]	300

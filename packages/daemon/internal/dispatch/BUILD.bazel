@@ -24,6 +24,7 @@ go_library(
         "read_failure.go",
         "replies.go",
         "report.go",
+        "role_failures.go",
         "task_launch_end.go",
         "task_wait.go",
         "task_workflow.go",
@@ -122,6 +123,7 @@ go_test(
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/steprecord",
     ],
 )
@@ -156,6 +158,12 @@ go_test_part(
     deadline = 55,
     services = [],
     shared = True,
+)
+
+# keep
+exports_files(
+    ["api_calls_test.go"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/legion:__pkg__"],
 )
 
 # keep

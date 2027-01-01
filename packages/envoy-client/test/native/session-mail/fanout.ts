@@ -7,14 +7,26 @@ import {
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
 import { contentOf, wireOf } from "./copies";
-import { hadRow, isRowLost, listsWithoutRow, nextRow, readThrough, taken } from "./fanout-log";
+import {
+  hadRow,
+  isRowLost,
+  listsWithoutRow,
+  nextRow,
+  passedFor,
+  readThrough,
+  taken,
+} from "./fanout-log";
+import { follow } from "./handover-view";
 import type { Ledger } from "./ledger";
 import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
 import { RETAIN_MS } from "./recovery-view";
-import type { Delivery, Entry, FanoutRow, Message } from "./types";
+import type { Delivery, Entry, FanoutRow, LogEntry, Message } from "./types";
 
 const bytes = new TextEncoder();
+
+/** @internal Topics are not copied for a replaced session, and its direct mail goes to the one that reads for it. */
+const DIRECT = "notifications.agent.";
 
 interface FanoutLoss {
   readonly last_lost_log_seq?: bigint;
@@ -37,6 +49,7 @@ export class Fanout {
       project: input.project ?? "ACME",
       kind: input.kind ?? "message",
       isDamaged: input.isDamaged ?? false,
+      ...(input.isInstruction === undefined ? {} : { isInstruction: input.isInstruction }),
       first_at: clock.now(),
       log_id: state.log.id,
       log_seq: growLog(state, clock.now()),
@@ -44,15 +57,22 @@ export class Fanout {
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
+      ...(input.event === undefined ? {} : { event: input.event }),
     };
     state.log.entries.push({ kind: "message", session, message });
     this.read();
     return this.#copyOf(session, message.id);
   }
 
+  /** @internal The mailbox into which mail for this session goes: that of the session at the end of its handovers, or its own. */
+  #mailboxOf(session: string): string {
+    const { back, fanout } = this.ledger.state;
+    return follow(session, (at) => (back.has(at) ? undefined : fanout.rows.get(at))).end ?? session;
+  }
+
   #copyOf(session: string, id: string): Entry | undefined {
-    return this.ledger
-      .entries(session)
+    return [session, this.#mailboxOf(session)]
+      .flatMap((name) => this.ledger.entries(name))
       .find((entry) => entry.type === "copy" && entry.message.id === id);
   }
 
@@ -63,9 +83,8 @@ export class Fanout {
    * takes time from the list that the row names: an entry of the same write can only raise it. How late it reads changes nothing:
    * what held when a message was stored decides on it. */
   read(): void {
-    const { log, records, fanout, settings } = this.ledger.state;
+    const { log, fanout, settings } = this.ledger.state;
     if (settings.isFanoutHeld) return;
-    const now = this.ledger.clock.now();
     const isNew = fanout.place.log_id !== log.id;
     const from = readThrough(fanout, log);
     const before = new Map(fanout.rows);
@@ -75,24 +94,11 @@ export class Fanout {
         row.writtenAt = Math.max(row.writtenAt, read.entry.writtenAt);
     }
     for (const read of log.entries) {
-      const row = fanout.rows.get(read.session);
-      if (read.kind === "message") {
-        const { message } = read;
-        if (message.log_seq > from && this.#copyOf(read.session, message.id) === undefined)
-          this.copy(read.session, message);
-      } else if (isNew || read.entry.log_seq > from) {
-        const own = before.get(read.session);
-        const next = isNew
-          ? taken(read.entry, records, row?.isGapDue)
-          : nextRow(row, read, { log, records }, now);
-        if (own?.write_id === next.write_id) next.writtenAt = own.writtenAt;
-        const hasMail = this.ledger
-          .entries(read.session)
-          .some((entry) => !this.ledger.expired(entry));
-        const isLost = row === undefined && isRowLost(fanout, log, read.entry, hasMail);
-        fanout.rows.set(read.session, next);
-        if (isLost) this.gap(read.session, { reason: "row_lost", since: now - RETAIN_MS });
-      }
+      if (fanout.behind.has(read.session)) continue;
+      if (
+        read.kind === "message" ? read.message.log_seq > from : isNew || read.entry.log_seq > from
+      )
+        this.#take(read, before.get(read.session), isNew);
     }
     if (isNew || log.last > from)
       fanout.place = {
@@ -101,6 +107,44 @@ export class Fanout {
         log_seq: log.last,
         log_at: log.lastAt ?? fanout.place.log_at,
       };
+  }
+
+  /** @internal One entry of the log. `before` is the session's row from before this reading, which keeps its time. */
+  #take(read: LogEntry, before: FanoutRow | undefined, isNewLog: boolean): void {
+    const { log, records, fanout } = this.ledger.state;
+    const { session } = read;
+    if (read.kind === "message") {
+      if (this.#copyOf(session, read.message.id) === undefined) this.copy(session, read.message);
+      return;
+    }
+    const now = this.ledger.clock.now();
+    const row = fanout.rows.get(session);
+    const next = isNewLog
+      ? taken(read.entry, records, row?.isGapDue)
+      : nextRow(row, read, { log, records }, now);
+    if (before?.write_id === next.write_id) next.writtenAt = before.writtenAt;
+    const hasMail = this.ledger.entries(session).some((entry) => !this.ledger.expired(entry));
+    const isLost = row === undefined && isRowLost(fanout, log, read.entry, hasMail);
+    fanout.rows.set(session, next);
+    if (isLost) this.gap(session, { reason: "row_lost", since: now - RETAIN_MS });
+  }
+
+  /** @internal Fan-out falls behind for one session, or copies what it owes this session since then. */
+  hold(session: string, isHeld: boolean): void {
+    const { log, fanout } = this.ledger.state;
+    if (isHeld) {
+      const { log_id, log_seq } = fanout.behind.get(session) ?? fanout.place;
+      fanout.behind.set(session, { log_id, log_seq });
+      return;
+    }
+    const from = passedFor(fanout, log, session);
+    const before = fanout.rows.get(session);
+    fanout.behind.delete(session);
+    for (const read of log.entries) {
+      const at = read.kind === "list" ? read.entry.log_seq : read.message.log_seq;
+      if (read.session === session && at > from && at <= fanout.place.log_seq)
+        this.#take(read, before, false);
+    }
   }
 
   /** @internal A store that came back needs rows for the lists already passed before its place is used. A row that this bucket had
@@ -137,8 +181,13 @@ export class Fanout {
       row !== undefined &&
       row.since < message.since &&
       row.list.came_by === this.ledger.state.cameBy.get(session) &&
-      message.first_at - row.writtenAt < RETAIN_MS;
-    return isWanted ? this.#copyBy(row, session, message) : undefined;
+      message.first_at - row.writtenAt < RETAIN_MS &&
+      !this.ledger.state.back.has(session) &&
+      (row.handover === undefined || message.origin_subject.startsWith(DIRECT));
+    if (!isWanted) return undefined;
+    const mailbox = this.#mailboxOf(session);
+    const reader = this.ledger.state.fanout.rows.get(mailbox) ?? row;
+    return this.#copyBy(reader, mailbox, message);
   }
 
   #copyBy(row: FanoutRow, session: string, message: Message): Entry {

@@ -133,7 +133,8 @@ _DIAGNOSTIC_SOURCES = frozenset((
     "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
     "judge_prompt", "set judge", "stored second judge",
     "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
-    "--leave-out-cases", "--model-under-test", "--read-pace", "--second-judge", "--show-prompt",
+    "--asked-items", "--leave-out-cases", "--left-out-items", "--model-under-test", "--read-pace",
+    "--second-judge", "--show-prompt",
     "DISPATCH_TOKEN_FILE", "INFRA-8556/ruling-search-cases.json@1",
 ))
 _DIAGNOSTIC_SOURCE_SHAPE = re.compile(
@@ -147,6 +148,10 @@ bearer file is empty
 cannot read bearer file
 cannot read local set
 cannot read saved run
+cannot read the file
+names an item that was not asked
+needs --asked-items
+needs --left-out-items
 cannot show a held-out prompt
 could not list artifacts
 could not read frozen set
@@ -164,6 +169,7 @@ expected a query id and item key in pair
 expected a saved run header with mode and set_version
 expected a unique nonempty case ID and at least one wording
 expected a unique query id
+expected an item key
 expected an integer score from 0 to 3
 expected an object with a cases list
 expected ISSUE/FILE@VERSION
@@ -491,13 +497,17 @@ def _meta(line, faults):
     return obj["meta"]
 
 
+def _invalid_gzip():
+    return with_diagnostics(SetRefused("set: invalid gzip"), Diagnostic("set", "invalid gzipped JSON Lines"))
+
+
 def read_set_header(data: bytes) -> dict:
     """Read the header alone to select a frozen artifact before validating its rows."""
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
             line = stream.readline()
     except _GZIP_ERRORS as error:
-        raise SetRefused("set: invalid gzip") from error
+        raise _invalid_gzip() from error
     faults = []
     meta = _meta(line, faults)
     if faults:
@@ -510,7 +520,7 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     try:
         lines = iter(gzip.decompress(data).splitlines())
     except _GZIP_ERRORS as error:
-        raise SetRefused("set: invalid gzip") from error
+        raise _invalid_gzip() from error
     faults = []
     meta = _meta(next(lines, b""), faults)
     for name in _HEADER_FIELDS:

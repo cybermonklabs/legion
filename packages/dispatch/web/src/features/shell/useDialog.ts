@@ -17,9 +17,14 @@ import {
   focusLossOwnerOf,
   focusLost,
   focusOnPressLandingFrom,
+  registerDialogOpener,
   returnFromPlaceOf,
 } from "../../components/focus-place";
-import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
+import {
+  dialogOwnsFocus,
+  EnclosingPanel,
+  tellPanelsDialogOpens,
+} from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
 import {
   DIALOG_SCOPE,
@@ -35,7 +40,6 @@ export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 export const READING_PANE_QUERY = "(min-width: 80rem)";
-export const TOUCH_QUERY = "(any-pointer: coarse)";
 export const INBOX_SPLIT_WIDTH = 1024;
 export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
 export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
@@ -237,6 +241,7 @@ function recordOpening(
   if (container === null) {
     return record;
   }
+  registerDialogOpener(container, () => record.giveBackTo?.element ?? null);
   if (!dialogOwnsFocus(container, active)) {
     const named = initialFocusRef?.current;
     if (named != null && takesLetters(named)) {
@@ -443,6 +448,7 @@ export function usePackageDialog({
   restoreFocusTo,
 }: PackageDialogOptions): PackageDialogHandle {
   const away = !useContext(PanelShown);
+  const enclosing = useContext(EnclosingPanel);
   const [popup, setPopup] = useState<HTMLElement | null>(null);
   const container = away ? null : popup;
   const containerRef = useRef(container);
@@ -459,6 +465,11 @@ export function usePackageDialog({
   useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
 
   const focusRecord = useRef<FocusRecord | null>(null);
+
+  useLayoutEffect(
+    () => (container === null ? undefined : enclosing?.(container)),
+    [container, enclosing]
+  );
 
   useLayoutEffect(() => {
     if (container === null) {

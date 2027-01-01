@@ -36,9 +36,9 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   NOT_OWNER_NAME,
   settingsFieldLabel,
@@ -83,6 +83,12 @@ export function ProjectsSection(): ReactNode {
       })
     );
   };
+  const createFailure = writeFailure(
+    createProject,
+    "the new project",
+    "made",
+    apiErrorMessage(createProject.error, "Couldn't create the project.")
+  );
 
   return (
     <section aria-labelledby="projects-heading">
@@ -216,11 +222,12 @@ export function ProjectsSection(): ReactNode {
           {createProject.isError ? (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(createProject, "the new project", "made") ??
-                  apiErrorMessage(createProject.error, "Couldn't create the project.")
+                message={createFailure.message}
+                onRetry={
+                  createFailure.retryable
+                    ? () => projectSubmitGuard.retryLast(createProject)
+                    : undefined
                 }
-                onRetry={() => projectSubmitGuard.retryLast(createProject)}
                 retrying={createProject.isPending}
               />
             </div>
@@ -347,9 +354,8 @@ function useProjectSettingWrite<TValue, TRows>({
     refusal:
       error === null
         ? null
-        : error instanceof SendStoppedError
-          ? stoppedWriteNote(what, "saved", { method, stopped: error })
-          : apiErrorMessage(error, `Couldn't update ${what}.`),
+        : (stoppedNote({ error, method }, what, "saved") ??
+          apiErrorMessage(error, `Couldn't update ${what}.`)),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
         | SettingSave<TValue>

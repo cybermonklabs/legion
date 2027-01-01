@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -48,6 +48,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
+	var err error
+	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
@@ -67,7 +70,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectRoleDelivery(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
-	var err error
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
 	boot = collectBootInvocationsFeatures(env, boot, problems)
@@ -96,6 +98,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
+	boot = collectBootSearchReranker(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
 	collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
@@ -120,25 +123,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	return collectBootAgentsFeatures(env, boot, problems)
 }
 
-func strictOnOffSetting(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
-	}
-}
-
 func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
-	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
-	switch boot.RoleDelivery {
-	case roleDeliveryListener:
+	var err error
+	if boot.RoleDelivery, err = envconf.RoleDelivery(env.lookup); err != nil {
+		problems.invalid(roleDeliverySetting, err)
 		return
-	case roleDeliveryService:
-	default:
-		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
+	}
+	if boot.RoleDelivery == roleDeliveryListener {
 		return
 	}
 	if boot.NATSDisabled {

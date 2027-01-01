@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,10 +34,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and " +
 			"approve scopes.",
 		Handler:  (&Server{Server: s}).createAgentTokenV2,
-		Resource: "agent-tokens", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:              core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createAgentTokenInput{}},
+		Resource: "agent-tokens", Kind: routing.KindCollection, Key: "{id}",
+		Body:              routing.RequestBody{Kind: routing.BodyJSON, Type: createAgentTokenInput{}},
 		Shape:             core.RouteShape{Status: http.StatusCreated, Response: CreateAgentTokenResponse{}},
-		Scope:             core.ScopeSessionForAPI,
+		Scope:             routing.ScopeSession,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, tokenScopesInvalidRefusal, tokenProjectsRefusal, tokenProjectsMissing,
@@ -44,6 +45,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

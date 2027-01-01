@@ -217,8 +217,8 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	if err := conn.FlushWithContext(readCtx); err != nil {
 		t.Fatal(err)
 	}
-	p.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
-	p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
+	p.call(t, http.MethodPost, "/api/v2/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
+	p.call(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
 	priority := waitForStreamCheckSettlement(t, database, "", "priority.updated")
 	if priority.attempts != 0 || priority.failure != nil {
 		t.Errorf("priority was not settled without a send: %+v", priority)
@@ -333,7 +333,7 @@ func readStreamCheckEvent(t *testing.T, database *store.Store, issue, kind strin
 	var row streamCheckEvent
 	if err := database.Pool.QueryRow(t.Context(), `
 		select id, published_at, attempt_count, publish_error, coalesce((payload ->> 'pending')::boolean, false)
-		from events where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
+		from event_delivery where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
 		Scan(&row.id, &row.published, &row.attempts, &row.failure, &row.pending); err != nil {
 		t.Fatalf("read %s event for %q: %v", kind, issue, err)
 	}

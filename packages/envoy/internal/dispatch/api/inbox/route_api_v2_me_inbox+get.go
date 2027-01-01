@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: meInboxAtACut},
+		Method: http.MethodGet, Pattern: "/me/inbox", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
+		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); and the counts " +
@@ -29,11 +30,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by " +
 			"statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
-			"live priority its issue advances, own or inherited, which an entry of no priority leaves out. Entries " +
-			"are newest first by at, ids breaking ties; total counts the entries the query keeps. Dispatch-As-Of " +
-			"gives the time of the answer.",
+			"live priority its issue advances, its own or one inherited through issues that the caller reads, which an " +
+			"entry of no priority leaves out. Entries are newest first by at, ids breaking ties; total counts the " +
+			"entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
-		Resource: "inbox", Kind: core.KindReportForAPI,
+		Resource: "inbox", Kind: routing.KindReport,
 		Query: meInboxQuery{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: MeInbox{},

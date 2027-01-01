@@ -395,7 +395,7 @@ func TestAReaperCountsFromTheRecordItJudged(t *testing.T) {
 		t.Fatalf("store the newer record: %v", err)
 	}
 	clock.Advance(3 * time.Minute)
-	if candidates := registry.goneCandidates(clock.Now()); len(candidates) != 1 || candidates[0].revision != 0 || candidates[0].lastSeen >= judged {
+	if candidates := registry.goneCandidates(clock.Now()); len(candidates) != 1 || candidates[0].revision != 0 || candidates[0].entry.UpdatedAt >= judged {
 		t.Fatalf("UNKNOWN: the round's candidates are %+v; want one of an older record than %d, with no revision", candidates, judged)
 	}
 	if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {

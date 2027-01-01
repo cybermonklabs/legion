@@ -64,7 +64,7 @@ func TestAParentStartsNoWorkerForATaskBoundToItsChild(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	delegated := dispatch.WorkflowTask{ID: bound, Role: "implementer", ChildIssue: child, Needs: []string{}, Merges: new(false)}
 	work := dispatch.WorkflowTask{ID: local, Role: "reviewer", Agent: "local-worker", Needs: []string{}}

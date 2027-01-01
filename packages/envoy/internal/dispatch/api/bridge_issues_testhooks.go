@@ -12,17 +12,21 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+type CheckInViewForTest = checkInView
+
+type CheckInReminderViewForTest = checkInReminderView
+
+type SessionCheckInViewForTest = sessionCheckInView
 
 type IssueStreamFieldsForTest struct {
 	Reader *apiissues.IssueBlock
@@ -39,8 +43,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var ServerAskUsesForTest = func(s *server) *asking.Asks { return conversationkit.Of(s.Server).AskUses() }
-
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
 	return apiissues.ServerConfiguredNewIssueForTest(&apiissues.Server{Server: v.Server}, r)
 }
@@ -48,8 +50,6 @@ func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueS
 func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return apiissues.ServerDeleteNewIssueSettingsFuncForTest(&apiissues.Server{Server: v.Server})
 }
-
-var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
 var ServerFinishIssueListingForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *core.RouteRoster) bool {
 	return (&apiissues.Server{Server: s.Server}).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
@@ -84,6 +84,10 @@ var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q 
 }
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
+
+func ServerPublishPendingRankOrdersForTest(v *server, ctx context.Context) {
+	apiissues.ServerPublishPendingRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)
+}
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)
@@ -132,8 +136,6 @@ var ServerScanIssueSummariesForTest = func(s *server, arg0 context.Context, arg1
 var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, arg1 []displaymodel.IssueSummary) {
 	(&apiissues.Server{Server: s.Server}).ShapeComponentsReasons(arg0, arg1)
 }
-
-var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
 	return issuekit.Of(s.Server).WriteIssue(ctx, call)

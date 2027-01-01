@@ -1,13 +1,22 @@
 import { DisclosureButton } from "@legion/design/ui";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ownStopOf } from "../../components/focus-place";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { placeInView } from "../doc/readers-place";
 import { useCardStack } from "./card-stack";
-import { marginReplySendKey } from "./margin-context";
+import { useMarginHeldReplyIds } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import { cardInMargin } from "./useCardHold";
 import type { CommentActionFailure } from "./useCommentActionQueue";
@@ -18,6 +27,7 @@ import {
   type Thread,
   threadMarkId,
 } from "./useMarginItems";
+import { useListedReplies } from "./useMarginReply";
 
 interface ThreadListProps {
   actionFailures: ReadonlyMap<string, CommentActionFailure>;
@@ -86,6 +96,36 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 
 const threadKey = (thread: Thread): string => thread.key;
 
+interface LeftReplyBox {
+  readonly direction: HTMLTextAreaElement["selectionDirection"];
+  readonly end: number;
+  readonly post: string;
+  readonly start: number;
+}
+
+function useReplyBoxHandOff(list: RefObject<HTMLElement | null>): RefCallback<HTMLElement> {
+  const handOn = useHandOn(({ direction, end, post, start }: LeftReplyBox) => {
+    const box = list.current?.querySelector<HTMLTextAreaElement>(
+      `[data-thread-reply-editor="${CSS.escape(post)}"] textarea`
+    );
+    box?.setSelectionRange(start, end, direction);
+    return box;
+  });
+  return useCallback(
+    (element: HTMLElement | null) => {
+      if (element === null) return undefined;
+      return () => {
+        const box = element.querySelector("textarea");
+        const post = element.firstElementChild?.getAttribute("data-thread-reply-editor");
+        if (box === null || post == null || !element.contains(document.activeElement)) return;
+        const { selectionDirection: direction, selectionEnd: end, selectionStart: start } = box;
+        handOn({ direction, end, post, start });
+      };
+    },
+    [handOn]
+  );
+}
+
 export function ThreadList({
   actionFailures,
   artifactSlug,
@@ -113,6 +153,16 @@ export function ThreadList({
   threads,
   viewerLogin,
 }: ThreadListProps): ReactNode {
+  const expandedThread = useMemo(
+    () =>
+      expandedThreadKey === undefined
+        ? undefined
+        : [...threads, ...resolvedThreads].find((thread) => thread.key === expandedThreadKey),
+    [expandedThreadKey, resolvedThreads, threads]
+  );
+  const replyIn = useListedReplies(expandedThread, useMarginHeldReplyIds());
+  const list = useRef<HTMLDivElement>(null);
+  const replyBoxMoved = useReplyBoxHandOff(list);
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
@@ -128,7 +178,6 @@ export function ThreadList({
     anchorElementFor
   );
 
-  const list = useRef<HTMLDivElement>(null);
   const [arrived, setArrived] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (arrived !== null) placeInView(arrived, { block: "nearest" });
@@ -139,34 +188,42 @@ export function ThreadList({
       list.current === null || key === undefined ? null : cardInMargin(list.current, key);
     if (moved === null) return undefined;
     setArrived(moved);
-    return ownStopOf(moved);
+    return moved.contains(document.activeElement) ? undefined : ownStopOf(moved);
   });
 
-  const card = (thread: Thread, composerClassName?: string) => (
-    <ThreadCard
-      actionFailure={actionFailures.get(thread.key)}
-      artifactSlug={artifactSlug}
-      composerClassName={composerClassName}
-      expanded={expandedThreadKey === thread.key}
-      editingCommentId={editingCommentId}
-      savingCommentEditId={savingCommentEditId}
-      onEditingChange={onEditingChange}
-      hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
-      isClosed={isClosed}
-      key={thread.key}
-      onAction={onAction}
-      onEdit={onEdit}
-      onRetryAction={onRetryAction}
-      onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
-      onToggle={() => onToggle(thread.key)}
-      owner={owner}
-      selected={selectedItemId === thread.key}
-      pendingAction={pendingActionIds.has(thread.key)}
-      replyMutationKey={marginReplySendKey(thread.key)}
-      thread={thread}
-      viewerLogin={viewerLogin}
-    />
-  );
+  const card = (thread: Thread, composerClassName?: string) => {
+    const expanded = expandedThreadKey === thread.key;
+    const reply = replyIn(thread);
+    return (
+      <ThreadCard
+        actionFailure={actionFailures.get(thread.key)}
+        artifactSlug={artifactSlug}
+        composerClassName={composerClassName}
+        expanded={expanded}
+        editingCommentId={editingCommentId}
+        savingCommentEditId={savingCommentEditId}
+        onEditingChange={onEditingChange}
+        hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
+        isClosed={isClosed}
+        key={thread.key}
+        onAction={onAction}
+        onEdit={onEdit}
+        onRetryAction={onRetryAction}
+        onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
+        onToggle={() => {
+          if (!expanded && reply.post !== undefined) reply.open(reply.post.id);
+          onToggle(thread.key);
+        }}
+        owner={owner}
+        selected={selectedItemId === thread.key}
+        pendingAction={pendingActionIds.has(thread.key)}
+        reply={reply}
+        replyBoxRef={replyBoxMoved}
+        thread={thread}
+        viewerLogin={viewerLogin}
+      />
+    );
+  };
 
   const inPlace = (thread: Thread, drawn: ReactNode = card(thread)) => (
     <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>

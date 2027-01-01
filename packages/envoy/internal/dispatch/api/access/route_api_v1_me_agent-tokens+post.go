@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,7 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	CreatesCredential: true,
 	AnswerHoldsSecret: true,
 	Successor:         core.SuccessorIs(http.MethodPost, "/me/agent-tokens"),
-	WriteClass:        core.ScopeSessionForAPI,
+	WriteClass:        routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: CreateAgentTokenResponse{}, Request: createAgentTokenInput{},
 	},

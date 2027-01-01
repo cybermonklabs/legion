@@ -530,26 +530,26 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
 // with no event, and its private project's access as the access package stores it. SmallAccessTree
-// holds the same over 403 issues.
+// holds the same over 403 issues, and TinyAccessTree over 93 issues 4 levels deep.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []struct {
-		profile         Profile
-		issues, private int
-	}{{AccessTree, accessTreeIssues, 100}, {SmallAccessTree, smallAccessTreeIssues, 40}} {
+		profile                Profile
+		issues, depth, private int
+	}{{AccessTree, accessTreeIssues, 6, 100}, {SmallAccessTree, smallAccessTreeIssues, 6, 40}, {TinyAccessTree, tinyAccessTreeIssues, 4, 20}} {
 		t.Run(tree.profile.String(), func(t *testing.T) {
 			t.Parallel()
-			holdsItsAccessTree(t, tree.profile, tree.issues, tree.private)
+			holdsItsAccessTree(t, tree.profile, tree.issues, tree.depth, tree.private)
 		})
 	}
 }
 
-func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
+func holdsItsAccessTree(t *testing.T, profile Profile, issues, levels, private int) {
 	t.Helper()
 	database, corpus := seeded(t, profile)
 	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, issues+3)
+	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != levels {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and %d", corpus.Root, got, depth, issues+3, levels)
 	}
 	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < private || inPrivate >= issues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
@@ -681,6 +681,9 @@ func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
 	if eventless := checkEvents(t, database, projects); eventless != 1 {
 		t.Errorf("%d issues have no event, want one", eventless)
 	}
+	if public := number(t, database, "the eventless issue in the public project", `select count(*) from issues where key = $1 and project_key = $2`, corpus.Eventless, corpus.PublicProject); public != 1 {
+		t.Errorf("%s is not an issue of %s, so not every reader can see that it has no event", corpus.Eventless, corpus.PublicProject)
+	}
 	if events := number(t, database, "the eventless issue's events", `select count(*) from events where issue_key = $1`, corpus.Eventless); events != 0 {
 		t.Errorf("%s has %d events, want none", corpus.Eventless, events)
 	}
@@ -718,7 +721,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false, nil).Scan(&sees, &restricted, &private, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {
