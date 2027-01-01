@@ -83,9 +83,9 @@ func TestACommentOnEqualTableCellsStandsOnTheCellsItWasMadeOn(t *testing.T) {
 			d.upload(t, "| Valves | yes |", "| Valves | no |")
 			return onePlaceWant{drawn: strings.Replace(drawn([]int{5, 11}), "Valves | yes", "Valves | no", 1), quote: quote(2)}
 		}},
-		{"an upload changes one of two cells side by side", []int{8, 9}, func(d *onePlaceDocument, t *testing.T) onePlaceWant {
+		{"an upload changes one of two cells side by side, and the comment is an orphan", []int{8, 9}, func(d *onePlaceDocument, t *testing.T) onePlaceWant {
 			d.upload(t, "| Valves | yes |", "| Valves | no |")
-			return onePlaceWant{drawn: strings.Replace(drawn([]int{9}), "Valves | yes", "Valves | no", 1), quote: quote(1)}
+			return onePlaceWant{drawn: strings.Replace(plain, "Valves | yes", "Valves | no", 1), quote: quote(2)}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
