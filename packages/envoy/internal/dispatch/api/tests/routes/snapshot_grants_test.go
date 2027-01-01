@@ -116,7 +116,7 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 	rig.Broker.Says(token, answer)
 	send := func() *httptest.ResponseRecorder {
 		return rig.Send(t, token, http.MethodPost, "/api/v2/projects/"+apitest.PrivateTestProject+"/delivery-rank",
-			issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{}})
+			map[string]any{"returned": []string{}, "starting": []string{}})
 	}
 	if before := send(); before.Code != http.StatusOK {
 		t.Fatalf("the rank while the token's person reads %s: %d %s, want 200", apitest.PrivateTestProject, before.Code, before.Body)
