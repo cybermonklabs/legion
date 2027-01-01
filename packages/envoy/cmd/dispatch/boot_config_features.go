@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -126,15 +127,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 func collectDeliveries(env settingValues, boot *bootConfig, problems *settingProblems) {
 	var calls bool
 	if boot.RoleDelivery, calls = deliveryValue(env, roleDeliverySetting, roleDeliveryService, *boot, problems); calls {
-		boot.RoleCaller = callerAt(roleDeliverySetting+"="+roleDeliveryService, "the role service", *boot, problems)
-		if boot.RoleCaller.MachineID != "" && bus.ListenerSpelling(boot.MachineID) != boot.MachineID {
-			problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s=%s: the NATS auth service lets an id with a slash or a backslash send to roles, but not read which roles are held", machineIDSetting, roleDeliverySetting, roleDeliveryService))
-		}
-	} else if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(boot.MachineID)); err == nil {
-		boot.RoleCaller = caller
+		requireCallerID(roleDeliverySetting+"="+roleDeliveryService, "the role service", *boot, problems)
 	}
 	if boot.SessionDelivery, calls = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems); calls {
-		callerAt(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)
+		requireCallerID(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)
+	}
+	if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(boot.MachineID)); err == nil {
+		boot.RoleCaller = caller
 	}
 }
 
@@ -153,16 +152,14 @@ func deliveryValue(env settingValues, setting, native string, boot bootConfig, p
 	return value, true
 }
 
-func callerAt(choice, asked string, boot bootConfig, problems *settingProblems) dispatchenvoy.RoleCaller {
+func requireCallerID(choice, asked string, boot bootConfig, problems *settingProblems) {
 	if boot.MachineID == "" {
 		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s: Dispatch asks %s under that id", machineIDSetting, choice, asked))
-		return dispatchenvoy.RoleCaller{}
+		return
 	}
-	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
-	if err != nil {
+	if _, err := natsgrant.RoleDispatch(boot.MachineID); err != nil {
 		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s, where it is one word with no dot: %w", machineIDSetting, choice, err))
 	}
-	return caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.

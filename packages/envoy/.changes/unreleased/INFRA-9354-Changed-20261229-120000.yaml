@@ -9,9 +9,11 @@ body: |-
   the role service cannot read who holds a role, they keep its last holder, if that session is still
   listed, and else show the route status `unknown`. A process with the `api` role now needs the role
   service as one with the `worker` role does: its `/readyz` answers `503` until NATS admits the
-  subscription that the role service's answers arrive on. An `ENVOY_MACHINE_ID` with a slash or a
-  backslash is now refused there, since the auth service lets such an id send to roles, but not read who
-  holds one.
+  subscription that the role service's answers arrive on.
+
+  For an `ENVOY_MACHINE_ID` with a slash or a backslash, Dispatch now asks the role service under the id
+  with `%2F` and `%5C` in their place, and the auth service gives it the right to do so from this release
+  on. So for such an id update the auth service before Dispatch. Messages to roles wait in between.
 
   A message to a role that the role service holds itself now ends when the role service says so: no
   session confirmed it in 72 hours, or the session refused it. Its issue then gets one comment, also
