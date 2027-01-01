@@ -136,7 +136,6 @@ sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Parent pull requests through a roll", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
-record_fixture_repository_id "$project" "$fork" "$fork_id"
 printf 'The move of a parent pull request through a roll.\n' >"$work/spec.md"
 run setup "create the issue" issue --project "$project" --title "A pull request of a fork's parent, through a roll" \
   --spec-file "$work/spec.md" --force
@@ -220,9 +219,10 @@ done
 pass control "pull request 8 moved to $parent, read via $fork, its head $fork, once only this build lives: $answer"
 
 # The installed parent: the release before keys its pull request under the fork it was read
-# through, and its own event of the parent credits nobody. Only the old server reads the stack
-# bus here, so it alone takes the event.
-start_nats
+# through, and its own event of the parent credits nobody. One process at a time holds the
+# delivery intake's lease, and the new server has held it since it started on the stack bus, so
+# the new server stops first: the old server starts alone, takes the intake and alone takes the
+# event. The new server then starts again beside it, and moves the row once the old build stops.
 start_ci_listener
 fake installed "the fake answers $parent installed (installation 2) and names $parent#10, headed at $h10 on $fork's branch $key-widget, for $fork's commit $h10" \
   'del(.[$p].installation_missing) | .[$p].pull_requests = "read"
@@ -235,13 +235,11 @@ curl -sS --max-time 60 -o "$work/requests.json" "http://127.0.0.1:$github_port/_
 parent_id="$(jq -er --arg p "$parent" '.repositories[$p].database_id | numbers' "$work/requests.json")" ||
   fail installed "read $parent's id from the fake GitHub" "$(head -c 600 "$work/requests.json")"
 readonly parent_id
+baseline_stop_pid "$new_pid"
+new_pid=""
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_E2E_NATS_URLS="$nats_url" \
   boot_server installed "the old server, again" "$OLD_SERVER_BIN"
 old_base="$base" old_pid="$server_pid"
-db installed "the live processes' commits" \
-  "select string_agg(coalesce(nullif(commit, ''), '<none>'), ' ' order by started_at) from server_processes where heartbeat_at > now() - interval '15 seconds'"
-[[ "$answer" == *" "* ]] || fail installed "two live processes" "read '$answer'"
-pass installed "two live processes of two builds: $answer"
 base="$old_base" run installed "the old server records a pass of c2 at $h10" result --issue "$key" --check c2 \
   --verdict pass --commit "$h10" --surface cli --run true \
   --observed "the old server of parent-pull-requests-roll.sh" --negative-control "$check_control"
@@ -277,6 +275,14 @@ post_github_webhook pull_request "$(python3 -c 'import uuid; print(uuid.uuid4())
 await_value installed "the old server's event of $parent#10 writes it under $parent, credited to nobody" \
   "issue= title=Fix the widget again" \
   "select coalesce((select 'issue=' || coalesce(issue_key, '') || ' title=' || coalesce(title, '') from pull_request_heads where repo = '$parent' and number = 10), 'no row of $parent#10')"
+
+DISPATCH_E2E_NATS_URLS="$nats_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s \
+  DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s boot_server installed "the new server, again" "$NEW_SERVER_BIN"
+new_pid="$server_pid" server_pid="$old_pid"
+db installed "the live processes' commits" \
+  "select string_agg(coalesce(nullif(commit, ''), '<none>'), ' ' order by started_at) from server_processes where heartbeat_at > now() - interval '15 seconds'"
+[[ "$answer" == *" "* ]] || fail installed "two live processes" "read '$answer'"
+pass installed "two live processes of two builds: $answer"
 
 baseline_stop_pid "$old_pid"
 server_pid="$new_pid"
