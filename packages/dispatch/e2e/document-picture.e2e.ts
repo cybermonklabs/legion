@@ -6,7 +6,7 @@ import { documentEditor, openSpec, paste } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-for (const count of [1000, 5000]) {
+for (const count of [5000, 10000, 20000]) {
   // SLOW(>=2s): a long document is pasted, stored and opened again.
   test(`measures how long a page takes to open ${count} pasted paragraphs`, async ({ browser }) => {
     test.setTimeout(860_000);
@@ -27,7 +27,7 @@ for (const count of [1000, 5000]) {
       told.push(`paste ${Date.now() - began} ms`);
       await expect
         .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown.includes(last), {
-          timeout: 60_000,
+          timeout: 240_000,
         })
         .toBe(true);
       await alice.close();
@@ -41,7 +41,7 @@ for (const count of [1000, 5000]) {
       const paragraphs = await documentEditor(reader).locator("p").count();
       told.push(`${whole ? "opened in" : "NOT open after"} ${Date.now() - began} ms, ${paragraphs} paragraphs`);
       told.push(
-        `authored ${await documentEditor(reader).locator("[data-proof-authored], .proof-authored, [data-proof='authored']").count()}`
+        `authored ${await documentEditor(reader).locator("span[data-proof='authored']").count()}`
       );
       if (whole) {
         await documentEditor(reader).click();
