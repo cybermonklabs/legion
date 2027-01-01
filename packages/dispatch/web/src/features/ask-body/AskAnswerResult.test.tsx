@@ -161,6 +161,20 @@ test("an approval of one document by another person names that person", async ()
   }
 });
 
+test("an approval whose document cannot be read keeps no empty row for its links", async () => {
+  const { approval_artifact: _unread, ...ask } = approvalAsk("Approve", [SPEC], "Ship it.");
+  const view = draw(ask, "bob");
+  try {
+    await waitFor(() => expect(words(part("headline"))).toBe("alice approved"));
+    const grid = part("headline").parentElement as HTMLElement;
+    expect([...grid.children]).toEqual([part("headline"), part("note"), part("when")]);
+    expect(part("note").className.split(" ")).toContain("row-start-2");
+    expect(within(band()).queryByRole("link")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a request for changes says so over both documents, keeps the note in the band and both choices under it", async () => {
   const view = draw(
     approvalAsk("Request changes", [SPEC, CHECKS], "Name the rollback path.\n\nSay who signs off.")

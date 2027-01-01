@@ -87,7 +87,12 @@ export function AskAnswerResult({
           : named === undefined
             ? ASK_RECORD_WORDS.answered
             : ASK_RECORD_WORDS.chose;
-  const links = approval === undefined ? null : <AskApprovalLink ask={ask} look="record" />;
+  const links =
+    approval === undefined ||
+    ask.approval === undefined ||
+    ask.approval_artifact === undefined ? null : (
+      <AskApprovalLink ask={ask} look="record" />
+    );
   const changing = onChangeAnswer !== undefined;
   const linksRow = links === null ? 0 : 2;
   const noteRow = note === null ? 0 : linksRow === 0 ? 2 : 3;
