@@ -526,6 +526,7 @@ trap '
       // Bazel finds the machine's own.
       ...(process.env.LOOPBACK_LIBPQ ? { LOOPBACK_LIBPQ: process.env.LOOPBACK_LIBPQ } : {}),
       LEGION_E2E_COMPOSED_BUILD: "build",
+      LEGION_E2E_DISPATCH_BETWEEN: path.join(build, "envoy-dispatch"),
       COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
     },
     cwd: dir,
@@ -1756,13 +1757,18 @@ rig_docker build`,
         ]);
         const elapsedMs = performance.now() - before;
         expect({ code, stdout }).toEqual({ code: status, stdout: "" });
-        // The runner can report incomplete cleanup rather than exceed the interrupt bound.
-        const warning = stderr.trimEnd();
-        if (warning) {
+        // The runner can report incomplete cleanup rather than exceed the interrupt bound. It also
+        // passes on the client's own stderr: the stand-in traps the signal, so where the forwarded
+        // signal ends its foreground mv, its Bash prints that job's status, such as "Terminated".
+        // The runner's warning is the one line left.
+        const jobStatus = { INT: "Interrupt", HUP: "Hangup", TERM: "Terminated" }[signalName];
+        const warnings = stderr.split("\n").filter((line) => line !== "" && line !== jobStatus);
+        if (warnings.length > 0) {
           const clientPid = readFileSync(clientFile, "utf8").trim();
-          expect(warning).not.toContain("\n");
+          expect(warnings).toHaveLength(1);
+          const [warning] = warnings;
           expect(warning).toMatch(/\bcleanup\b/i);
-          expect(warning.split(/\D+/)).toContain(clientPid);
+          expect(warning?.split(/\D+/)).toContain(clientPid);
         }
         expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
           "docker build",

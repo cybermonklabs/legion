@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -69,7 +70,7 @@ func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 	}
 	fixtureenv.Live(t)
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
-		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH")
+		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", dispatchBetweenEnv)
 	input := loadTwoTreeInputs(t)
 	if input.Server.Ref != release {
 		t.Fatalf("this import needs the %s writer, and the driver run supplies %s", release, input.Server.Ref)
@@ -99,6 +100,34 @@ func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
 	}); err != nil {
 		t.Fatalf("declare ClickHouse's durable on %s: %v", githubrateevents.Stream, err)
 	}
+}
+
+const dispatchBetweenEnv = "LEGION_E2E_DISPATCH_BETWEEN"
+
+// runReleaseBetween runs on d's database the Dispatch release that an older database needs before the candidate, until it
+// has copied the delivery state of the older events: the candidate refuses a database without that copy. It leaves d
+// stopped, with its own executable.
+func runReleaseBetween(t *testing.T, d *scratchDispatch) {
+	t.Helper()
+	own := d.binary
+	d.binary = os.Getenv(dispatchBetweenEnv)
+	d.start()
+	conn, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatalf("connect to the database of the release between: %v", err)
+	}
+	defer conn.Close(context.Background())
+	testwait.Until(t, "the release between to copy the delivery state of the older events", func() (struct{}, bool) {
+		var seeded bool
+		if err := conn.QueryRow(t.Context(), `select seeded from event_delivery_rollout`).Scan(&seeded); err != nil {
+			t.Fatalf("read whether the delivery state is copied: %v", err)
+		}
+		return struct{}{}, seeded
+	})
+	if !d.stop() {
+		t.Fatal("the release between did not stop")
+	}
+	d.binary = own
 }
 
 func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTurn) {
@@ -291,6 +320,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
+	runReleaseBetween(t, r.dispatch.scratchDispatch)
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,

@@ -57,7 +57,7 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 
 	t.Run("the batch takes its node rows in ascending (kind, id)", func(t *testing.T) {
 		lower, upper := f.nextBatch()
-		person := graphstore.Node{Kind: graphstore.KindPerson, ID: f.author}
+		person := graphstore.Node{Type: graphstore.TypePerson, ID: f.author}
 		held := []struct {
 			node    graphstore.Node
 			hold    func(t *testing.T, holder pgx.Tx, node graphstore.Node)
@@ -76,12 +76,12 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 		pid, done := f.startBatch(t)
 		for index, step := range held {
-			name := step.node.Kind + "/" + step.node.ID
+			name := step.node.Type.Kind() + "/" + step.node.ID
 			behind := f.waitForHolder(t, holders, pid, done, "the batch")
 			if behind != index {
 				waited := held[behind].node
 				t.Fatalf("the batch queued behind the holder of %s/%s while the one of %s holds a node that sorts before it: a batch takes its graph_nodes rows in ascending (kind, id), whatever order it lists them in",
-					waited.Kind, waited.ID, name)
+					waited.Type.Kind(), waited.ID, name)
 			}
 			running := seedLockStatement(t, f.database, pid)
 			locked := seedLockTables(t, f.database, pid)
@@ -107,7 +107,7 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		lower, upper := f.nextBatch()
 		holder, release := beginSeedLockHolder(t, f.database)
 		holdSeedLockTuple(t, holder, graphstore.Tuple{
-			FromKind: lower.Kind, FromID: lower.ID, Kind: graphstore.TupleAuthoredBy,
+			FromKind: lower.Type.Kind(), FromID: lower.ID, Kind: graphstore.LinkAuthoredBy,
 			ToKind: graphstore.KindPerson, ToID: f.author,
 			At: lower.MadeAt, Who: seedAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
@@ -478,13 +478,13 @@ func holdNewSeedLockNode(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	t.Helper()
 	madeBy, err := json.Marshal(node.MadeBy)
 	if err != nil {
-		t.Fatalf("encode the maker of node %s/%s: %v", node.Kind, node.ID, err)
+		t.Fatalf("encode the maker of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 	if _, err := holder.Exec(context.Background(), `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ($1, $2, $3, $4, $5, '{}'::jsonb, $6, $7::jsonb, $8)`,
-		node.Kind, node.ID, node.Supertag, node.Visibility, node.State, node.MadeAt, string(madeBy), node.SourceEvent); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", node.Kind, node.ID, err)
+		node.Type.Kind(), node.ID, node.Type.Supertag(), node.Visibility, node.State, node.MadeAt, string(madeBy), node.SourceEvent); err != nil {
+		t.Fatalf("hold the row of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 }
 
@@ -492,8 +492,8 @@ func holdSeedLockNodeRow(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	t.Helper()
 	var id string
 	if err := holder.QueryRow(context.Background(),
-		`select id from graph_nodes where kind = $1 and id = $2 for no key update`, node.Kind, node.ID).Scan(&id); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", node.Kind, node.ID, err)
+		`select id from graph_nodes where kind = $1 and id = $2 for no key update`, node.Type.Kind(), node.ID).Scan(&id); err != nil {
+		t.Fatalf("hold the row of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 }
 
@@ -506,9 +506,9 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	if _, err := holder.Exec(context.Background(), `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
-		tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.At, string(who),
+		tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.At, string(who),
 		tuple.SourceEvent, tuple.Asserted); err != nil {
-		t.Fatalf("hold the tuple %s %s/%s: %v", tuple.Kind, tuple.FromKind, tuple.FromID, err)
+		t.Fatalf("hold the tuple %s %s/%s: %v", tuple.Name(), tuple.FromKind, tuple.FromID, err)
 	}
 }
 

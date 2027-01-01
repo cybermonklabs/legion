@@ -261,6 +261,8 @@ func ServerCommentListsForTest(v *server) **core.CommentListCache { return &v.Co
 
 func ServerCommitPullsForTest(v *server) *delivery.CommitPullReads { return &v.CommitPulls }
 
+func ServerConflictHookForTest(v *server) **core.WriteConflictHook { return &v.Hooks.ConflictHook }
+
 func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossProjectWait }
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
@@ -478,7 +480,7 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
 var ServerReplayThroughForTest = func(s *server, arg0 apicontext.Context, arg1 int64, arg2 int64, arg3 time.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
-	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, model.WithSocketReader(arg0, model.ServerReader), arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerRequestReaderForTest = (*server).RequestReader
@@ -583,8 +585,16 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion) (conversations.BroadcastRead, []apimodel.Event, time.Time, error) {
-	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5)
+func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.Hooks.WriteAttemptWait }
+
+var ServerWriteAttemptsForTest = (*server).writeAttempts
+
+var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion, arg6 apicore.RecoveryHandle[apicore.BroadcastRecovery]) (conversations.BroadcastRead, []apimodel.Event, time.Time, error) {
+	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+}
+
+func ServerWriteConflictedForTest(v *server) *func(route string, err error) {
+	return &v.Hooks.WriteConflicted
 }
 
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
@@ -607,3 +617,5 @@ var V1RouteForTest = func(s *server, arg0 apicore.RouteDecl) apicore.ApiRoute {
 var WithAPIVersionForTest = withAPIVersion
 
 var WithMountedRouteForTest = withMountedRoute
+
+type WriteAttemptsAnswerForTest = writeAttemptsAnswer

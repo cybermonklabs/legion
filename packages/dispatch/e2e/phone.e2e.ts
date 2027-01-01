@@ -457,7 +457,7 @@ async function openOnAPhone(page: Page, title: string): Promise<Locator> {
 }
 
 // SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar on five screens.
-test("on a phone every button of the selection bar is in the window, and a tap on Comment opens the composer @phone @phone-only", async ({
+test("on a phone every button of the selection bar is in the window, the bar leaves the closed review panel free, and a tap on Comment opens the composer @phone @phone-only", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
@@ -471,7 +471,7 @@ test("on a phone every button of the selection bar is in the window, and a tap o
       await page.setViewportSize(screen);
       await expect
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
-        .toMatchObject({ buttons: everyButton, outOfReach: [] });
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
     }
     const lines = await actionBar(page)
       .getByRole("button")

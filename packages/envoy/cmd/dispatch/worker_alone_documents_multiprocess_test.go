@@ -64,7 +64,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
-	r.exec(`drop index issue_task_progress_rules_rule`)
+	r.exec(`drop index graph_tuples_person_nodes_in`)
 }
 
 func (r *workerAloneRig) seedKeyFill() {
@@ -177,6 +177,13 @@ func (r *workerAloneRig) checkCompaction() {
 func (r *workerAloneRig) seedVersionPass() {
 	id := r.seedDocument("version-pass", "The older version.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
+func (r *workerAloneRig) seedVersionWords() {
+	id := r.seedDocument("version-words", "A text that waits for its words.")
+	for _, table := range []string{"artifact_versions", "document_search"} {
+		r.exec(`update `+table+` set search = null where artifact_id = $1`, id)
+	}
 }
 
 func (r *workerAloneRig) seedEditNotice() {

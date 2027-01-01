@@ -229,7 +229,14 @@ func (f namedPersonFixture) CheckNamedPersonRoute(t *testing.T, version string, 
 		accept(apitest.AccessRestricted, apitest.NamedPersonAuthor, true)
 		accept(apitest.AccessRestricted, apitest.AccessOwner, true)
 		accept(apitest.AccessOwner, apitest.NamedPersonOwnerListed, true)
-		accept(apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted, false)
+		if asks := route.MentionEvent == "" && route.Path != "/issues/{id}"; asks {
+			id := openID()
+			before := f.writtenRows(t)
+			apitest.NamedPersonError(t, apitest.NamedPersonOwnerUnlisted, send(id, apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted), http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+			apitest.AssertUnchanged(t, apitest.NamedPersonOwnerUnlisted, before, f.writtenRows(t))
+		} else {
+			accept(apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted, false)
+		}
 
 		if route.MarkdownMention() {
 			for _, named := range outside {

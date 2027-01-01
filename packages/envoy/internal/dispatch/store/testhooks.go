@@ -414,7 +414,7 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -436,9 +436,9 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
 // (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
 // intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
-// pass, such as the key fill, keeps one. The shared pool's minimum, 3, is the pool its setting's
-// floor opens in every process, and the background index builds' pool is never scaled
-// (unscaledConnections).
+// pass, such as the key fill, keeps one. The shared pool's minimum is the pool its setting's floor
+// opens in every process, the floors of its two parts together, and the background index builds'
+// pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {

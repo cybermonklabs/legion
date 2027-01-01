@@ -145,6 +145,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			name    string
 			state   string
 			now     time.Time
+			anew    bool
 			blocked bool
 		}{
 			{name: "while the holder is live", state: envoy.StateLive, now: lastSeen.Add(time.Minute), blocked: true},
@@ -152,9 +153,14 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			{name: "at the last moment of the grace", state: envoy.StateUnresponsive, now: lastSeen.Add(grace), blocked: true},
 			{name: "once the silence outlasts the grace", state: envoy.StateUnresponsive, now: lastSeen.Add(grace + time.Second)},
 			{name: "once the holder is gone", state: envoy.StateGone, now: lastSeen.Add(2 * time.Hour)},
+			{name: "once the holder was gone and then claimed it anew", state: envoy.StateGone, now: lastSeen.Add(2 * time.Hour), anew: true, blocked: true},
 		} {
 			judged := unresponsiveHolder(holder, tc.state, lastSeen)
-			blocked := issuekit.ClaimBlockedByForTest(holder, contender, rule.PersonRuleForTest, judged, tc.now)
+			current := *holder
+			if tc.anew {
+				current.At = tc.now
+			}
+			blocked := issuekit.ClaimBlockedByForTest(&current, contender, rule.PersonRuleForTest, judged, tc.now)
 			if (blocked != nil) != tc.blocked {
 				t.Fatalf("%s %s: %v, want blocked=%v", rule.name, tc.name, blocked, tc.blocked)
 			}

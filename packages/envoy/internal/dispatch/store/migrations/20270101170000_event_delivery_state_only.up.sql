@@ -149,7 +149,7 @@ $$;
 create or replace view event_delivery with (security_invoker = true) as
 select e.id, e.issue_key, e.seq, e.type, e.actor, e.payload, e.notify, e.created_at, e.artifact_id, e.project_key,
        s.published_at, s.attempt_count, s.next_attempt_at, s.published_destinations, s.publish_error,
-       s.refused_destinations, s.owed_keys, s.owed_seq
+       s.refused_destinations, s.owed_keys, s.owed_seq, e.caused_by
 from events e left join event_delivery_state s on s.id = e.id;
 
 create or replace view event_delivery_outstanding with (security_invoker = true) as

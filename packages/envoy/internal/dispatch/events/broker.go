@@ -296,10 +296,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
+	args = append(args, e.Actor.CausedBy)
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+				string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
 		)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
@@ -477,7 +479,7 @@ func (a *OwnerAppender) runOwner(e model.Event) (store.Owner, bool) {
 func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) error {
 	written := slices.Clone(run)
 	types := make([]string, len(run))
-	actors, payloads := make([]string, len(run)), make([]string, len(run))
+	actors, payloads, causedBy := make([]string, len(run)), make([]string, len(run)), make([]string, len(run))
 	notify, reachesNobody := make([]bool, len(run)), make([]bool, len(run))
 	for index := range written {
 		event := &written[index]
@@ -492,7 +494,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			return err
 		}
 		types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
-		reachesNobody[index] = ReachesNobody(*event)
+		reachesNobody[index], causedBy[index] = ReachesNobody(*event), event.Actor.CausedBy
 	}
 	first := written[0]
 	owner, _ := eventOwnerLock(first)
@@ -507,16 +509,18 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 	}
 	a.batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify
-			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[]) with ordinality as run(type, actor, payload, notify, ord)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
+			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
+				string_to_array(nullif(run.caused_by, ''), ',')
+			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $9::text[])
+				with ordinality as run(type, actor, payload, notify, caused_by, ord)
 			order by run.ord
 			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
 		)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
 		select id, seq, created_at from appended order by seq
-	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
+	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody, causedBy).Query(func(rows pgx.Rows) error {
 		index := 0
 		for rows.Next() {
 			if index == len(written) {

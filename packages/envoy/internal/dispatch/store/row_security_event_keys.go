@@ -124,8 +124,11 @@ func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 		if strings.HasPrefix(read.arguments, "text[]") {
 			plan = "\nset plan_cache_mode = force_generic_plan"
 		}
-		sql.WriteString(requestReadSQL(read.function, read.parameters, read.arguments, "table (id bigint)", plan,
-			fmt.Sprintf(read.body, readable)))
+		body := fmt.Sprintf(read.body, readable)
+		if posts := directPostEventArms[read.function]; posts != "" && classes.holdDirectPosts() {
+			body += "\n  union all\n" + fmt.Sprintf(eventsWhere(posts), readable)
+		}
+		sql.WriteString(requestReadSQL(read.function, read.parameters, read.arguments, "table (id bigint)", plan, body))
 	}
 	return sql.String(), nil
 }

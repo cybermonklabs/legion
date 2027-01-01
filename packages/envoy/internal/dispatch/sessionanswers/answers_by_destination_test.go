@@ -402,13 +402,14 @@ func queryAnswerRows(database *store.Store, statement, session string, arguments
 // Scan or by a Bitmap Heap Scan of its one Bitmap Index Scan, whose Index Cond names both the
 // addressee and event_at, and events by one probe of eventsKey, but for answer_events' read
 // through askPayloadIndex and failed_receipt_ids' scan (readsTheSessionsWindow). The index read
-// must answer exactly the rows the fixture wrote for the reader in the window, one for each event
-// of a person of the five types that reached it, once, the scan must keep each of them, and the
-// probe must answer each of their events: so the read reads no row of the 4,000 events delivered
-// to other sessions in the window, none of the reader's 300 rows before it and none of the
-// earlier rows of writeEarlierNoise, and none of the agents' events or the issue.updated events
-// delivered to the reader in the window, of which the fixture holds no row. No scan of the plan
-// may read a relation without an index condition (explaintest.ScansWithoutIndexCond).
+// must answer exactly the rows the fixture wrote for the reader from an hour before the window,
+// one for each event of a person of the five types that reached it, once, the scan must keep each
+// of them, and the probe must answer each of their events: so the read reads no row of the 4,000
+// events delivered to other sessions in the window, none of the reader's 300 rows before that hour
+// and none of the earlier rows of writeEarlierNoise, and none of the agents' events or the
+// issue.updated events delivered to the reader in the window, of which the fixture holds no row.
+// No scan of the plan may read a relation without an index condition
+// (explaintest.ScansWithoutIndexCond).
 // Only the reads with command outcomes read failed receipts: each plan must scan that window once;
 // the others must not.
 //
@@ -434,8 +435,8 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	const memberVisibility = `{"person":"alice","open":true,"private":true,"sees":["AN"]}`
 	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Private work', 'bob', 'private')`)
 	f.send()
-	delivered := f.delivered(answersReader, since, f.now)
-	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
+	delivered := f.delivered(answersReader, since.Add(-time.Hour), f.now)
+	t.Logf("the fixture delivered %d events of a person of the five types to %s from an hour before the window", delivered, answersReader)
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
@@ -491,7 +492,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
 				t.Logf("%s reads event_recipients by %s and events by %s", subject, read.rows, read.events)
 				if read.index.Loops != 1 || read.index.Rows != float64(delivered) {
-					t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d rows the fixture wrote for %s in the window:\n%s",
+					t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d rows the fixture wrote for %s from an hour before the window:\n%s",
 						subject, read.index.Rows, recipientsIndex, read.index.Loops, delivered, answersReader, plan.plan)
 				}
 				if read.rows.Rows != read.index.Rows || read.rows.RowsRemovedByFilter != 0 || read.rows.RowsRemovedByIndexRecheck != 0 {
@@ -508,12 +509,13 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 }
 
-// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but the two that the rule of a direct
-// message asks whole: projects, with a row for each project, and session_projects_filled, with one at most.
+// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but three that a rule asks whole: of a
+// direct message projects, with a row for each project, and session_projects_filled, with one at most, and of what a limited
+// member wrote people, with a row for each person.
 func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
-		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled"
+		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled" || scan == "Seq Scan on people"
 	})
 	if len(unkeyed) > 0 {
 		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
@@ -522,27 +524,28 @@ func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string)
 
 // TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads at a cut
 // (cutQuery and commandCutQuery), bound to the cut as the store binds them (asof.Bind), to reading
-// the reader's rows of event_recipients through recipientsIndex from the window's start to the cut
-// and no further: the events shadow bounds its events' created_at by the cut, and the planner does
-// not carry that bound onto a row's event_at. The cut is 45 minutes before the fixture's now, so
-// the reader holds rows of the fixture on both sides of it. The plans are the generic plan and the
-// plan for the read's values, run and measured with sequential scans off, as
+// the reader's rows of event_recipients through recipientsIndex from an hour before the window's
+// start to the cut and no further: the events shadow bounds its events' created_at by the cut, and
+// the planner does not carry that bound onto a row's event_at. The cut is 45 minutes before the
+// fixture's now, so the reader holds rows of the fixture on both sides of it. The plans are the
+// generic plan and the plan for the read's values, run and measured with sequential scans off, as
 // TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex reads them.
 //
 // Under each plan, the read must read recipientsIndex once, by an Index Cond that names the
 // addressee and bounds event_at from below and from above, and that read must answer exactly the
-// rows the fixture wrote for the reader from the window's start to the cut, removing none.
+// rows the fixture wrote for the reader from an hour before the window's start to the cut,
+// removing none.
 func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	ctx := context.Background()
 	cut := asof.CutAt(f.now.Add(-45 * time.Minute))
 	since := cut.Time().Add(-72 * time.Hour)
-	delivered, after := f.delivered(answersReader, since, cut.Time()), f.delivered(answersReader, cut.Time().Add(time.Microsecond), f.now)
+	delivered, after := f.delivered(answersReader, since.Add(-time.Hour), cut.Time()), f.delivered(answersReader, cut.Time().Add(time.Microsecond), f.now)
 	if after == 0 {
 		t.Fatalf("the fixture delivered no event of a person of the five types to %s after the cut %s, so no read could reach past it", answersReader, cut)
 	}
-	t.Logf("the fixture delivered %d events of a person of the five types to %s from the window's start to the cut, and %d after it",
+	t.Logf("the fixture delivered %d events of a person of the five types to %s from an hour before the window's start to the cut, and %d after it",
 		delivered, answersReader, after)
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -583,11 +586,11 @@ func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T
 			read := reads[0]
 			if !explaintest.CondNamesFirstKey(read.IndexCond, "addressee") ||
 				!strings.Contains(read.IndexCond, "event_at >=") || !strings.Contains(read.IndexCond, "event_at <=") {
-				t.Errorf("%s reads %s on `%s`, want a condition on the addressee and on event_at from the window's start to the cut:\n%s",
+				t.Errorf("%s reads %s on `%s`, want a condition on the addressee and on event_at from an hour before the window's start to the cut:\n%s",
 					subject, read, read.IndexCond, plan.plan)
 			}
 			if read.Loops != 1 || read.Rows != float64(delivered) || read.RowsRemovedByFilter != 0 {
-				t.Errorf("%s reads %v rows through %s in each of %v loops and removes %v by its filter, want once the %d rows the fixture wrote for %s from the window's start to the cut:\n%s",
+				t.Errorf("%s reads %v rows through %s in each of %v loops and removes %v by its filter, want once the %d rows the fixture wrote for %s from an hour before the window's start to the cut:\n%s",
 					subject, read.Rows, recipientsIndex, read.Loops, read.RowsRemovedByFilter, delivered, answersReader, plan.plan)
 			}
 		}

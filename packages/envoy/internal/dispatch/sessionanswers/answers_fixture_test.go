@@ -683,8 +683,12 @@ func (f *answersFixture) deleteMessage(m *writtenMessage, at time.Time, topics .
 }
 
 func (f *answersFixture) rewordAsk(ask *fixtureAsk, question string, at time.Time, topics ...string) {
+	f.rewordAskBy(ask.Author, ask, question, at, topics...)
+}
+
+func (f *answersFixture) rewordAskBy(editor model.Actor, ask *fixtureAsk, question string, at time.Time, topics ...string) {
 	ask.Question = question
 	ask.EditedAt = new(at.Format(time.RFC3339Nano))
 	f.exec(`update asks set question = $2, edited_at = $3 where id = $1`, ask.ID, question, at)
-	f.event(ask.owner, "ask.edited", ask.Author, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
+	f.event(ask.owner, "ask.edited", editor, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
