@@ -333,7 +333,7 @@ func numberOf(name string) uint64 {
 	return uint64(h.Sum32())
 }
 
-// table says under each key what a process that used it rests on, one key a line. file is the digest of the built program.
+// table says under each key what a process that used it rests on, one key a line. file is the digest of the built program's content.
 func table(p *groups.Program, file string, byUse bool) string {
 	all := map[key][]string{
 		{keyFile, 0}:              {file},

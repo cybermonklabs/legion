@@ -657,7 +657,8 @@ func (b *bench) keeps(now *groups.Program, uses []analysis.Use, local map[string
 			if !out[noStart][i] {
 				break
 			}
-			if j, ok := b.users.at[id]; ok && b.was.Uses[j].Kind != "init" && now.Code[id] != was {
+			// A function inside the first value of a variable says that it ran under the variable's name.
+			if j, ok := b.users.at[id]; ok && b.was.Uses[j].Kind != "init" && !b.was.Uses[j].Var && now.Code[id] != was {
 				out[noStart][i] = !shows(id)
 			}
 		}

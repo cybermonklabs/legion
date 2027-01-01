@@ -425,7 +425,7 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	if b.doubt != "" {
 		r.Complete = b.doubt
 	}
-	at, err := p.writeTable(w.of.Name, table(a.code, b.digest, p.byUse))
+	at, err := p.writeTable(w.of.Name, table(a.code, b.content, p.byUse))
 	if err != nil {
 		return err
 	}

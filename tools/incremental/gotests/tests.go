@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -27,8 +24,9 @@ import (
 type binary struct {
 	*program
 	file   string
-	digest string
 	tables *flags.Tables
+	// content is the digest of the file (contentOf).
+	content string
 	// starters are the numbers of the declarations that can start another program.
 	starters map[string]bool
 	doubt    string
@@ -65,7 +63,7 @@ func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, err
 		p.show("program "+of.Name, err.Error())
 		return nil, errUnbuilt
 	}
-	if b.digest, err = digestOf(b.file); err != nil {
+	if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 		return nil, err
 	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
@@ -76,17 +74,18 @@ func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, err
 	return b, nil
 }
 
-func digestOf(file string) (string, error) {
-	f, err := os.Open(file)
+// contentOf is what go test takes for the content of a built program: the last part of its build ID, which is a hash of the file without
+// that ID. The ID names the sources too, so the bytes of two files can differ in it alone.
+func contentOf(ctx context.Context, dir, file string) (string, error) {
+	id, err := command(ctx, dir, "go", "tool", "buildid", file)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	parts := strings.Split(id, "/")
+	if last := parts[len(parts)-1]; len(parts) == 4 && len(last) == 20 {
+		return last, nil
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return "", fmt.Errorf("the program %s has the build ID %q, which says nothing of its content", file, id)
 }
 
 // startersOf adds to these declarations each one that reaches one of them through variables alone. A variable can hold the function that
@@ -216,7 +215,7 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 	}
 	r.Asked = append(r.Asked, asked...)
 	record, err := p.whatRan(b, w, flagged)
-	says := "the program " + b.digest
+	says := "the program " + b.content
 	if err != nil {
 		r.Used = &used{Keys: keysOf(map[int][]uint64{keyFile: {0}})}
 		fmt.Fprintf(os.Stderr, "gotests: %s is kept only while its program is the same file: %v\n", r.Unit, err)
