@@ -274,6 +274,10 @@ function DetailsDrawer({
     if (field !== null && selection !== null) field.setSelectionRange(selection[0], selection[1]);
   }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fault
+  useEffect(() => {
+    if (open) onWidthChange(DEFAULT_MARGIN_WIDTH);
+  }, [open]);
   useColumnSide(box, open && !isPhoneViewport && !docked);
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
