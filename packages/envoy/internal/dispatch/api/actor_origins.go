@@ -1,5 +1,7 @@
 package api
 
+// Scratch timing change A of INFRA-7964; not for merge.
+
 import (
 	"bytes"
 	"context"
