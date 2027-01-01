@@ -54,6 +54,12 @@ const (
 	windowOffReadinessRead             = "POST /graphql (readiness)"
 )
 
+// TestWindowWithNoRepositoryPostsNothing: with acme/window named, the window reads the merge
+// queue and the branch rules, asks GitHub the App of build run 1, which Dispatch's CI record holds
+// with no App id while GitHub's rollup shows App 15368's later run 7001, and posts its check. With
+// no repository named, Dispatch records the default branch and makes no window request. Fails when
+// the named window posts no check, or holds the head checks behind run 1 without asking its App,
+// or when Dispatch makes a window request with no repository named.
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("the merge window test needs its declared database")
@@ -63,10 +69,12 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github, _ := startWindowOffRun(t, true, false)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
+		app := "GET " + windowOffRepoPath + "/check-runs/1"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
-		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
+		testwait.Until(t, "the named repository's queue read, rules read, read of build run 1's App and posted check", func() (withOutput[[]string], bool) {
 			got := github.requests(true)
-			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
+			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, app) &&
+				slices.Contains(got, post)
 		})
 		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
@@ -658,6 +666,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.broker != nil {
 			answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"gate","integration_id":15368}]}},{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"merge_queue"}]`
 		}
+	case "GET " + windowOffRepoPath + "/check-runs/1":
+		answer = `{"id":1,"name":"build","head_sha":"` + windowOffHead + `","status":"completed","conclusion":"success","app":{"id":15368}}`
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
@@ -698,17 +708,37 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	}
 	const page = `"pageInfo":{"hasNextPage":false}`
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
-	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]}}`
+	const merge = "cccccccccccccccccccccccccccccccccccccccc"
+	rollup := func(sha string, run int) string {
+		return fmt.Sprintf(`{"commit":{"oid":%q},"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},
+			"nodes":[{"__typename":"CheckRun","id":"check-%d","databaseId":%d,"name":"build","status":"COMPLETED","conclusion":"SUCCESS",
+			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
+	}
+	pull := func(rollups bool) string {
+		withHead, withMerge := "", ""
+		if rollups {
+			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
+			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
+		}
+		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
+			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
+			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
+			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {
-			return "open pull request list", repo + `,"pullRequests":{` + page + `,"nodes":[` + pull + `]}}`
+			return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":1,"nodes":[` + pull(false) + `]}}`
 		}
 		if strings.Contains(query, "mergeQueue") {
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
 		}
 		if strings.Contains(query, "p0:pullRequest(") && variables["n0"] == float64(7) {
-			return "direct pull request read", repo + `,"p0":` + pull + `}`
+			if strings.Contains(query, "readinessHead:statusCheckRollup") {
+				return "readiness", repo + `,"p0":` + pull(true) + `}`
+			}
+			return "direct pull request read", repo + `,"p0":` + pull(false) + `}`
 		}
 	}
 	g.t.Errorf("unexpected GraphQL request %q with variables %v", query, variables)
