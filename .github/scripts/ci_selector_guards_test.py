@@ -81,12 +81,9 @@ esac
 if [ "$1" = --client_debug ]; then
     if [ -n "${BAZEL_RC_PROBE_LOG:-}" ]; then printf '%s\n' "$@" > "$BAZEL_RC_PROBE_LOG"; fi
     fixture=$(git rev-parse --git-common-dir)
-    config=ci
     for argument; do
         case "$argument" in
             --bazelrc=*) printf '[INFO] Parsing the RcFile %s\n' "${argument#*=}" >&2 ;;
-            --build_event_json_file=*) events=${argument#*=} ;;
-            --config=remote) config=remote ;;
         esac
     done
     if [ -f "$fixture/ci-rc-paths" ]; then
@@ -94,10 +91,6 @@ if [ "$1" = --client_debug ]; then
             if [ -f "$path" ]; then printf '[INFO] Parsing the RcFile %s/%s\n' "$PWD" "$path" >&2; fi
         done < "$fixture/ci-rc-paths"
     fi
-    options='[]'
-    if [ -f "$fixture/$config-canonical-options" ]; then options=$(cat "$fixture/$config-canonical-options"); fi
-    printf '{"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"optionList":{"option":%s}}]}}\n' "$options" > "$events"
-    printf '{"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}\n' >> "$events"
     printf '  code: TEST_WITH_NOANALYZE\n' >&2
     exit 1
 fi
@@ -211,7 +204,8 @@ case "$*" in
         if [ -f "$fixture/$config-launcher" ]; then launcher=$(cat "$fixture/$config-launcher"); fi
         case "$launcher $*" in
             '//pkg:ci_runner '*'//pkg:launcher\.sh'*|'//pkg:other_runner '*'//pkg:other\.sh'*|\
-            '@launcher_repo//pkg:remote '*'\+//pkg:remote\-input\.txt'*)
+            '@launcher_repo//pkg:remote '*'\+//pkg:remote\-input\.txt'*|\
+            '@launcher_repo//:remote '*'\+//:remote\-input\.txt'*)
                 for proof in child_adoption_test composed_workflows_test; do
                     case "$*" in *"//scripts:$proof"*) printf '%s\n' "//scripts:$proof" ;; esac
                 done
@@ -219,10 +213,19 @@ case "$*" in
             *'//pkg:configured_active\.txt'*|*' query '*'//pkg:configured_inactive\.txt'*)
                 case "$*" in *'//scripts:child_adoption_test'*) printf '%s\n' '//scripts:child_adoption_test' ;; esac
                 ;;
+            *'//pkg:declared_test'*'//pkg:BUILD'*)
+                if [ -f "$fixture/shadowed-build-users" ]; then cat "$fixture/shadowed-build-users"; fi
+                ;;
             *)
-                if [ -f proof-results ]; then cat proof-results
-                elif [ -f .git/proof-results ]; then cat .git/proof-results
-                fi
+                candidates=${*#*'let proofs = '}
+                candidates=${candidates%%' in let graph = '*}
+                for result in proof-results .git/proof-results; do
+                    if [ ! -f "$result" ]; then continue; fi
+                    while IFS= read -r label || [ -n "$label" ]; do
+                        case "$candidates" in *"\"$label\""*) printf '%s\n' "$label" ;; esac
+                    done < "$result"
+                    break
+                done
                 ;;
         esac
         ;;
@@ -1093,7 +1096,6 @@ sh_test rule //scripts:stage1_skeleton_test
         for path in ('pkg/launcher.sh', 'pkg/other.sh'):
             self.write(path, '# original\n')
         self.base = self.commit('.bazelrc', 'pkg/BUILD.bazel', 'pkg/launcher.sh', 'pkg/other.sh')
-        self.write('.git/ci-canonical-options', '[{"optionName":"run_under","optionValue":"//pkg:ci_runner"}]')
         self.write('.git/ci-launcher', '//pkg:ci_runner\n')
         self.write('pkg/launcher.sh', '# edited\n')
         self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), 'source file //pkg:BUILD.bazel\n')
@@ -1116,7 +1118,6 @@ sh_test rule //scripts:stage1_skeleton_test
         external.mkdir(parents=True)
         (external / 'launcher_repo+').symlink_to(self.root / 'launcher-repository', target_is_directory=True)
         self.write('.git/ci-launcher', '@launcher_repo//pkg:remote\n')
-        self.write('.git/ci-canonical-options', '[{"optionName":"run_under","optionValue":"@launcher_repo//pkg:remote"}]')
         rows = f'source file //{package}:BUILD.bazel\n'
         self.write(package + '/remote-input.txt', 'changed launcher input\n')
         self.assert_larger_keeps_both_proofs(self.commit(package + '/remote-input.txt'), rows)
@@ -1124,6 +1125,24 @@ sh_test rule //scripts:stage1_skeleton_test
         self.git('reset', '--hard', self.base)
         self.write(package + '/unrelated.txt', 'an unrelated edit\n')
         self.assertEqual('', self.select(self.commit(package + '/unrelated.txt'), rows, mode=('larger',)).stdout)
+
+    def test_larger_follows_a_new_local_repository_with_a_generated_build(self):
+        self.write('vendor/runner/remote-input.txt')
+        self.write('vendor/runner/unrelated.txt')
+        self.base = self.commit()
+        external = self.root / '.git/bazel-output/external/launcher_repo+'
+        external.mkdir(parents=True)
+        (external / 'BUILD.bazel').write_text('exports_files(["remote-input.txt"])\n')
+        for name in ('remote-input.txt', 'unrelated.txt'):
+            (external / name).symlink_to(self.root / 'vendor/runner' / name)
+        self.write('.git/ci-launcher', '@launcher_repo//:remote\n')
+        self.write('vendor/runner/remote-input.txt', 'changed launcher input\n')
+        self.assert_larger_keeps_both_proofs(self.commit('vendor/runner/remote-input.txt'),
+                                            'source file //:BUILD.bazel\n')
+        self.git('reset', '--hard', self.base)
+        self.write('vendor/runner/unrelated.txt', 'an unrelated edit\n')
+        self.assertEqual('', self.select(self.commit('vendor/runner/unrelated.txt'), 'source file //:BUILD.bazel\n',
+                                         mode=('larger',)).stdout)
 
     def test_larger_uses_bazels_normalized_rc_paths(self):
         leaf, unrelated = 'pkg/leaf.rc', 'pkg/unrelated.rc'
@@ -1173,10 +1192,6 @@ sh_test rule //scripts:stage1_skeleton_test
             self.write(f'pkg/{name}', '# original\n')
         self.base = self.commit('.bazelrc', 'MODULE.bazel', '.bazelversion', 'pkg/launcher.sh', 'pkg/other.sh')
         selected = other if separate_option else launcher
-        options = [{'optionName': 'run_under', 'optionValue': selected}]
-        if not separate_option:
-            options.append({'optionName': 'define', 'optionValue': override})
-        self.write('.git/ci-canonical-options', json.dumps(options))
         self.write('.git/ci-launcher', selected + '\n')
         return launcher, other
 
@@ -1198,13 +1213,18 @@ sh_test rule //scripts:stage1_skeleton_test
         with (self.root / '.bazelrc').open('a') as rc:
             rc.write('test:remote --run_under=//pkg:ci_runner\n')
         self.base = self.commit('.bazelrc')
-        self.write('.git/remote-canonical-options', '[{"optionName":"run_under","optionValue":"//pkg:ci_runner"}]')
         self.write('.git/remote-launcher', '//pkg:ci_runner\n')
         self.write('pkg/launcher.sh', '# edited\n')
         head = self.commit('pkg/launcher.sh')
         rows = 'source file //pkg:BUILD.bazel'
         self.env['LEGION_BUILD_SERVICE'] = 'true'
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        for tested, url, token in (('false', 'https://oidc.example.test', 'token'),
+                                   ('true', '', 'token'), ('true', 'https://oidc.example.test', '')):
+            with self.subTest(tested=tested, url=url, has_token=bool(token)):
+                self.env.update(LEGION_TESTED_BUILD_SERVICE=tested, ACTIONS_ID_TOKEN_REQUEST_URL=url,
+                                ACTIONS_ID_TOKEN_REQUEST_TOKEN=token)
+                self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+                self.assertNotIn('--config=remote\n', (self.root / 'proof-query').read_text())
         self.env.update(LEGION_TESTED_BUILD_SERVICE='true', ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc.example.test',
                         ACTIONS_ID_TOKEN_REQUEST_TOKEN='token')
         self.assert_larger_keeps_both_proofs(head, rows)
@@ -1264,6 +1284,22 @@ esac
         result = self.select(self.commit(preferred), rows.replace(':BUILD.bazel', ':BUILD'), mode=('larger',))
         self.assertEqual(['//scripts:child_adoption_test', '//scripts:composed_workflows_test'],
                          result.stdout.splitlines())
+
+    def test_a_shadowed_build_only_selects_tests_that_declare_it(self):
+        declared = '//pkg:declared_test'
+        rows = ('source file //pkg:BUILD.bazel\nsh_test rule //pkg:unrelated_test\n'
+                f'sh_test rule {declared}\n')
+        self.write('pkg/BUILD', '# Shadowed by BUILD.bazel.\n')
+        self.base = self.commit('pkg/BUILD')
+        self.comparison(rows)
+        self.write('pkg/BUILD', '# Edited source file.\n')
+        head = self.commit('pkg/BUILD')
+        for mode in ('medium', 'larger'):
+            with self.subTest(mode=mode):
+                self.write('.git/shadowed-build-users', declared + '\n')
+                self.assertEqual([declared], self.select(head, rows, mode=(mode,)).stdout.splitlines())
+                self.write('.git/shadowed-build-users', '')
+                self.assertEqual([], self.select(head, rows, mode=(mode,)).stdout.splitlines())
 
     def test_larger_queries_a_declared_shadowed_build_as_source(self):
         child = '//scripts:child_adoption_test'
@@ -1527,6 +1563,22 @@ esac
 
 
 class SharedModuleInputsTest(RequiredFixture):
+    def test_shared_reads_a_declared_rc_path_with_punctuation(self):
+        rc = 'pkg/local@fixtures.rc'
+        self.write('.github/actions/setup-bazel/ci-rc-files', rc + '\n')
+        self.write(rc, '# Original.\n')
+        base = self.commit()
+        self.write(rc, '# Edited.\n')
+        self.assert_shared_paths(base, self.commit(rc), [rc])
+
+    def test_shared_rc_discovery_does_not_need_build_events(self):
+        rc = 'pkg/local.rc'
+        self.write('.github/actions/setup-bazel/ci-rc-files', rc + '\n')
+        self.write(rc, '# Original.\n')
+        base = self.commit()
+        self.write(rc, '# Edited.\n')
+        self.assert_shared_paths(base, self.commit(rc), [rc])
+
     def test_shared_root_module_uses_statement_changes(self):
         module = '''module(name = "fixture")
 
@@ -1567,7 +1619,6 @@ runner(name = "runner", version = "1")
         self.write(include, 'http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")\n'
                    'http_file(name = "tool", url = "https://example.com/tool")\n')
         self.write('.bazelrc', 'test --run_under=@runner//:run\n')
-        self.write('.git/ci-canonical-options', '[{"optionName":"run_under","optionValue":"@runner//:run"}]')
         base = self.commit()
         cases = (
             ('comment', module.replace('module(name', '# A comment.\nmodule(name', 1), []),

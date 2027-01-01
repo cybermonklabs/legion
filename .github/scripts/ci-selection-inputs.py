@@ -31,9 +31,9 @@ cannot be followed, the mode prints //... to select every target.
 
 import ast
 import collections
-import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -215,8 +215,6 @@ def declared_ci_rcs(commit):
     if not paths:
         raise ValueError(f'{CI_RC_FILES} is empty')
     for path in paths:
-        if not re.fullmatch(r'[A-Za-z0-9_./+-]+', path):
-            raise ValueError(f'Invalid CI rc path {path!r}')
         workspace_path(path)
     return paths
 
@@ -287,24 +285,11 @@ def loaded_rc_paths(trace, workspace, ci_rc, sandbox):
     return paths
 
 
-def canonical_test_options(events):
-    canonical = []
-    for line in events.read_text().splitlines():
-        command = json.loads(line).get('structuredCommandLine', {})
-        if command.get('commandLineLabel') == 'canonical':
-            canonical.append(command)
-    if len(canonical) != 1:
-        raise ValueError('Bazel did not report one canonical test command line')
-    return [(option['optionName'], option.get('optionValue', ''))
-            for section in canonical[0]['sections']
-            for option in section.get('optionList', {}).get('option', [])]
-
-
 @cache
 def rc_configuration(revision):
     commit = git('rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}').decode().strip()
     roots = declared_ci_rcs(commit)
-    with tempfile.TemporaryDirectory(prefix='ci-bazel-options-') as directory:
+    with tempfile.TemporaryDirectory(prefix='ci-bazel-rc-') as directory:
         scratch = Path(directory).resolve()
         with configuration_checkout(commit, scratch) as (workspace, bazel, startup):
             if generated := os.environ.get('LEGION_CI_BAZELRC'):
@@ -314,8 +299,7 @@ def rc_configuration(revision):
                 # imports and supply the common config that setup provides.
                 ci_rc = scratch / 'ci.bazelrc'
                 ci_rc.write_text('common:ci --color=no\n' +
-                                 ''.join(f'import %workspace%/{path}\n' for path in roots))
-            events = scratch / 'options.jsonl'
+                                 ''.join(f'import {shlex.quote(f"%workspace%/{path}")}\n' for path in roots))
             config = ['--config=ci']
             if os.environ.get('LEGION_BUILD_SERVICE') == 'true' and os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'):
                 config.append('--config=remote')
@@ -326,7 +310,7 @@ def rc_configuration(revision):
             result = subprocess.run([
                 bazel, '--client_debug', '--nohome_rc', f'--bazelrc={ci_rc}', *startup,
                 'test', *config, '--nobuild', '--noanalyze',
-                '--bes_backend=', f'--build_event_json_file={events}',
+                '--bes_backend=',
             ], cwd=workspace, env=env,
                 text=True, encoding='utf-8', errors='surrogateescape', capture_output=True)
             # With analysis disabled Bazel parses test options and finishes with
@@ -336,12 +320,14 @@ def rc_configuration(revision):
             ):
                 errors = ' '.join(line for line in result.stderr.splitlines() if line.startswith('ERROR:'))
                 raise ValueError(f'Bazel test configuration failed at {commit} ({result.returncode}): {errors}')
-            return loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1]), canonical_test_options(events)
+            return loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1])
 
 
 def configured_test_query(bazel, startup, workspace, mode, *arguments):
     config = ['--config=ci']
     oidc = ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    # build-service.sh skips only when the secret or OIDC request is missing.
+    # A failed sign-in exits before Build and test invokes Bazel.
     if mode != 'medium' and os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
             os.environ.get(name) for name in oidc):
         config.append('--config=remote')
@@ -467,9 +453,7 @@ def shared(base, head, *, whole_module=False):
         named.add(module)
     if not (pending := {path for path in paths if path not in named and not path.startswith(SHARED_DIRECTORIES)}):
         return sorted(paths)
-    base_rc, _ = rc_configuration(base)
-    head_rc, _ = rc_configuration(head)
-    named |= base_rc | head_rc
+    named |= rc_configuration(base) | rc_configuration(head)
     if any(path == module or path.endswith('.MODULE.bazel') for path in pending):
         before, after = module_files(base), module_files(head)
         if (module in pending and module not in named and module in before and module in after

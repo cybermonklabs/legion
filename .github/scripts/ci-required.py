@@ -310,6 +310,7 @@ def classify_changed_inputs(base, head, *, proof_mode=False, exclude_docs=False)
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, build_packages, modules, native = set(), set(), set(), set()
     script_tests = set()
+    shadowed_builds = set()
     entries = False
     notes_changed = False
     documents_changed = False
@@ -318,7 +319,8 @@ def classify_changed_inputs(base, head, *, proof_mode=False, exclude_docs=False)
         if proof_mode and path.rsplit('/', 1)[-1] == 'BUILD' and all(
             tree.get(f'{path}.bazel') in ('100644', '100755') for tree in (old_paths, paths)
         ):
-            # The proof graph checks declarations of this source file.
+            package = path.rpartition('/')[0]
+            shadowed_builds.add(f'//{package}:BUILD')
             continue
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
@@ -370,7 +372,7 @@ def classify_changed_inputs(base, head, *, proof_mode=False, exclude_docs=False)
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_packages, notes_changed, documents_changed, old_paths, script_tests)
+            entries, build_packages, notes_changed, documents_changed, old_paths, shadowed_builds, script_tests)
 
 
 def root_module(paths):
@@ -790,6 +792,20 @@ def base_moved_proof_eligibility(mode, moved_proofs):
     return query_labels({'scripts'}, mode, cwd=os.environ['GITHUB_WORKSPACE']) & moved_proofs
 
 
+def shadowed_build_tests(base, sources, already_selected, mode, moved_loads):
+    packages = {label[2:].rpartition(':')[0] for label in sources}
+    catalog, cataloged = proof_catalog(packages, mode, (), moved_loads)
+    targets = catalog - already_selected - DAEMON_LIVE_PROOFS
+    affected = match_configured_inputs(sources, (), (), mode, None, targets)
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    if workspace and (pending := targets - affected):
+        if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+            sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+        previous = query_labels(cataloged, mode, cwd=workspace) & pending
+        affected |= match_configured_inputs(sources, (), (), mode, workspace, previous)
+    return affected
+
+
 def graph_input_labels(changes, definitions, paths):
     inputs, loads = set(), set()
     for path, inspect_source in changes:
@@ -901,9 +917,18 @@ def repository_labels(labels, roots):
     external = set()
     for label in labels:
         package, _, target = label[2:].partition(':')
-        for repo, root in roots:
+        for repo, root, entry in roots:
             if not root or package == root or package.startswith(root + '/'):
-                external.add(f'@@{repo}//{package[len(root):].lstrip("/")}:{target}')
+                local_package, local_target = package[len(root):].lstrip('/'), target
+            elif not package or root.startswith(package + '/'):
+                prefix = root[len(package):].lstrip('/') + '/'
+                if not target.startswith(prefix):
+                    continue
+                local_package, local_target = '', target[len(prefix):]
+            else:
+                continue
+            if not entry or (local_package or local_target).split('/', 1)[0] == entry:
+                external.add(f'@@{repo}//{local_package}:{local_target}')
     return external
 
 
@@ -919,15 +944,26 @@ def proof_output_base(cwd):
     return output_base
 
 
+@cache
 def local_repository_roots(cwd):
     workspace = Path(cwd or '.').resolve()
-    roots = []
+    roots = set()
     for repo in (proof_output_base(cwd) / 'external').glob('*'):
         if repo.is_symlink():
             target = repo.resolve()
             if target.is_relative_to(workspace) and target.is_dir():
-                root = target.relative_to(workspace)
-                roots.append((repo.name, root.as_posix() if root.parts else ''))
+                relative = target.relative_to(workspace)
+                roots.add((repo.name, relative.as_posix() if relative.parts else '', ''))
+        elif repo.is_dir():
+            # new_local_repository links each child, with a separately supplied BUILD.bazel.
+            for child in repo.iterdir():
+                if child.name == 'BUILD.bazel' or not child.is_symlink():
+                    continue
+                target = repo / child.readlink()
+                root = target.parent.resolve()
+                if target.name == child.name and root.is_relative_to(workspace):
+                    relative = root.relative_to(workspace)
+                    roots.add((repo.name, relative.as_posix() if relative.parts else '', child.name))
     return roots
 
 
@@ -1008,7 +1044,7 @@ def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     proof_mode = mode in ('medium', 'larger')
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_packages,
-     notes_changed, documents_changed, old_paths, script_tests) = classify_changed_inputs(
+     notes_changed, documents_changed, old_paths, shadowed_builds, script_tests) = classify_changed_inputs(
         base, head, proof_mode=proof_mode, exclude_docs=mode == 'medium',
     )
     build_changed = bool(build_packages)
@@ -1070,6 +1106,8 @@ def select(base, head, mode='required'):
             base, head, old_tree, new_tree, old_paths, paths, build_packages, mode, eligible,
             (moved_loads, moved_proofs),
         )
+        if shadowed_builds:
+            labels.update(shadowed_build_tests(base, shadowed_builds, labels, mode, moved_loads))
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
         print(label)
