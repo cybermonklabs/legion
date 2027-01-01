@@ -24,7 +24,13 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { chooseIssuePage, ISSUE_PAGES, type IssuePageName, threadsAt } from "./issue-threads-pages";
+import {
+  chooseIssuePage,
+  ISSUE_PAGES,
+  type IssuePageName,
+  pressThreadsControl,
+  threadsAt,
+} from "./issue-threads-pages";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -896,249 +902,255 @@ async function expectAt(page: Page, path: string): Promise<void> {
   await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(path);
 }
 
-// SLOW(>=2s): it seeds 52 threads, loads the issue three times and steps Back and Forward.
-test("arriving on the Threads tab by a click with nothing open, j opens the first thread with the focus on its row, after a reload j moves on from the open thread without a step in the history, and r puts the caret in the reply box of a thread opened by its address that the list has not loaded", async ({
-  page,
-}) => {
-  const seeded = await seed({ more: true });
-  const conversation = `${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`;
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(conversation);
-  await page
-    .getByRole("tablist", { name: "Issue detail" })
-    .getByRole("tab", { name: "Threads" })
-    .click();
-  await expectAt(page, threadsAt(seeded.key));
-  await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
-    "data-issue-threads",
-    "columns"
-  );
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
-  await expect(page.locator(THREADS.list).locator("[data-inbox-row]")).toHaveCount(20);
-  await expect(threadsPane(page)).toHaveCount(0);
-
-  await page.keyboard.press("j");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
-  await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
-  await expect(threadsRow(page, seeded.rows.question)).toHaveAttribute(
-    "data-inbox-selected",
-    "true"
-  );
-  await expect(
-    threadsRow(page, seeded.rows.question),
-    "j put the focus on the first thread's row"
-  ).toBeFocused();
-
-  await page.reload();
-  await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
-  await expect(
-    threadsRow(page, seeded.rows.question),
-    "after the reload the list drew no row for the open question, so j has no row to move from"
-  ).toHaveAttribute("data-inbox-selected", "true");
-  await page.keyboard.press("j");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
-  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
-
-  await page.goBack();
-  await expectAt(page, conversation);
-  await page.goForward();
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
-  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
-  await page.keyboard.press("j");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
-  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
-
-  const draft = "half a reply";
-  const reply = threadsPane(page).getByRole("textbox", { name: "Reply" });
-  const search = page.locator(THREADS.root).locator("[data-control='search-box']");
-  await expect(reply).toBeVisible();
-  await page.keyboard.press("r");
-  await expect(reply, "r put no caret in the clock's reply box").toBeFocused();
-  await page.keyboard.type(draft);
-  await expect(reply).toHaveValue(draft);
-  await clickWords("clock")(page, THREADS, seeded);
-  await page.keyboard.press("f");
-  await expect(search, "f put no caret in the search box").toBeFocused();
-  await page.keyboard.type("checkpoints");
-  await expect
-    .poll(() => firstRows(page, THREADS, 3), "the search for checkpoints left only the checkpoint")
-    .toEqual([seeded.rows.checkpoint]);
-  await page.keyboard.press("Escape");
-  await expect
-    .poll(
-      async () => (await readingOf(page, THREADS, seeded)).focus,
-      `Escape from a search that hid the open thread, with the rows ${(await firstRows(page, THREADS, 3)).join(", ")} drawn`
-    )
-    .toBe("row checkpoint");
-  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
-  const loads: string[] = [];
-  page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-      loads.push(request.url());
-    }
-  });
-  const origin = await page.evaluate(() => performance.timeOrigin);
-  const searched = `${threadsAt(seeded.key, seeded.ids.checkpoint)}&q=checkpoints`;
-  await page.keyboard.press("o");
-  await expectAt(page, searched);
-  await expect(threadsPane(page).getByText(WORDS.checkpoint).first()).toBeVisible();
-  await expect(
-    threadsRow(page, seeded.rows.checkpoint),
-    "o on a row that was not open moved the focus off it"
-  ).toBeFocused();
-  const steps = await page.evaluate(() => history.length);
-  await page.keyboard.press("o");
-  await nextFrames(page);
-  await sleep(300);
-  await expectAt(page, searched);
-  expect(await page.evaluate(() => history.length), "o on the open thread navigated").toBe(steps);
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
-  expect(loads, "o loaded a page").toEqual([]);
-  expect(await page.evaluate(() => performance.timeOrigin), "o reloaded the page").toBe(origin);
-  await page.keyboard.press("f");
-  await expect(search, "f put no caret in the search box").toBeFocused();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Backspace");
-  await expect
-    .poll(() => firstRows(page, THREADS, 4), "the cleared search brought the list back")
-    .toEqual(seeded.first);
-  await page.keyboard.press("Escape");
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
-  await page.keyboard.press("k");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
-  await expect(
-    reply,
-    "the half-written reply of the clock was lost after o to another thread and back"
-  ).toHaveValue(draft);
-
-  await page.keyboard.press("f");
-  await expect(search, "f put no caret in the search box").toBeFocused();
-  await page.keyboard.type("atomic");
-  await expect
-    .poll(() => firstRows(page, THREADS, 3), "the search for atomic left only the question")
-    .toEqual([seeded.rows.question]);
-  await page.keyboard.press("Escape");
-  await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
-  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.clock)}&q=atomic`);
-  await page.keyboard.press("o");
-  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}&q=atomic`);
-  await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
-  await nextFrames(page);
-  await expect(
-    threadsRow(page, seeded.rows.question),
-    "o on a question beside another open thread moved the focus off its row"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect
-    .poll(
-      async () => (await readingOf(page, THREADS, seeded)).focus,
-      "Enter on the question that o opened put no caret in its answer box"
-    )
-    .toBe("answer box");
-  expect(loads, "o or Enter on the question loaded a page").toEqual([]);
-  expect(
-    await page.evaluate(() => performance.timeOrigin),
-    "o or Enter on the question reloaded the page"
-  ).toBe(origin);
-
-  const far = (
-    await sql(
-      `select id from comments where issue_key = ${sqlLiteral(seeded.key)} and body = 'Mirror root 48'`
-    )
-  ).trim();
-  await page.goto(threadsAt(seeded.key, far));
-  await expect(threadsPane(page).getByText("Mirror reply 48").first()).toBeVisible();
-  await expect(threadsRow(page, replyRowId(far)), "the list draws the far thread").toHaveCount(0);
-  await expect(reply).toBeVisible();
-  await page.keyboard.press("r");
-  await expect(reply, "r put no caret in the reply box of the far thread").toBeFocused();
-});
-
-// SLOW(>=2s): it seeds four threads and opens three of them from the keyboard.
-test("in the single layout of the Threads tab j moves the focus only, Enter opens the row, j opens the next thread, Escape closes it onto its row, j moves on from there, and r opens a row with the caret in its reply box @phone", async ({
-  page,
-}) => {
-  const seeded = await seed({ more: false });
-  if ((page.viewportSize()?.width ?? 0) >= 768) {
-    await page.setViewportSize({ height: 900, width: 800 });
-  }
-  const width = page.viewportSize()?.width ?? 0;
-  await page.goto(threadsAt(seeded.key));
-  await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
-    "data-issue-threads",
-    "single"
-  );
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
-  const origin = await page.evaluate(() => performance.timeOrigin);
-
-  for (const name of ["question", "message"] as const) {
-    await page.keyboard.press("j");
-    await expect(
-      threadsRow(page, seeded.rows[name]),
-      `j put the focus on the row of the ${name} at ${width} px`
-    ).toBeFocused();
+for (const issuePage of ISSUE_PAGES) {
+  // SLOW(>=2s): it seeds 52 threads, loads the issue three times and steps Back and Forward.
+  test(`on ${issuePage}, arriving on the Threads tab by a click with nothing open, j opens the first thread with the focus on its row, after a reload j moves on from the open thread without a step in the history, and r puts the caret in the reply box of a thread opened by its address that the list has not loaded`, async ({
+    context,
+    page,
+  }) => {
+    await chooseIssuePage(context, "alice", issuePage);
+    const seeded = await seed({ more: true });
+    const conversation = `${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`;
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(conversation);
+    await pressThreadsControl(page, issuePage);
     await expectAt(page, threadsAt(seeded.key));
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "columns"
+    );
+    await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
+    await expect(page.locator(THREADS.list).locator("[data-inbox-row]")).toHaveCount(20);
     await expect(threadsPane(page)).toHaveCount(0);
-    await page.keyboard.press("o");
-    await expectAt(page, threadsAt(seeded.key, seeded.ids[name]));
-    await expect(threadsPane(page).getByText(WORDS[name]).first()).toBeVisible();
-    await expect(
-      threadsPane(page).getByTestId("inbox-pane-scroller"),
-      `o did not open the ${name} at the pane's scroller at ${width} px`
-    ).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expectAt(page, threadsAt(seeded.key));
-    await expect(
-      threadsRow(page, seeded.rows[name]),
-      `Escape did not close the ${name} onto its row at ${width} px`
-    ).toBeFocused();
-    if (name !== "question") continue;
-    await page.keyboard.press("Enter");
+
+    await page.keyboard.press("j");
     await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+    await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
+    await expect(threadsRow(page, seeded.rows.question)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    await expect(
+      threadsRow(page, seeded.rows.question),
+      "j put the focus on the first thread's row"
+    ).toBeFocused();
+
+    await page.reload();
+    await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
+    await expect(
+      threadsRow(page, seeded.rows.question),
+      "after the reload the list drew no row for the open question, so j has no row to move from"
+    ).toHaveAttribute("data-inbox-selected", "true");
+    await page.keyboard.press("j");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+    await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+
+    await page.goBack();
+    await expectAt(page, conversation);
+    await page.goForward();
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+    await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+    await page.keyboard.press("j");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+    await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+
+    const draft = "half a reply";
+    const reply = threadsPane(page).getByRole("textbox", { name: "Reply" });
+    const search = page.locator(THREADS.root).locator("[data-control='search-box']");
+    await expect(reply).toBeVisible();
+    await page.keyboard.press("r");
+    await expect(reply, "r put no caret in the clock's reply box").toBeFocused();
+    await page.keyboard.type(draft);
+    await expect(reply).toHaveValue(draft);
+    await clickWords("clock")(page, THREADS, seeded);
+    await page.keyboard.press("f");
+    await expect(search, "f put no caret in the search box").toBeFocused();
+    await page.keyboard.type("checkpoints");
+    await expect
+      .poll(
+        () => firstRows(page, THREADS, 3),
+        "the search for checkpoints left only the checkpoint"
+      )
+      .toEqual([seeded.rows.checkpoint]);
+    await page.keyboard.press("Escape");
     await expect
       .poll(
         async () => (await readingOf(page, THREADS, seeded)).focus,
-        `Enter on the question's row put no caret in its answer box at ${width} px`
+        `Escape from a search that hid the open thread, with the rows ${(await firstRows(page, THREADS, 3)).join(", ")} drawn`
       )
-      .toBe("answer box");
-    await clickBack(page, THREADS, seeded);
-    await expectAt(page, threadsAt(seeded.key));
+      .toBe("row checkpoint");
+    await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+    const loads: string[] = [];
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        loads.push(request.url());
+      }
+    });
+    const origin = await page.evaluate(() => performance.timeOrigin);
+    const searched = `${threadsAt(seeded.key, seeded.ids.checkpoint)}&q=checkpoints`;
+    await page.keyboard.press("o");
+    await expectAt(page, searched);
+    await expect(threadsPane(page).getByText(WORDS.checkpoint).first()).toBeVisible();
+    await expect(
+      threadsRow(page, seeded.rows.checkpoint),
+      "o on a row that was not open moved the focus off it"
+    ).toBeFocused();
+    const steps = await page.evaluate(() => history.length);
+    await page.keyboard.press("o");
+    await nextFrames(page);
+    await sleep(300);
+    await expectAt(page, searched);
+    expect(await page.evaluate(() => history.length), "o on the open thread navigated").toBe(steps);
+    await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+    expect(loads, "o loaded a page").toEqual([]);
+    expect(await page.evaluate(() => performance.timeOrigin), "o reloaded the page").toBe(origin);
+    await page.keyboard.press("f");
+    await expect(search, "f put no caret in the search box").toBeFocused();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => firstRows(page, THREADS, 4), "the cleared search brought the list back")
+      .toEqual(seeded.first);
+    await page.keyboard.press("Escape");
+    await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+    await page.keyboard.press("k");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+    await expect(
+      reply,
+      "the half-written reply of the clock was lost after o to another thread and back"
+    ).toHaveValue(draft);
+
+    await page.keyboard.press("f");
+    await expect(search, "f put no caret in the search box").toBeFocused();
+    await page.keyboard.type("atomic");
+    await expect
+      .poll(() => firstRows(page, THREADS, 3), "the search for atomic left only the question")
+      .toEqual([seeded.rows.question]);
+    await page.keyboard.press("Escape");
+    await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
+    await expectAt(page, `${threadsAt(seeded.key, seeded.ids.clock)}&q=atomic`);
+    await page.keyboard.press("o");
+    await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}&q=atomic`);
+    await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
+    await nextFrames(page);
     await expect(
       threadsRow(page, seeded.rows.question),
-      `Back to the list did not land on the question's row at ${width} px`
+      "o on a question beside another open thread moved the focus off its row"
     ).toBeFocused();
-  }
-  expect(
-    await page.evaluate(() => performance.timeOrigin),
-    "o, Enter or Escape reloaded the page"
-  ).toBe(origin);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(
+        async () => (await readingOf(page, THREADS, seeded)).focus,
+        "Enter on the question that o opened put no caret in its answer box"
+      )
+      .toBe("answer box");
+    expect(loads, "o or Enter on the question loaded a page").toEqual([]);
+    expect(
+      await page.evaluate(() => performance.timeOrigin),
+      "o or Enter on the question reloaded the page"
+    ).toBe(origin);
 
-  await page.keyboard.press("Enter");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
-  await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+    const far = (
+      await sql(
+        `select id from comments where issue_key = ${sqlLiteral(seeded.key)} and body = 'Mirror root 48'`
+      )
+    ).trim();
+    await page.goto(threadsAt(seeded.key, far));
+    await expect(threadsPane(page).getByText("Mirror reply 48").first()).toBeVisible();
+    await expect(threadsRow(page, replyRowId(far)), "the list draws the far thread").toHaveCount(0);
+    await expect(reply).toBeVisible();
+    await page.keyboard.press("r");
+    await expect(reply, "r put no caret in the reply box of the far thread").toBeFocused();
+  });
 
-  await page.keyboard.press("j");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
-  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+  // SLOW(>=2s): it seeds four threads and opens three of them from the keyboard.
+  test(`on ${issuePage}, in the single layout of the Threads tab j moves the focus only, Enter opens the row, j opens the next thread, Escape closes it onto its row, j moves on from there, and r opens a row with the caret in its reply box @phone`, async ({
+    context,
+    page,
+  }) => {
+    await chooseIssuePage(context, "alice", issuePage);
+    const seeded = await seed({ more: false });
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
+      await page.setViewportSize({ height: 900, width: 800 });
+    }
+    const width = page.viewportSize()?.width ?? 0;
+    await page.goto(threadsAt(seeded.key));
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "single"
+    );
+    await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
+    const origin = await page.evaluate(() => performance.timeOrigin);
 
-  await page.keyboard.press("Escape");
-  await expectAt(page, threadsAt(seeded.key));
-  await expect(
-    threadsRow(page, seeded.rows.clock),
-    `Escape closed the thread onto its row at ${width} px`
-  ).toBeFocused();
+    for (const name of ["question", "message"] as const) {
+      await page.keyboard.press("j");
+      await expect(
+        threadsRow(page, seeded.rows[name]),
+        `j put the focus on the row of the ${name} at ${width} px`
+      ).toBeFocused();
+      await expectAt(page, threadsAt(seeded.key));
+      await expect(threadsPane(page)).toHaveCount(0);
+      await page.keyboard.press("o");
+      await expectAt(page, threadsAt(seeded.key, seeded.ids[name]));
+      await expect(threadsPane(page).getByText(WORDS[name]).first()).toBeVisible();
+      await expect(
+        threadsPane(page).getByTestId("inbox-pane-scroller"),
+        `o did not open the ${name} at the pane's scroller at ${width} px`
+      ).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expectAt(page, threadsAt(seeded.key));
+      await expect(
+        threadsRow(page, seeded.rows[name]),
+        `Escape did not close the ${name} onto its row at ${width} px`
+      ).toBeFocused();
+      if (name !== "question") continue;
+      await page.keyboard.press("Enter");
+      await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+      await expect
+        .poll(
+          async () => (await readingOf(page, THREADS, seeded)).focus,
+          `Enter on the question's row put no caret in its answer box at ${width} px`
+        )
+        .toBe("answer box");
+      await clickBack(page, THREADS, seeded);
+      await expectAt(page, threadsAt(seeded.key));
+      await expect(
+        threadsRow(page, seeded.rows.question),
+        `Back to the list did not land on the question's row at ${width} px`
+      ).toBeFocused();
+    }
+    expect(
+      await page.evaluate(() => performance.timeOrigin),
+      "o, Enter or Escape reloaded the page"
+    ).toBe(origin);
 
-  await page.keyboard.press("j");
-  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
-  await expectAt(page, threadsAt(seeded.key));
+    await page.keyboard.press("Enter");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+    await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
 
-  await page.keyboard.press("r");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
-  await expect(
-    threadsPane(page).getByRole("textbox", { name: "Reply" }),
-    `r put the caret in the reply box at ${width} px`
-  ).toBeFocused();
-});
+    await page.keyboard.press("j");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+    await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expectAt(page, threadsAt(seeded.key));
+    await expect(
+      threadsRow(page, seeded.rows.clock),
+      `Escape closed the thread onto its row at ${width} px`
+    ).toBeFocused();
+
+    await page.keyboard.press("j");
+    await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+    await expectAt(page, threadsAt(seeded.key));
+
+    await page.keyboard.press("r");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
+    await expect(
+      threadsPane(page).getByRole("textbox", { name: "Reply" }),
+      `r put the caret in the reply box at ${width} px`
+    ).toBeFocused();
+  });
+}
 
 // SLOW(>=2s): it seeds four threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
 test("on the Threads tab y on the question's row with nothing open copies the question's address and opens it, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({

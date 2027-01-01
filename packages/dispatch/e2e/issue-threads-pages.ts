@@ -6,6 +6,7 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { withIssuePage } from "./issue-page-option";
+import { pressThreads } from "./issue-page-threads";
 
 export type IssuePageName = "today's page" | "the new page";
 
@@ -25,6 +26,17 @@ export function threadsAt(key: string, record?: string): string {
 
 export function threadsBox(page: Page): Locator {
   return page.locator("[data-issue-threads]");
+}
+
+export async function pressThreadsControl(page: Page, issuePage: IssuePageName): Promise<void> {
+  if (issuePage === "the new page") {
+    await pressThreads(page);
+    return;
+  }
+  await page
+    .getByRole("tablist", { name: "Issue detail" })
+    .getByRole("tab", { name: "Threads" })
+    .click();
 }
 
 export async function dockDetails(page: Page, issuePage: IssuePageName): Promise<void> {
