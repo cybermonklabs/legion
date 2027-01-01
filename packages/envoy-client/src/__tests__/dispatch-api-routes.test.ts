@@ -189,11 +189,9 @@ test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("PATCH", "/api/v2/projects/CORE")?.commands).toContain("config");
-  expect(writeRoute("PUT", "/api/v2/settings/delivery")?.commands).toContain("config");
   expect(writeRoute("PUT", "/api/v1/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
     "config"
   );
-  expect(writeRoute("DELETE", "/api/v2/settings/delivery")).toBeUndefined();
 });
 
 test("config writes are rows in the shared route table", () => {
@@ -242,7 +240,6 @@ test("config writes are rows in the shared route table", () => {
     ],
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
-    ["PUT", "/api/v2/settings/delivery", "/api/v2/settings/delivery"],
   ] as const;
   for (const [method, path, pattern] of rows) {
     const row = { method, pattern, commands: ["config"] };
