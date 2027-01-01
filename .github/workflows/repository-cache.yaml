@@ -94,9 +94,10 @@ jobs:
 
   # The repo contents cache entries of the repositories that gate the analysis of each Go target: the
   # Go modules, the tools gazelle builds to fetch them, and the Zig C++ toolchain. ci.yaml's ci and
-  # package-part jobs restore them before Bazel starts ("Restore the Go repository contents"); a
-  # job without them fetches these repositories again, which takes about a minute before its
-  # first test action. Keyed by content, as above, and about 1 GB rather than 11.
+  # package-part jobs restore the newest one before Bazel starts (setup-bazel's
+  # restore-go-repository-contents); a job without it fetches these repositories again, which takes
+  # about a minute before its first test action. Keyed by content, as above: about 0.5 GB compressed
+  # (2.4 GB of files), where the entry above is about 13 GB.
   go-repository-contents:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
