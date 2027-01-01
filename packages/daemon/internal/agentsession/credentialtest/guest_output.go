@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// Reserve the host report before launching Docker. A launch that never returns
-// a guest result leaves an empty report, not a fallback to the outer test log.
 func openGuestReport(t *testing.T) *os.File {
 	t.Helper()
 	path := os.Getenv("LEGION_GO_CONTROL_GUEST_LOG")
@@ -36,8 +34,6 @@ func reportGuest(t *testing.T, report *os.File, code int, out []byte, leaves []s
 			t.Fatalf("write credential guest report: %v", err)
 		}
 	}
-	// Guest frames would duplicate the outer test name in Go case and JUnit
-	// reports if written directly to stdout. Display them as ordinary test logs.
 	t.Logf("credential scenario output:\n%s", strings.NewReplacer("\x16", "", "\x0e", "", "\x0f", "", "\x1b", "").Replace(string(out)))
 	if !guestPassed(t.Name(), code, out, leaves) {
 		t.Fatalf("credential scenario %s failed, skipped or did not pass every required case %q in the container (exit %d)", t.Name(), leaves, code)

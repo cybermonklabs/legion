@@ -137,11 +137,6 @@ func TestScriptReportsTheKernelsIdentity(t *testing.T) {
 		!strings.Contains(got[0], "No such file or directory") {
 		t.Fatalf("a missing file: Problems = %q, want the read named as failing without a permission refusal", got)
 	}
-	// The probe reports a group the kernel gave this process that the configured identity does
-	// not list, as it would for a tool that kept the executor's groups. The identity leaves out
-	// every entry of one group: in a user namespace each unmapped group reads as the overflow GID
-	// 65534, so the kernel can list one group more than once (Bazel's linux-sandbox on a hosted
-	// runner listed 65534 twice).
 	t.Run("a kept group the identity does not list", func(t *testing.T) {
 		if len(ids) == 0 {
 			t.Skip("this process holds no supplementary group, so no group of the kernel's can be left out of the identity")

@@ -57,7 +57,6 @@ go_test(
     data = glob(["testdata/fuzz/**"]),  # keep
     deadline = 60,
     embed = [":filetool"],
-    # The fault children install seccomp filters on the runner kernel.
     tags = ["no-remote"],  # keep
     deps = ["@org_golang_x_sys//unix"],
 )

@@ -206,9 +206,6 @@ var (
 	lookupHarnessToolGroups = (*user.User).GroupIds
 )
 
-// harnessToolAccount is the identity the named tool account gives its tools: its UID, primary GID
-// and groups. It refuses an account whose tools would keep root's user or root's group, for each
-// command that takes --tool-user, before any check of this process's capabilities.
 func harnessToolAccount(name string) (*toolwrap.Identity, error) {
 	if name == "" {
 		return nil, nil

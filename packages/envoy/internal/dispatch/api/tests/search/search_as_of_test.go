@@ -864,9 +864,10 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // so a search of B at the cut, which reads the windows of B alone, does not find it, as main's
 // statement of one project does not (searchAsOfAskWindowProject). A search of every project reads
 // them and finds it. A search of A reads them and drops it, since it is not of A at the cut. The
-// server has its vector arms on, and its copy in meaning_vectors lies in A's partition, but no search
-// at a past time reads that copy, on one connection or on two: none of its statements names the table, as
-// one of a search of the present does, and its record says so.
+// server has its vector arms on, but no search at a past time runs them, on one connection or on two:
+// none of its statements reads meaning_vectors by itself, as one of a search of the present does, and its
+// record says so. Such a search compares the copies in search_texts_copied alone, each text under its own
+// project.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -911,12 +912,15 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		}
 		target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
 		requireSameAnswerOnTwoConnections(t, w.served, w.handler, sent, target, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"))
-		if named := sent.Containing(mark, "meaning_vectors"); named != 0 {
-			t.Errorf("%s at the cut sent %d statements that name meaning_vectors, want none", search.name, named)
+		arms := func() int {
+			return sent.Containing(mark, "from meaning_vectors ") + sent.Containing(mark, "from public.meaning_vectors ")
+		}
+		if read := arms(); read != 0 {
+			t.Errorf("%s at the cut sent %d statements that read meaning_vectors by themselves, want none", search.name, read)
 		}
 		mark = sent.Mark()
-		if w.searchNow(t, query); sent.Containing(mark, "meaning_vectors") == 0 {
-			t.Errorf("%s of the present sent no statement that names meaning_vectors, so the count above shows nothing", search.name)
+		if w.searchNow(t, query); arms() == 0 {
+			t.Errorf("%s of the present sent no statement that reads meaning_vectors, so the count above shows nothing", search.name)
 		}
 		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("%s at the cut ran as %q, want no arm over meaning_vectors", search.name, shape)

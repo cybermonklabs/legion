@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -196,5 +199,116 @@ func TestCopyRejectsExpiredLease(t *testing.T) {
 	}
 	if head != 3 || checkpoint != 2 || rows != 0 {
 		t.Fatalf("head=%d checkpoint=%d copied=%d", head, checkpoint, rows)
+	}
+}
+
+func TestCopyRefusesACopyThatStoresFewerRows(t *testing.T) {
+	ctx := testwait.Context(t)
+	dsn := testdb.PlainDatabase(t, "shortcopy")
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `create table sessions(id uuid primary key, lease_epoch bigint, lease_expires_at timestamptz, head_seq bigint, checkpoint_seq bigint);
+		create table events(session_id uuid, seq bigint, kind text, author text, epoch bigint, body text, raw bytea, actor text, actor_via text);
+		create table output_chunks(session_id uuid, call_id text, n int, bytes bytea);
+		create function skip_row() returns trigger language plpgsql as $$ begin return null; end $$`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, table, when string
+	}{
+		{"every row stored", "", ""},
+		{"an event left out", "events", "new.seq = 5"},
+		{"an output chunk left out", "output_chunks", "new.n = 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sid := uuid.New()
+			if tc.table != "" {
+				if _, err := conn.Exec(ctx, "create trigger "+pgx.Identifier{"skip_" + tc.table}.Sanitize()+" before insert on "+
+					pgx.Identifier{tc.table}.Sanitize()+" for each row when (new.session_id = '"+sid.String()+"' and "+tc.when+
+					") execute function skip_row()"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := conn.Exec(ctx, `insert into sessions values($1, 7, clock_timestamp()+interval '1 hour', 3, 2)`, sid); err != nil {
+				t.Fatal(err)
+			}
+			var w writer
+			s, err := newCopySink(ctx, dsn, sid, w.owner, 7, 3, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.close()
+			reply := event.Event{Kind: event.KindModelReply, Author: event.AuthorDriver, Epoch: 7, Body: json.RawMessage(`{}`)}
+			if _, err := s.write(reply, reply); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.appendResult(
+				newEvent(event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: "call-1", N: 0}),
+				newEvent(event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: "call-1", N: 1}),
+			); err != nil {
+				t.Fatal(err)
+			}
+			committed := s.commit()
+			var head int64
+			if err := conn.QueryRow(ctx, `select head_seq from sessions where id=$1`, sid).Scan(&head); err != nil {
+				t.Fatal(err)
+			}
+			if tc.table == "" && (committed != nil || head != 5) {
+				t.Fatalf("a COPY that stored every row = %v at head %d; want it committed at head 5", committed, head)
+			}
+			if tc.table != "" && (committed == nil || head != 3) {
+				t.Fatalf("a COPY that stored one of two %s rows = %v at head %d; want a refusal that leaves head 3", tc.table, committed, head)
+			}
+		})
+	}
+}
+
+type memorySink struct{ head int64 }
+
+func (m *memorySink) appendInput(event.Event) (int64, error) {
+	m.head++
+	return m.head, nil
+}
+
+func (m *memorySink) write(evs ...event.Event) ([]int64, error) {
+	seqs := make([]int64, len(evs))
+	for i := range evs {
+		m.head++
+		seqs[i] = m.head
+	}
+	return seqs, nil
+}
+
+func (m *memorySink) appendResult(evs ...event.Event) ([]int64, error) {
+	seqs := make([]int64, len(evs))
+	for i, ev := range evs {
+		if ev.Kind != event.KindOutputChunk {
+			m.head++
+			seqs[i] = m.head
+		}
+	}
+	return seqs, nil
+}
+
+func TestHistoryMustFinishIdleAtItsLastSeq(t *testing.T) {
+	written := &memorySink{}
+	w := &writer{ctx: testwait.Context(t), sink: written, rng: rand.New(rand.NewPCG(1, 2))}
+	w.fillPools()
+	w.state, _ = core.Step(core.State{}, core.Opened{})
+	if err := w.turn(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.finished(written.head); err != nil {
+		t.Fatalf("a history of one closed turn was refused: %v", err)
+	}
+	if err := w.finished(written.head + 1); err == nil {
+		t.Fatal("a history with an event the core did not see was accepted")
+	}
+	w.feed(core.Input{Seq: written.head + 1, Wake: true})
+	if err := w.finished(written.head + 1); err == nil {
+		t.Fatal("a history that ends with a wake input no turn took was accepted")
 	}
 }

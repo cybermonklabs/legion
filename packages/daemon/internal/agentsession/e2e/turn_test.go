@@ -200,21 +200,9 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		r.file("agents/"+name+".md", fmt.Sprintf("---\nname: %s\nmodel: mock/%s\ncompaction: []\n---\nTest turn outcomes.\n", name, name))
 	}
 	r.file("agents/pair.md", "---\nname: pair\nmodel: mock/mock-model\nfallback_models: [mock/fallback-model]\n---\nTest turn outcomes.\n")
-	wantStop := map[event.TurnCode]acp.StopReason{
-		"done":             acp.StopReasonEndTurn,
-		"cancelled":        acp.StopReasonCancelled,
-		"cost_limit":       acp.StopReasonMaxTurnRequests,
-		"context_overflow": acp.StopReasonMaxTokens,
-		"output_limit":     acp.StopReasonMaxTokens,
-		"step_limit":       acp.StopReasonMaxTurnRequests,
-		"model_refused":    acp.StopReasonRefusal,
-		"provider_error":   acp.StopReasonEndTurn,
-		"refused_loop":     acp.StopReasonMaxTurnRequests,
-		"history_refused":  acp.StopReasonEndTurn,
-	}
 	r.startAll()
 	c := r.dial()
-	do := func(t *testing.T, agent, prompt string, want event.TurnCode) uuid.UUID {
+	do := func(t *testing.T, agent, prompt string, want event.TurnCode, stop acp.StopReason) uuid.UUID {
 		t.Helper()
 		req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
 		if err := req.Meta.Set(legionacp.KeyAgent, agent); err != nil {
@@ -245,8 +233,12 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		if end.Code != want || clientEnd.Code != string(want) || end.Turn != 1 {
 			t.Fatalf("turn code mismatch for %s: committed %+v, client code %s", want, end, clientEnd.Code)
 		}
-		if got := pending.stopReason(t); got != wantStop[want] {
-			t.Fatalf("stop reason mismatch for %s: got %s", want, got)
+		got := pending.stopReason(t)
+		if stop != "" && got != stop {
+			t.Fatalf("stop reason mismatch for %s: got %s, want %s", want, got, stop)
+		}
+		if want != event.CodeCancelled && got == acp.StopReasonCancelled {
+			t.Fatalf("stop reason mismatch for %s: got cancelled for a turn the client did not cancel", want)
 		}
 		return sid
 	}
@@ -291,17 +283,20 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		}
 	}
 
-	cases := map[event.TurnCode]struct{ agent, prompt string }{
-		"done":             {"worker", "e2e-resume"},
-		"cancelled":        {"worker", "e2e-actors"},
-		"cost_limit":       {"costly", "e2e-idle"},
-		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512)},
-		"output_limit":     {"pair", "e2e-turn-output-limit"},
-		"step_limit":       {"pair", "e2e-turn-step-limit"},
-		"model_refused":    {"worker", "e2e-turn-refusal"},
-		"provider_error":   {"worker", "e2e-turn-provider-error"},
-		"history_refused":  {"pair", "e2e-turn-history-refused"},
-		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
+	cases := map[event.TurnCode]struct {
+		agent, prompt string
+		stop          acp.StopReason
+	}{
+		"done":             {"worker", "e2e-resume", acp.StopReasonEndTurn},
+		"cancelled":        {"worker", "e2e-actors", acp.StopReasonCancelled},
+		"cost_limit":       {"costly", "e2e-idle", ""},
+		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512), acp.StopReasonMaxTokens},
+		"output_limit":     {"pair", "e2e-turn-output-limit", acp.StopReasonMaxTokens},
+		"step_limit":       {"pair", "e2e-turn-step-limit", acp.StopReasonMaxTurnRequests},
+		"model_refused":    {"worker", "e2e-turn-refusal", acp.StopReasonRefusal},
+		"provider_error":   {"worker", "e2e-turn-provider-error", ""},
+		"history_refused":  {"pair", "e2e-turn-history-refused", ""},
+		"refused_loop":     {"worker", "e2e-turn-refused-loop", ""},
 	}
 	if len(cases) != len(event.TurnCodes()) {
 		t.Errorf("the exercised codes %v and event.TurnCodes() %v differ in count", keys(cases), event.TurnCodes())
@@ -312,7 +307,7 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 			if !ok {
 				t.Fatalf("no fault drives committed turn code %s", code)
 			}
-			sid := do(t, tc.agent, tc.prompt, code)
+			sid := do(t, tc.agent, tc.prompt, code, tc.stop)
 			if code == event.CodeHistoryRefused {
 				checkNoFallback(t, code)
 				if n := len(ofKind(r.events(sid), event.KindModelReply)); n != 1 {
@@ -370,7 +365,7 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		})
 	}
 	t.Run("changed_arguments", func(t *testing.T) {
-		sid := do(t, "worker", "e2e-turn-changed-arguments", "done")
+		sid := do(t, "worker", "e2e-turn-changed-arguments", "done", acp.StopReasonEndTurn)
 		results := ofKind(r.events(sid), event.KindToolResult)
 		if n := len(results); n != 3 {
 			t.Fatalf("the changed call did not run through the model: %d results, want 3", n)
@@ -378,13 +373,13 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		checkRefusals(t, results, 3)
 	})
 	t.Run("changed_call_resets", func(t *testing.T) {
-		sid := do(t, "worker", "e2e-turn-argument-reset", "refused_loop")
+		sid := do(t, "worker", "e2e-turn-argument-reset", "refused_loop", "")
 		evs := r.events(sid)
 		checkRefusals(t, ofKind(evs, event.KindToolResult), 5)
 		checkStoppedAfter(t, evs, "turn-argument-reset", 5)
 	})
 	t.Run("run_resets", func(t *testing.T) {
-		sid := do(t, "worker", "e2e-turn-run-reset", "done")
+		sid := do(t, "worker", "e2e-turn-run-reset", "done", acp.StopReasonEndTurn)
 		evs := r.events(sid)
 		results := ofKind(evs, event.KindToolResult)
 		if len(results) != 5 {

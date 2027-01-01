@@ -15,13 +15,16 @@
 // With --compressible-prefix, only the payloads before the newest checkpoint use repeated
 // bytes. The logical size and the checkpoint format are unchanged.
 //
-// It writes the log's events through the log's own writes, under a lease it takes, with the
-// core's Step deciding each write from the events before it, so the core state of each checkpoint
-// is the one a driver would have saved. With --copy it stores the events before the last turn as
-// the rows those writes would store, with COPY in one transaction, and writes the last turn and the
-// release through the log (sink.go; sink_test.go compares the two). Unlike a driver's, its
-// checkpoints carry no window head and the session opens with no open checkpoint, so a driver
-// that resumes it builds its requests' head from the agent definition as it is then.
+// The core's Step decides each write from the events before it, under a lease the fixture takes,
+// so the core state of each checkpoint is the one a driver would have saved. By default it stores
+// the events before the last turn as the rows the log's own writes would store, with COPY in one
+// transaction that checks each COPY's row count and fences the head update on the lease, and it
+// writes the last turn and the release through the log (sink.go; sink_test.go compares the two).
+// With --copy=false it writes every event through the log's own writes. Before the COPY commits
+// and after the last turn, the core must be idle at the last written seq, with no open call,
+// pending input or compaction. Unlike a driver's, its checkpoints carry no window head and the
+// session opens with no open checkpoint, so a driver that resumes it builds its requests' head
+// from the agent definition as it is then.
 package main
 
 import (
@@ -53,7 +56,7 @@ func main() {
 	every := flag.Int("checkpoint-mib", 2, "write a soft checkpoint after each this many MiB of history")
 	flag.Uint64Var(&o.seed, "seed", 1, "the seed of the text and bytes written")
 	flag.BoolVar(&o.compressiblePrefix, "compressible-prefix", false, "use repeated bytes before the newest checkpoint; keep a random tail")
-	flag.BoolVar(&o.copy, "copy", false, "store the history before the last turn with COPY in one transaction, as the log's writes store it")
+	flag.BoolVar(&o.copy, "copy", true, "store the history before the last turn with COPY in one transaction, as the log's writes store it; false writes every event through the log")
 	executorID := flag.String("executor-id", "", "the executor of the session's workspace; with none the session has no workspace")
 	dir := flag.String("dir", "", "the session's workspace directory on --executor-id")
 	flag.Parse()
@@ -197,6 +200,9 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		}
 	}
 	if copied != nil {
+		if err := w.finished(copied.head); err != nil {
+			return uuid.Nil, err
+		}
 		if err := copied.commit(); err != nil {
 			return uuid.Nil, err
 		}
@@ -210,6 +216,13 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		return uuid.Nil, err
 	}
 	if err := w.turn(); err != nil {
+		return uuid.Nil, err
+	}
+	last, err := log.Head(ctx, sid)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := w.finished(last.HeadSeq); err != nil {
 		return uuid.Nil, err
 	}
 	restore := newEvent(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
@@ -305,6 +318,19 @@ func (w *writer) write(evs ...event.Event) ([]int64, error) {
 	}
 	w.count(evs)
 	return seqs, nil
+}
+
+func (w *writer) finished(head int64) error {
+	if w.state.Seq != head || w.state.Phase != core.Idle || w.state.Session != core.SessionOpen ||
+		len(w.state.Started)+len(w.state.Taken)+len(w.state.Joined)+len(w.state.Waiting) != 0 || w.state.Compacting {
+		return fmt.Errorf("history ends at seq %d, and the core at seq %d did not finish idle with no pending input or compaction", head, w.state.Seq)
+	}
+	for _, call := range w.state.Calls {
+		if call.Status != core.Done {
+			return fmt.Errorf("history finished with open call %s", call.ID)
+		}
+	}
+	return nil
 }
 
 func newEvent(kind event.Kind, author event.Author, body any) event.Event {

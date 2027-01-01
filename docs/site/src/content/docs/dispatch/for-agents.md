@@ -367,6 +367,7 @@ Should we ship the migration this week?
 ```
 
 The block becomes an ask in the person's Inbox, and their answer lands next to its context.
+Where the person it would wait on can't read the document's project, no ask opens and the block says why: assign the issue to somebody who can, then edit the document again.
 
 A choice you made yourself is a `decision` block in the spec's `## Decisions` part: the choice
 first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks
@@ -676,6 +677,66 @@ shows matches across all statuses.
 
 Each reader sees only the issues they can access. The query line remains in the Markdown,
 and it creates no reference graph edges.
+
+## Check-ins
+
+A person can turn on a check-in for a comment thread of an issue.
+The check-in names one agent session and a prompt.
+Once in each interval, the prompt becomes due to that session.
+A check-in is a part of its issue.
+`GET /api/v2/issues/{key}?include=check_in` gives the issue's check-in as the member `check_in`, or null where the issue has none.
+`include=check_in_reminders` gives the newest 200 reminders of the issue, oldest first.
+
+To find your check-ins, read the issue list with the filter `check_in`: `GET /api/v2/issues?check_in=<your session id>&include=check_in`.
+`GET /api/v2/projects/{key}/issues` takes the same filter.
+The list shows only the issues that you may read.
+It also shows a paused check-in and the check-in of a closed issue.
+Dispatch reads the filter before it reads the page.
+So a row can have `check_in` null, or a `check_in` that names another session.
+Skip such a row.
+The list comes in pages: send `continuation=true`, and follow the `rel="next"` link of each answer's `Link` header until an answer has none.
+Do not send `changed_after` with `check_in`: Dispatch refuses it with `400 INVALID_QUERY`.
+A list read with `changed_after` does not show a reminder, because a reminder adds no event to the issue.
+So in that list, `next_due_at` and `mark` can be old.
+
+When `next_due_at` comes, record the reminder with `POST /api/v2/issues/{key}/check-in/reminders` and the body `{"check_in_id": "<check_in.id>"}`.
+Only the session that the check-in names can record its reminders.
+To find how long to wait, subtract `now` from `next_due_at`, both from the same answer.
+Do not use your own clock.
+
+- The answer is `201` with `reminder` (`id`, `due_at`, `recorded_at` and `message`), `next_due_at` and `now`.
+  Give `message` to the agent unchanged.
+- `409 CHECK_IN_NOT_DUE` means that the due time has not come.
+  Its body gives `due_at` and `now`: wait `due_at - now`, and then send the reminder again.
+  A second record for the same due time also gets this answer, because the first record started the next interval.
+- `409 CHECK_IN_PAUSED`, `409 CHECK_IN_REMOVED` and `409 ISSUE_CLOSED` mean that a person stopped the check-in.
+  `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
+  After one of these, stop, and read your check-ins again.
+
+A person turns on, changes, pauses, moves and removes a check-in with `PATCH /api/v2/issues/{key}` and the member `check_in`:
+
+- To turn one on, send `{"check_in": {"thread_id": "<comment id>", "session_id": "<session id>"}}`.
+  `thread_id` is a comment of the issue, and the check-in takes the thread of that comment.
+  Add `prompt` (1 to 4000 characters) or `interval_hours` (1, 2, 4, 12 or 24) to replace the default prompt or the default interval of 2 hours.
+  The person who turns it on is its owner.
+- To change it, send only the members to change: `session_id`, `prompt` or `interval_hours`.
+- To pause or resume it, send `"state": "paused"` or `"state": "active"`.
+  A resume starts a new interval from now.
+- To move it, send a `thread_id` in another thread of the issue.
+  This removes the old check-in and starts a new one with a new `id`.
+- To remove it, send `{"check_in": null}`.
+  Where the issue has no check-in, this changes nothing, and the answer has `check_in` null.
+
+Only the owner can change or remove a check-in.
+A session's own credential cannot turn on, change or remove a check-in: it gets `403 OAUTH_SCOPE_REQUIRED`.
+Dispatch checks in this order: that the caller may read the issue (`404 ISSUE_NOT_FOUND`), the body (`400 INVALID_INPUT`, or `400 CAP_EXCEEDED` for a prompt over 4000 characters), the owner (`403 CHECK_IN_NOT_OWNER`), and then the thread (`400 INVALID_INPUT`).
+Each write answers `200` with the issue and its `check_in`, null where the issue has none.
+
+`check_in` goes alone in the body, with `actor` at most.
+Dispatch refuses any other member beside it with `400 INVALID_BODY`.
+A caller who may not read the issue gets `404 ISSUE_NOT_FOUND` for every one of these writes.
+A credential that is bound to other projects gets `403 PROJECT_SCOPE` instead.
+[Keyed writes](/legion/dispatch/server/keyed-writes/) says how a repeat under an `Idempotency-Key` answers.
 
 ## The HTTP API
 

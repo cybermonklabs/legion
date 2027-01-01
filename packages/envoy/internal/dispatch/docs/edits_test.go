@@ -1588,7 +1588,7 @@ func TestReplacePlusInsertKeepsTheParagraphsBlockID(t *testing.T) {
 
 func blockIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
-	r, err := pmdoc.FindQuote(tree, text, nil, nil)
+	r, err := pmdoc.FindQuote(tree, text, nil)
 	if err != nil {
 		t.Fatalf("find %q: %v", text, err)
 	}
@@ -3100,10 +3100,10 @@ func TestAListMarkerSelectsAnItemForADocumentEditAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pmdoc.FindQuote(tree, "5. deploy", nil, nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+	if _, err := pmdoc.FindQuote(tree, "5. deploy", nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 		t.Fatalf("anchor quote with a list marker = %v, want no match", err)
 	}
-	if _, err := pmdoc.NewQuoteFinder(tree).NearestFirst("5. deploy", 0); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+	if _, err := pmdoc.NewQuoteFinder(tree).Matches("5. deploy"); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 		t.Fatalf("re-anchoring a quote with a list marker = %v, want no match", err)
 	}
 	if _, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "5. deploy", With: "ship"}); err != nil {
@@ -3898,7 +3898,7 @@ func TestAReplaceWhoseFindSelectsAnItemByItsBoldLead(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ambiguous *pmdoc.ErrTargetAmbiguous
-	if _, _, err := pmdoc.NewQuoteFinder(tree).FindSpelling("- **Lead**", nil, nil); !errors.As(err, &ambiguous) {
+	if _, _, err := pmdoc.NewQuoteFinder(tree).FindSpelling("- **Lead**", nil); !errors.As(err, &ambiguous) {
 		t.Fatalf("the find read as markdown = %v, want it to match the bold text in both blocks", err)
 	}
 	out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "- **Lead**", With: "- **First**"})

@@ -310,6 +310,13 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	deleted := requireOneFeedEach(t, database, "a priority deletion", since, "priority.updated", priorityWrite(), "priority", serving)
 	requireNoPriorityNamed(t, "a priority deletion", deleted, "priority", "A strategic priority of %s changed")
 
+	serve("the root serves the second priority", root.Key, "later")
+	serve("the wanderer's child serves it too", wandererChild.Key, "later")
+	since = newestEventID(t, database)
+	patch("a move out from under the root", wanderer.Key, map[string]any{"parent": nil})
+	requireOneFeedEach(t, database, "a move away from a live and a deleted priority", since, "issue.updated", sourceEventID(t, database, wanderer.Key, "issue.updated"), "membership",
+		map[string][]string{"ACME": {wanderer.Key}})
+
 	since = newestEventID(t, database)
 	patch("a close", sameChild.Key, map[string]any{"status": "done"})
 	requireOneFeedEach(t, database, "a close", since, "issue.closed", sourceEventID(t, database, sameChild.Key, "issue.closed"), "closed",
@@ -393,7 +400,7 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 		}
 		written <- err
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, made, store.BackendPID(write), written); early {
+	if answer, early := storetest.WaitForQueuedBehind(t, made, store.ConnForTest(write).PgConn().PID(), written); early {
 		t.Fatalf("the write ended before the create committed, without waiting for TEAM's row: %v", answer)
 	}
 	if err := made.Commit(ctx); err != nil {
