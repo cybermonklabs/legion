@@ -288,7 +288,7 @@ func upkeepCoverageSource(t *testing.T) string {
 	return readCoverageOracle(t, "head_coverage_query.sql")
 }
 
-func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
+func TestTheCoverageIsExactWhileTheUpkeepIsStopped(t *testing.T) {
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
@@ -370,7 +370,7 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	}
 }
 
-func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
+func TestTheCoverageReadsTheHeldEpochAndReleasesIt(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))

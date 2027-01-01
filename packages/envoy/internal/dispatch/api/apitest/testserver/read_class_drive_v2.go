@@ -139,13 +139,14 @@ func init() {
 	read("/projects/{key}/legion/observations", "/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		`\bfrom\s+legion_observations\s+where\s+project\b`)
 	read("/search-records", "/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", `\bfrom\s+search_records\s+r\s+where\b`)
-	read("/search-coverage", "/search-coverage", `\bwith\s+deltas\s+as\b`)
-	coverage := ReadRowDrives["GET /api/v2/search-coverage"]
-	coverage.Volatile = []apitest.VolatileMember{
-		{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
-		{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
+	ReadRowDrives["GET /api/v2/search-coverage"] = apitest.RowDrive{
+		Target:    "/api/v2/search-coverage",
+		Statement: apitest.StatementOf(`\bwith\s+deltas\s+as\b`),
+		Volatile: []apitest.VolatileMember{
+			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
+			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
+		},
 	}
-	ReadRowDrives["GET /api/v2/search-coverage"] = coverage
 	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/projects/{key}/near-copy-checks", "/projects/$project/near-copy-checks", `\bfrom\s+near_copy_checks\b`)

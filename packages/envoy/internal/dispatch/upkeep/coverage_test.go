@@ -176,7 +176,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	requireCoverageRoutes(t, f, dev.Identity())
 }
 
-func TestAKeywordBacklogLeavesBothRoutesAnswering(t *testing.T) {
+func TestAKeywordBacklogLeavesTheCoverageRouteAnswering(t *testing.T) {
 	f := openCoverageFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
