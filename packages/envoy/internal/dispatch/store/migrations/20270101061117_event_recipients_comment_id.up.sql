@@ -16,6 +16,9 @@
 -- triggers of 20261223090101 still empty this table with events. event_recipients_kept stands only
 -- while production can go back behind this release.
 --
+-- Both triggers run once for each row, so each plans its lookup of the event once in a connection, and on the
+-- primary key. In a session that forces custom plans it would be planned again for each row.
+--
 -- The column has no foreign key, as the table has none for its other ids. Adding it takes
 -- ACCESS EXCLUSIVE on event_recipients and rewrites no row; the two triggers take less. The rows
 -- that stand get their value in the next migration, so that it does not run under this lock.
@@ -34,7 +37,8 @@ language sql immutable parallel safe as $$
 $$;
 
 create function public.event_recipients_comment_id() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   comment uuid;
 begin
@@ -54,7 +58,8 @@ create trigger event_recipients_comment_id
   execute function public.event_recipients_comment_id();
 
 create function public.event_recipients_kept() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 begin
   if exists (select from public.events e where e.id = old.event_id) then
     return null;
