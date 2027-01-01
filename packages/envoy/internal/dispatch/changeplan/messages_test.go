@@ -58,7 +58,7 @@ func TestAMessageBesideASuggestionIsWrittenWithTheSuggestionsDocumentAndBlocks(t
 	source := hearing(documented(specEntry), `{"body":"`+reviewAsked+`"}`)
 	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
 	source.choices["change:2"], source.choices["path:key"] = issueMessage, "DEMO-7"
-	source.yes = map[string]bool{"several": true, "touch:body": true}
+	source.yes = map[string]bool{"touch:body": true}
 	source.titles = scanWritten
 	got, written := plannedMessage(t, source, "suggest in the spec of DEMO-7 that it is fast to read and to scan, and ask the agent on DEMO-7 to review it")
 	if want := []string{scanSuggested, `POST DEMO-7/messages {"body":"` + reviewAsked + `"}`}; !slices.Equal(got, want) {

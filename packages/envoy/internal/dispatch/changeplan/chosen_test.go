@@ -207,7 +207,7 @@ func TestAWriteWhoseIssueTheWordsDoNotSettleAsksForIt(t *testing.T) {
 
 func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T) {
 	t.Parallel()
-	change := hearing(commenting("several", "op:status", "beyond"), `{"body":"`+commentSaid+`"}`)
+	change := hearing(commenting("op:status", "beyond"), `{"body":"`+commentSaid+`"}`)
 	change.choices["route"], change.choices["change:2"], change.choices["status:DEMO-1"] = changeIssue, postComment, "done"
 	outcome, got := plannedChosen(t, change, Request{Words: "close this and comment that it shipped on Monday", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
 	if want := []string{`PATCH DEMO-1 {"status":"done"}`, commentRow}; !slices.Equal(got, want) {
@@ -220,7 +220,7 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 		t.Errorf("notes = %q; want none that leaves out the comment the plan holds", *change.notes)
 	}
 
-	made := hearing(commenting("several", "op:create", "op:block", "described", "others", "wait:DEMO-1:$0"), `{"body":"`+commentSaid+`"}`)
+	made := hearing(commenting("op:create", "op:block", "described", "others", "wait:DEMO-1:$0"), `{"body":"`+commentSaid+`"}`)
 	made.titles, made.choices["change:2"] = `{"issues":[{"title":"Change the schema"}]}`, createIssue
 	outcome, got = plannedChosen(t, made, Request{Words: "comment on DEMO-1 that it waits for the schema, and file a schema change that blocks DEMO-1", Page: going.Page{Project: "DEMO"}})
 	want := []string{commentRow, `POST issues {"project":"DEMO","title":"Change the schema"}`, `PATCH DEMO-1 {"needs_add":["$1"]}`}
@@ -234,7 +234,7 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 
 func TestAThirdWriteIsChosenWhenTheWordsAskForOne(t *testing.T) {
 	t.Parallel()
-	source := hearing(commenting("several", "op:assignee", "this"), `{"body":"`+commentSaid+`"}`)
+	source := hearing(commenting("op:assignee", "this"), `{"body":"`+commentSaid+`"}`)
 	source.people = []Person{{Name: "Ana", Email: "ana@example.com"}}
 	source.choices["route"], source.choices["value:verdict"], source.choices["assignee:DEMO-1"] = reviewIssue, "approve", "ana@example.com"
 	source.choices["change:2"], source.choices["change:3"] = postComment, changeIssue
@@ -255,7 +255,7 @@ func TestAThirdWriteIsChosenWhenTheWordsAskForOne(t *testing.T) {
 
 func TestAWriteThatCannotBeFilledLeavesOnlyItsOwnRowOut(t *testing.T) {
 	t.Parallel()
-	source := hearing(commenting("several"), `{"body":"`+commentSaid+`"}`)
+	source := hearing(commenting(), `{"body":"`+commentSaid+`"}`)
 	source.choices["change:2"], source.choices["value:verdict"] = reviewIssue, "reject"
 	source.unsure = map[string]bool{"value:verdict": true}
 	outcome, got := plannedChosen(t, source, Request{Words: "comment that it shipped on Monday and review it", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
@@ -427,7 +427,7 @@ func TestAStateTheRouteChoseIsKeptWhenTheIssueChangeStandsInForItsWrite(t *testi
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := scripted{issues: board(demo("DEMO-1", func(i *Issue) { i.Labels = []string{"backup"} })), labels: []string{"backup", "legion"},
-				yes:     map[string]bool{"several": true, "op:label_add": true},
+				yes:     map[string]bool{"op:label_add": true},
 				choices: map[string]string{"route": changeIssue, "add:DEMO-1": "legion"}, odds: tc.odds}
 			outcome, err := PlanChosen(t.Context(), source, Request{Words: "hand this to legion: label legion, P1, todo", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
 			var got []string
