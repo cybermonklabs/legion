@@ -27,13 +27,15 @@ const ITEM =
   "flex min-h-8 items-center gap-3 rounded-[6px] px-2 py-1 text-left text-sm text-page-ink hover:bg-page-mark focus-visible:bg-page-mark focus-visible:outline-none";
 
 export function TreeBulletMenu({
-  head,
+  children,
   items,
+  label,
   onAct,
   onClose,
   row,
 }: {
-  readonly head: string;
+  readonly children: ReactNode;
+  readonly label: string;
   readonly items: readonly BulletItem[];
   readonly onAct: (act: BulletAct) => void;
   readonly onClose: () => void;
@@ -60,7 +62,7 @@ export function TreeBulletMenu({
   return createPortal(
     // biome-ignore lint/plugin/native-control: the bullet menu's own popup frame, which keeps the keys of a menu; the design popup takes no menu role
     <div
-      aria-label={`${TREE_WORDS.menu.label}: ${head}`}
+      aria-label={`${TREE_WORDS.menu.label}: ${label}`}
       className={`${pageMenu} ${pagePaperBg} absolute z-(--layer-popup) mt-0 flex max-w-[20rem] flex-col border`}
       data-tree-menu=""
       onKeyDown={(event) => {
@@ -82,7 +84,7 @@ export function TreeBulletMenu({
       style={{ left: place?.left ?? 8, top: place?.top ?? 4 }}
     >
       <p className="px-2 pb-1 text-xs text-page-quiet" data-tree-menu-head="">
-        {head}
+        {children}
       </p>
       {items.map((item) => (
         // biome-ignore lint/plugin/native-control: a menu item with its key beside its words; the design Button takes only a string child

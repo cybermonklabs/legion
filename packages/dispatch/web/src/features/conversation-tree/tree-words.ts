@@ -2,6 +2,7 @@ import { isProposalKind, type RowKind } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
+  blankLine: "Write a new line",
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
   answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },

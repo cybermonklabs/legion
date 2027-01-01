@@ -8,8 +8,7 @@ import { api } from "../../api/client";
 import type { Actor, IssueAskRow } from "../../api/types";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { shortDay } from "../issue-page/node-time";
-import { NODE_STATE_WORDS } from "../issue-page/page-words";
+import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { quotableSelection } from "../threads/quote-reply";
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
@@ -40,7 +39,8 @@ function drawn(
   node: ConversationNode,
   wrap: (node: ReactNode) => ReactNode,
   field: string | ((container: HTMLElement) => string),
-  answering = false
+  answering = false,
+  menuOpen = false
 ): Promise<string> {
   const tree = assembleTree([node]);
   const row = tree.rows.get(rowIdOf("ask", node.id));
@@ -59,7 +59,7 @@ function drawn(
           depth={0}
           here={false}
           menuItems={[]}
-          menuOpen={false}
+          menuOpen={menuOpen}
           issueKey="CORE-1"
           maySettle={false}
           mayWrite={answering}
@@ -91,7 +91,8 @@ function drawnRow(
   nodes: ConversationNode[],
   id: string,
   selected = false,
-  mayWrite = false
+  mayWrite = false,
+  menuOpen = false
 ): RenderResult {
   const row = assembleTree(nodes).rows.get(id);
   if (row === undefined) throw new Error(`the tree holds no row ${id}`);
@@ -108,7 +109,7 @@ function drawnRow(
           hands={HANDS}
           here={false}
           menuItems={[]}
-          menuOpen={false}
+          menuOpen={menuOpen}
           issueKey="CORE-1"
           maySettle={false}
           mayWrite={mayWrite}
@@ -132,32 +133,24 @@ interface LabelWords {
   readonly labels: number;
   readonly kind: string;
   readonly kindSign: boolean;
-  readonly author: string;
-  readonly authorKind: string | null;
-  readonly strong: boolean;
-  readonly time: string;
   readonly state: string | null;
   readonly stateWords: string;
-  readonly edited: boolean;
+  readonly acts: number;
+  readonly words: string;
 }
 
 function labelWords(container: HTMLElement): LabelWords {
   const labels = container.querySelectorAll("[data-tree-label]");
   const label = labels[0];
-  const text = (selector: string) => label?.querySelector(selector)?.textContent?.trim() ?? "";
-  const author = label?.querySelector("[data-node-author]");
   const state = label?.querySelector("[data-node-state]");
   return {
-    author: text("[data-node-author]"),
-    authorKind: author?.getAttribute("data-author-kind") ?? null,
-    edited: label?.querySelector("[data-node-edited]") != null,
-    kind: text("[data-node-tag]"),
+    acts: label?.querySelectorAll("[data-tree-act]").length ?? 0,
+    kind: label?.querySelector("[data-node-tag]")?.textContent?.trim() ?? "",
     kindSign: label?.querySelector("[data-node-tag] svg") != null,
     labels: labels.length,
     state: state?.getAttribute("data-node-state") ?? null,
     stateWords: state?.textContent?.trim() ?? "",
-    strong: author?.querySelector(":scope > span")?.classList.contains("font-semibold") ?? false,
-    time: text("[data-node-time]"),
+    words: label?.textContent ?? "",
   };
 }
 
@@ -230,11 +223,15 @@ interface LabelSetting {
   readonly reader?: string;
 }
 
-function authorOf(author: typeof AGENT, wrap: (node: ReactNode) => ReactNode): Promise<string> {
+const menuHead = (): string => document.querySelector("[data-tree-menu-head]")?.textContent ?? "";
+
+function namedInMenu(author: typeof AGENT, wrap: (node: ReactNode) => ReactNode): Promise<string> {
   return drawn(
     treeNode({ author: [author], id: IDS.q1, kind: "ask", text: "Which order?" }),
     wrap,
-    "[data-tree-label] [data-node-author]"
+    menuHead,
+    false,
+    true
   );
 }
 
@@ -246,7 +243,7 @@ test("an answered question's label says only that it is answered, never the chos
   );
   const label = await labelOf([question], rowIdOf("ask", IDS.q1), { state: "answered" });
   expect(label.stateWords).toBe("Answered");
-  expect([label.kind, label.author, label.time, label.stateWords].join(" ")).not.toContain(option);
+  expect(label.words).not.toContain(option);
 });
 
 test("an option's description stands on its line after its label, and the option's accessible name holds both, as the ask card's does", async () => {
@@ -282,23 +279,18 @@ test("an option's description stands on its line after its label, and the option
   }
 });
 
-test("an agent is named by the role word of its session's title, and an agent with no title is called an agent, never by its id", async () => {
+test("an agent is named in a row's menu by its session's title, and an agent with no title is called an agent, never by its id", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const states = spyOn(api, "listAgentStates").mockResolvedValue([] as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   try {
     const page = (node: ReactNode) => <NoTooltips>{node}</NoTooltips>;
-    const untitled = await authorOf(AGENT, page);
+    const untitled = await namedInMenu(AGENT, page);
     expect(untitled).toContain("An agent");
     expect(untitled).not.toContain("session:");
-    const titled = await authorOf({ ...AGENT, origin: { session_title: "Architect" } }, page);
-    expect(titled).toBe("Architect");
-    const role = await authorOf(
-      { ...AGENT, origin: { session_title: "Legion builder · CORE-1 rows" } },
-      page
-    );
-    expect(role).toBe("builder");
-    const bare = await authorOf(AGENT, (node) => node);
+    const titled = await namedInMenu({ ...AGENT, origin: { session_title: "Architect" } }, page);
+    expect(titled).toContain("Architect");
+    const bare = await namedInMenu(AGENT, (node) => node);
     expect(bare).toContain("session:");
   } finally {
     agents.mockRestore();
@@ -309,7 +301,6 @@ test("an agent is named by the role word of its session's title, and an agent wi
 
 const BOB: Actor = { id: "bob", kind: "user" };
 const BUILDER: Actor = { ...AGENT, origin: { session_title: "Legion builder · CORE-1" } };
-const MADE = "2026-12-20T10:00:00Z";
 const LATER = "2026-12-21T09:00:00Z";
 const POST = treeNode({ author: [READER], id: "c-plain", kind: "comment", text: "A thought." });
 const ASKED = treeNode({ author: [BUILDER], id: IDS.q1, kind: "ask", text: "Which order?" });
@@ -334,14 +325,7 @@ const LABEL_CASES: readonly (readonly [
     "an open question an agent asks the reader",
     [ASKED],
     rowIdOf("ask", IDS.q1),
-    { author: "builder", authorKind: "agent", kind: "question", kindSign: true },
-    { asks: waitingOn([ASKED], "human"), reader: READER.id },
-  ],
-  [
-    "the same question, open",
-    [ASKED],
-    rowIdOf("ask", IDS.q1),
-    { state: "unanswered", stateWords: "Open", time: shortDay(MADE) },
+    { kind: "question", kindSign: true, state: "unanswered", stateWords: "Open" },
     { asks: waitingOn([ASKED], "human"), reader: READER.id },
   ],
   [
@@ -355,13 +339,7 @@ const LABEL_CASES: readonly (readonly [
     "the reader's own question, waiting on an agent",
     [OWN_ASK],
     rowIdOf("ask", IDS.q1),
-    {
-      author: "alice",
-      authorKind: "person",
-      state: "unanswered",
-      stateWords: "Open",
-      strong: true,
-    },
+    { kind: "question", state: "unanswered", stateWords: "Open" },
     { asks: waitingOn([OWN_ASK], "agent"), reader: READER.id },
   ],
   [
@@ -373,51 +351,42 @@ const LABEL_CASES: readonly (readonly [
       },
     ],
     rowIdOf("ask", IDS.q1),
-    { state: "declined", stateWords: `Declined by bob · ${shortDay(LATER)}` },
+    { state: "declined", stateWords: "Declined" },
   ],
   [
     "an answer",
     [answered(ASKED, { by: BOB, text: "Oldest first." })],
     answerRowId(rowIdOf("ask", IDS.q1)),
-    { author: "bob", authorKind: "person", kind: "", state: null, strong: false },
+    { labels: 0 },
     { reader: READER.id },
   ],
-  [
-    "a person's post",
-    [POST],
-    rowIdOf("comment", "c-plain"),
-    { author: "alice", kind: "", labels: 1, state: null, time: shortDay(MADE) },
-  ],
+  ["a person's post", [POST], rowIdOf("comment", "c-plain"), { labels: 0 }],
   [
     "an agent's post",
     [treeNode({ author: [BUILDER], id: "c-agent", kind: "comment", text: "I read it." })],
     rowIdOf("comment", "c-agent"),
-    { author: "builder", authorKind: "agent", kind: "", state: null },
+    { labels: 0 },
   ],
+  ["an edited post", [{ ...POST, edited_at: LATER }], rowIdOf("comment", "c-plain"), { labels: 0 }],
   [
-    "an edited post",
-    [{ ...POST, edited_at: LATER }],
-    rowIdOf("comment", "c-plain"),
-    { edited: true },
-  ],
-  [
-    "a requirement that waits for the reader",
+    "a requirement that waits for the reader, whose acts stand where its state will",
     under({ id: IDS.r1, kind: "requirement", state: "proposed" }),
     rowIdOf("requirement", IDS.r1),
-    { kind: "requirement", kindSign: true, labels: 1, state: "waits", stateWords: "Waits for you" },
+    { acts: 3, kind: "requirement", kindSign: true, labels: 1, state: null },
     { maySettle: true },
   ],
   [
     "a requirement proposed to someone else",
     under({ id: IDS.r1, kind: "requirement", state: "proposed" }),
     rowIdOf("requirement", IDS.r1),
-    { state: "proposed", stateWords: "Proposed" },
+    { acts: 0, state: "proposed", stateWords: "Proposed" },
   ],
   [
     "an accepted requirement",
     under({ id: IDS.r1, kind: "requirement", state: "settled" }),
     rowIdOf("requirement", IDS.r1),
-    { state: "settled", stateWords: "Accepted" },
+    { acts: 0, state: "settled", stateWords: "Accepted" },
+    { maySettle: true },
   ],
   [
     "an overtaken requirement",
@@ -435,11 +404,7 @@ const LABEL_CASES: readonly (readonly [
       state: "rejected",
     }),
     rowIdOf("requirement", IDS.r1),
-    {
-      kind: "requirement",
-      state: "rejected",
-      stateWords: `Rejected by alice · ${shortDay(LATER)}`,
-    },
+    { kind: "requirement", state: "rejected", stateWords: "Rejected" },
   ],
   [
     "an accepted check",
@@ -454,19 +419,23 @@ const LABEL_CASES: readonly (readonly [
     { kind: "constraint", kindSign: false },
   ],
   [
-    "a deleted post, never marked edited",
+    "a deleted post",
     [{ ...POST, deleted_at: LATER, deleted_by: BOB, edited_at: LATER, state: "deleted" }],
     rowIdOf("comment", "c-plain"),
-    { edited: false, state: "deleted", stateWords: `Deleted by bob · ${shortDay(LATER)}` },
+    { kind: "", state: "deleted", stateWords: "Deleted" },
   ],
 ];
 
 for (const [what, nodes, id, expected, setting] of LABEL_CASES) {
-  test(`the label of ${what} draws its kind, author, day and state in one place`, async () => {
+  test(`the label of ${what} draws its kind and its state and no author, day or time`, async () => {
     const label = await labelOf(nodes, id, expected, setting);
     expect(
       Object.fromEntries(Object.keys(expected).map((key) => [key, label[key as keyof LabelWords]]))
     ).toEqual(expected);
+    const acts = label.acts > 0 ? Object.values(TREE_WORDS.acts).join("") : "";
+    expect(label.words, "the label holds no other words").toBe(
+      `${label.kind}${label.stateWords}${acts}`
+    );
   });
 }
 
@@ -550,25 +519,80 @@ test("a question whose resolution is null stands open, and a resolution whose pa
   }
 });
 
-test("an answer whose author has the wrong shape shows its time and words and no name", async () => {
+test("an answer whose author has the wrong shape draws its words, and its menu's head its time and no name", async () => {
   const question = treeNode({ id: IDS.q2, kind: "ask", text: "Which order?" });
   const node = {
     ...question,
     answer: { at: "2026-12-20T11:00:00Z", by: null, selected: [], text: "Oldest first." },
   } as unknown as ConversationNode;
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const view = drawnRow([node], answerRowId(rowIdOf("ask", IDS.q2)));
+  const view = drawnRow([node], answerRowId(rowIdOf("ask", IDS.q2)), false, false, true);
   try {
-    const label = view.container.querySelector("[data-tree-label]");
-    expect(label?.querySelector("[data-node-author]")).toBeNull();
-    expect(label?.querySelector("[data-node-time]")?.textContent).toBe(
-      shortDay("2026-12-20T11:00:00Z")
-    );
-    expect(label?.querySelector("[data-node-byline]")?.textContent).not.toContain("·");
+    const head = document.querySelector("[data-tree-menu-head]");
+    const time = head?.querySelector("time")?.textContent ?? "";
+    expect(time).not.toBe("");
+    expect(head?.textContent).toBe(`${TREE_WORDS.kinds.answer} · ${time}`);
+    expect(view.container.querySelector("[data-tree-fields]")?.textContent).toBe("");
     await waitFor(() => expect(view.container.textContent).toContain("Oldest first."));
   } finally {
     view.unmount();
     asks.mockRestore();
+  }
+});
+
+test("no row draws a name or a time under its words, whoever wrote it; its menu's head says who wrote it and when, and who removed it and when", async () => {
+  const bob = { id: "bob", kind: "user" } as const;
+  const own = treeNode({ author: [READER], id: "c-own", kind: "comment", text: "My thought." });
+  const theirs = treeNode({
+    author: [bob],
+    id: "c-theirs",
+    kind: "comment",
+    text: "Their thought.",
+  });
+  const removed = treeNode({
+    author: [bob],
+    deleted_at: "2026-12-20T12:00:00Z",
+    deleted_by: READER,
+    id: "c-removed",
+    kind: "comment",
+    state: "deleted",
+    text: "A thought taken back.",
+  });
+  for (const [node, writer, state] of [
+    [own, READER.id, undefined],
+    [theirs, bob.id, undefined],
+    [removed, bob.id, sentenceCase(TREE_WORDS.states.deleted)],
+  ] as const) {
+    const view = drawnRow([node], rowIdOf("comment", node.id), false, true, true);
+    try {
+      expect(view.container.querySelector("[data-tree-fields]")?.textContent, node.id).toBe("");
+      expect(
+        view.container.querySelector("[data-tree-label]")?.textContent,
+        `${node.id}: the label says only the state of a removed post`
+      ).toBe(state);
+      expect(
+        view.container.querySelectorAll("time"),
+        `${node.id}: no time on the row`
+      ).toHaveLength(0);
+      expect(view.container.textContent, `${node.id}: no name on the row`).not.toContain(writer);
+      const head = document.querySelector("[data-tree-menu-head]");
+      const [written, ending] = [...(head?.querySelectorAll("time") ?? [])].map(
+        (time) => time.textContent ?? ""
+      );
+      expect(written, `${node.id}: the head says when it was written`).not.toBe("");
+      expect(head?.firstChild?.textContent, node.id).toBe(TREE_WORDS.kinds.post);
+      expect(head?.textContent, node.id).toStartWith(
+        `${TREE_WORDS.kinds.post} · ${writer} · ${written}`
+      );
+      const ended = head?.querySelector("[data-tree-menu-ending]")?.textContent;
+      expect(ended, node.id).toBe(
+        node === removed
+          ? `${TREE_WORDS.states.deleted} ${TREE_WORDS.by} ${READER.id} · ${ending}`
+          : undefined
+      );
+    } finally {
+      view.unmount();
+    }
   }
 });
 

@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
@@ -57,6 +58,7 @@ interface MovePlaces {
   readonly back: NodePlace;
 }
 
+import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
@@ -100,6 +102,7 @@ import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
+const TOUCH_FIRST = "(pointer: coarse)";
 
 function placeOf(element: HTMLElement | null): number | undefined {
   return element === null ? undefined : element.getBoundingClientRect().top;
@@ -409,7 +412,7 @@ function ReadersTree({
     if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
-      lines.open({ after: null, parent: null });
+      if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
       return;
     }
     if (lines.live === null) {
@@ -881,12 +884,20 @@ function ReadersTree({
     [besidePost, lines]
   );
 
-  const enter = useCallback(() => {
-    if (selected === null) return;
-    const line = lineOf.get(selected);
-    if (line !== undefined) {
+  const reopenLineAt = useCallback(
+    (id: string) => {
+      const line = lineOf.get(id);
+      if (line === undefined) return;
       const waits = unsaved(line) && !lines.sending.has(line.key);
       if (line.stored === undefined || line.failed !== undefined || waits) lines.reopen(line.key);
+    },
+    [lineOf, lines]
+  );
+
+  const enter = useCallback(() => {
+    if (selected === null) return;
+    if (lineOf.has(selected)) {
+      reopenLineAt(selected);
       return;
     }
     const row = tree.rows.get(selected);
@@ -897,7 +908,7 @@ function ReadersTree({
     }
     if (besidePost(row)) openBeside(row);
     else openUnder(row.id);
-  }, [besidePost, lineOf, lines, openBeside, openUnder, reader, selected, tree.rows]);
+  }, [besidePost, lineOf, openBeside, openUnder, reader, reopenLineAt, selected, tree.rows]);
 
   const toggleFold = useCallback((id: string, open?: boolean) => {
     setFolded((before) => {
@@ -1220,16 +1231,29 @@ function ReadersTree({
       return;
     }
     const again = (press === undefined ? selected : press.selected) === id;
-    pressedRow.current = id;
-    select(id, false);
-    if (!again) return;
-    if (press?.touch === true || window.matchMedia(TAP_TWICE).matches) {
-      enter();
-      return;
-    }
     const row = tree.rows.get(id);
     const onWords = target.closest("[data-tree-words]") !== null;
     const selecting = window.getSelection()?.isCollapsed === false;
+    pressedRow.current = id;
+    if (press?.touch === true && onWords && !selecting) {
+      if (lineOf.has(id)) {
+        flushSync(() => {
+          setSelected(id);
+          reopenLineAt(id);
+        });
+        return;
+      }
+      if (row !== undefined && row.kind !== "answer" && mayEdit(row)) {
+        flushSync(() => startEdit(row));
+        return;
+      }
+    }
+    select(id, false);
+    if (!again) return;
+    if (press?.touch === true || window.matchMedia(TAP_TWICE).matches) {
+      flushSync(enter);
+      return;
+    }
     if (row === undefined || !onWords || selecting || !wroteBy(row, reader)) return;
     startEdit(row);
   };
@@ -1273,6 +1297,15 @@ function ReadersTree({
       return [{ id: served.id, words: firstLineIn(tree, served, 60) }];
     });
   const places = siblingPlaces(items);
+  const level = items === drawn || zoom === null ? null : placeFor(zoom);
+  const lastAtLevel = places.siblings.get(level)?.at(-1) ?? null;
+  const lastLine = lastAtLevel === null ? undefined : lineOf.get(lastAtLevel);
+  const mayPostLast =
+    mayWrite &&
+    kindsAt(level).includes("post") &&
+    (lastLine === undefined || lastLine.stored !== undefined || !holdsNoWords(lastLine));
+  const writeLast = () =>
+    flushSync(() => setSelected(lines.open({ after: lastAtLevel, parent: level }, "post")));
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
     const items: BulletItem[] = [];
     const beside = besidePost(row);
@@ -1387,6 +1420,7 @@ function ReadersTree({
                               )}
                               line={line}
                               live={lines.live === item.id}
+                              maySettle={maySettle}
                               parent={parentNode}
                               pickRows={pickRows}
                               position={position}
@@ -1440,6 +1474,9 @@ function ReadersTree({
                       })}
                     </KeptSelection>
                   </div>
+                  {mayPostLast ? (
+                    <TreeBlankLine depth={level === null ? 0 : 1} onWrite={writeLast} />
+                  ) : null}
                   <div aria-hidden data-tree-room="" ref={room} />
                 </div>
               </div>
