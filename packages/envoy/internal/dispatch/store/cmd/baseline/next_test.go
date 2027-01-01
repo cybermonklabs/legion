@@ -251,6 +251,8 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{choices}, nil)
 }
 
+const addItsFile = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
+
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
 func failsItsProof(t *testing.T, late string, says ...string) {
@@ -275,7 +277,7 @@ func failsItsProof(t *testing.T, late string, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in "+choicesPath+". "+addItsFile, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
@@ -509,9 +511,44 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	execOn(t, c.server, "create database "+other+" template template0 locale 'C'")
 	t.Cleanup(func() { execOn(t, c.server, "drop database "+other) })
 	server, production := []string{"--database-url", c.server}, []string{"--recorded", "production=" + c.recorded}
+	startsAServer := []string{
+		"On a machine with Docker, start a server.",
+		"packages/envoy/scripts/dev-postgres.sh",
+		"In a Legion pod, the login of the pod's test server is not a superuser. Start another server:",
+		`
+     server="${TMPDIR:-/tmp}/next-baseline-server"
+     mkdir -p "$server"
+`,
+		"-c port=55432", "-c autovacuum=off",
+		`
+   Then give its URL:
+     --database-url "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
+`,
+	}
+	readsEachDatabase := []string{
+		"Run this query on each database that a running Dispatch server uses.",
+		"\n     " + recordedQuery + "\n",
+		"The guide of your deployment gives the list of its databases",
+		`
+   Keep the files outside the checkout:
+     rows="${TMPDIR:-/tmp}/next-baseline-rows"
+     mkdir -p "$rows"
+   To run the query with psql, run this line for each database, with a file of its own.`,
+		"\n     psql \"<URL>\" --no-psqlrc -c \"" + recordedQuery + "\" > \"$rows/production.tsv\"",
+		`
+   Give each file with a name that you choose:
+     --recorded production="$rows/production.tsv" --recorded staging="$rows/staging.tsv"
+`,
+		"Name each database.",
+		`In "$rows/reads.txt", write how you found each database`,
+	}
+	const runsAgain = `
+Then run this command from the root of the checkout, with one --recorded for each database:
+     ` + calibration.CutCommand + ` --database-url <URL> --recorded <name>=<file>
+`
 
 	c.refusesEach(t,
-		refusal{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "-c autovacuum=off", "2. --recorded", recordedQuery}, ""},
+		refusal{"no input", "", nil, exitNoAnswer, slices.Concat([]string{"If an earlier session started another cut, go to the branch that holds it. Then run this command again.", "1. --database-url"}, startsAServer, []string{"2. --recorded"}, readsEachDatabase, []string{runsAgain}), ""},
 		refusal{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}, "postgresql://"},
 		refusal{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}, ""},
 		refusal{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}, ""},
@@ -587,6 +624,10 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 		tables, sequences     = "20261202000001_tables.up.sql", "20261202000002_sequences.up.sql"
 		firstTake, firstBlock = "20261202000003_first_revoke.up.sql", "20261202000004_first_block.up.sql"
 		nextTake, nextBlock   = "20261202000005_second_revoke.up.sql", "20261202000006_second_block.up.sql"
+		testsTheChange        = `
+Test your change with the same server:
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+`
 	)
 	kinds := crafted{
 		tables:    "alter default privileges revoke all on tables from public;\n",
@@ -601,14 +642,24 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 	namesKinds := []string{
 		tables + ": alter default privileges revoke all on tables from public",
 		sequences + ": alter default privileges revoke all on sequences from public",
+		"The line gives only the start of each statement. Read the full statement in its file.",
 		"Ask one question for each statement: does pg_dump of a clean server show what the statement does?",
+		"If it does, add the kind of the statement to the list carried.",
+		"If it does, and the statement is a DO block, its kind is in the list already.",
+		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
+		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
+		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
+		testsTheChange,
 	}
 	namesRevokes := []string{
 		firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can",
 		nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can",
+		"If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:",
 		"If the object still has the same name after the block, add the REVOKE to the list guards.",
 		"If the block drops the object, add the REVOKE to the list dumpedBlocks.",
-		"If the block gives the object another name or another schema, no list can carry the REVOKE.",
+		"If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name.",
+		addItsFile + " Add the file of the block to that list too.",
+		testsTheChange,
 	}
 	for _, row := range []struct {
 		name  string
@@ -671,4 +722,16 @@ func TestACutOverRowsThatItCannotUseSaysWhyAndChangesNoFile(t *testing.T) {
 		refusal{"a database that lacks a covered file and records another text of the other one", "", append(c.inputs(c.server), "--recorded", "staging="+writeRecorded(t, strings.ReplaceAll(strings.Join(lacksB, ""), rowOfA, foreignA))), exitFinding, []string{"staging records " + nextA, "staging did not run " + nextB + ". No deploy runs it there before the row is repaired", "read the table again"}, "Wait for a deploy"},
 		refusal{"a database that ran nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer)), exitFinding, []string{"no more files", nextOlder, "deploy"}, ""},
 	)
+
+	t.Run("the rows that the printed lines read from a database", func(t *testing.T) {
+		_, _, stderr := c.run(server...)
+		lines := printedLines(t, stderr, "rows=") + printedLines(t, stderr, `mkdir -p "$rows"`) + printedLines(t, stderr, `psql "<URL>"`) + `cat "$rows/production.tsv"`
+		read, err := c.shell(t.TempDir(), strings.Replace(lines, "<URL>", c.deployed, 1))
+		if err != nil {
+			t.Fatalf("the printed lines ended with %v\n%s", err, read)
+		}
+		if read != string(rows) {
+			t.Errorf("the printed lines read %q; want %q, which the cut takes", read, rows)
+		}
+	})
 }

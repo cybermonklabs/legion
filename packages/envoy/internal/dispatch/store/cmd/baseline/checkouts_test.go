@@ -42,6 +42,7 @@ type cutCheckout struct {
 	server    string
 	set       crafted
 	ranInFull string
+	deployed  string
 	recorded  string
 	lookPath  func(program string) (string, error)
 	at        string
@@ -84,7 +85,8 @@ func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
 	repo.commit(tip)
 	repo.git("tag", "legion-envoy-v1.1.0")
 	repo.setMain("HEAD")
-	return &cutCheckout{scratchRepo: repo, server: server, set: tip, ranInFull: ranInFull, recorded: copyOfVersions(t, migrated(t, server, ran))}
+	deployed := migrated(t, server, ran)
+	return &cutCheckout{scratchRepo: repo, server: server, set: tip, ranInFull: ranInFull, deployed: deployed.URL(), recorded: copyOfVersions(t, deployed)}
 }
 
 func copyOfVersions(t *testing.T, database testdb.Scratch) string {
@@ -327,26 +329,37 @@ func (r *scratchRepo) runLines(text string, commands ...string) (printed string)
 	}
 	for _, command := range commands {
 		command, fails := strings.CutPrefix(command, "!")
-		_, after, found := strings.Cut(text, "\n     "+command)
-		if !found {
-			r.t.Fatalf("the output prints no line that starts with %q", command)
-		}
-		lines := command
-		for line := range strings.Lines(after) {
-			if lines += line; !strings.HasSuffix(line, "&&\n") {
-				break
-			}
-		}
-		shell := exec.Command("sh", "-euc", lines)
-		shell.Dir = r.dir
-		shell.Env = append(os.Environ(), "TMPDIR="+tmp, "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
-		out, err := shell.CombinedOutput()
+		lines := printedLines(r.t, text, command)
+		out, err := r.shell(tmp, lines)
 		if (err != nil) != fails {
 			r.t.Fatalf("the printed lines %q ended with %v\n%s", lines, err, out)
 		}
-		printed = string(out)
+		printed = out
 	}
 	return printed
+}
+
+func printedLines(t *testing.T, text, command string) string {
+	t.Helper()
+	_, after, found := strings.Cut(text, "\n     "+command)
+	if !found {
+		t.Fatalf("the output prints no line that starts with %q", command)
+	}
+	lines := command
+	for line := range strings.Lines(after) {
+		if lines += line; !strings.HasSuffix(line, "&&\n") {
+			break
+		}
+	}
+	return lines
+}
+
+func (r *scratchRepo) shell(tmp, lines string) (string, error) {
+	shell := exec.Command("sh", "-euc", lines)
+	shell.Dir = r.dir
+	shell.Env = append(os.Environ(), "TMPDIR="+tmp, "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
+	out, err := shell.CombinedOutput()
+	return string(out), err
 }
 
 var stepNumber = regexp.MustCompile(`(?m)^\d+\. `)

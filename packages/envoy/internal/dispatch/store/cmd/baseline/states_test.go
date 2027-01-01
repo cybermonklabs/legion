@@ -427,7 +427,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			name:  "origin does not answer a new cut",
 			state: unreachable,
 			code:  exitNoAnswer, first: noAnswer,
-			says: []string{"GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded"},
+			says: []string{"Run the fetch by hand, and correct what it reports:\n     GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded", "Then run this command from the root of the checkout, with one --recorded for each database:\n     " + calibration.CutCommand + " --database-url <URL> --recorded <name>=<file>\n"},
 			not:  []string{"canary-word", "127.0.0.1:1/", "begins a new cut"},
 		},
 
