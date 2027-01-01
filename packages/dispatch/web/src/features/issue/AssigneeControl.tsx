@@ -1,4 +1,5 @@
 import { PersonAvatar } from "@legion/design/forms";
+import { CONTROL_TARGET } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
@@ -68,7 +69,9 @@ export function AssigneeControl({
           optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
           rows={(logins) => [UNASSIGNED, ...peopleWith(assignee, logins)]}
           triggerClassName={
-            variant === "header" ? badgeSelectHeaderTrigger : badgeSelectPageTrigger
+            variant === "header"
+              ? `${badgeSelectHeaderTrigger} ${CONTROL_TARGET}`
+              : badgeSelectPageTrigger
           }
           value={value}
           wanted={wanted}

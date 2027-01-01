@@ -1,4 +1,5 @@
 import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { CONTROL_TARGET } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
@@ -232,7 +233,7 @@ export function IssueLabels({
         triggerAriaLabel={triggerName}
         triggerClassName={
           variant === "rail"
-            ? `min-h-11 shrink-0 rounded-md px-1 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${pageMutedText} refused:text-page-quiet`
+            ? `${CONTROL_TARGET} min-h-11 shrink-0 rounded-md px-1 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${pageMutedText} refused:text-page-quiet`
             : `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
                 page === null
                   ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
