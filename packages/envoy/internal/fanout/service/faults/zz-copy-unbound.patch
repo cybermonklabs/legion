@@ -1,0 +1,13 @@
+Temporary: the repair switched off.
+
+--- a/packages/envoy/internal/fanout/service/copying.go
++++ b/packages/envoy/internal/fanout/service/copying.go
+@@ -268,7 +268,7 @@
+ }
+ 
+ func (s *copier) writer(mailboxID string) slice.Writer {
+-	return sliceWriter{Writer: s.of.writer(mailboxID), of: s}
++	return s.of.writer(mailboxID)
+ }
+ 
+ func (s *copier) run() {

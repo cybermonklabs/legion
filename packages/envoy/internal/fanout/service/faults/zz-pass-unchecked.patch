@@ -1,0 +1,13 @@
+Temporary: the repair switched off.
+
+--- a/packages/envoy/internal/fanout/service/copying.go
++++ b/packages/envoy/internal/fanout/service/copying.go
+@@ -216,7 +216,7 @@
+ 	p.of.mu.Lock()
+ 	defer p.of.mu.Unlock()
+ 	isMessage := slices.ContainsFunc(copies, func(c route.Copy) bool { return c.Kind == route.KindMessage || c.Kind == route.KindTooLarge })
+-	if on := p.judged[session]; isMessage && on != p.of.next && on != p.of.of.on.Load() {
++	if on := p.judged[session]; isMessage && on == nil && on != p.of.next && on != p.of.of.on.Load() {
+ 		done(slice.ErrOwedAgain)
+ 		p.OwedAnew(session, turn)
+ 		return

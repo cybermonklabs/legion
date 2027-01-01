@@ -1,0 +1,32 @@
+Temporary: the repair switched off.
+
+--- a/packages/envoy/internal/fanout/slice/end.go
++++ b/packages/envoy/internal/fanout/slice/end.go
+@@ -33,7 +33,6 @@
+ func (r *Runner) Stand(stop native.FanoutStop) {
+ 	r.queue.put(func() {
+ 		r.core.stand, r.core.placeDue = &stop, true
+-		r.core.takeBack()
+ 		r.core.causes()
+ 	})
+ }
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -178,9 +178,6 @@
+ 				c.ages = nil
+ 			}
+ 			c.signed = found.signs
+-			if c.signed {
+-				c.takeBack()
+-			}
+ 			slog.WarnContext(c.ctx, "fanout: the notes of a loss sign changed", "slice", c.cfg.Slice, "stands", found.signs)
+ 		}
+ 		if !c.signed {
+@@ -213,7 +210,6 @@
+ func (c *core) noteLoss(sign native.FanoutSign) {
+ 	if !c.signed {
+ 		c.signed = true
+-		c.takeBack()
+ 	}
+ 	c.causes()
+ 	if !c.noting {
