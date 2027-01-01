@@ -606,7 +606,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
-      if (row === undefined) return { saved: false }
+      if (row === undefined) {
+        if (arrived.phase === "before-write") {
+          await new Promise((resolve) => setTimeout(resolve, 4_000))
+        }
+        return { saved: false }
+      }
       if (arrived.phase === "after-write") return await saveRow(row, arrived.uuid)
       try {
         await row.mayWrite?.()
