@@ -107,7 +107,7 @@ func TestARacingReplacedArchitectDecidesNothingAndTheCurrentDecisionCommitsOnce(
 	current := holder.Worker(t, "session-architect-new")
 	selection := func(generation int, task string) map[string]any {
 		return map[string]any{"source": "default", "generation": generation, "tasks": []map[string]any{
-			{"id": "work", "role": "implementer"}, {"id": task, "role": "tester"},
+			{"id": "work", "role": "implementer"}, apitest.GraphTester(task, "work"),
 		}}
 	}
 

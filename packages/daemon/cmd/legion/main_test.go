@@ -755,7 +755,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	legiontest.LegionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
+	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, acceptance:owner]\n")
 
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
@@ -763,10 +763,23 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
-		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
+		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, acceptance:owner]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+
+	config = projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, acceptance:owner]\n")
+	for _, args := range [][]string{{"legion", "config", "check"}, {"legion", "start"}} {
+		out.Reset()
+		errb.Reset()
+		command := strings.Join(args, " ")
+		code := runDaemon(t, context.Background(), append(args, "--config", config), &out, &errb)
+		want := command + ": projects.OTHER.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it.\n"
+		if code != 1 || out.Len() != 0 || errb.String() != want {
+			t.Fatalf("%s: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
+				command, code, out.String(), errb.String(), want)
+		}
 	}
 
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {

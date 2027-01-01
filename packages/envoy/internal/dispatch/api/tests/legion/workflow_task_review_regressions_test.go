@@ -1117,7 +1117,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	path := "/plans/" + planID
 	body := map[string]any{
 		"source": "default", "generation": 2, "plan_attempt": grant.Attempt, "architect_session": architect,
-		"tasks": []map[string]any{apitest.GraphTask("work"), {"id": "verify", "role": "tester"}},
+		"tasks": []map[string]any{apitest.GraphTask("work"), apitest.GraphTester("verify", "work")},
 	}
 	write := func() model.PlanRecord {
 		t.Helper()

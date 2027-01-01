@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Dispatch refuses a new plan version selected under a held plan task when unfinished local
+  implementation or joining work lacks a test or review attestation. Cancelling a running
+  attester of unchanged work remains possible, and the merge still needs an independent pass.
+time: 2027-01-01T01:37:17Z
+custom:
+  Issue: INFRA-3570

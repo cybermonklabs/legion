@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -70,19 +71,55 @@ func checkDeploymentRoleKeys(cfg Config) error {
 func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		steps := cfg.Projects[key].DefaultSteps
-		if steps == nil {
-			continue
-		}
-		if refusals := plan.DefaultStepRefusals(steps, deployment); len(refusals) > 0 {
-			reasons := make([]string, len(refusals))
-			for i, refusal := range refusals {
-				reasons[i] = refusal.Reason
+		project := cfg.Projects[key]
+		field := projectField(key, project) + ".default_steps"
+		if project.DefaultSteps != nil {
+			if refusals := plan.DefaultStepRefusals(project.DefaultSteps, deployment); len(refusals) > 0 {
+				reasons := make([]string, len(refusals))
+				for i, refusal := range refusals {
+					reasons[i] = refusal.Reason
+				}
+				return fmt.Errorf("%s: %s", field, strings.Join(reasons, " "))
 			}
-			return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
+		}
+		graph := taskgraph.DefaultGraph(project.DefaultTaskRoles(deployment), false, false)
+		if task := unattestedDefaultTask(graph); task != "" {
+			return fmt.Errorf("%s: task %s has no testing or review task that attests it. Add a tester or reviewer step after it.", field, task)
 		}
 	}
 	return nil
+}
+
+// DefaultTaskRoles returns the roles for the project's generated default plan.
+func (p Project) DefaultTaskRoles(deployment plan.Deployment) []taskgraph.Role {
+	steps := p.RunsByDefault()
+	roles := make([]taskgraph.Role, 0, len(steps))
+	for _, step := range steps {
+		role := deployment.Roles[step.Role]
+		together := step.Together || p.DefaultSteps == nil && step.Role == "reviewer"
+		roles = append(roles, taskgraph.Role{
+			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
+		})
+	}
+	return roles
+}
+
+func unattestedDefaultTask(graph []taskgraph.Task) string {
+	attested := make(map[string]bool)
+	for _, task := range graph {
+		for _, target := range task.Attests {
+			attested[target] = true
+		}
+	}
+	for _, task := range graph {
+		switch task.Role.Type {
+		case string(plan.TypeImplementation), "joining":
+			if !attested[task.ID] {
+				return task.ID
+			}
+		}
+	}
+	return ""
 }
 
 func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.Role) error {
