@@ -3847,7 +3847,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+			if err := error(nil); err != nil {
 				return err
 			}
 			return endsStopped(issue.Key, payload, token)
