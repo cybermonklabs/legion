@@ -52,9 +52,6 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 		c.Locator == nil && c.State == supervise.StateQueued) {
 		w.agentRuns.Forgot(c.Token)
 	}
-	if w.agentRuns != nil {
-		w.agentRuns.registered(c)
-	}
 	if w.taskClaimObservation(c, state) {
 		return
 	}

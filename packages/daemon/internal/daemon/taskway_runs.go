@@ -51,7 +51,6 @@ type taskwayRuns struct {
 	shorten     func(claim.Token)
 	waiting     map[claim.Token]agentStateOfPod
 	refusals    *taskCustodyRefusals
-	diagnostics taskwayDiagnostics
 	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
@@ -266,14 +265,6 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
-	t.mu.RLock()
-	claimOf := t.claimOf
-	t.mu.RUnlock()
-	if claimOf != nil {
-		if c, found := claimOf(token); found {
-			t.registered(c)
-		}
-	}
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -286,14 +277,9 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		return
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered {
+	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
 		return
 	}
-	if run.Generation != state.Generation || run.PodUID != podUID {
-		t.diagnostics.droppedState(t.logger(), token, podUID, state.Generation)
-		return
-	}
-	t.diagnostics.agentState(t.logger(), token, podUID, state)
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
@@ -511,7 +497,6 @@ func (t *taskwayRuns) Forgot(token claim.Token) {
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.forget(token)
-	t.diagnostics.forgot(token)
 	agents, runs, _ := t.held()
 	if runs != nil {
 		runs.Forget(token)
