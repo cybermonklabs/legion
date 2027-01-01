@@ -99,6 +99,10 @@ Each concern goes through one module (paths under `web/src/`):
   The budget is one record in IndexedDB, and where the browser has Web Locks, the tabs take turns at it.
   The tab that has the turn looks again at what it owes at least each 750 ms, so a read that an event names goes before a long list that still waits.
   A hidden tab takes no start and gives up its turn.
+  Two questions about the sign-in are therefore `background` but take no start (`uncountedRead`).
+  A tab asks them when another tab reports another person, and when another tab closes in the middle of a sign-out.
+  If they waited, a hidden tab would keep the former person's page, or hold back its person's writes.
+  Each tab sends only a few of them, because one read answers all the tabs that report the same person.
   A tab that IndexedDB refuses keeps a budget of its own, so several such tabs can pass the limit together.
 
 - A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.

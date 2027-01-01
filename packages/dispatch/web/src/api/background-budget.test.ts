@@ -29,7 +29,8 @@ import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
 import { useEventFeed } from "./event-feed";
 import { everyIssue } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
-import { DispatchQueryClient, readAfresh } from "./query-client";
+import { whoAmIQuery } from "./queries";
+import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
 import type { DispatchEvent, IssueSummary } from "./types";
@@ -596,6 +597,23 @@ test("a person's opening of a read ends the wait of each request that the read s
   expect(sent.map(({ path, read }) => [path, read])).toContainEqual([
     "first-early first-late",
     "interactive",
+  ]);
+});
+
+test("a question about the sign-in that later ones replace gives up its wait and takes no start", async () => {
+  const client = page();
+  stops.push(new QueryObserver(client, whoAmIQuery()).subscribe(() => undefined));
+  await advance(2_000);
+  expect(sent.map(({ path }) => path)).toEqual(["/auth/whoami"]);
+  sent = [];
+  await emptyBudget();
+  for (let question = 0; question < 5; question += 1) {
+    void readingAs(backgroundRead(), () => askSignInAgain(client));
+    await advance(50);
+  }
+  await advance(10_000);
+  expect(sent.map(({ path, read }) => ({ path, read }))).toEqual([
+    { path: "/auth/whoami", read: "background" },
   ]);
 });
 

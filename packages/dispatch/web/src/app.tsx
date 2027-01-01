@@ -34,7 +34,7 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
-import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
+import { backgroundRead, readingAs, sameRead, uncountedRead } from "./api/read-purpose";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
@@ -1258,6 +1258,25 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who !== login) void same(() => askSignInAgain(queryClient));
 }
 
+function shownLogin(queryClient: QueryClient): string | null | undefined {
+  const whoAmI = queryClient.getQueryState(whoAmIQuery().queryKey);
+  return isUnauthorized(whoAmI?.error) ? null : whoAmI?.data?.login;
+}
+
+function followingSignIns(queryClient: QueryClient): (login: string | null) => void {
+  let asked: string | null | undefined;
+  return (login) => {
+    if (login === asked) return;
+    const same = asked === undefined && login === shownLogin(queryClient);
+    asked = login;
+    void readingAs(same ? backgroundRead() : uncountedRead(), () =>
+      askSignInAgain(queryClient)
+    ).finally(() => {
+      if (asked === login) asked = undefined;
+    });
+  };
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
@@ -1299,9 +1318,9 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void readingAs(backgroundRead(), () => askSignInAgain(queryClient)),
+      changed: followingSignIns(queryClient),
       holderGone: (gone) =>
-        void readingAs(backgroundRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
+        void readingAs(uncountedRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);

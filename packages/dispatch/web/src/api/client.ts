@@ -1737,8 +1737,8 @@ export class DispatchApiClient {
     return this.read("/api/v2/priorities/{id}/acts", { id }, query);
   }
 
-  getInbox() {
-    return this.read("/api/v1/inbox", {});
+  getInbox(signal?: AbortSignal) {
+    return this.read("/api/v1/inbox", {}, undefined, { signal });
   }
 
   getMyInbox(
@@ -2552,8 +2552,8 @@ export class DispatchApiClient {
     return this.send(agentStateRequest(sessionID, input), bounds);
   }
 
-  async whoAmI(): Promise<AuthenticatedUser> {
-    const user = await this.json<AuthenticatedUser>("/auth/whoami");
+  async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
+    const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
     return user;
   }
