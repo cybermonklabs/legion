@@ -25,16 +25,12 @@ func taskAdmissionReadOf(ctx context.Context, key string) (taskAdmissionRead, bo
 // the root leaves the work to a retry that is already armed.
 func (a *operation) oweAnsweredRead(ctx context.Context, issue string, failed bool) {
 	a.mu.Lock()
-	failures := a.answeredReadFailures[issue]
+	failures, armed := a.answeredReadFailures[issue], a.answeredReadArmed
+	a.mu.Unlock()
 	if failed {
 		failures++
-		if a.answeredReadFailures == nil {
-			a.answeredReadFailures = make(map[string]int)
-		}
-		a.answeredReadFailures[issue] = failures
+		afterCommitBeforeNextFact(ctx, func() { a.answeredReadFailed(issue, failures) })
 	}
-	armed := a.answeredReadArmed
-	a.mu.Unlock()
 	switch {
 	case failures <= 1 || !failed && !armed:
 		a.fact.owes = true
@@ -42,6 +38,15 @@ func (a *operation) oweAnsweredRead(ctx context.Context, issue string, failed bo
 		wait := backoff.Wait(answeredReadRetryFirst, failures-1)
 		afterCommit(ctx, func() { a.armAnsweredRead(issue, failures, wait) })
 	}
+}
+
+func (a *Admission) answeredReadFailed(issue string, failures int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.answeredReadFailures == nil {
+		a.answeredReadFailures = make(map[string]int)
+	}
+	a.answeredReadFailures[issue] = failures
 }
 
 func (a *Admission) armAnsweredRead(issue string, failures int, wait time.Duration) {

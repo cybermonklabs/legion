@@ -57,12 +57,17 @@ func (a *Admission) GiveByReadOrder(ctx context.Context, pass func(context.Conte
 	}
 }
 
+func runsAgain(ctx context.Context) bool {
+	read, _ := ctx.Value(orderReadKey{}).(*orderUnread)
+	return read != nil
+}
+
 func (a *Admission) orderFollowsSlot(ctx context.Context, issue string, slots []record.Slot) (bool, error) {
 	if a.orderRead == nil {
 		return true, nil
 	}
-	read, runsAgain := ctx.Value(orderReadKey{}).(*orderUnread)
-	if !runsAgain {
+	read, mayRead := ctx.Value(orderReadKey{}).(*orderUnread)
+	if !mayRead {
 		return false, nil
 	}
 	holders := make([]string, 0, len(slots))

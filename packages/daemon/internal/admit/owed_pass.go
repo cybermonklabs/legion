@@ -116,7 +116,7 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
 		return nil
 	}
-	if stale || !owes {
+	if !runsAgain(ctx) && (stale || !owes) {
 		return nil
 	}
 	_, _, err := a.promote(ctx, tx)

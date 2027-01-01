@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ type orderRig struct {
 	admission *Admission
 	logged    *bytes.Buffer
 	revision  int64
+	unread    string
 }
 
 func newOrderRig(t *testing.T, cap int) *orderRig {
@@ -36,6 +38,9 @@ func newOrderRig(t *testing.T, cap int) *orderRig {
 	r := &orderRig{t: t, pool: migratedPool(t), logged: &bytes.Buffer{}, revision: 1}
 	r.admission = newAdmission(t, cap, slog.New(slog.NewJSONHandler(r.logged, nil)))
 	r.admission.UseTaskAdmission(func(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		if key == r.unread {
+			return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusServiceUnavailable}
+		}
 		recorded, err := store.ReadOnly(ctx, r.pool, "read the status that Dispatch shows", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 			return record.NewStore().Issue(ctx, tx, key)
 		})
@@ -218,5 +223,58 @@ func TestTheSlotThatAnEventFreesGoesByTheOrderOfThePass(t *testing.T) {
 				t.Errorf("after %s the only slot is at %v, want %s, which is first in the order that the pass reads", tc.name, got, b)
 			}
 		})
+	}
+}
+
+func TestAPassThatRunsAgainGivesTheSlotAlthoughATickRanMeanwhile(t *testing.T) {
+	t.Parallel()
+	const waiting = "LEGION-1"
+	r := newOrderRig(t, 1)
+	now := fixedNow
+	r.admission.UseClock(func() time.Time { now = now.Add(time.Second); return now })
+	seedWaiting(t, r.pool, waiting, waiting)
+	if err := r.commit(waiting); err != nil {
+		t.Fatal(err)
+	}
+	known := r.known(waiting)
+	r.admission.UseOrderRead(time.Hour, func(context.Context) error { return r.tick(known) })
+	if err := r.tick(known); err != nil {
+		t.Fatal(err)
+	}
+	_, _, last := r.admission.OwedPasses()
+	if err := r.admission.GiveByReadOrder(known, func(ctx context.Context) error {
+		return r.apply(ctx, intake.OwedPass{Since: last.Began})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := slottedKeys(t, r.pool); !slices.Equal(got, []string{waiting}) {
+		t.Errorf("the slots are at %v once the pass had the order, want %s", got, waiting)
+	}
+}
+
+func TestAPassThatRunsAgainCountsAFailedReadOfAnIssueOnce(t *testing.T) {
+	t.Parallel()
+	const answered, waiting = "LEGION-100", "LEGION-1"
+	r := newOrderRig(t, 3)
+	r.unread = answered
+	awaitingRoot(t, r.pool, record.Awaiting{Ask: "an-ask", Since: seqMark(10),
+		AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "an-ask"})
+	seedWaiting(t, r.pool, waiting, waiting)
+	if err := r.commit(waiting, answered); err != nil {
+		t.Fatal(err)
+	}
+	retries := &virtualRetries{}
+	r.admission.answeredReadAfter = retries.after
+	reads := 0
+	r.admission.UseOrderRead(time.Hour, func(context.Context) error { reads++; return nil })
+	if err := r.admission.GiveByReadOrder(r.known(answered, waiting), r.tick); err != nil {
+		t.Fatal(err)
+	}
+	if got := slottedKeys(t, r.pool); reads != 1 || !slices.Contains(got, waiting) {
+		t.Fatalf("after %d reads of the order the slots are at %v, want one read and a slot at %s", reads, got, waiting)
+	}
+	owed, paid := owedCounts(r.admission)
+	if waits, _ := retries.armed(); owed <= paid || len(waits) != 0 {
+		t.Errorf("one failed read of %s left owed %d, paid %d and the waits %v, want the next read owed at once", answered, owed, paid, waits)
 	}
 }
