@@ -1125,6 +1125,33 @@ test("Try again after a start whose answer never came sends the same request key
   }
 });
 
+test("two sends after a lost answer, with the saved mode loaded between them, have one body and one key", async () => {
+  const saved = Promise.withResolvers<{ readonly mode: "auto_review" }>();
+  const bar = openBar({ approvalMode: () => saved.promise });
+  const makes = bar.answers.get("POST /api/v2/going-runs");
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (starts === 1) throw new TypeError("Failed to fetch");
+    return makes?.(body);
+  });
+  try {
+    await startRun(bar);
+    await act(async () => saved.resolve({ mode: "auto_review" }));
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const posts = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.key).toBe(posts[0]?.key);
+    expect(posts[1]?.body).toEqual(posts[0]?.body);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Try again after a start Dispatch refused sends a new request key, and other words can be sent", async () => {
   const bar = openBar();
   let starts = 0;

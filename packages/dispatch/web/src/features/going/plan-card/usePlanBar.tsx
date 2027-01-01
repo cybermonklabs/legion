@@ -1231,7 +1231,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       key,
       level: levelAsked ?? level,
       line,
-      mode: modeAsked ?? mode.sent,
+      mode: from?.key === key ? from.mode : (modeAsked ?? mode.sent),
       moved: false,
       said: said ?? [words],
       typed,
