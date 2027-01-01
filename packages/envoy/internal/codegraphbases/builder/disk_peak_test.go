@@ -29,7 +29,9 @@ func TestDiskPeakIsUnknownAfterTransientGrandchildAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	j.receipts = j.phaseRecorder(store, newDiskAllocationSampler(scratch))
+	sampler := newDiskAllocationSampler(scratch)
+	sampler.walk = diskProcessTable{root: os.Getpid()}.openAllocation
+	j.receipts = j.phaseRecorder(store, sampler)
 	if err := j.recordEnginePhase(t.Context(), enginePhase{Event: "start", Name: "parse"}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,10 @@ func TestPhaseReportsOpenAllocationLowerBound(t *testing.T) {
 			if tc.unavailable {
 				observedScratch = filepath.Join(scratch, "missing")
 			}
-			j.receipts = j.phaseRecorder(store, newDiskAllocationSampler(observedScratch))
+			var table diskProcessTable
+			sampler := newDiskAllocationSampler(observedScratch)
+			sampler.walk = func(scratch string) (int64, bool) { return table.openAllocation(scratch) }
+			j.receipts = j.phaseRecorder(store, sampler)
 			if err := j.recordEnginePhase(t.Context(), enginePhase{Event: "start", Name: "parse"}); err != nil {
 				t.Fatal(err)
 			}
@@ -165,6 +170,7 @@ sh -eu -c '
 			if children := diskTestChildren(t, int(grandchild)); len(children) != 0 {
 				t.Fatalf("grandchild %d still has children %v when the test samples; a child that is exiting hides its descriptors and makes the walk incomplete", grandchild, children)
 			}
+			table = diskProcessTable{root: os.Getpid(), pids: []int{cmd.Process.Pid, int(grandchild)}}
 			complete := func() {
 				t.Helper()
 				if err := j.recordEnginePhase(t.Context(), enginePhase{Event: "complete", Name: "parse"}); err != nil {

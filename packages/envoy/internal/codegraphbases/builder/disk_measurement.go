@@ -42,6 +42,7 @@ type diskPhase struct {
 type diskAllocationSampler struct {
 	mu      sync.Mutex
 	scratch string
+	walk    func(string) (int64, bool)
 	active  map[diskPhase]*int64
 }
 
@@ -51,7 +52,7 @@ func newDiskAllocationSampler(scratch string) *diskAllocationSampler {
 	if err == nil {
 		resolved, _ = filepath.EvalSymlinks(absolute)
 	}
-	return &diskAllocationSampler{scratch: resolved, active: make(map[diskPhase]*int64)}
+	return &diskAllocationSampler{scratch: resolved, walk: openDiskAllocation, active: make(map[diskPhase]*int64)}
 }
 
 func (s *diskAllocationSampler) run(ctx context.Context) func() {
@@ -104,7 +105,7 @@ func (s *diskAllocationSampler) sampleLocked() {
 	if len(s.active) == 0 {
 		return
 	}
-	value, ok := openDiskAllocation(s.scratch)
+	value, ok := s.walk(s.scratch)
 	if !ok {
 		return
 	}
