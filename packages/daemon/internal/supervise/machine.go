@@ -1398,7 +1398,8 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	m.endCauseFailedStart(m.claim.LastStartFailure)
-	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
+	failedTask, _ := ctx.Value(failureTaskLaunchKey{}).(failureTaskLaunch)
+	if m.chargeTaskLaunch(runtime.OutcomeLaunchFailed, failedTask) {
 		return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}
 	if checkoutUnavailable {
