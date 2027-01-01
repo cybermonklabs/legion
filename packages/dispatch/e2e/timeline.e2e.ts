@@ -269,8 +269,7 @@ function outputsOf(read: IssueTimeline, key: string): (number | string)[] {
 
 test.use({ timezoneId: "UTC" });
 
-// SLOW(>=2s): seeds a plan of four tasks with eleven runs, two pull requests and two documents,
-// and reads the timeline as two readers.
+// SLOW(>=2s): seeds four tasks, eleven runs, two pull requests and two documents; reads as two readers.
 test("the timeline draws each task's runs, sent-back sign, done ring, pull requests and documents, and a second reader sees no hidden pull request", async ({
   browser,
 }) => {
@@ -427,8 +426,7 @@ test("the timeline reads hours against estimates, forecasts what is still expect
   }
 });
 
-// SLOW(>=2s): seeds two tasks, a run with a pull request and a due date they miss, and reads the
-// timeline once under forced colours.
+// SLOW(>=2s): seeds two tasks, a run, a pull request and a missed due date; reads under forced colours.
 test("under forced colours runs, the now line and arrows are in the system's text colour, the bars that make the issue late in its highlight, and a pull request in its link colour", async ({
   browser,
 }) => {
@@ -545,8 +543,7 @@ test("a closed issue's timeline ends at its close and forecasts nothing", async 
   }
 });
 
-// SLOW(>=2s): seeds two tasks with two pull requests and a merge, writes a second plan, and reads
-// the timeline once.
+// SLOW(>=2s): seeds two tasks, two pull requests and a merge, writes a second plan, reads once.
 test("a pull request with no known review is open, one with a review is reviewed, and a pass before a new plan keeps its task done", async ({
   browser,
 }) => {
@@ -722,11 +719,6 @@ test("an addressed task is landed, the keys move through the rows and the links 
   }
 });
 
-// The shell draws one Suspense fallback while a route's code loads (`web/src/app.tsx`), which
-// hides the page the reader leaves instead of taking it away. This row holds the Inbox's code
-// back, presses the rail's Dispatch link and goes Back before that code arrives, so the shell
-// draws the same timeline again with the state it held, and the timeline lands the address's
-// task again: the browser dropped the focus of the row while the page was hidden.
 // SLOW(>=2s): seeds three tasks, lands on one, and makes one trip away and back.
 test("the timeline drawn again after the shell's fallback lands the address's task again", async ({
   browser,
@@ -901,8 +893,7 @@ test("a run that starts while the timeline is open shows on its row without a re
   }
 });
 
-// SLOW(>=2s): seeds an issue with one task that waits for a task of its child issue, and reads
-// the timeline once.
+// SLOW(>=2s): seeds a task that waits for a task of its child issue, and reads the timeline once.
 test("a moving child issue is a row with its title, its time in its status and a bar, its tasks show in its detail, the children not started fold, a press on the title opens the child, and on a phone the row stands whole", async ({
   browser,
 }) => {
@@ -999,8 +990,7 @@ test("a moving child issue is a row with its title, its time in its status and a
   }
 });
 
-// SLOW(>=2s): seeds an issue with a child and a grandchild, opens its timeline, and moves each
-// through the API while the page stays open.
+// SLOW(>=2s): seeds a child and a grandchild, opens the parent's timeline, and moves each by the API.
 test("a grandchild or a child that moves shows its new status on the open parent's timeline without a reload", async ({
   browser,
 }) => {

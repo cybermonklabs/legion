@@ -124,8 +124,7 @@ function topOf(part: Locator): Promise<number> {
   return part.evaluate((element) => element.getBoundingClientRect().top);
 }
 
-// SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab twice and presses
-// a task's name twice.
+// SLOW(>=2s): seeds three tasks with two runs, loads the Plan tab twice, presses a task's name twice.
 test("today's Plan tab opens on the timeline above the plan's text and steps, its rows in the steps' order, a press on a task goes to its step, and a reload keeps it there @phone", async ({
   page,
 }) => {
@@ -167,8 +166,7 @@ test("today's Plan tab opens on the timeline above the plan's text and steps, it
   await assertPageFits(page);
 });
 
-// SLOW(>=2s): seeds a plan of three tasks with two runs and loads today's Plan tab with the
-// timeline's read held, then lets it through.
+// SLOW(>=2s): seeds three tasks with two runs and loads the Plan tab with the timeline's read held.
 test("while the timeline is read its place keeps the plan's text below the first screen, and the chart takes the place @phone", async ({
   page,
 }) => {
@@ -191,8 +189,7 @@ test("while the timeline is read its place keeps the plan's text below the first
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
-// SLOW(>=2s): seeds an issue with a written plan and no work, and loads today's Plan tab with
-// the timeline's read held, then lets it through.
+// SLOW(>=2s): seeds a plan with no work and loads the Plan tab with the timeline's read held.
 test("an issue whose own read and plan show no work never opens a place for the timeline and draws no chart @phone", async ({
   page,
 }) => {
@@ -221,8 +218,7 @@ test("an issue whose own read and plan show no work never opens a place for the 
   ).toBeNull();
 });
 
-// SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab four times, each
-// time with the timeline's read held until the page has landed on a heading of the plan's text.
+// SLOW(>=2s): seeds three tasks with two runs and loads the Plan tab four times, the read held each time.
 test("a link to a heading of the plan's text keeps the heading where the page put it when the timeline arrives above the text @phone", async ({
   page,
 }) => {
@@ -242,7 +238,6 @@ test("a link to a heading of the plan's text keeps the heading where the page pu
       const release = await holdTheTimeline(page, key);
       await page.goto(`/issues/${key}/plan#b-${id}`);
       if (anchoring === "no anchoring") {
-        // Stands for a browser that does not anchor the scroll.
         await page.addStyleTag({ content: "html, body { overflow-anchor: none !important; }" });
       }
       const heading = text.getByRole("heading", { name, exact: true });
@@ -253,7 +248,6 @@ test("a link to a heading of the plan's text keeps the heading where the page pu
       await release();
       await expect(timelineOf(page)).toBeVisible();
       const after = await settledValue(`${name}, ${anchoring}: after`, () => topOf(heading));
-      // Scroll positions are rounded, so a kept heading can stand up to a pixel off.
       const moved = Math.abs(after - before);
       expect({ anchoring, moved: moved <= 1, name }, `moved ${moved} px`).toEqual({
         anchoring,
@@ -264,9 +258,7 @@ test("a link to a heading of the plan's text keeps the heading where the page pu
   }
 });
 
-// SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab twice with the
-// timeline's read held, scrolls the plan's first heading into the first screen, then lets the read
-// through.
+// SLOW(>=2s): seeds three tasks with two runs, loads the Plan tab twice with the read held, then lets it through.
 test("a reader who has scrolled keeps the plan's text where it stood when the timeline arrives, also where the browser does not anchor the scroll @phone", async ({
   page,
 }) => {
@@ -302,8 +294,7 @@ test("a reader who has scrolled keeps the plan's text where it stood when the ti
   }
 });
 
-// SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab and presses
-// keys through it.
+// SLOW(>=2s): seeds three tasks with two runs, loads today's Plan tab and presses keys through it.
 test("on today's Plan tab Tab reaches the timeline before the plan's text, a focused row of the timeline takes its keys, and the page and the written plan keep theirs", async ({
   page,
 }) => {
