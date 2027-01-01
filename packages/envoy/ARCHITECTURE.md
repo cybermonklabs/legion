@@ -1369,7 +1369,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A run of an issue stands as a step node, as an attempt of a task with its starts and its reports, or, where the daemon imported it, as both under one id.
   A reader of an issue's runs asks `workflowstore.IssuesRuns`, which answers each run once, whichever form holds it, and leaves out each run that the reader may not see.
-  The step nodes alone answer the writes of a step, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
+  The step nodes alone answer the writes of a step and the events of those writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
   Each write that begins, changes or ends a run that an attempt holds appends an event of its issue in the same transaction.
   The merge bot, the live view of an issue and a read of the issues changed since a time learn of such a run from that event alone, since only a step node has tuples and a signal on the runs channel.
   Such a write that changes who ran it or which pull request it names also owes a settlement of the checks that the run's result decides without a CI job (`checkkit.OweCIAttesters`), which a trigger does for a step node.

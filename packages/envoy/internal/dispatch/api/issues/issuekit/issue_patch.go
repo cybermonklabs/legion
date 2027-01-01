@@ -994,14 +994,20 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 			return IssueWriteResult{}, err
 		}
+		var endedRuns []string
 		if repoProvided && !closing && before.ClosedAt == nil {
 			corrected, err := refs.IssueRepositoryAfter(ctx, tx, key, true, repo, read.ParentNamed, afterParent)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
 			if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
-				if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+				if endedRuns, err = workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
 					return IssueWriteResult{}, err
+				}
+				if len(endedRuns) > 0 {
+					if err := checkkit.OweCIAttesters(ctx, tx, key); err != nil {
+						return IssueWriteResult{}, err
+					}
 				}
 			}
 		}
@@ -1257,6 +1263,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, event)
+		for _, task := range endedRuns {
+			ended, err := s.QueueEvent(ledger, RunChanged(key, task))
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, ended)
+		}
 		if kind == model.IssueClosed && payload.Reason != nil {
 			supplement := payload
 			supplement.Changed = []string{}

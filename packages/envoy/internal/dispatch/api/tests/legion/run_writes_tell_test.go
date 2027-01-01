@@ -45,7 +45,8 @@ func keptRunAnswersOf(t *testing.T, rig testserver.TaskWorkflowRig) keptRunAnswe
 
 // TestEachWriteOfARunMovesEachKeptAnswer makes each write that begins, changes or ends a run that an
 // attempt of a task holds. After each one, the merge bot's revision of the issue, the revision of its
-// live view and the time of its last change have all moved, and the same request again moves none.
+// live view and the time of its last change have all moved, and the same request again moves none. An
+// update of the issue appends an event each time, so there the live view alone must stay.
 func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 	t.Parallel()
 	type runWrite struct {
@@ -53,6 +54,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		arrange func(t *testing.T) (testserver.TaskWorkflowRig, func(t *testing.T))
 		tells   int
 		silent  bool
+		updates bool
 	}
 	work := map[string]any{"id": "work", "role": "implementer"}
 	send := func(rig testserver.TaskWorkflowRig, method, path string, body any) func(*testing.T) {
@@ -193,6 +195,16 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			send(rig, http.MethodPut, path+apitest.DurableReportBind, report.Binding{Start: 1, Session: rig.Worker(t, "session-of-the-run").Token, BindingID: uuid.NewString()})(t)
 			return rig, send(rig, http.MethodDelete, path+"?cancel=true", nil)
 		}},
+		{name: "a corrected repository", tells: 1, updates: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := running(t)
+			const corrected = "acme/gadgets"
+			s.ServeRepositoryRead(corrected)
+			return s.TaskWorkflowRig, func(t *testing.T) {
+				t.Helper()
+				apitest.WantStatus(t, "correct the issue's repository", s.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+					map[string]string{"repo": corrected}), http.StatusOK)
+			}
+		}},
 		{name: "a report", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
 			return s.TaskWorkflowRig, submit(s.TaskSettlementFixture, s.attempt, s.binding.BindingID, s.Worker(t, s.binding.Session),
@@ -281,7 +293,11 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 				}
 			}
 			write(t)
-			if again := keptRunAnswersOf(t, rig); again != after {
+			again := keptRunAnswersOf(t, rig)
+			if row.updates {
+				after, again = keptRunAnswers{live: after.live}, keptRunAnswers{live: again.live}
+			}
+			if again != after {
 				t.Errorf("the same write again moved what Dispatch keeps from %+v to %+v", after, again)
 			}
 		})

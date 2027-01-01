@@ -5,9 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -16,8 +15,7 @@ func (s *Server) appendLaunchChanged(ctx context.Context, tx pgx.Tx, issue, task
 	if err := checkkit.OweCIAttesters(ctx, tx, issue); err != nil {
 		return model.Event{}, err
 	}
-	actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
-	return s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(actor), actor, report.TaskChanged{Task: task}))
+	return s.AppendEvent(ctx, tx, issuekit.RunChanged(issue, task))
 }
 
 func (s *Server) tellRunChanged(write *runReportWrite) error {
