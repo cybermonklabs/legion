@@ -223,11 +223,22 @@ export function useShotFixture(): ShotFixture {
         {
           name: "shot-test-responses",
           configureServer(server) {
+            let breakStream: (() => void) | undefined;
             server.middlewares.use((request, response, next) => {
               const url = new URL(request.url ?? "/", "http://127.0.0.1");
               if (url.pathname === STATIC_FAILURE) {
                 response.writeHead(503, { "content-type": "text/plain" });
                 response.end("Page asset is unavailable");
+                return;
+              }
+              if (url.pathname === "/shot-test/disconnect") {
+                if (breakStream === undefined) {
+                  response.writeHead(409).end();
+                  return;
+                }
+                breakStream();
+                breakStream = undefined;
+                response.writeHead(204).end();
                 return;
               }
               const stream = url.searchParams.get("shot-stream");
@@ -240,6 +251,11 @@ export function useShotFixture(): ShotFixture {
                 "content-type": "application/json",
               });
               response.write('{"data":[');
+              if (stream === "broken") {
+                breakStream = () => {
+                  response.destroy();
+                };
+              }
             });
           },
         },

@@ -258,10 +258,19 @@ test("a settled page can finish a background API request during capture", async 
   expect(failures(taken)).toEqual([]);
 }, 10_000);
 
-for (const [stream, description] of [
-  ["pending", "a background response still streaming during capture can pass"],
-  ["aborted", "a background response canceled after its headers can pass"],
-  ["error", "a server error during capture fails even if its body never finishes"],
+for (const [stream, description, failure] of [
+  ["pending", "a background response still streaming during capture can pass", undefined],
+  ["aborted", "a background response canceled after its headers can pass", undefined],
+  [
+    "error",
+    "a server error during capture fails even if its body never finishes",
+    "GET /api/v1/projects?shot-stream=error 503",
+  ],
+  [
+    "broken",
+    "a broken response body fails even after the page has settled",
+    "the body could not be read for GET /api/v1/projects?shot-stream=broken 200",
+  ],
 ] as const) {
   test(description, async () => {
     const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
@@ -286,15 +295,22 @@ for (const [stream, description] of [
               (error: unknown) => error instanceof DOMException && error.name === "AbortError"
             );
             if (!rejected) throw new Error("the browser did not abort the response body");
+          } else if (kind === "broken") {
+            const result = reader.read().then(
+              () => false,
+              (error: unknown) => error instanceof TypeError
+            );
+            const disconnect = await fetch("/shot-test/disconnect");
+            if (!disconnect.ok || !(await result)) {
+              throw new Error("the browser did not see the transport failure");
+            }
           }
         }, stream);
         return await screenshot(options);
       };
     });
     expect(failures(taken)).toEqual(
-      stream === "error"
-        ? [expect.stringContaining("GET /api/v1/projects?shot-stream=error 503")]
-        : []
+      failure === undefined ? [] : [expect.stringContaining(failure)]
     );
   }, 10_000);
 }

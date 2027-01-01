@@ -586,7 +586,11 @@ async function watch(page: Page, origin: string): Promise<Watch> {
         .catch(() => undefined)
     );
   });
-  cdp.on("Network.loadingFailed", ({ requestId }) => requests.delete(requestId));
+  cdp.on("Network.loadingFailed", ({ canceled, requestId }) => {
+    const answer = requests.get(requestId)?.answer;
+    requests.delete(requestId);
+    if (!canceled && answer !== undefined && answer.status < 500) state.answers.push(answer);
+  });
   await Promise.all([cdp.send("Page.enable"), cdp.send("Network.enable")]);
   return state;
 }
