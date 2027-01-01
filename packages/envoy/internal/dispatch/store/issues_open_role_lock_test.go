@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,14 +145,11 @@ func TestARunThatStartsAgainTakesIssuesWithNoOtherTable(t *testing.T) {
 			go func() { ran <- database.Migrate(ctx) }()
 			var held []string
 			testwait.Until(t, "the next run to wait for issues, or to end", func() (bool, bool) {
-				var waits bool
-				if err := database.Pool.QueryRow(ctx, `select count(*) > 0, coalesce(array_agg(distinct other.relation::regclass::text)
-						filter (where other.relation is not null), '{}')
-					from pg_locks waiting left join pg_locks other on other.pid = waiting.pid and other.granted
-						and other.mode = 'AccessExclusiveLock' and other.relation in (select oid from pg_class where relkind in ('r', 'p'))
-					where waiting.relation = 'public.issues'::regclass and waiting.mode = 'AccessExclusiveLock' and not waiting.granted`).Scan(&waits, &held); err != nil {
+				waits, locked, err := waitForIssues(ctx, database)
+				if err != nil {
 					t.Fatal(err)
 				}
+				held = locked
 				return waits, waits || len(ran) > 0
 			})
 			if len(held) != 0 {
@@ -167,5 +165,86 @@ func TestARunThatStartsAgainTakesIssuesWithNoOtherTable(t *testing.T) {
 				t.Errorf("the next run ended with %v", err)
 			}
 		})
+	}
+}
+
+// waitForIssues answers whether a session waits to lock issues in access exclusive mode, and which other tables that
+// session holds so.
+func waitForIssues(ctx context.Context, database *Store) (waits bool, held []string, err error) {
+	err = database.Pool.QueryRow(ctx, `select count(*) > 0, coalesce(array_agg(distinct other.relation::regclass::text)
+			filter (where other.relation is not null), '{}')
+		from pg_locks waiting left join pg_locks other on other.pid = waiting.pid and other.granted
+			and other.mode = 'AccessExclusiveLock' and other.relation in (select oid from pg_class where relkind in ('r', 'p'))
+		where waiting.relation = 'public.issues'::regclass and waiting.mode = 'AccessExclusiveLock' and not waiting.granted`).Scan(&waits, &held)
+	return waits, held, err
+}
+
+// TestTheWaitForIssuesIsReadInItsOwnDatabase: two copies of one template give issues the same oid, so a session that waits
+// for issues in one copy names by number the issues of the other too. The control reads the same wait in the copy where it
+// is.
+func TestTheWaitForIssuesIsReadInItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	version := migrationBefore(t, openRoleMigration)
+	own, other := openMigratedTestStore(t, version), openMigratedTestStore(t, version)
+	var ownIssues, otherIssues uint32
+	for _, each := range []struct {
+		database *Store
+		oid      *uint32
+	}{{own, &ownIssues}, {other, &otherIssues}} {
+		if err := each.database.Pool.QueryRow(ctx, `select 'public.issues'::regclass::oid`).Scan(each.oid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ownIssues != otherIssues {
+		t.Fatalf("the two copies give issues the oids %d and %d, so neither can name the other's", ownIssues, otherIssues)
+	}
+	reader, err := other.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Release()
+	locker, err := other.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locker.Release()
+	for _, step := range []struct {
+		conn      *pgxpool.Conn
+		statement string
+	}{
+		{reader, `begin; select from public.issues`},
+		{locker, `begin; set local statement_timeout = 0; lock table public.projects in access exclusive mode`},
+	} {
+		if _, err := step.conn.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.statement, err)
+		}
+	}
+	locked := make(chan error, 1)
+	go func() {
+		_, err := locker.Exec(ctx, `lock table public.issues in access exclusive mode`)
+		locked <- err
+	}()
+	testwait.Until(t, "the session in the other copy to wait for issues", func() (bool, bool) {
+		waits, _, err := waitForIssues(ctx, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waits, waits
+	})
+	if waits, held, err := waitForIssues(ctx, own); err != nil || waits || len(held) > 0 {
+		t.Errorf("in the copy where nobody waits, a session waits for issues: %v, holding %q (%v); want none", waits, held, err)
+	}
+	if waits, held, err := waitForIssues(ctx, other); err != nil || !waits || !slices.Equal(held, []string{"projects"}) {
+		t.Errorf("control: in the copy where it waits, a session waits for issues: %v, holding %q (%v); want it, holding projects", waits, held, err)
+	}
+	if _, err := reader.Exec(ctx, `rollback`); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the session in the other copy to lock issues", locked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := locker.Exec(ctx, `rollback`); err != nil {
+		t.Fatal(err)
 	}
 }
