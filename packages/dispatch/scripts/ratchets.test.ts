@@ -369,7 +369,7 @@ describe("the readers", () => {
     );
   });
 
-  test("biome-ignore: an HTML script is JavaScript, a style is CSS, and a textarea holds no comment", async () => {
+  test("biome-ignore: an HTML script of a JavaScript type is JavaScript, a style is CSS, other content holds no comment", async () => {
     const root = scratch();
     write(root, {
       "packages/dispatch/web/src/e.html": [
@@ -380,11 +380,29 @@ describe("the readers", () => {
         "// biome-ignore lint/suspicious/noDebugger: script line",
         "debugger;",
         "</script>",
+        '<script>const other = "</scripture";</script >',
+        "<!-- biome-ignore lint/a11y/useAltText: after scripture -->",
+        '<img src="d.png">',
+        '<script TYPE="Application/JavaScript">',
+        "// biome-ignore lint/suspicious/noDebugger: javascript type",
+        "debugger;",
+        "</script>",
+        '<script type="text/plain">',
+        "// biome-ignore lint/suspicious/noDebugger: plain text",
+        "debugger;",
+        "</script>",
+        '<script type="application/json">',
+        "// biome-ignore lint/suspicious/noDuplicateObjectKeys: json",
+        '{ "a": 1, "a": 2 }',
+        "</script>",
         "<STYLE>",
         'a::after { content: "/* biome-ignore lint/complexity/noImportantStyles: css string */"; }',
         "/* biome-ignore lint/suspicious/noDuplicateProperties: style block */",
         "a { color: red; color: blue; }",
         "</STYLE>",
+        '<style lang="scss">',
+        "/* biome-ignore lint/suspicious/noDuplicateProperties: scss */",
+        "</style>",
         "<textarea><!-- biome-ignore lint/a11y/useAltText: textarea text --></textarea>",
         "",
       ].join("\n"),
@@ -392,6 +410,8 @@ describe("the readers", () => {
     expect((await biomeIgnore.read(root))?.map(({ key }) => JSON.parse(key).slice(1))).toEqual([
       ["lint/a11y/useAltText", "after a script"],
       ["lint/suspicious/noDebugger", "script line"],
+      ["lint/a11y/useAltText", "after scripture"],
+      ["lint/suspicious/noDebugger", "javascript type"],
       ["lint/suspicious/noDuplicateProperties", "style block"],
     ]);
   });
