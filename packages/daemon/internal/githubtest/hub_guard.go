@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -27,6 +28,13 @@ type GuardAttempt struct {
 	Method, Host, Target string
 }
 
+// RejectedHandshake records a TLS handshake in which the client refused the fake GitHub's
+// certificate. Such a client reached no fake GitHub route, so the Hub saw none of its calls.
+type RejectedHandshake struct {
+	At    time.Time
+	Error string
+}
+
 func (h *Hub) startGuard() {
 	ca, leaf := hubCertificate(h.t)
 	h.caFile = hubWriteFile(h.t, filepath.Join(h.root, "ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca}))
@@ -36,6 +44,7 @@ func (h *Hub) startGuard() {
 	}
 	github := httptest.NewUnstartedServer(http.HandlerFunc(h.serve))
 	github.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
+	github.Config.ErrorLog = log.New(hubServerLog{h}, "", log.LstdFlags)
 	github.StartTLS()
 	h.t.Cleanup(github.Close)
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, ResponseHeaderTimeout: 30 * time.Second}
@@ -88,6 +97,27 @@ func (h *Hub) ProxyURL() string { return h.proxyURL }
 
 // CAFile returns the path to the PEM certificate for this Hub's private CA.
 func (h *Hub) CAFile() string { return h.caFile }
+
+// hubServerLog keeps each handshake that the client ended with a TLS alert, and passes every line
+// on to the standard logger's output as before. A client that only closes the connection sends no
+// alert, so a process stopped mid-handshake is not kept.
+type hubServerLog struct{ h *Hub }
+
+func (w hubServerLog) Write(line []byte) (int, error) {
+	if text := strings.TrimSpace(string(line)); strings.Contains(text, "TLS handshake error") && strings.Contains(text, "remote error: tls: ") {
+		w.h.guardMu.Lock()
+		w.h.rejected = append(w.h.rejected, RejectedHandshake{At: time.Now().UTC(), Error: text})
+		w.h.guardMu.Unlock()
+	}
+	return log.Writer().Write(line)
+}
+
+// RejectedHandshakes returns the handshakes in which a client refused the Hub's certificate.
+func (h *Hub) RejectedHandshakes() []RejectedHandshake {
+	h.guardMu.Lock()
+	defer h.guardMu.Unlock()
+	return slices.Clone(h.rejected)
+}
 
 // Env returns overrides for subprocesses. Apply them after the inherited environment.
 func (h *Hub) Env() []string {

@@ -462,6 +462,42 @@ func hubTestClient(t *testing.T, h *Hub) *http.Client {
 	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
 }
 
+// A client that refuses the Hub's certificate reaches no route, so only the handshake shows it.
+func TestHubKeepsARejectedHandshake(t *testing.T) {
+	t.Parallel()
+	h := NewHub(t, HubSpec{})
+	h.Repository("acme", "widgets", "main")
+	proxy, err := url.Parse(h.ProxyURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}
+	t.Cleanup(transport.CloseIdleConnections)
+	if resp, err := (&http.Client{Timeout: 10 * time.Second, Transport: transport}).Get(hubTestAPI); err == nil {
+		resp.Body.Close()
+		t.Fatal("a client with an empty root pool trusted the Hub's certificate")
+	}
+	// The server logs the client's alert after the client's call has returned.
+	for deadline := time.Now().Add(10 * time.Second); len(h.RejectedHandshakes()) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := h.RejectedHandshakes(); len(got) != 1 || !strings.Contains(got[0].Error, "remote error: tls: bad certificate") {
+		t.Fatalf("the Hub kept %+v for one client that refused its certificate", got)
+	}
+	// The control: a client that trusts the Hub's CA is served and adds no record.
+	resp, err := hubTestClient(t, h).Get(hubTestAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the control read of %s answered %d", hubTestAPI, resp.StatusCode)
+	}
+	if got := h.RejectedHandshakes(); len(got) != 1 {
+		t.Fatalf("the Hub kept %d rejected handshakes after the control, want 1: %+v", len(got), got)
+	}
+}
+
 func hubRun(t *testing.T, env []string, dir, name string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), name, args...)

@@ -74,6 +74,7 @@ type Hub struct {
 	guardMu     sync.Mutex
 	allow       []string
 	real, other []GuardAttempt
+	rejected    []RejectedHandshake
 	tunnels     map[net.Conn]struct{}
 	guardClosed bool
 }
