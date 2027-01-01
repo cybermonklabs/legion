@@ -40,7 +40,7 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 - `bus-down-send-response.json`, `bus-down-send-headers.txt`,
   `bus-down-send-result.txt` — the bus-down 503 body, its headers, and its
   status and `time_total`
-- `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
+- `bus-down-client-error.json` — the `EnvoyApiError` the real client raised for it, which says that the message was not sent
 
 ## database-skips.sh
 
