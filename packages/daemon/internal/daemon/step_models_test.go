@@ -285,6 +285,62 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		}
 		walk.unbounded(t)
 	})
+	t.Run("the initial collection cannot consume a requested live read with a later final", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		walk.keepSamples()
+		walk.sup.ctx = t.Context()
+		scanHeld, scanReleased := make(chan struct{}), make(chan struct{})
+		releaseScan := sync.OnceFunc(func() { close(scanReleased) })
+		t.Cleanup(releaseScan)
+		walk.sup.deps.Conns = totalsConnLookup(func(agent claim.Token) (runtime.Conn, bool) {
+			if agent == totalsPlanner {
+				close(scanHeld)
+				<-scanReleased
+			}
+			return walk.conns.Conn(agent)
+		})
+		requested := make(chan struct{})
+		reply := make(chan runtime.LaunchTotals, 1)
+		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			close(requested)
+			select {
+			case totals := <-reply:
+				return totals, nil
+			case <-ctx.Done():
+				return runtime.LaunchTotals{}, context.Cause(ctx)
+			}
+		})
+		initialDone := make(chan struct{})
+		walk.w.totalsRead = func(agents []claim.Token, _ workflow.FactReads) {
+			if slices.Contains(agents, totalsPlanner) {
+				close(initialDone)
+			}
+		}
+		sample := walk.w.collectFactTotals("LEGION-209", func(context.Context) ([]claim.Token, error) {
+			return []claim.Token{totalsArchitect, totalsPlanner}, nil
+		})
+		testwait.Receive(t, "the initial scan to skip the starting architect", scanHeld)
+		seen := make(chan *record.LaunchRead, 2)
+		sample.AfterRead(booting, func(_ context.Context, read *record.LaunchRead) { seen <- read })
+		testwait.Receive(t, "the requested live read to start", requested)
+		finishedFinal := sync.OnceFunc(walk.sup.finals.begin(booting, record.LaunchRead{
+			At: sample.Boundary.Add(time.Second), Totals: shimwire.Totals{Read: 11},
+		}))
+		t.Cleanup(finishedFinal)
+		releaseScan()
+		testwait.Receive(t, "the initial scan to wait for the later final", walk.waits())
+		finishedFinal()
+		testwait.Receive(t, "the initial scan to finish while the live read is still held", initialDone)
+		select {
+		case got := <-seen:
+			t.Fatalf("the initial scan notified the step with %+v before its requested live read returned", got)
+		default:
+		}
+		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
+		if got := testwait.Receive(t, "the covering live read to reach the step", seen); got == nil || got.Totals.Read != 10 {
+			t.Fatalf("the step received %+v, want its covering live read numbered 10", got)
+		}
+	})
 	t.Run("a needed read of the starting architect gives up at the bound from its own start", func(t *testing.T) {
 		walk := newTotalsWalk(t, nil)
 		started := make(chan struct{})

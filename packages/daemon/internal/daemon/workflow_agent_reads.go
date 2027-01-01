@@ -101,12 +101,12 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 	onRead := map[record.LaunchKey][]func(context.Context, *record.LaunchRead){}
 	deferred := map[record.LaunchKey]bool{}
 	var finished bool
-	observed := factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
+	observe := func(key record.LaunchKey, read *record.LaunchRead, initial bool) func() {
 		mu.Lock()
-		reading[key.Claim] = key.Generation
-		mu.Unlock()
-	}, observe: func(key record.LaunchKey, read *record.LaunchRead) func() {
-		mu.Lock()
+		if _, skipped := deferred[key]; initial && skipped {
+			mu.Unlock()
+			return func() {}
+		}
 		listeners := onRead[key]
 		delete(onRead, key)
 		if read == nil {
@@ -120,8 +120,18 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 				notify(ctx, read)
 			}
 		}
+	}
+	observed := factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
+		mu.Lock()
+		reading[key.Claim] = key.Generation
+		mu.Unlock()
+	}, observe: func(key record.LaunchKey, read *record.LaunchRead) func() {
+		return observe(key, read, false)
 	}}
 	initial := observed
+	initial.observe = func(key record.LaunchKey, read *record.LaunchRead) func() {
+		return observe(key, read, true)
+	}
 	initial.skipBooting = func(key record.LaunchKey) bool {
 		mu.Lock()
 		defer mu.Unlock()
