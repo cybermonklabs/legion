@@ -476,7 +476,7 @@ func (a *AgentListener) carryOutCall(
 		}, began)
 	}
 	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
-	if began.Load() && (answer.Status < 200 || answer.Status >= 300) {
+	if began.Load() && (answer.Status < 200 || answer.Status >= 300) && code != apicode.KeyCommitted {
 		return a.finishUnknownCall(ctx, request, landing, goingRowBegunWords)
 	}
 	if guard != nil && guard.lost.Load() {
