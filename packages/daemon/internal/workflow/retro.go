@@ -81,6 +81,9 @@ type retroClosePlan struct {
 	retroRun    record.StepRef
 	besideMerge bool
 	mergeTaken  bool
+	// agentGone says that the running agent's claim already failed, with no start queued to launch it again: it runs
+	// no retro, and no later failure of its claim ends one.
+	agentGone bool
 }
 
 func (p retroClosePlan) handsTask() bool {
@@ -148,6 +151,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	plan.kind, plan.entry = retroCloseRunning, entry.Entry.Entry
+	plan.agentGone = run.Claim != nil && supervise.IsGone(run.Claim.State) && !run.StartQueued()
 	return plan, nil
 }
 
@@ -224,6 +228,10 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	e.logOnCommit(ctx, opened, "issue", issue.Key, "run", plan.run, "agent", plan.agent,
 		"task", task, "running", plan.kind == retroCloseRunning)
+	if plan.agentGone {
+		// The retro ends as its agent's failure would have ended it, had the failure come after the retro opened.
+		return e.endRetrosOfGoneAgent(ctx, tx, issue, plan.agent)
+	}
 	if !plan.handsTask() {
 		return nil
 	}
@@ -491,20 +499,25 @@ func retroNotOpen(issue string, generation uint64, run *record.RunRetro, name st
 }
 
 func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
-	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)
-	if err != nil || len(open) == 0 {
-		return err
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return err
-	}
 	// A failed claim names its role's own claim "" (intake.NamedClaim), and a retro names its agent in full.
 	worker := fact.Claim
 	if worker == "" {
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return err
+		}
 		if worker, err = claim.NewToken(project, issue.Key, fact.Role); err != nil {
 			return err
 		}
+	}
+	return e.endRetrosOfGoneAgent(ctx, tx, issue, worker)
+}
+
+// endRetrosOfGoneAgent ends each open retro of issue whose agent is worker, stopped by its agent's going.
+func (e *Engine) endRetrosOfGoneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token) error {
+	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)
+	if err != nil || len(open) == 0 {
+		return err
 	}
 	for _, retro := range open {
 		if retro.Agent != worker {
