@@ -372,17 +372,6 @@ func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mu
 
 var errRoomReplaced = errors.New("document room was replaced")
 
-func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
-	return s.applyHeld(ctx, room, want, func(doc *crdt.Doc, origin any) error {
-		release, open := s.srv.holdOpen(room, doc)
-		if !open {
-			return errRoomReplaced
-		}
-		defer release()
-		return mutate(doc, origin)
-	})
-}
-
 func (s *Service) applyHeld(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
 	if want != nil && s.srv.GetDoc(room) != want {
 		return nil, nil, errRoomReplaced
@@ -1275,7 +1264,6 @@ func ArtifactVersionEventPayload(
 
 type stampedDocument struct {
 	tree    *pmdoc.Node
-	minted  int
 	renamed []stampedAsk
 	places  settledPlaces
 }
@@ -1297,14 +1285,15 @@ func stampDocumentWith(doc *crdt.Doc, marks []anchoredMark, at func(), mint func
 		if decision, decideErr = decidePlaces(live, marks); decideErr != nil {
 			return false
 		}
-		stamped.minted, stamped.renamed = stampAskBlockIDsWith(live, mint)
+		var minted int
+		minted, stamped.renamed = stampAskBlockIDsWith(live, mint)
 		if decideErr = decision.nameBlocks(live); decideErr != nil {
 			return false
 		}
 		stamped.places = decision.settledPlaces
 		kept, unmarked := pmdoc.KeepMarksWithin(live, decision.kept)
 		*live = *kept
-		return stamped.minted > 0 || unmarked
+		return minted > 0 || unmarked
 	}, writeJudged, transact)
 	if err == nil {
 		err = decideErr
@@ -1688,177 +1677,6 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 
 func (s *Service) ScheduleSettlement(artifactID string) {
 	s.scheduleSettle(artifactID)
-}
-
-type BlockIDBackfill struct {
-	ArtifactID string
-	Stamped    int
-	Skipped    string
-	Err        error
-}
-
-func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
-	ctx = poolguard.WithTransactionTracking(ctx)
-	rows, err := s.store.Pool.Query(ctx, `select a.id::text from artifacts a where a.kind = 'doc'
-		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`)
-	if err != nil {
-		return nil, fmt.Errorf("list documents: %w", err)
-	}
-	var artifactIDs []string
-	for rows.Next() {
-		var artifactID string
-		if err := rows.Scan(&artifactID); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan document: %w", err)
-		}
-		artifactIDs = append(artifactIDs, artifactID)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, fmt.Errorf("iterate documents: %w", err)
-	}
-	rows.Close()
-
-	result := make([]BlockIDBackfill, 0, len(artifactIDs))
-	for _, artifactID := range artifactIDs {
-		result = append(result, s.backfillBlockIDs(ctx, artifactID))
-	}
-	return result, nil
-}
-
-func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) BlockIDBackfill {
-	report := BlockIDBackfill{ArtifactID: artifactID}
-	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
-		report.Err = fmt.Errorf("recover document: %w", err)
-		return report
-	}
-	if s.stopping.Load() {
-		report.Skipped = "service stopping"
-		return report
-	}
-	held := s.holdForAdmission(artifactID)
-	defer func() {
-		s.releaseAdmission(artifactID, held)
-		s.closeOverLimit()
-	}()
-	if err := s.awaitRoomRetirement(ctx, artifactID); err != nil {
-		report.Err = fmt.Errorf("wait for the document to close: %w", err)
-		return report
-	}
-
-	backfillCtx := withOwnerVerified(ctx)
-	var stamped stampedDocument
-	var cursor *roomCursor
-	var slot *suppressSlot
-	var update []byte
-	marks, err := s.marksInRoom(backfillCtx, artifactID)
-	if err == nil {
-		slot, update, err = s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
-			cursor = s.cursorOf(doc)
-			read, err := s.liveTree(doc)
-			if err != nil {
-				return err
-			}
-			decision, err := decidePlaces(read, marks)
-			if err != nil || (pmdoc.BlockIDRepairCount(read) == 0 && !decision.outside) {
-				return err
-			}
-			s.serviceSeams.runAfterBackfillRead(artifactID)
-			if stamped, err = s.stampDocument(backfillCtx, doc, origin, marks, nil); err != nil {
-				return err
-			}
-			report.Stamped = stamped.minted
-			return nil
-		})
-	}
-	if slot == nil {
-		if err != nil {
-			var removed bool
-			if s.store.Pool.QueryRow(ctx, documentRemovedStatement, artifactID).Scan(&removed) == nil && removed {
-				report.Skipped = "document deleted"
-				return report
-			}
-			report.Err = fmt.Errorf("stamp document: %w", err)
-		}
-		return report
-	}
-	state := s.lockState(artifactID)
-	carried := state.recordStampedAskBlocks(stamped.renamed)
-	s.unlockState(artifactID, state)
-	abandon := func(err error) BlockIDBackfill {
-		s.failRoom(artifactID, err)
-		s.discardSuppressedPersistence(artifactID, slot)
-		if errors.Is(err, ErrDocumentDeleted) {
-			report.Stamped, report.Skipped = 0, "document deleted"
-			return report
-		}
-		report.Err = err
-		return report
-	}
-	if err != nil {
-		return abandon(fmt.Errorf("stamp document: %w", err))
-	}
-	if err := s.srv.BroadcastUpdate(backfillCtx, artifactID, update); err != nil {
-		return abandon(fmt.Errorf("broadcast identity update: %w", err))
-	}
-	ledger := &Ledger{service: s, ownTx: true}
-	defer ledger.Discard()
-	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
-	tx, err := s.store.Pool.BeginInTurn(storeCtx, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := lockArtifactOwner(ctx, tx, artifactID)
-		return err
-	})
-	if err != nil {
-		return abandon(fmt.Errorf("begin document transaction: %w", err))
-	}
-	defer tx.Rollback(storeCtx)
-	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
-		return abandon(fmt.Errorf("lock document room: %w", err))
-	}
-	if err := cursor.resolved(storeCtx); err != nil {
-		return abandon(fmt.Errorf("wait for the room's versions in flight: %w", err))
-	}
-	if err := s.roomFailure(artifactID); err != nil {
-		return abandon(err)
-	}
-	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
-		return abandon(fmt.Errorf("append identity update: %w", err))
-	}
-	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, stamped.renamed, carried); err != nil {
-		return abandon(err)
-	}
-	stored, err := s.committedTree(storeCtx, tx, artifactID, nil)
-	if err != nil {
-		return abandon(err)
-	}
-	ledger.openQueue(tx)
-	if err := s.endWithoutVersion(storeCtx, tx, artifactID, stored, SettlementActor, &stamped.places); err != nil {
-		return abandon(err)
-	}
-	if err := ledger.writes.Send(storeCtx); err != nil {
-		return abandon(err)
-	}
-	if _, err := s.commitSettlement(storeCtx, tx, ledger, artifactID, authorCapture{}, nil); err != nil {
-		return abandon(fmt.Errorf("commit identity update: %w", err))
-	}
-	s.finishSuppressedPersistence(slot, update)
-	ledger.publishEvents()
-	return report
-}
-
-func (s *Service) marksInRoom(ctx context.Context, room string) ([]anchoredMark, error) {
-	var tree *pmdoc.Node
-	var readErr error
-	err := s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		tree, readErr = s.liveTree(doc)
-	})
-	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return nil, err
-	}
-	if readErr != nil {
-		return nil, readErr
-	}
-	return s.marksToPlace(ctx, s.store.Pool, room, tree)
 }
 
 func (s *Service) stopAccepting() {

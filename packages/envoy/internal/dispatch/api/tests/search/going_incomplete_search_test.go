@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
@@ -37,6 +38,14 @@ func TestTheAnswerersSearchSaysWhetherItWasIncomplete(t *testing.T) {
 	found, err := search(t.Context(), "lighthouse")
 	if err != nil || found.Incomplete || !slices.ContainsFunc(found.Hits, func(hit going.Hit) bool { return hit.ID == issue }) {
 		t.Errorf("with every index built, the answerer's search answers %+v, %v; want %s, and a complete search", found, err, issue)
+	}
+	for _, c := range []struct {
+		words      int
+		incomplete bool
+	}{{150, false}, {151, true}} {
+		if found, err := search(t.Context(), strings.Join(apitest.ManyWords(c.words), " ")); err != nil || found.Incomplete != c.incomplete {
+			t.Errorf("for %d different words, the answerer's search answers %+v, %v; want it incomplete %t", c.words, found, err, c.incomplete)
+		}
 	}
 	if found, err := search(t.Context(), refused); err != nil || !found.Incomplete {
 		t.Errorf("with no meaning half, the answerer's search answers %+v, %v; want it incomplete", found, err)

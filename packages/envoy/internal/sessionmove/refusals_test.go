@@ -122,8 +122,23 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"a later version wrote a change of another form, to be written anew", func(w *world) {
 			bare(w)
 			w.damage(fmt.Sprintf(`{"v": %d, "change": [4], "state": 7}`, native.TransferVersion+1))
-		}, rewrite, unread("later_version: a later version of this command wrote the record. Use that version")},
-		{"a later version wrote the record, to be written anew", func(w *world) { bare(w); w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferVersion+1)) }, rewrite, unread("later_version: a later version of this command wrote the record. Use that version")},
+		}, rewrite, unread(laterVersion)},
+		{"a later version wrote the record, to be written anew", func(w *world) { bare(w); w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferVersion+1)) }, rewrite, unread(laterVersion)},
+		{"its way back is open", goingBack, sessionmove.Command{}, unread(laterVersion)},
+		{"its way back is open, to be written anew", goingBack, rewrite, unread(laterVersion)},
+		{"its way back is open under an escaped name of the version, to be written anew", func(w *world) {
+			bare(w)
+			goingBack(w)
+			w.damage(strings.Replace(string(w.raw), `"v"`, `"\u0076"`, 1))
+		}, rewrite, unread(laterVersion)},
+		{"it has gone back from native", func(w *world) {
+			w.movedBefore(morning.Add(-oldLogins))
+			w.store(backFromNative(w))
+		}, sessionmove.Command{}, unread(laterVersion)},
+		{"it has gone back from native, to be written anew", func(w *world) {
+			w.movedBefore(morning.Add(-oldLogins))
+			w.store(backFromNative(w))
+		}, rewrite, unread(laterVersion)},
 		{"the record of a change that the sign-in does not know, to be written anew", func(w *world) {
 			bare(w)
 			w.movedBefore(morning.Add(-oldLogins))
@@ -167,6 +182,23 @@ func TestARefusalWritesNothing(t *testing.T) {
 	}
 }
 
+const laterVersion = "later_version: a later version of this command wrote the record. Use that version"
+
+func goingBack(w *world) {
+	w.store(native.Transfer{
+		State: native.TransferOpen, SessionID: session, TransferID: otherMove, To: native.SideLegacy, OpenedAt: morning,
+		Run: otherMove, Log: w.log, Step: native.TransferStepAsk, StepSince: morning, PathLink: w.Link,
+		Request: &native.TransferRequest{To: native.SideLegacy, After: w.Link},
+	})
+}
+
+func backFromNative(w *world) native.Transfer {
+	record := w.record()
+	record.To, record.Kept = native.SideLegacy, false
+	record.Change.Start = &native.TransferStart{Seq: 41, Source: native.StartSourceNewSide, Log: record.Log, Topics: []string{"notifications.example.a"}}
+	return record
+}
+
 func unknown() native.Transfer {
 	return native.Transfer{State: native.TransferUnknown, SessionID: session}
 }
@@ -174,6 +206,7 @@ func unknown() native.Transfer {
 func topicsOf(size int) []string {
 	const start = "notifications.example."
 	var topics []string
+	size -= len("[")
 	for size > 0 {
 		length := min(size, 400)
 		if left := size - length; left > 0 && left < 100 {
@@ -236,7 +269,7 @@ func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 		}
 		out = w.run(context.Background(), sessionmove.Command{Rewrite: true})
 		requireText(t, "the rewrite", out.Text, "written anew: legacy serves ses_moved, and its record says so and names no change.\n")
-		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
+		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
 			t.Errorf("%+v: the rewrite ended with %d after %d requests and the record %s", tc, out.Code, w.Requests, w.raw)
 		}
 		w.Offered, w.changing, w.placeErr = true, false, nil
@@ -260,14 +293,58 @@ func TestAFirstWriteThatIsRefusedSaysWhatTheRecordSaid(t *testing.T) {
 		{"denied, with the record of a move that ended", moved, sessionmove.ErrDenied, legacy},
 		{"a record that has come since is not returned", func(*world) {}, sessionmove.ErrNotReturned, "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n  record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first\n"},
 	} {
-		w := newWorld(t)
-		tc.set(w)
-		w.unwritten = tc.answer
-		out := w.run(context.Background(), sessionmove.Command{})
-		requireText(t, tc.name, out.Text, tc.want)
-		if out.Code != sessionmove.ExitRefused || w.Requests != 0 {
-			t.Errorf("%s: the run ended with %d after %d requests", tc.name, out.Code, w.Requests)
+		for _, command := range []sessionmove.Command{{}, {Check: true}} {
+			if command.Check && !errors.Is(tc.answer, sessionmove.ErrDenied) {
+				continue
+			}
+			w := newWorld(t)
+			tc.set(w)
+			w.unwritten = tc.answer
+			out := w.run(context.Background(), command)
+			requireText(t, tc.name, out.Text, tc.want)
+			if out.Code != sessionmove.ExitRefused || w.Requests != 0 {
+				t.Errorf("%s: the run ended with %d after %d requests", tc.name, out.Code, w.Requests)
+			}
 		}
+	}
+}
+
+func TestADryRunNamesTheMissingRightToWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		set     func(w *world)
+		rewrite bool
+	}{
+		{"of an open move", func(w *world) {
+			w.on(w.step(native.TransferStepRead), func() { panic(died{}) })
+			w.run(context.Background(), sessionmove.Command{})
+		}, false},
+		{"of a damaged record", func(w *world) { w.Offered = false; w.damage("{") }, true},
+	} {
+		var outputs []string
+		for _, check := range []bool{false, true} {
+			w := newWorld(t)
+			tc.set(w)
+			w.unwritten = sessionmove.ErrDenied
+			out := w.run(context.Background(), sessionmove.Command{Rewrite: tc.rewrite, Check: check})
+			if !strings.Contains(out.Text, "  no_right: ") {
+				t.Errorf("with --check %t, the run %s ended with\n%s", check, tc.name, out.Text)
+			}
+			outputs = append(outputs, out.Text)
+		}
+		requireText(t, "the dry run "+tc.name, outputs[1], outputs[0])
+	}
+}
+
+func TestAWholeMoveBetweenTheTwoFirstReadsIsNoDisagreement(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.before("read the record", func() { w.run(context.Background(), sessionmove.Command{}) })
+	out := w.run(context.Background(), sessionmove.Command{})
+	requireText(t, "the run beside it", out.Text, "handed over: native serves ses_moved after 480, change 1\n")
+	if out.Code != sessionmove.ExitDone || len(w.Changes) != 1 {
+		t.Errorf("the run beside it ended with %d after %d changes", out.Code, len(w.Changes))
 	}
 }
 

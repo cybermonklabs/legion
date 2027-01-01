@@ -1,3 +1,4 @@
+import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { ALL_GROUP_KEY } from "../../components/list-pane/list-types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -22,7 +23,7 @@ import {
   rowType,
   rowUrgency,
 } from "./list-row";
-import { INBOX_SECTIONS, type InboxSection, sectionOf, UNASSIGNED_FILTER_VALUE } from "./sections";
+import { INBOX_SECTIONS, type InboxSection, sectionOf } from "./sections";
 import { isSnoozed } from "./snooze";
 
 export interface InboxGroup {

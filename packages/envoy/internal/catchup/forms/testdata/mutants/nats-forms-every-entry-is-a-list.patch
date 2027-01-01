@@ -3,7 +3,7 @@
 # must fail: TestAnEntryGoesBackAsWhatItWas
 --- a/packages/envoy/internal/catchup/forms/list.go
 +++ b/packages/envoy/internal/catchup/forms/list.go
-@@ -264,11 +264,7 @@
+@@ -264,14 +264,7 @@
  		list.FirstSeq = &entry.FirstNumber
  	}
  	list.SignIn = stored.SignIn && entry.FirstWrite == ""
@@ -11,6 +11,9 @@
 -		handover := *stored.Handover
 -		handover.OfList, handover.OfWrite = entry.OfList, entry.OfWrite
 -		list.Handover = &handover
+-		if entry.TopicsMissing {
+-			list.Topics = nil
+-		}
 -	}
 +	list.Handover, list.Ended = nil, ""
  	if stored.CameBack != nil && entry.LogID != logID {

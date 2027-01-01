@@ -924,3 +924,22 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     view.unmount();
   }
 });
+
+test("a Rewrite on a Dispatch with no model for it ends after one request, and its badge says why", async () => {
+  const user = userEvent.setup();
+  const reason = "this deployment sets no model group for Rewrite and Define";
+  const rewrite = mock(() =>
+    Promise.reject(new ApiError(503, { code: "REWRITE_NO_MODEL", error: reason }))
+  );
+  const view = draw(<Body ask={openAsk()} rewrite={rewrite} />);
+  try {
+    const body = bodyOf(view.container);
+    await user.click(within(body).getByRole("button", { name: "More actions" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+    const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
+    expect(failed.getAttribute("title")).toContain(reason);
+    expect(rewrite).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
