@@ -84,13 +84,16 @@ func TestOpeningTheListenerStateBucketRaisesAnEarlierBuildsMaxAge(t *testing.T) 
 	}
 }
 
+// The lease's connection is one bus.Dial opens, as production's is (dialLease): the bus hears a
+// refusal only on a connection it opened, and gives the refused read its definite answer on a
+// connection of that dial's own.
 func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	// Not parallel: the refusal must arrive inside the open's 1.5 s (3 waits of 500 ms).
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", "$JS.API.INFO")
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed, natsgo.ErrorHandler(func(*natsgo.Conn, *natsgo.Subscription, error) {}))
+	conn, err := bus.Dial("envoy-listener-lease pod-missing-grant", []string{grant.URL}, testnats.SeedOnly(seed))
 	if err != nil {
-		t.Fatalf("connect: %v", err)
+		t.Fatalf("dial the lease's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
 
