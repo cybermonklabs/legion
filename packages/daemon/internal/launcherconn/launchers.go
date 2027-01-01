@@ -50,6 +50,7 @@ type Session struct {
 	PodUID           string
 	resumesBySession bool
 	ReadsWorkspace   bool
+	TaskWorktrees    bool
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
@@ -77,7 +78,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
+		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -409,11 +411,12 @@ func (d *Launchers) Current(session *Session) bool {
 }
 
 type StartRefusal struct {
-	token      claim.Token
-	generation uint64
-	reason     string
-	session    shimwire.SessionRefusal
-	waitsFor   string
+	token               claim.Token
+	generation          uint64
+	reason              string
+	session             shimwire.SessionRefusal
+	waitsFor            string
+	CheckoutUnavailable bool
 }
 
 func (e StartRefusal) Error() string {
@@ -451,7 +454,8 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
 	}
 	if !result.OK {
-		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session, waitsFor: result.WaitsFor}
+		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
+			waitsFor: result.WaitsFor, CheckoutUnavailable: result.CheckoutUnavailable}
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)

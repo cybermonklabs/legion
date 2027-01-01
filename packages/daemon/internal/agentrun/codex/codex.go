@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -78,6 +79,7 @@ type Codex struct {
 	settings Settings
 	roleText string
 	jobs     jobs
+	disk     rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -91,7 +93,7 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	c := &Codex{settings: settings, roleText: string(text)}
+	c := &Codex{settings: settings, roleText: string(text), disk: rows.Disk{Sync: rows.Sync}}
 	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
