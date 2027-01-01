@@ -182,6 +182,30 @@ func compiledOMP(t *testing.T) []byte {
 	return binary
 }
 
+// TestReadHeldNamesTheHeldFile checks that a read error after the held file is opened again names
+// the file, not the /proc path of its descriptor.
+func TestReadHeldNamesTheHeldFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	held, err := holdNoFollow(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	data, err := readHeld(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data != held {
+		defer data.Close()
+	}
+	_, _, err = kindOf(data)
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != dir || !errors.Is(err, syscall.EISDIR) {
+		t.Fatalf("kindOf of a held directory: %v, want a read error that names %s", err, dir)
+	}
+}
+
 func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
 	entry := filepath.Join(t.TempDir(), "omp")
 	if err := testexec.WriteFile(entry, []byte(ompWrapper), 0o111); err != nil {
@@ -395,17 +419,21 @@ func TestResolveSessionAgentResolvesALinkInTheEntryPathBeforeTheDotDotAfterIt(t 
 // Not parallel: the backing hooks are shared by the resolver.
 // A mutation runs during the first check only, unless the row sets every: then it runs during each.
 func TestResolveSessionAgentRepair(t *testing.T) {
+	if resolveAttempts != 3 {
+		t.Errorf("resolveAttempts = %d, want the three checks that the docs and the changelog name", resolveAttempts)
+	}
 	binary := compiledOMP(t)
 	fullRead := []string{"lstat", "held", "read", "final"}
 	noRead := []string{"lstat", "held", "final"}
 	for _, tc := range []struct {
-		name       string
-		mode       fs.FileMode
-		mutation   string
-		every      bool
-		wantErr    error
-		refused    string
-		wantStages []string
+		name         string
+		mode         fs.FileMode
+		mutation     string
+		every        bool
+		wantErr      error
+		refused      string
+		wantStages   []string
+		wantFallback []string
 	}{
 		{name: "execute-only", mode: 0o111, wantStages: noRead},
 		{name: "execute-only-swap-after-hold", mode: 0o111, mutation: "held-binary", every: true, wantErr: ErrReplaced,
@@ -413,6 +441,8 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 		{name: "readable", mode: 0o755, mutation: "chmod", wantStages: fullRead},
 		{name: "stable", mode: 0o755, wantStages: fullRead},
 		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead},
+		{name: "replace-fallback", mode: 0o755, mutation: "replace-fallback", wantStages: slices.Concat(fullRead, fullRead),
+			wantFallback: append([]string{"lstat"}, fullRead...)},
 		{name: "replace-link", mode: 0o755, mutation: "link", refused: unsafeInstallation, wantStages: []string{"lstat", "lstat"}},
 		{name: "replace-file", mode: 0o755, mutation: "binary", wantStages: append([]string{"lstat"}, fullRead...)},
 		{name: "replace-file-every-attempt", mode: 0o755, mutation: "binary", every: true, wantErr: ErrReplaced,
@@ -450,7 +480,7 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			}
 			write(wrapper, []byte(ompWrapper), 0o755)
 			check(os.Symlink(wrapper, entry))
-			if tc.mutation == "fallback" || tc.mutation == "unreadable-fallback" {
+			if tc.mutation == "fallback" || tc.mutation == "unreadable-fallback" || tc.mutation == "replace-fallback" {
 				write(backing, script, tc.mode)
 			} else {
 				write(backing, binary, tc.mode)
@@ -460,7 +490,7 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				fallbackMode = 0o111
 			}
 			write(fallback, binary, fallbackMode)
-			if tc.mode == 0o111 && tc.mutation != "binary" || fallbackMode == 0o111 {
+			if tc.mode == 0o111 || fallbackMode == 0o111 {
 				executable := backing
 				if fallbackMode == 0o111 {
 					executable = fallback
@@ -500,6 +530,13 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			observeBacking = func(stage, path string) {
 				if path == fallback {
 					fallbackStages = append(fallbackStages, stage)
+					if tc.mutation == "replace-fallback" && stage == "lstat" && len(fallbackStages) == 1 {
+						check(os.Rename(fallback, fallback+".original"))
+						write(fallback, binary, 0o755)
+						replaced, err := os.Lstat(fallback)
+						check(err)
+						planted = append(planted, replaced)
+					}
 					return
 				}
 				if path != backing {
@@ -579,7 +616,7 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				got = resolve()
 			}
 			wantPath := backing
-			if tc.mutation == "fallback" {
+			if tc.mutation == "fallback" || tc.mutation == "replace-fallback" {
 				wantPath = fallback
 			}
 			switch {
@@ -597,13 +634,16 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			if tc.wantStages != nil && !slices.Equal(stages, tc.wantStages) {
 				t.Errorf("backing stages = %v, want %v", stages, tc.wantStages)
 			}
-			if tc.mutation != "fallback" && tc.mutation != "unreadable-fallback" && len(fallbackStages) != 0 {
+			if tc.wantFallback != nil && !slices.Equal(fallbackStages, tc.wantFallback) {
+				t.Errorf("fallback stages = %v, want %v", fallbackStages, tc.wantFallback)
+			}
+			if tc.mutation != "fallback" && tc.mutation != "unreadable-fallback" && tc.mutation != "replace-fallback" && len(fallbackStages) != 0 {
 				t.Errorf("resolver visited fallback after its first backing result: %v", fallbackStages)
 			}
 			if tc.mutation == "held-binary" && !errors.Is(dataErr, syscall.EACCES) {
 				t.Errorf("reopening original inode = %v, want EACCES", dataErr)
 			}
-			if tc.mutation == "binary" || tc.mutation == "held-binary" {
+			if tc.mutation == "binary" || tc.mutation == "held-binary" || tc.mutation == "replace-fallback" {
 				want := 1
 				if tc.every {
 					want = resolveAttempts
@@ -613,6 +653,9 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				}
 			}
 			if tc.name == "replace-file-every-attempt" {
+				if len(planted) < 2 {
+					t.Fatalf("planted %d replacements, want at least the last two checks' to compare with the refusal", len(planted))
+				}
 				// The last check saw the file the check before it planted, and held the one it planted itself.
 				for _, info := range planted[len(planted)-2:] {
 					inode := strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Ino), 10)
