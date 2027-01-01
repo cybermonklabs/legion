@@ -315,7 +315,6 @@ work=${SKEW_WORK:?}
 mkdir -p "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 SKEW_DOCKER=$(command -v docker)
-export SKEW_POSTGRES=$runfiles/${SKEW_POSTGRES_BINARY:?}
 repo=$work/source
 
 python3 -c 'import json, re, sys; print("Python", sys.version.split()[0], sys.executable)' |
@@ -326,6 +325,7 @@ version=$(timeout --foreground -k 2 30 "$SKEW_DOCKER" version --format '{{.Serve
 [[ -n $version ]] || fail 'cannot read the Docker server version (docker version printed nothing)'
 printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
 printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
+export SKEW_POSTGRES=$runfiles/${SKEW_POSTGRES_BINARY:?}
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
