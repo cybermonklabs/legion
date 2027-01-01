@@ -96,7 +96,7 @@ import {
 } from "./issue-page-l";
 import { daemonOf, focusedNodeFacts, historyItem, historyPanel, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { loadThreads, recordBox } from "./issue-page-threads";
+import { loadThreads, recordEntry } from "./issue-page-threads";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { expectClearPresses } from "./press-areas";
@@ -1947,12 +1947,12 @@ test("a touch just under the close button of a reply ends the reply, and sends n
   }
 });
 
-// SLOW(>=2s): Seeds an issue, opens an edit whose comment cannot be read, then has a reply in Threads refused, each drawn by touch
-test("by touch at 1440 px no press area of Retry meets that of Save or Send, after a failed read of an edited comment and under a long refusal in Threads", async ({
+// SLOW(>=2s): Seeds an issue, then opens an edit whose comment cannot be read in the box at the foot and in Threads, each drawn by touch
+test("by touch at 1440 px no press area of Retry meets that of Save while an edited comment cannot be read, in the box at the foot and under long words in Threads", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "A reply that is refused" });
+  const issue = await createIssue({ project: "CORE", title: "A comment that cannot be read" });
   const comment = await createComment(issue.key, { body: "A comment to edit." }, { login: READER });
   const alice = await asUser(browser, READER, {
     hasTouch: true,
@@ -1961,39 +1961,36 @@ test("by touch at 1440 px no press area of Retry meets that of Save or Send, aft
   await withIssuePage(alice, READER);
   try {
     const page = await alice.newPage();
+    let error = "Not now.";
     await page.route(`**/api/v2/comments/${comment.id}/body`, (route) =>
-      route.fulfill({ json: { code: "FORBIDDEN", error: "Not now." }, status: 403 })
+      route.fulfill({ json: { code: "FORBIDDEN", error }, status: 403 })
     );
-    const error = "Dispatch refuses these words, and says why at some length. ".repeat(8).trim();
-    await page.route(`**/api/v1/issues/${issue.key}/comments`, (route) =>
-      route.request().method() === "POST"
-        ? route.fulfill({ json: { code: "INVALID_INPUT", error }, status: 400 })
-        : route.fallback()
-    );
-    const retryIn = (box: Locator) =>
-      box.getByRole("alert").getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    const expectRetryClearOfSave = async (box: Locator, where: string) => {
+      const retry = box
+        .getByRole("alert")
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+      const save = box.getByRole("button", { exact: true, name: CONTROL_LABELS.save });
+      await expect(retry).toBeVisible();
+      await expect(save).toBeVisible();
+      const [one, other] = [await retry.boundingBox(), await save.boundingBox()];
+      if (one === null || other === null) throw new Error(`Retry or Save is not drawn ${where}`);
+      expect(
+        Math.min(one.x + one.width, other.x + other.width) - Math.max(one.x, other.x),
+        `UNKNOWN: neither of Retry and Save stands over the other ${where}`
+      ).toBeGreaterThan(0);
+      await expectClearPresses(retry.or(save), where);
+    };
 
     const facts = await rowFacts(page, issue.key, comment.id);
     await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
-    await expect(retryIn(composer(page))).toBeVisible();
-    const save = composer(page).getByRole("button", { exact: true, name: CONTROL_LABELS.save });
-    await expect(save).toBeVisible();
-    await expectClearPresses(retryIn(composer(page)).or(save), "after a failed read");
+    await closeDetails(page);
+    await expectRetryClearOfSave(composer(page), "in the box at the foot");
 
+    error = "Dispatch refuses this read, and says why at some length. ".repeat(8).trim();
     await loadThreads(page, issue.key, comment.id);
-    const box = recordBox(page, "foot");
-    const send = box.getByRole("button", { exact: true, name: CONTROL_LABELS.send });
-    await box.locator("textarea").fill("A reply.");
-    await send.click();
-    await expect(retryIn(box)).toBeVisible();
-    const words = await box.getByRole("alert").locator("p").boundingBox();
-    const button = await retryIn(box).boundingBox();
-    if (words === null || button === null) throw new Error("the refusal is not drawn");
-    expect(
-      button.y,
-      "UNKNOWN: Retry does not stand on a line under the words"
-    ).toBeGreaterThanOrEqual(words.y + words.height);
-    await expectClearPresses(retryIn(box).or(send), "under a long refusal");
+    const entry = recordEntry(page, comment.id);
+    await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+    await expectRetryClearOfSave(entry, "under long words in Threads");
   } finally {
     await alice.close();
   }
