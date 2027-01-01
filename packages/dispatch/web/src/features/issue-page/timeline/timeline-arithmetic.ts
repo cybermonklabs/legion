@@ -88,6 +88,7 @@ function agentOf(run: TimelineRun): string | undefined {
 }
 
 export function agentCount(task: TimelineTask): number {
+  if (taskState(task) === "not_started") return 0;
   return new Set(task.runs.flatMap((run) => agentOf(run) ?? [])).size;
 }
 
@@ -189,7 +190,31 @@ export function foldRuns(tasks: readonly TimelineTask[]): readonly (TimelineTask
     }
   }
   close();
-  return rows;
+  let worked = -1;
+  rows.forEach((row, index) => {
+    if (!("tasks" in row) && taskState(row) !== "not_started") worked = index;
+  });
+  const before = rows.slice(0, worked + 1);
+  return [
+    ...before.filter((row) => !("tasks" in row)),
+    ...before.filter((row) => "tasks" in row),
+    ...rows.slice(worked + 1),
+  ];
+}
+
+export interface TaskCounts {
+  readonly done: number;
+  readonly notStarted: number;
+  readonly underWay: number;
+}
+
+export function taskCounts(tasks: readonly TimelineTask[]): TaskCounts {
+  const states = tasks.map(taskState);
+  return {
+    done: states.filter((state) => state === "done").length,
+    notStarted: states.filter((state) => state === "not_started").length,
+    underWay: states.filter((state) => state === "under_way").length,
+  };
 }
 
 export function waitingOn(tasks: readonly TimelineTask[]): ReadonlyMap<string, number> {
@@ -425,6 +450,24 @@ export function needArrows(
     );
     return last === undefined ? [] : [last];
   });
+}
+
+export function freedBy(
+  tasks: readonly TimelineTask[],
+  planned: ReadonlyMap<string, Span>,
+  now: number
+): ReadonlyMap<string, string> {
+  const open = tasks.filter((task) => task.done_at === null && planned.has(task.key));
+  const endOf = (key: string) => planned.get(key)?.to;
+  const freed = new Map<string, string>();
+  for (const task of open) {
+    const start = planned.get(task.key)?.from;
+    if (start === undefined || start <= now || taskState(task) !== "not_started") continue;
+    if (task.needs.some((key) => key !== task.key && endOf(key) === start)) continue;
+    const freeing = open.find((other) => other.key !== task.key && endOf(other.key) === start);
+    if (freeing !== undefined) freed.set(task.key, freeing.key);
+  }
+  return freed;
 }
 
 export interface Waits {

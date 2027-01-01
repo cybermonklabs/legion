@@ -9,6 +9,7 @@ import {
   firstZoom,
   foldRuns,
   forecasts,
+  freedBy,
   HOUR,
   hoursUsed,
   hoursWords,
@@ -26,6 +27,7 @@ import {
   runSpan,
   sendsBack,
   sentBack,
+  taskCounts,
   taskState,
   taskTimes,
   timeWindow,
@@ -417,6 +419,52 @@ test("a task's agents are its distinct sessions, a run with no session is its ag
   expect(agentCount(task)).toBe(3);
 });
 
+test("a task that has not started has no agents, though its planning ran in sessions", () => {
+  const planning = [
+    timelineRun("plan", -3, -2, { session_id: "one" }),
+    timelineRun("plan", -2, -1, { session_id: "two" }),
+  ];
+  expect([
+    agentCount(timelineTask("t1", { runs: planning })),
+    agentCount(timelineTask("t2", { runs: [...planning, timelineRun("implement", -1, null)] })),
+  ]).toEqual([0, 3]);
+});
+
+test("the counts of an issue's tasks put each task in one of finished, being worked on and not started, planning and no date counting as not started", () => {
+  expect(
+    taskCounts([
+      timelineTask("a", { done_at: hoursFromNow(-1) }),
+      timelineTask("b", { runs: [timelineRun("implement", -1, null)] }),
+      timelineTask("c", { runs: [timelineRun("plan", -2, -1)] }),
+      timelineTask("d", { estimate_minutes: null, needs: ["d"] }),
+      timelineTask("x", { in_plan: false, runs: [timelineRun("review", -1, null)] }),
+    ])
+  ).toEqual({ done: 1, notStarted: 2, underWay: 2 });
+  expect(taskCounts([])).toEqual({ done: 0, notStarted: 0, underWay: 0 });
+});
+
+test("a task the limit holds back names the task whose end frees its place, and a task that starts now, has begun or starts at a need's end names none", () => {
+  const tasks = [
+    timelineTask("x", { runs: [timelineRun("implement", -1, null)] }),
+    timelineTask("z", { runs: [timelineRun("test", -1, null)] }),
+    timelineTask("w", { needs: ["z"] }),
+    timelineTask("v"),
+    timelineTask("n"),
+    timelineTask("u", { runs: [timelineRun("implement", -3, -2)] }),
+    timelineTask("done", { done_at: hoursFromNow(-1) }),
+  ];
+  const planned = new Map([
+    ["x", { from: at(0), to: at(2) }],
+    ["z", { from: at(0), to: at(1) }],
+    ["w", { from: at(1), to: at(3) }],
+    ["v", { from: at(2), to: at(4) }],
+    ["n", { from: at(0), to: at(1) }],
+    ["u", { from: at(2), to: at(5) }],
+    ["done", { from: at(-2), to: at(-1) }],
+  ]);
+  expect([...freedBy(tasks, planned, NOW)]).toEqual([["v", "x"]]);
+});
+
 test("the agents at once count every open run, a task's not in the plan among them", () => {
   const tasks = [
     timelineTask("t1", { runs: [timelineRun("implement", -2, null)] }),
@@ -744,6 +792,32 @@ test("more than five never-started tasks with no estimate in a row fold into one
     "k",
     "l",
     "m",
+  ]);
+});
+
+test("a fold stands just after the last row with work, folds keeping their order, and stays where it stands when no row with work comes after it", () => {
+  const idle = (key: string) => timelineTask(key, { estimate_minutes: null });
+  const six = (first: string) =>
+    Array.from({ length: 6 }, (_unused, index) => idle(`${first}${index}`));
+  const worked = (key: string) => timelineTask(key, { runs: [timelineRun("implement", -2, -1)] });
+  const keysOf = (rows: ReturnType<typeof foldRuns>) =>
+    rows.map((row) => ("tasks" in row ? `${row.key}:${row.tasks.length}` : row.key));
+  expect(
+    keysOf(
+      foldRuns([
+        worked("a"),
+        ...six("b"),
+        worked("c"),
+        ...six("d"),
+        timelineTask("e", { done_at: hoursFromNow(-1) }),
+        timelineTask("f"),
+      ])
+    )
+  ).toEqual(["a", "c", "e", "+b0:6", "+d0:6", "f"]);
+  expect(keysOf(foldRuns([worked("a"), ...six("b"), timelineTask("c")]))).toEqual([
+    "a",
+    "+b0:6",
+    "c",
   ]);
 });
 

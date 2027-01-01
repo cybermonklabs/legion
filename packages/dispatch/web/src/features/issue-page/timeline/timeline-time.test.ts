@@ -218,6 +218,26 @@ test("the span of 30 hours with 4 ticks allowed", () => {
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(4);
 });
 
+// R4: the 11 local midnights from 16 to 26 November take 6 ticks 2 days apart and 4 ticks 3
+// days apart; from now to the end of 2027-01-03, 7 days apart takes 6 ticks and 14 days 3.
+test("a span of 10 days has ticks 2 days apart with 6 allowed and 3 days apart with 4, and six weeks 14 days apart with 4", () => {
+  const tenDays = (ticks: number) =>
+    chartOf([], { ahead: 60, due: "2026-11-25", now: Date.parse("2026-11-16T08:00:00Z"), ticks });
+  const midnights = (days: readonly number[]) =>
+    days.map((day) => `2026-11-${String(day).padStart(2, "0")}T08:00:00.000Z day`);
+  expect(tenDays(6).axis.step).toBe(2 * DAY);
+  expect(ticksOf(tenDays(6))).toEqual(midnights([16, 18, 20, 22, 24, 26]));
+  expect(tenDays(4).axis.step).toBe(3 * DAY);
+  expect(ticksOf(tenDays(4))).toEqual(midnights([16, 19, 22, 25]));
+  const sixWeeks = chartOf([], { ahead: 60, due: "2027-01-03", ticks: 4 });
+  expect(sixWeeks.axis.step).toBe(14 * DAY);
+  expect(ticksOf(sixWeeks)).toEqual([
+    "2026-11-25T08:00:00.000Z day",
+    "2026-12-09T08:00:00.000Z day",
+    "2026-12-23T08:00:00.000Z day",
+  ]);
+});
+
 // R4: from now to the end of 2027-01-03 in Los Angeles, a day apart takes 41 ticks, more than 12,
 // and a week apart takes 6, at the local midnights from 2026-11-25.
 test("a span of six weeks has ticks 7 days apart, at the local midnights", () => {

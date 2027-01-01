@@ -16,6 +16,7 @@ import {
   type Frame,
   LATE_LOOK,
   Lines,
+  MERGED_LOOK,
   OutputsRow,
   PR_OPEN_LOOK,
   PR_WAITS_LOOK,
@@ -36,11 +37,14 @@ import {
   firstZoom,
   foldRuns,
   forecasts,
+  freedBy,
   instant,
   lateChain,
   mostAtOnce,
   needArrows,
+  type OutputColumn,
   openNeeds,
+  outputColumns,
   outputTimes,
   pullRequestMarks,
   ROLES,
@@ -48,6 +52,7 @@ import {
   type Since,
   type Span,
   sendsBack,
+  taskCounts,
   taskTimes,
   timeWindow,
   undatedTasks,
@@ -98,10 +103,13 @@ const SINCE_PARTS = [
   { label: TIMELINE_WORDS.since.three_days, value: "three_days" },
   { label: TIMELINE_WORDS.since.week, value: "week" },
 ] as const satisfies readonly { label: string; value: Since }[];
-const TICK_ROOM = 48;
+const TICK_ROOM = 64;
+const MOST_TICKS = 8;
 const LABEL_ROOM = 40;
 const DUE_ROOM = 84;
 const EDGE_ROOM = 112;
+const FINISH_ROOM = 92;
+const LINE_CLEARANCE = 4;
 
 interface Edges {
   readonly left: readonly string[];
@@ -145,6 +153,29 @@ function dueSpotOf(
     : { left: side === "left", raised: false };
 }
 
+function finishSpotOf(
+  mark: number,
+  room: number,
+  now: number,
+  due: { readonly flag: number; readonly left: boolean; readonly raised: boolean } | undefined,
+  leftEdge: boolean,
+  rightEdge: boolean
+): { readonly left: number; readonly raised: boolean } | undefined {
+  const left = Math.min(Math.max(mark - FINISH_ROOM / 2, 0), Math.max(room - FINISH_ROOM, 0));
+  const meets = (from: number, to: number) => left < to && left + FINISH_ROOM > from;
+  const dueMeets =
+    due !== undefined &&
+    (due.left ? meets(due.flag - DUE_ROOM, due.flag) : meets(due.flag, due.flag + DUE_ROOM));
+  const low =
+    meets(now - LABEL_ROOM / 2, now + LABEL_ROOM / 2) ||
+    (leftEdge && meets(0, EDGE_ROOM)) ||
+    (rightEdge && meets(room - EDGE_ROOM, room)) ||
+    (due !== undefined && !due.raised && dueMeets);
+  if (!low) return { left, raised: false };
+  if (due?.raised && dueMeets) return undefined;
+  return { left, raised: true };
+}
+
 function EdgeButton({
   onPress,
   side,
@@ -176,12 +207,16 @@ function EdgeButton({
 function keyOf(
   tasks: IssueTimeline["tasks"],
   outputs: readonly TimelineOutput[],
+  columns: readonly OutputColumn[] | undefined,
   planned: boolean,
   late: boolean,
   now: number
 ): readonly { readonly look: string; readonly words: string }[] {
   const runs = tasks.flatMap((task) => task.runs);
-  const every = [...tasks.flatMap((task) => task.outputs), ...outputs];
+  const every = [
+    ...tasks.flatMap((task) => task.outputs),
+    ...(columns === undefined ? outputs : []),
+  ];
   const pulls = every.flatMap((output) =>
     output.kind === "pull_request" ? [pullRequestMarks(output, now)] : []
   );
@@ -229,6 +264,11 @@ function keyOf(
       shown: every.some((output) => output.kind === "document"),
       words: TIMELINE_WORDS.document_key,
     },
+    {
+      look: `h-3! w-1.5! ${MERGED_LOOK}`,
+      shown: columns?.some((column) => column.merged > 0) === true,
+      words: TIMELINE_WORDS.merged_columns_key,
+    },
   ].filter((entry) => entry.shown);
 }
 
@@ -252,7 +292,9 @@ function TimelineChart({
   const [since, setSince] = useState<Since>("off");
   const [keyOpen, setKeyOpen] = useState(false);
   const keyId = `timeline-key-${read.issue_key}`;
-  const [room, setRoom] = useState(12 * TICK_ROOM);
+  const [room, setRoom] = useState(MOST_TICKS * TICK_ROOM);
+  const [finishOpen, setFinishOpen] = useState(false);
+  const finishId = `timeline-finish-${read.issue_key}`;
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   const clock = useMemo(() => wallClock(timeZone), [timeZone]);
   const day = useMemo(() => {
@@ -306,25 +348,51 @@ function TimelineChart({
     now,
     zoom
   );
-  const axis = axisOf(span.from, span.to, Math.min(12, Math.floor(room / TICK_ROOM)), clock);
+  const axis = axisOf(
+    span.from,
+    span.to,
+    Math.min(MOST_TICKS, Math.floor(room / TICK_ROOM)),
+    clock
+  );
   const reach = SINCE_SPANS[since];
+  const finish = closed === undefined ? finishOf(read.tasks, planned, due) : undefined;
+  const most = mostAtOnce(read.tasks, now);
+  const freed = useMemo(() => freedBy(read.tasks, planned, now), [now, planned, read.tasks]);
   const frame: Frame = {
     axis,
     closed: closed !== undefined,
     cut: reach === undefined ? undefined : now - reach,
     day,
     due,
+    finish:
+      finish === undefined
+        ? undefined
+        : { at: finish.at, late: finish.late !== undefined && finish.late > 0 },
+    freed,
     late,
+    most,
     names,
     now,
     ratio,
     room,
     when: (at) => `${day(at)} ${hours.format(at)}`,
   };
-  const finishDetail = `${
-    ratio === null ? TIMELINE_WORDS.finish_no_history : TIMELINE_WORDS.finish_history(ratio.project)
-  }; ${TIMELINE_WORDS.finish_at_once(mostAtOnce(read.tasks, now))}`;
-  const finish = closed === undefined ? finishOf(read.tasks, planned, due) : undefined;
+  const finishDetail = [
+    ...(ratio === null
+      ? [TIMELINE_WORDS.finish_no_history]
+      : [
+          TIMELINE_WORDS.finish_history(ratio.project),
+          TIMELINE_WORDS.expected_history(
+            ratio.project,
+            ratio.median,
+            TIMELINE_WORDS.finish_range(ratio.tasks, ratio.q25, ratio.q75)
+          ),
+        ]),
+    TIMELINE_WORDS.finish_at_once(most),
+  ].join(" ");
+  const counts = taskCounts(read.tasks);
+  const columns =
+    outputs.length === 0 ? undefined : outputColumns(outputs, axis.from, axis.to, room);
   const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to), now);
   const [pointed, setPointed] = useState<string | undefined>(undefined);
   const [within, setWithin] = useState<string | undefined>(undefined);
@@ -395,13 +463,25 @@ function TimelineChart({
         ?.querySelector(`[data-timeline-task="${CSS.escape(key)}"] [data-timeline-track]`)
         ?.getBoundingClientRect();
     const place = (at: number) => Math.min(100, Math.max(0, share(axis, at))) / 100;
+    const marks = [due, finish?.at, now].filter(
+      (at): at is number => at !== undefined && share(axis, at) >= 0 && share(axis, at) <= 100
+    );
+    const clear = (toX: number, track: DOMRect) =>
+      marks.reduce((held, at) => {
+        const line = track.left - frameBox.left + (track.width * share(axis, at)) / 100;
+        if (Math.abs(held - line) >= LINE_CLEARANCE) return held;
+        return Math.round(held >= line ? line + LINE_CLEARANCE : line - LINE_CLEARANCE);
+      }, toX);
     const drawn = arrows.flatMap(({ at, from, start, to }) => {
       const one = trackOf(from);
       const other = trackOf(to);
       if (one === undefined || other === undefined || other.top === one.top) return [];
       const x = Math.round(one.left - frameBox.left + one.width * place(at));
       const y = Math.round(one.top - frameBox.top + 18);
-      const toX = Math.round(other.left - frameBox.left + other.width * place(start) + 4);
+      const toX = clear(
+        Math.round(other.left - frameBox.left + other.width * place(start) + 4),
+        other
+      );
       const down = other.top > one.top;
       const end = Math.round(other.top - frameBox.top + (down ? 12 : 24));
       const head = down ? end - 4 : end + 4;
@@ -431,9 +511,29 @@ function TimelineChart({
   const dueSpot = dueShown
     ? dueSpotOf(x(duePlace), x(nowPlace), room, edges.left.length > 0, edges.right.length > 0)
     : undefined;
+  const finishPlace = finish === undefined ? undefined : share(axis, finish.at);
+  const finishSpot =
+    finishPlace === undefined || finishPlace < 0 || finishPlace > 100
+      ? undefined
+      : finishSpotOf(
+          x(finishPlace),
+          room,
+          x(nowPlace),
+          dueShown && dueSpot !== undefined ? { flag: x(duePlace), ...dueSpot } : undefined,
+          edges.left.length > 0,
+          edges.right.length > 0
+        );
+  const raised = dueSpot?.raised === true || finishSpot?.raised === true;
   const covered = (place: number): boolean => {
     const at = x(place);
     if (Math.abs(at - x(nowPlace)) < LABEL_ROOM) return true;
+    if (
+      finishSpot !== undefined &&
+      !finishSpot.raised &&
+      at > finishSpot.left - LABEL_ROOM / 2 &&
+      at < finishSpot.left + FINISH_ROOM + LABEL_ROOM / 2
+    )
+      return true;
     if (edges.left.length > 0 && at < EDGE_ROOM) return true;
     if (edges.right.length > 0 && at > room - EDGE_ROOM) return true;
     if (!dueShown || dueSpot === undefined || dueSpot.raised) return false;
@@ -447,6 +547,7 @@ function TimelineChart({
   const key = keyOf(
     tasks,
     outputs,
+    columns,
     tasks.some((task) => planned.has(task.key)),
     tasks.some((task) => late.has(task.key)),
     now
@@ -473,22 +574,50 @@ function TimelineChart({
           />
         </span>
       </div>
-      {finish === undefined ? null : (
-        <p className="mb-2 text-sm" data-timeline-finish="" title={finishDetail} {...pageChrome}>
-          {TIMELINE_WORDS.finish(day(finish.at))}
-          {finish.late === undefined ? null : ", "}
-          {finish.late === undefined ? null : finish.late === 0 ? (
-            TIMELINE_WORDS.finish_in_time
-          ) : (
-            <span className="text-page-failed">{TIMELINE_WORDS.finish_late(finish.late)}</span>
-          )}
-          .
-          {finish.unestimated === 0
-            ? null
-            : ` ${TIMELINE_WORDS.finish_unestimated(finish.unestimated)}`}
-          <span className="sr-only">{` ${finishDetail}`}</span>
-        </p>
-      )}
+      <div className="mb-2 empty:hidden">
+        {read.tasks.length === 0 ? null : (
+          <p className="m-0 text-sm" data-timeline-counts="" {...pageChrome}>
+            {TIMELINE_WORDS.counts(counts.done, counts.underWay, counts.notStarted)}
+          </p>
+        )}
+        {finish === undefined ? null : (
+          <>
+            <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
+              <button
+                aria-controls={finishId}
+                aria-expanded={finishOpen}
+                className={`cursor-pointer rounded-xs text-left underline decoration-dotted underline-offset-2 ${focusVisibleRing}`}
+                data-timeline-finish-button=""
+                onClick={() => setFinishOpen((held) => !held)}
+                type="button"
+              >
+                {TIMELINE_WORDS.finish(day(finish.at))}
+                {finish.late === undefined ? null : ", "}
+                {finish.late === undefined ? null : finish.late === 0 ? (
+                  TIMELINE_WORDS.finish_in_time
+                ) : (
+                  <span className="text-page-failed">
+                    {TIMELINE_WORDS.finish_late(finish.late)}
+                  </span>
+                )}
+                .
+              </button>
+              {finish.unestimated === 0
+                ? null
+                : ` ${TIMELINE_WORDS.finish_unestimated(finish.unestimated)}`}
+            </p>
+            <p
+              className="m-0 max-w-prose text-xs text-page-muted"
+              data-timeline-finish-detail=""
+              hidden={!finishOpen}
+              id={finishId}
+              {...pageChrome}
+            >
+              {finishDetail}
+            </p>
+          </>
+        )}
+      </div>
       <button
         aria-controls={keyId}
         aria-expanded={keyOpen}
@@ -518,7 +647,7 @@ function TimelineChart({
         <div className={ROW}>
           <span className="max-[761px]:hidden" />
           <div
-            className={`relative min-w-0 ${dueSpot?.raised ? "h-10" : "h-6"}`}
+            className={`relative min-w-0 ${raised ? "h-10" : "h-6"}`}
             data-timeline-head=""
             ref={head}
           >
@@ -526,6 +655,7 @@ function TimelineChart({
               <span
                 aria-hidden="true"
                 className={`${label} text-page-quiet`}
+                data-timeline-tick=""
                 key={tick.at}
                 style={{ left: `${share(axis, tick.at)}%` }}
               >
@@ -548,6 +678,18 @@ function TimelineChart({
             )}
             {edges.right.length === 0 ? null : (
               <EdgeButton onPress={() => setZoom("all")} side="right" words={edges.right} />
+            )}
+            {finish === undefined || finishSpot === undefined ? null : (
+              <span
+                className={`absolute z-2 bg-page-paper px-1 text-[11px] leading-4 font-semibold whitespace-nowrap ${
+                  finishSpot.raised ? "bottom-6" : "bottom-2"
+                } ${frame.finish?.late ? "text-page-failed" : "text-page-step"}`}
+                data-timeline-finish-label=""
+                style={{ left: `${(100 * finishSpot.left) / room}%` }}
+                {...pageChrome}
+              >
+                {TIMELINE_WORDS.finish_edge(day(finish.at))}
+              </span>
             )}
             {due === undefined || !dueShown || dueSpot === undefined ? null : (
               <>
@@ -611,7 +753,9 @@ function TimelineChart({
             )
           )}
         </div>
-        {outputs.length === 0 ? null : <OutputsRow frame={frame} outputs={outputs} />}
+        {outputs.length === 0 ? null : (
+          <OutputsRow columns={columns} frame={frame} outputs={outputs} />
+        )}
         <svg
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-3 size-full overflow-visible max-[761px]:hidden"

@@ -49,7 +49,6 @@ import {
   type Lane,
   MINUTE,
   type OutputColumn,
-  outputColumns,
   pullRequestMarks,
   ROLES,
   runLanes,
@@ -72,7 +71,10 @@ export interface Frame {
   readonly cut: number | undefined;
   readonly day: (at: number) => string;
   readonly due: number | undefined;
+  readonly finish: { readonly at: number; readonly late: boolean } | undefined;
+  readonly freed: ReadonlyMap<string, string>;
   readonly late: ReadonlySet<string>;
+  readonly most: number;
   readonly names: ReadonlyMap<string, TaskName>;
   readonly now: number;
   readonly ratio: EstimateRatio | null;
@@ -106,6 +108,8 @@ export const QUIET_LINE_LOOK = pageTimelineQuietLine;
 
 export const PR_OPEN_LOOK = pageTimelinePullOpen;
 
+export const MERGED_LOOK = pageTimelinePullOpen;
+
 export const PR_WAITS_LOOK = pageTimelinePullWaits;
 
 export const DOCUMENT_LOOK = pageTimelineDocument;
@@ -121,6 +125,8 @@ const NAME = "relative min-w-0 py-[7px] pr-3 pl-6 text-[13px] leading-[17px] max
 const TRACK = "relative min-w-0 overflow-x-clip overflow-y-visible";
 const FACTS = "block text-xs text-page-muted";
 const QUIET_FACTS = "block text-xs text-page-quiet";
+const LINE = "flex min-w-0 text-xs text-page-muted";
+const QUIET_LINE = "flex min-w-0 text-xs text-page-quiet";
 
 export function share(axis: TimeAxis, at: number): number {
   return ((at - axis.from) / (axis.to - axis.from)) * 100;
@@ -139,6 +145,7 @@ function atStyle(axis: TimeAxis, at: number): CSSProperties | undefined {
 
 export function Lines({ frame }: { frame: Frame }): ReactNode {
   const due = frame.due === undefined ? undefined : atStyle(frame.axis, frame.due);
+  const finish = frame.finish === undefined ? undefined : atStyle(frame.axis, frame.finish.at);
   return (
     <>
       {frame.axis.ticks.map((tick) => (
@@ -154,6 +161,16 @@ export function Lines({ frame }: { frame: Frame }): ReactNode {
           aria-hidden="true"
           className="absolute inset-y-0 border-l border-dashed border-page-waiting"
           style={due}
+        />
+      )}
+      {finish === undefined ? null : (
+        <i
+          aria-hidden="true"
+          className={`absolute inset-y-0 border-l ${
+            frame.finish?.late ? "border-page-failed" : "border-page-step"
+          }`}
+          data-timeline-finish-line=""
+          style={finish}
         />
       )}
       <i
@@ -375,17 +392,7 @@ function usedWords(used: number): string {
   return words === "0m" ? TIMELINE_WORDS.under_an_hour : words;
 }
 
-function Hours({
-  frame,
-  quiet,
-  task,
-  used,
-}: {
-  frame: Frame;
-  quiet: boolean;
-  task: TimelineTask;
-  used: number;
-}): ReactNode {
+function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; used: number }) {
   const expected = expectedMinutes(task, frame.ratio);
   const estimate = expected === undefined ? undefined : expected * MINUTE;
   const over = estimate !== undefined && used > estimate;
@@ -399,40 +406,39 @@ function Hours({
   ];
   if (used === 0 && words.length === 0) return null;
   return (
-    <>
-      <span
-        className={quiet ? QUIET_FACTS : FACTS}
-        data-timeline-hours=""
-        title={expectedDetail(task, frame.ratio)}
-        {...pageChrome}
-      >
-        {used === 0 ? null : (
-          <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{usedWords(used)}</b>
-        )}
-        {used === 0 || estimate === undefined
-          ? null
-          : TIMELINE_WORDS.of_expected(hoursWords(estimate))}
-        {used > 0 && words.length > 0 ? " · " : null}
-        {words.join(" · ")}
-      </span>
-      {used === 0 || estimate === undefined ? null : (
-        <span
-          aria-hidden="true"
-          className={`relative mt-1 mb-px block h-1 w-[150px] max-w-full overflow-hidden rounded-xs ${pageTimelineMeter}`}
-        >
-          <i
-            className={`absolute inset-y-0 left-0 ${pageTimelineUsed}`}
-            style={{ width: `${(100 * used) / Math.max(used, estimate)}%` }}
-          />
-          {over ? (
-            <i
-              className={`absolute inset-y-0 right-0 ${LATE_LOOK}`}
-              style={{ left: `${(100 * estimate) / used}%` }}
-            />
-          ) : null}
-        </span>
+    <span data-timeline-hours="" title={expectedDetail(task, frame.ratio)}>
+      {used === 0 ? null : (
+        <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{usedWords(used)}</b>
       )}
-    </>
+      {used === 0 || estimate === undefined
+        ? null
+        : TIMELINE_WORDS.of_expected(hoursWords(estimate))}
+      {used > 0 && words.length > 0 ? " · " : null}
+      {words.join(" · ")}
+    </span>
+  );
+}
+
+function Meter({ frame, task, used }: { frame: Frame; task: TimelineTask; used: number }) {
+  const expected = expectedMinutes(task, frame.ratio);
+  if (used === 0 || expected === undefined) return null;
+  const estimate = expected * MINUTE;
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative mt-1 mb-px block h-1 w-[150px] max-w-full overflow-hidden rounded-xs ${pageTimelineMeter}`}
+    >
+      <i
+        className={`absolute inset-y-0 left-0 ${pageTimelineUsed}`}
+        style={{ width: `${(100 * used) / Math.max(used, estimate)}%` }}
+      />
+      {used > estimate ? (
+        <i
+          className={`absolute inset-y-0 right-0 ${LATE_LOOK}`}
+          style={{ left: `${(100 * estimate) / used}%` }}
+        />
+      ) : null}
+    </span>
   );
 }
 
@@ -602,18 +608,32 @@ export function TaskRow({
       ? frame.day(done)
       : planned !== undefined
         ? TIMELINE_WORDS.by(frame.day(planned.to))
-        : undated === undefined
-          ? undefined
-          : undatedWords(undated, frame.names);
+        : undefined;
+  const noDate =
+    date === undefined && undated !== undefined ? undatedWords(undated, frame.names) : undefined;
   const name = frame.names.get(task.key);
   const waitsName =
     waits === undefined || saysSame(undated, waits) ? undefined : frame.names.get(waits.need)?.name;
-  const needNames = needs.flatMap((key) => frame.names.get(key)?.name ?? []);
-  const needWords = needNames.length === 0 ? undefined : TIMELINE_WORDS.waits_for_all(needNames);
-  const detail = [needWords, expectedDetail(task, frame.ratio)].filter(
-    (part) => part !== undefined
-  );
+  const needRows = needs.flatMap((key) => {
+    const need = frame.names.get(key)?.name;
+    return need === undefined ? [] : [{ key, name: TIMELINE_WORDS.need(need) }];
+  });
+  const needNames = needRows.map((need) => need.name);
+  const freeing = frame.freed.get(task.key);
+  const freedName = freeing === undefined ? undefined : frame.names.get(freeing)?.name;
   const quietSince = frame.closed ? undefined : idleSince(task, now);
+  const hoursDetail = expectedDetail(task, frame.ratio);
+  const holdsUp = state !== "done" && waitedOn >= HOLDS_UP;
+  const wrong = back > 0 || quietSince !== undefined;
+  const waitsLine = !wrong && (noDate !== undefined || waitsName !== undefined);
+  const warn = state === "done" || frame.closed ? "text-page-muted" : "text-page-waiting-text";
+  const detail = [
+    ...(freedName === undefined ? [] : [TIMELINE_WORDS.starts_when(freedName, frame.most)]),
+    ...(wrong && noDate !== undefined ? [noDate] : []),
+    ...(holdsUp && (wrong || waitsLine) ? [TIMELINE_WORDS.waits_on_this(waitedOn)] : []),
+    ...(hoursDetail === undefined ? [] : [hoursDetail]),
+    ...(agents === 0 ? [] : [TIMELINE_WORDS.agent_count(agents)]),
+  ];
   const runs = task.runs.flatMap((run) => {
     const span = runSpan(run, now);
     return span === undefined ? [] : [{ run, span }];
@@ -694,60 +714,88 @@ export function TaskRow({
           title={
             name === undefined
               ? undefined
-              : needWords === undefined
-                ? name.line
-                : `${name.line}\n${needWords}`
+              : [
+                  name.line,
+                  ...(needNames.length === 0 ? [] : [TIMELINE_WORDS.waits_for_all]),
+                  ...needNames,
+                ].join("\n")
           }
           {...authorText}
         >
           {name?.name}
         </span>
-        {date === undefined && agents === 0 ? null : (
-          <span className={quiet ? QUIET_FACTS : FACTS} data-timeline-facts="" {...pageChrome}>
-            {date === undefined ? null : (
+        <span
+          className={`${quiet ? QUIET_FACTS : FACTS} truncate`}
+          data-timeline-facts=""
+          {...pageChrome}
+        >
+          {date === undefined ? null : (
+            <>
               <span className={late ? "text-page-failed" : undefined}>{date}</span>
+              {" · "}
+            </>
+          )}
+          <HoursWords frame={frame} task={task} used={used} />
+        </span>
+        <Meter frame={frame} task={task} used={used} />
+        {wrong ? (
+          <span className="block truncate text-xs text-page-muted" {...pageChrome}>
+            {back === 0 ? null : (
+              <span className={warn} data-timeline-sign="">
+                {TIMELINE_WORDS.sent_back(back)}
+              </span>
             )}
-            {date !== undefined && agents > 0 ? " · " : null}
-            {agents === 0 ? null : TIMELINE_WORDS.agent_count(agents)}
+            {back > 0 && quietSince !== undefined ? " · " : null}
+            {quietSince === undefined ? null : (
+              <span className={warn} data-timeline-idle="">
+                {TIMELINE_WORDS.nothing_for(Math.floor((now - quietSince) / DAY))}
+              </span>
+            )}
           </span>
-        )}
-        {waits === undefined || waitsName === undefined ? null : (
-          <span className={quiet ? QUIET_FACTS : FACTS} data-timeline-waits="" {...pageChrome}>
-            {TIMELINE_WORDS.waits_for(waitsName, waits.more)}
+        ) : noDate !== undefined ? (
+          <span
+            className={`${quiet ? QUIET_FACTS : FACTS} truncate`}
+            data-timeline-undated=""
+            {...pageChrome}
+          >
+            {noDate}
           </span>
-        )}
-        {state === "done" || waitedOn < HOLDS_UP ? null : (
+        ) : waits !== undefined && waitsName !== undefined ? (
+          <span className={quiet ? QUIET_LINE : LINE} data-timeline-waits="" {...pageChrome}>
+            <span className="truncate">{TIMELINE_WORDS.waits_for(waitsName, 0)}</span>
+            {waits.more === 0 ? null : (
+              <span className="shrink-0 whitespace-pre">
+                {TIMELINE_WORDS.waits_for_more(waits.more)}
+              </span>
+            )}
+          </span>
+        ) : holdsUp ? (
           <span className={quiet ? QUIET_FACTS : FACTS} data-timeline-waited="" {...pageChrome}>
             {TIMELINE_WORDS.waits_on_this(waitedOn)}
           </span>
-        )}
-        <Hours frame={frame} quiet={quiet} task={task} used={used} />
-        {back === 0 ? null : (
-          <span
-            className={`text-xs ${state === "done" || frame.closed ? "text-page-muted" : "text-page-waiting-text"}`}
-            data-timeline-sign=""
-            {...pageChrome}
-          >
-            {TIMELINE_WORDS.sent_back(back)}
-          </span>
-        )}
-        {quietSince === undefined ? null : (
-          <span
-            className="block text-xs text-page-waiting-text"
-            data-timeline-idle=""
-            {...pageChrome}
-          >
-            {TIMELINE_WORDS.nothing_for(Math.floor((now - quietSince) / DAY))}
-          </span>
-        )}
-        {detail.length === 0 ? null : (
-          <span
+        ) : null}
+        {needNames.length === 0 && detail.length === 0 ? null : (
+          <div
             className={`sr-only group-focus-within/row:not-sr-only ${FACTS}`}
             data-timeline-detail=""
             {...pageChrome}
           >
-            {detail.join(" ")}
-          </span>
+            {needNames.length === 0 ? null : (
+              <>
+                <span className="block">{TIMELINE_WORDS.waits_for_all}</span>
+                <ul className="m-0 list-none p-0">
+                  {needRows.map((need) => (
+                    <li key={need.key}>{need.name}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {detail.map((line) => (
+              <span className="block" key={line}>
+                {line}
+              </span>
+            ))}
+          </div>
         )}
         <OutputLinks frame={frame} outputs={task.outputs} tabbable={false} />
       </div>
@@ -901,14 +949,14 @@ function OutputColumns({
             <span
               aria-label={name}
               className={`absolute inset-x-px bottom-0 block ${
-                column.merged === 0 ? DOCUMENT_LOOK : PR_OPEN_LOOK
+                column.merged === 0 ? DOCUMENT_LOOK : MERGED_LOOK
               } ${focusVisibleRing}`}
               data-timeline-column=""
               onFocus={() => setStop(index)}
               role="img"
               style={{
-                height:
-                  column.merged === 0 ? "2px" : `${Math.max(2, (28 * column.merged) / most)}px`,
+                height: column.merged === 0 ? "2px" : `${(100 * column.merged) / most}%`,
+                minHeight: "2px",
               }}
               tabIndex={index === Math.min(stop, columns.length - 1) ? 0 : -1}
               title={name}
@@ -929,13 +977,14 @@ function OutputColumns({
 }
 
 export function OutputsRow({
+  columns,
   frame,
   outputs,
 }: {
+  columns: readonly OutputColumn[] | undefined;
   frame: Frame;
   outputs: readonly TimelineOutput[];
 }): ReactNode {
-  const columns = outputColumns(outputs, frame.axis.from, frame.axis.to, frame.room);
   return (
     <div className={ROW} data-timeline-outputs="">
       <div className={`${NAME} pl-0 font-semibold`} {...pageChrome}>
