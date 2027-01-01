@@ -63,12 +63,16 @@ export function useBarScope(openedAt: Opening): BarScope {
     project: pageProject,
   });
   const context: RunContext = {
-    ...selectionContext(selected, address.pathname, address.search),
+    ...selectionContext(
+      address.pathname.includes("/documents/") ? undefined : selected,
+      address.pathname,
+      address.search
+    ),
     issue: targets.issue ?? "",
     issues: selectedIssues,
     path: address.pathname,
     project: targets.project ?? "",
-    session: pageSession,
+    session: pageSession === "\u0000" ? pageSession : "",
   };
   return {
     chip:

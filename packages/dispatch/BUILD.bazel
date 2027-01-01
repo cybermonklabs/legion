@@ -1869,7 +1869,7 @@ _GOING_BAR_TARGETS = {
 [
     bun_script_test(
         name = name,
-        size = "small",
+        size = "medium",
         before = _SEALED_BROWSER_BEFORE,
         command = _BUILT + ["e2e/going-bar-ci.sh"] + ["--project=" + project for project in target["projects"]] + target["specs"],
         data = _BUILT_DATA + target["specs"] + [
