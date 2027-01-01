@@ -1106,12 +1106,6 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/AnchoredPanel.tsx",
-    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/AnchoredPanel.tsx",
     "to": "packages/dispatch/web/src/features/shell/useDialog.ts",
     "owner": "INFRA-7732"
   },
@@ -1167,12 +1161,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/WaitingPanel.tsx",
     "to": "packages/dispatch/web/src/features/shell/ErrorBoundary.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/WaitingPanel.tsx",
-    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
     "owner": "INFRA-7732"
   },
   {
@@ -1809,12 +1797,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/usePanelDismiss.ts",
     "to": "packages/dispatch/web/src/features/shell/useDialog.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/waiting-box.tsx",
-    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
     "owner": "INFRA-7732"
   },
   {
