@@ -64,7 +64,14 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	defer r.lock(owner.Key)()
 	if owner.UID == "" {
 		// A record whose CreateActor never answered: the name it holds tells whether an actor came of
-		// it. None: close the record. One: bind it, and delete it as any other.
+		// it, once no create of it can still commit. The client ends each create after provisionBound
+		// and Agent Substrate after 10 minutes, and this daemon holds the key's lock, so only an earlier
+		// daemon's create can still be in flight, for provisionBound from the record at most.
+		if settled := owner.CreatedAt.Add(provisionBound); r.now().Before(settled) {
+			return &runtime.ActorHeldError{Issue: owner.Key, Reason: fmt.Sprintf(
+				"its actor %s has no UID, and a create of it can still commit at Agent Substrate until %s", owner.Name, settled.UTC().Format(time.RFC3339))}
+		}
+		// None: close the record. One: bind it, and delete it as any other.
 		found, err := r.substrate.GetActor(ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name})
 		switch {
 		case errors.Is(err, substrate.ErrGone):

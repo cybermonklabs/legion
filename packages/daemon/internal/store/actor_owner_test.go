@@ -599,6 +599,49 @@ func TestActorOwnersReadsEveryActorOfTheProjectThatMayStillExist(t *testing.T) {
 	}
 }
 
+// TreeActorOwners reads the live issue actors of one tree of one project: not another tree's, not another project's
+// tree of the same name, not the controller's, and not a closed record. A record intended deleted is read, since its
+// actor may still exist.
+func TestTreeActorOwnersReadsTheLiveIssueActorsOfOneTree(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	for _, issue := range []struct{ key, tree, project string }{
+		{"TEST-1", "TEST-1", testProject}, {"TEST-2", "TEST-1", testProject}, {"TEST-3", "TEST-1", testProject},
+		{"TEST-4", "TEST-4", testProject}, {"OTHER-1", "TEST-1", "OTHER"},
+	} {
+		if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $2, $3, 'actor owner test', 'implementing', 1, 'in_progress', 'A', 1)`, issue.key, issue.tree, issue.project); err != nil {
+			t.Fatalf("record the issue %s: %v", issue.key, err)
+		}
+	}
+	boundActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"), "uid-2")
+	boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
+	intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
+	boundActor(t, st, issueActor("TEST-3", "test-3-aaaaaaaa"), "uid-3")
+	deletedActor(t, st, "uid-3", ActorDeleteRescued)
+	boundActor(t, st, issueActor("TEST-4", "test-4-aaaaaaaa"), "uid-4")
+	boundActor(t, st, controllerActor("controller-aaaaaaaa"), "uid-c")
+	other := issueActor("OTHER-1", "other-1-aaaaaaaa")
+	other.Project, other.Atespace = "OTHER", "legion-other"
+	boundActor(t, st, other, "uid-o")
+
+	owners, err := st.TreeActorOwners(ctx, testProject, "TEST-1")
+	want := []string{"test-1-aaaaaaaa", "test-2-aaaaaaaa"}
+	if err != nil || !slices.Equal(actorNames(owners), want) {
+		t.Fatalf("the issue actors of tree TEST-1 of %s = %q, %v; want %q", testProject, actorNames(owners), err, want)
+	}
+	if owners[0].IntendedState != ActorDeleted || owners[0].DeleteReason != ActorDeleteCleanup {
+		t.Fatalf("TEST-1's actor reads %s for %q, want intended deleted for cleanup", owners[0].IntendedState, owners[0].DeleteReason)
+	}
+	if owners, err := st.TreeActorOwners(ctx, testProject, "TEST-4"); err != nil || !slices.Equal(actorNames(owners), []string{"test-4-aaaaaaaa"}) {
+		t.Fatalf("the issue actors of tree TEST-4 = %q, %v; want test-4-aaaaaaaa", actorNames(owners), err)
+	}
+	if owners, err := st.TreeActorOwners(ctx, testProject, "TEST-9"); err != nil || len(owners) != 0 {
+		t.Fatalf("the issue actors of a tree with none = %q, %v; want none", actorNames(owners), err)
+	}
+}
+
 func TestChangeActorOwnerWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

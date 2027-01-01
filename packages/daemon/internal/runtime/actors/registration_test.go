@@ -1,6 +1,7 @@
 package actors
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -46,15 +47,17 @@ func TestALauncherHelloIsAdmittedOnlyWithItsOwnActorsLauncherToken(t *testing.T)
 	if err := role("", a, "tester").Validate(); err == nil {
 		t.Fatal("a launcher hello with no token is valid, want the stream to refuse it as malformed first")
 	}
-	// opened is every launcher session and link the runtime holds: a refused hello adds none.
-	opened := func() []any {
-		var all []any
+	// opened is every launcher session and link the runtime holds, in a fixed order (Sessions reads a
+	// map): a refused hello adds none.
+	opened := func() []string {
+		var all []string
 		for _, s := range g.r.Launchers().Sessions() {
-			all = append(all, s)
+			all = append(all, fmt.Sprintf("session %p", s))
 		}
 		for _, l := range g.r.links.All() {
-			all = append(all, l)
+			all = append(all, fmt.Sprintf("link %p", l))
 		}
+		slices.Sort(all)
 		return all
 	}
 	for _, tc := range []struct {

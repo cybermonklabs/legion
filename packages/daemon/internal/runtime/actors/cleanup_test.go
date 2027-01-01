@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,14 +175,30 @@ func TestAnActorWhoseLauncherIsNotConnectedIsHeld(t *testing.T) {
 	g.requireKept(owner, paths, "a rescued delete of an actor with no launcher link")
 }
 
-// A record whose CreateActor never answered, and whose name holds no actor, is closed by cleanup.
-func TestCleanupClosesARecordWhoseActorWasNeverCreated(t *testing.T) {
+// A record whose CreateActor never answered, and whose name holds no actor, is closed by cleanup
+// once no create of it can still commit; until then cleanup waits, and the record stays.
+func TestCleanupClosesARecordWhoseActorWasNeverCreatedOnceNoCreateCanCommit(t *testing.T) {
 	t.Parallel()
-	g := newRig(t)
+	var late atomic.Bool
+	g := newRig(t, func(o *Options) {
+		o.Now = func() time.Time {
+			if late.Load() {
+				return time.Now().Add(provisionBound + time.Minute)
+			}
+			return time.Now()
+		}
+	})
 	reserved, _, err := g.owners.Reserve(g.ctx, Owner{Atespace: atespaceOf(testProject), Name: "legion-208-abcdefgh", Kind: OwnerIssue, Key: testIssue, Template: issueTemplate})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := g.r.CleanupTree(g.ctx, testTree); err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "can still commit") {
+		t.Fatalf("CleanupTree of a fresh unbound record = %v, want a wait while its create can still commit", err)
+	}
+	if record, ok := g.owners.record(reserved.Name); !ok || record.closed {
+		t.Fatalf("the fresh unbound record is %+v (found %t), want it live", record, ok)
+	}
+	late.Store(true)
 	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
 		t.Fatalf("CleanupTree = %v, want the unbound record closed", err)
 	}

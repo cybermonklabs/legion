@@ -334,6 +334,27 @@ func (s *Store) ActorOwners(ctx context.Context, project string) ([]ActorOwner, 
 	})
 }
 
+// TreeActorOwners reads the live records of project's issue actors whose issue is of tree: the actors a cleanup of the
+// tree deletes. A record intended deleted whose deletion is not yet confirmed is among them. The records come in the
+// order of their issue keys.
+func (s *Store) TreeActorOwners(ctx context.Context, project, tree string) ([]ActorOwner, error) {
+	what := fmt.Sprintf("read the issue actors of tree %s of %s", tree, project)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]ActorOwner, error) {
+		rows, err := tx.Query(ctx, `select `+actorOwnerColumns+` from actor_owners
+			where project = $1 and owner_kind = 'issue' and deleted_at is null
+				and owner_key in (select key from issues where project = $1 and tree = $2)
+			order by owner_key, created_at, atespace, actor_name`, project, tree)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		owners, err := collectActorOwners(rows)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return owners, nil
+	})
+}
+
 // ChangeActorOwner applies change to the record of project that holds the actor UID uid, where the record is still at
 // revision, and returns the record it wrote, at the next revision. change gets the fields that a change can write and
 // returns them as the record is to hold them; the actor that the record names, what the actor serves, the deletion
