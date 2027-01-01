@@ -196,8 +196,8 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		count(one.draw(r))
 		return true
 	})
-	if e := s.liveOpens; e != nil {
-		openLoopPlan(s.opt.rngSeed, mixLiveOpenStream, s.mixRatePlan(e.total, start, start), start, start.Add(duration), func(_ *rand.Rand, at time.Time, _ bool) bool {
+	for _, e := range s.openings() {
+		openLoopPlan(s.opt.rngSeed, mixOpeningStream(e.Route), s.mixRatePlan(e.total, start, start), start, start.Add(duration), func(_ *rand.Rand, at time.Time, _ bool) bool {
 			plannedMinute(at)
 			offered[e.Name]++
 			out.Offered++

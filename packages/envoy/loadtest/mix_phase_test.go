@@ -110,6 +110,7 @@ func TestMixPlanCountsPhaseCopiesAndTheirReplicaTargets(t *testing.T) {
 	const read = "GET /api/v1/issues/{key}"
 	const poll = "GET /api/v1/agents/{session_id}/answers"
 	const live = "GET /ws/live"
+	const docs = "GET " + mixDocSocketRoute
 	r := rand.New(rand.NewPCG(7, requestStream))
 	arrivals := 0
 	for elapsed := time.Duration(0); ; {
@@ -139,7 +140,7 @@ func TestMixPlanCountsPhaseCopiesAndTheirReplicaTargets(t *testing.T) {
 			plans[copies] = p
 			wantEntries := 4
 			if copies == 0 {
-				wantEntries++
+				wantEntries += 2
 			}
 			if len(p.Entries) != wantEntries {
 				t.Fatalf("plan has %d entries, want %d request routes", len(p.Entries), wantEntries)
@@ -169,7 +170,7 @@ func TestMixPlanCountsPhaseCopiesAndTheirReplicaTargets(t *testing.T) {
 			}
 			shared := p.Offered + p.Polls
 			if copies == 0 {
-				shared -= planEntry(t, p, live).Offered
+				shared -= planEntry(t, p, live).Offered + planEntry(t, p, docs).Offered
 			}
 			if p.Presented["shared-token"] != shared {
 				t.Errorf("presented = %v, want %d shared-token requests", p.Presented, shared)
@@ -179,8 +180,8 @@ func TestMixPlanCountsPhaseCopiesAndTheirReplicaTargets(t *testing.T) {
 					t.Errorf("window populations = %d sessions, %g polls/s, %d live, %d docs, %d messages",
 						p.Sessions, p.PollsPerSecond, p.LiveSockets, p.DocSockets, p.Messages)
 				}
-				if p.Polls == 0 || planEntry(t, p, read).Offered == 0 || planEntry(t, p, live).Offered == 0 {
-					t.Errorf("window offered no polls, issue reads or live opens: %+v", p.Entries)
+				if p.Polls == 0 || planEntry(t, p, read).Offered == 0 || planEntry(t, p, live).Offered == 0 || planEntry(t, p, docs).Offered == 0 {
+					t.Errorf("window offered no polls, issue reads, live opens or document opens: %+v", p.Entries)
 				}
 				if len(p.Targets) != 1 {
 					t.Errorf("window targets = %v, want only body-selected projects", p.Targets)

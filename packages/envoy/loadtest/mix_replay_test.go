@@ -1753,3 +1753,74 @@ func TestTheReplaysDocumentSocketCarriesTheBrowsersDeleteFence(t *testing.T) {
 		t.Errorf("the replay opened %s?%s at the server, want /ws/doc/%s?%s", read.path, read.query, spec, want)
 	}
 }
+
+// TestTheReplayOpensDocumentSocketsInTheWindow: the replay opens GET /ws/doc/{room} in the window at
+// its entry's rate, each open a person going to another document, whose older socket closes once the
+// new one is up. A window that schedules N opens performs N opens and N closes, ends with the
+// standing sockets open, and records the opens as the entry's offered and answered requests.
+//
+//nolint:paralleltest // its counts need each socket to be up before the one that replaces it, which the load of tests running beside it delays
+func TestTheReplayOpensDocumentSocketsInTheWindow(t *testing.T) {
+	var served atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/ws/doc/") {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		served.Add(1)
+		defer served.Add(-1)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	s := mixTestSetup(t, mixReplayOptions{rate: 2000, sessions: 0.25})
+	standing := int64(s.docSockets)
+	if standing < 2 || s.docOpens == nil {
+		t.Fatalf("the plan holds %d document sockets and opens %+v, want some of both", standing, s.docOpens)
+	}
+	st := &step{cfg: runConfig{rngSeed: 1, warmup: 300 * time.Millisecond, duration: time.Second}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
+	st.cfg.ep.dispatch = srv.URL
+	st.mix = newMixRun(s, st.lg)
+	st.openWindow(time.Now())
+	scheduled := int64(0)
+	openLoopPlan(st.cfg.rngSeed, mixDocOpenStream, st.ratePlan(s.docOpens.total), st.winStart, st.winEnd, func(_ *rand.Rand, _ time.Time, in bool) bool {
+		if in {
+			scheduled++
+		}
+		return true
+	})
+	if scheduled < 5 {
+		t.Fatalf("the window schedules %d opens at %g/s; the test needs some", scheduled, s.docOpens.total)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	docs := st.startDocSockets(ctx)
+	defer func() {
+		cancel()
+		docs.Wait()
+	}()
+	recs := newCollector[reqRec](64)
+	testwait.Receive(t, "the opens' schedule to end with the window", st.startDocOpens(ctx, docs, recs))
+	testwait.Until(t, "every scheduled socket up in place of an older one", func() (string, bool) {
+		opened, open, held := st.mix.docOpened.Load(), st.mix.docOpen.Load(), served.Load()
+		return fmt.Sprintf("%d opened, %d open, %d served", opened, open, held), opened == scheduled && open == standing && held == standing
+	})
+	st.mix.docs.Open = st.mix.docOpen.Load()
+	rec := st.mix.record(recs.snapshot(), nil, nil, mixSocketCounts{})
+	if d := rec.DocSockets; d.WindowOpened != scheduled || d.WindowClosed != scheduled || d.Open != standing || d.Reconnected != 0 {
+		t.Errorf("doc_sockets %+v, want the %d scheduled opens opened and closed, the %d standing open at the end and none reconnected", d, scheduled, standing)
+	}
+	i := slices.IndexFunc(rec.Entries, func(e mixEntryRecord) bool { return e.Route == mixDocSocketRoute })
+	if i < 0 {
+		t.Fatalf("the record has no entry of GET %s: %+v", mixDocSocketRoute, rec.Entries)
+	}
+	if e := rec.Entries[i]; e.Offered != scheduled || e.Sent != scheduled || e.Answered != scheduled || e.OK != scheduled || e.PerSecond != s.docOpens.total {
+		t.Errorf("GET %s's entry %+v, want its %d scheduled opens offered, sent, answered and 101 at %g/s", mixDocSocketRoute, e, scheduled, s.docOpens.total)
+	}
+}
