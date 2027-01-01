@@ -49,9 +49,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where they do not, because it stands under two names with one time and one state, a completed copy lacks its end or a copy has no time, a report says only what holds for each name that can be the last.
   A name that the times show to be earlier than another is not one of them.
   A run that an App or a workflow posted then replaces no run, and is replaced once a newer run whose name is known stands under each of those names, of the same App and, for a run that a workflow posted, in the same suite.
-  A job that no rerun of its own workflow run replaced counts in the group of each of those names, with the start of its copy under that name: a group needs a job whose name is known to replace another, every start and every skip in it counts, and the job is replaced once its group is, under each name.
-  Such a run is unresolved where its results differ at one time, where a result other than its newest has no completion time and differs, and where a copy under another name has no time at all and another result or none, since that one can have come last.
-  The run-level view takes the App, the suite, the link, the attempt and the start of a run from all its stored copies together, since one copy can lack what another has, and they decide whether the run is a job or was posted.
+  A job that no rerun of its own workflow run replaced counts in the group of each of those names: a group needs a job whose name is known to replace another, every start and every skip in it counts, and the job is replaced once its group is, under each name.
+  Such a run is unresolved where its copies hold different results and their times do not show which came last.
+  The run-level view takes the App, the suite, the link, the attempt and the start of a run from all its stored copies together, since one copy can lack what another has, and they decide whether the run is a job or was posted; a job that counts under several names takes the start of its copy under each, where that copy has one.
   A run whose App no copy has is a job where the record holds its attempt or its link is a job's.
   A GitHub Actions run with no recorded link or attempt can be either, so it is unresolved, replaces no run and is not replaced, and no job of its suite and name replaces a job of another workflow run; a posted run whose suite no copy has replaces no run and is not replaced either.
   Jobs whose suite no copy has share no attempt, since nothing says that they belong to one workflow run.
@@ -65,14 +65,17 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Publication of a settlement also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end, and a zero later than that end leaves the suite's jobs unresolved.
   A workflow run with no job holds it until the run or its suite ends, while nothing failed.
-  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; nothing answers it once `ci-lane serve` stops the polling.
   Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
-  A run recorded late that was already replaced, and a current one that a rename shows as replaced, settle the head once more, so a consumer that holds it learns that it was replaced; so does a replaced one that a late copy of another run makes current again.
+  A change of which recorded runs are replaced settles the head once more, a replaced run that is current again included, since no consumer may keep a result that the record has reversed.
   A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
   Existing record and payload bounds refuse overflow instead of truncating structured details; the payload bound is held on the encoded event at the publication alone, since no run of a name counts as replaced while one workflow run of that name has no recorded start, and a write refused for the event of that moment would lose a result.
-  A refused event leaves the hash of its snapshot in the record (`refused_hash`), which stops a second try and settles nothing until what the event reports changes, as when the run list becomes whole or the merge window's result moves, neither of which the hash holds; the record takes each later write, and while it lacks a workflow run's start or attempt the listener asks for a read through the held-head backoff.
+  A refused event leaves the hash of its snapshot in the record (`refused_hash`), which stops a second try and settles nothing until what the event reports changes, as when the run list becomes whole or the merge window's result moves, neither of which the hash holds; the record takes each later write, and while it lacks a workflow run's start or attempt, or its run list is not whole, the listener asks for a read through the held-head backoff.
   `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
+  A `status` in `check_runs` or `check_runs_by_app` comes from the run-level view instead: only a run that the head still waits for has one.
+  So two reads of one generation can differ in it, and nothing shows which is newer.
+  The merge window drops a `status` that one of them gives for a run and the other does not (`statusesBothGive` in `internal/dispatch/delivery/window_checks.go`), since a `status` does nothing there but make the window wait.
   In the published event, a name whose newest run has no end on record under it, because the run was replaced or renamed, stands in the group of a finished run of that name, a failure first, or in `skipped`, because an earlier daemon reads a run in no failed, cancelled or skipped group as a success; `check_runs` keeps the run, since the merge window never takes a run without a conclusion as a pass, and with a lower id there a late older event would read as newer.
   Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
 
@@ -94,12 +97,13 @@ The four share one module, which pins their dependency versions, and one image; 
 - A settlement reports one record, from that record's content alone.
   A head can have a second record, under another name of its repository, and nothing that happens to it writes to the first, wakes it, settles it or changes whether its run list is whole: a copy of another record's runs would have to stay right against every listing, claim, mark, expiry and earlier build, and no transaction spans two records.
   So one can lack a failure that the other holds, after a rename, a move or a change of letter case between two results.
+  Commit statuses can also be stored under a lower-case repository name beside check runs under GitHub's spelling.
   A full listing reaches every record of the head under a name that differs in letter case, in one write each, and carries only what GitHub listed.
   A run that a record holds and a full listing leaves out is kept, one that only a per-App row or a concluded run held included, since a listing that leaves it out proves no replacement.
   An incomplete record carries no head by itself; an existing full-head reconciler listing brings the head's completed suites and the runs the verdict rule leaves out, which their suites still count.
-  A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement.
-  Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
-  Complete heads and unmarked records owe no completeness read; verification stops and retry deadlines still apply.
+  An incomplete census alone asks for no read, before a settlement or after it, since that settlement already says that it is incomplete; a head that something else holds still asks for what holds it.
+  So its settlements stay incomplete until a read made for another reason brings the listing, such as the whole read that Dispatch asks for to decide a check of an issue.
+  A head whose event was refused asks until its census is whole: a refused event tells nobody, and it lists every run as unresolved, so a whole census can bring it under its bound.
   Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
   A settlement verified under the earlier name-level snapshot keeps its standing until its record changes, so an upgrade withdraws no verified result.
   A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so the run-level hash beside it adds no deployment order of its own.
@@ -1149,6 +1153,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Before its first block, the fill of a table commits a mark, `key_fills.started_at`, and then waits until every transaction that could have missed the mark has ended, so a trigger that reads no mark may leave the rows of that table to its fill.
   It then waits once more, for the transactions that had begun to write by the end of the first wait: one of them can have read a source whose first keys were not committed yet, and stored a row without keys.
   Each transaction of the fill checks before its commit that it changed nothing but keys, and one that did stops the whole fill (`key_fill_guard.go`).
+  The fill also stops itself before a batch while a server runs that does not record each session's use, because such a server stores an agent's words behind it without the agent's project.
   The server runs the fill under an operator's pause and at a pace; `store.FillKeys`, which only tests call, has neither.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
   A row that copies words keeps their keys as of the copy (`RowSecurityParent.Copy`).
@@ -1174,6 +1179,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
+  A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
+  `dispatch_session_recorded` tells such a row from one that a use, an entry of the agent or a person tied to it stands behind.
   The records that hide an agent are the projects that it wrote in or reached, and those in its row of `agent_sessions`: the project that it belongs to, and each project that a credential of it listed.
   A project that the credential has lost stays in that list, because the agent can hold what it read there; it only hides the agent, and gives it no project.
   What the person who started the agent sees does not count: one person's login can run agents of many projects, and a full member's credential reaches a private project only when its list names it.
@@ -1592,9 +1599,23 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  No server runs a statement as `dispatch_app` or `dispatch_open`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Each transaction on such a pool asks the database for its role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`).
+  While the row security switch is on, or a person is limited, it gets `dispatch_app`.
+  Otherwise a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`, which has the rights of `dispatch_app` and from which no policy hides a row (`store/request_role_rights.go`).
+  A project can turn private before the switch is on: until then the server's own access checks alone hide it, and they ask `public.dispatch_privacy_active`, which does not follow the switch.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
+  A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
+  A table whose policy admits `dispatch_app` to no row gives that role no right either, so a request that names it fails instead of reading nothing.
+  A table that a handler still uses in a request, and that no request may use in the end, says so in its class (`ClosedLater`).
+  The row security switch refuses while a request may read or write such a table, or any other whose rows no policy judges (`tablesLeftOpen` in `store/closed_tables.go`).
+  PostgreSQL applies the policy of a partitioned table only to a statement that names that table, so each partition carries the same policy from the transaction that makes it.
+  Under a policy an index serves a request only for a leakproof comparison.
+  Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
+  No statement of the server calls one yet.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
@@ -1661,7 +1682,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
   The search then reads those rows from the index's own pages, with the same scores.
   The setting stands in the lists that open the transaction (`searchKeywordScan` and `searchMeaningScan`) and not in the settings of the candidate read, whose reset gives the transaction the server's value back after that read.
-  A search at a past time leaves the setting out (`BeginSearchScan`): it reads no `bm25` index, and it sends each setting in a round trip of its own.
+  A search at a past time leaves the setting out (`BeginSearchScan`), because it reads no `bm25` index.
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
@@ -2214,7 +2235,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; where that group is too large to store, the same write keeps the items that still fit, suites before statuses, and marks the record overflowed where a suite is refused for its size.
   After a won write of a head's record, the listener's store records its next observations of that head only after a gap of three times the length of the won try, at most half a write's retry budget.
   A try wins only where no other writer puts the record between its read and its put, so a listener that wrote again at once would leave a writer with a longer try no turn, and the deliveries of that one would fail.
-  The gap ends early enough to leave the delivery that leads the next write its whole retry budget.
+  The gap ends early enough to leave the oldest delivery that waits a whole retry budget.
+  A write that gives up fails only the delivery that leads it, and the next write takes the others while their own time lasts: as a write ends with its leader's time, the oldest with a whole retry budget left leads, or else the one with the most time.
   Dispatch's store leaves no gap: it writes a head's record a few times and ends, and each gap would lengthen a verify read, of which a burst has to end within ten minutes.
   The listener folds the repair answers of one pull commit by commit, so that it decodes the records of one commit at a time, and those of one commit side by side, so that they share a write.
   One after another, each would wait out the gap of the one before it, and the pull could outlast the durable's acknowledgement wait.
@@ -3541,7 +3563,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
-  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt` and `refuse`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
+  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt`, `refuse` and `read`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.

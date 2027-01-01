@@ -675,6 +675,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			continue
 		}
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {

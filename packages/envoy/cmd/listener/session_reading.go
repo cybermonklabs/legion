@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -195,7 +196,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if state != session.Gone {
 			continue
 		}
-		record, shown, err := d.known.Lookup(id)
+		record, shown, err := d.recordOf(id)
 		if shown {
 			shown, _, err = hold.showsRecord(d.known, id, entry, record, true)
 		}
@@ -317,6 +318,10 @@ func writeListedWithoutEntryError(w http.ResponseWriter, err error) {
 		probeUnread(w, unread.sessionID, unread.err)
 		return
 	}
+	if errors.Is(err, kvwatch.ErrRefilling) {
+		writeListRefilling(w)
+		return
+	}
 	writePrivateHoldError(w, err)
 }
 
@@ -384,6 +389,17 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 	return read, readState, err
 }
 
+// recordOf is the record of sessionID that a route answers from. A store that never opened gives a route no
+// record, as the WARN of its open says. While the copy of an opened one fills again, nobody knows which
+// sessions have a record, so that is an error.
+func (d *listenerDeps) recordOf(sessionID string) (session.KnownSession, bool, error) {
+	record, recorded, err := d.known.Lookup(sessionID)
+	if !errors.Is(err, kvwatch.ErrRefilling) {
+		err = nil
+	}
+	return record, recorded, err
+}
+
 func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
 	if err == nil {
 		unseen := hold.unseen(sessionID, entryScope(entry))
@@ -398,7 +414,7 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	known, recorded, recordErr := d.known.Lookup(sessionID)
+	known, recorded, recordErr := d.recordOf(sessionID)
 	shown, hidden, hideErr := hold.showsRecord(d.known, sessionID, entry, known, recorded)
 	switch {
 	case hidden:

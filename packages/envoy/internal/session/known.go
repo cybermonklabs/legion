@@ -586,7 +586,8 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 }
 
 // Lookup answers a session's record, or that the store holds none, from one look at a copy that could
-// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+// be served, and ErrKnownSessionsUnavailable where it could not, which is kvwatch.ErrRefilling too where
+// the copy of an opened bucket fills again. A missing bucket holds no record.
 func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -598,8 +599,8 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if watcher.Servable() != nil {
-		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	if err := watcher.Servable(); err != nil {
+		return KnownSession{}, false, fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
 	}
 	row, held := s.rowSinceLocked(sessionID, cutoff)
 	return row.session(), held, nil
