@@ -1434,10 +1434,12 @@ pub(crate) mod tests {
         assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
         let mut one: cpu_set_t = unsafe { std::mem::zeroed() };
         assert!(unsafe { sched_getaffinity(0, size_of_val(&one), &raw mut one) } == 0);
-        let last = (0..CPU_SETSIZE as usize).rfind(|at| unsafe { CPU_ISSET(*at, &one) }).unwrap();
+        // Where many run this test at once, each takes another processor. On the same one they wait for each other.
+        let all: Vec<usize> = (0..CPU_SETSIZE as usize).filter(|at| unsafe { CPU_ISSET(*at, &one) }).collect();
+        let own = all[std::process::id() as usize % all.len()];
         let pin = || unsafe {
             let mut one: cpu_set_t = std::mem::zeroed();
-            CPU_SET(last, &mut one);
+            CPU_SET(own, &mut one);
             assert_eq!(sched_setaffinity(0, size_of_val(&one), &raw const one), 0);
         };
         let args = [AT_FDCWD as u64, name.as_ptr() as u64, O_WRONLY as u64, 0, 0, 0];
