@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -129,7 +129,7 @@ func TestItemClaimMarksPrivateCommittedSuccessIsBoundedAndDrainsAfterRelease(t *
 	defer stop()
 	wake := make(chan struct{}, 1)
 	finished := make(chan struct{})
-	go func() { api.RunItemClaimMarks(workerCtx, f.Database, wake); close(finished) }()
+	go func() { usecases.RunItemClaimMarks(workerCtx, f.Database, wake); close(finished) }()
 	release()
 	testwait.Until(t, "the immediate worker to settle after release", func() (int, bool) {
 		n := itemClaimMarksLeft(t, f.Database)
@@ -150,7 +150,7 @@ func TestItemClaimMarksWorkerDrainsACrashedWritersMarksAtBoot(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	finished := make(chan struct{})
-	go func() { api.RunItemClaimMarks(ctx, database, make(chan struct{})); close(finished) }()
+	go func() { usecases.RunItemClaimMarks(ctx, database, make(chan struct{})); close(finished) }()
 	testwait.Until(t, "boot drain without another notification or fill pass", func() (int, bool) {
 		n := itemClaimMarksLeft(t, database)
 		return n, n == 0

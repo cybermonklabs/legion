@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -487,7 +488,7 @@ func (w *DriveWorld) requireCloseState(t *testing.T, what string, answer *httpte
 	want := issues.IssueCloseStateForTest{
 		Issue: w.Values["issue"],
 		State: "open",
-		Blockers: []core.IssueCloseBlockerForTest{
+		Blockers: []issuekit.IssueCloseBlockerForTest{
 			{Rule: apicode.CloseChildOpen.Name(), Keys: []string{w.Values["child"]}, Count: 1},
 			{Rule: apicode.CloseCheckPending.Name(), Keys: []string{"k1", "k4"}, Count: 2},
 			{Rule: apicode.CloseAskOpen.Name(), Keys: []string{w.Values["openAsk"], w.Values["ask"]}, Count: 2},

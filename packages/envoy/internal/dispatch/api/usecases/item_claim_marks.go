@@ -1,4 +1,4 @@
-package api
+package usecases
 
 import (
 	"context"

@@ -433,12 +433,13 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
 		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
 	}
-	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
-		return fmt.Errorf("read observed pull request words: %w", err)
+	wordsErr := r.reconcileObservedItemClaims(ctx, now)
+	if wordsErr != nil {
+		wordsErr = fmt.Errorf("read observed pull request words: %w", wordsErr)
 	}
 	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now.Add(-r.tickInterval()/2))
 	if err != nil {
-		return err
+		return errors.Join(wordsErr, err)
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
 		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
@@ -456,9 +457,9 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return nil
 	}
 	if err := boundedFanOut(ctx, reconcilePartialConcurrency, stale, refresh); err != nil {
-		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
+		return errors.Join(wordsErr, fmt.Errorf("rate-limited re-reading pull request heads: %w", err))
 	}
-	return nil
+	return wordsErr
 }
 
 const attributionBackfillCalls = 120

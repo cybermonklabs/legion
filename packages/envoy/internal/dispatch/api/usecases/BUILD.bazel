@@ -33,6 +33,7 @@ go_library(
         "document_socket.go",
         "invocation_refusals.go",
         "issue_ask_repair.go",
+        "item_claim_marks.go",
         "maintenance.go",
         "parent_status_repair.go",
         "parent_status_rule.go",

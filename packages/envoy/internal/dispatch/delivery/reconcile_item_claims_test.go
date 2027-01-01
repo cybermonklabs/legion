@@ -692,6 +692,40 @@ func TestReconcileObservedUnreadRateLimitDoesNotDeferItem(t *testing.T) {
 	}
 }
 
+// TestAPassReadsItsHeadsAfterALimitOnTheObservedWords: GitHub limits the read of an observed pull request's words. The
+// pass still reads the head that is due, and answers the limit.
+func TestAPassReadsItsHeadsAfterALimitOnTheObservedWords(t *testing.T) {
+	t.Parallel()
+	rig := newUnreadRemovalRig(t)
+	rig.removeUnreadHead(t)
+	rig.drain(t)
+	const due = unreadRemovalNumber + 1
+	if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: due, HeadSHA: firstSourceHead(due), HeadRef: "due", BaseRef: "main",
+		Title: "Due", URL: firstSourceURL(due), State: "open", EventAt: &firstSourceMerged,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", unreadRemovalNumber), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", "600")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	})
+	pull := firstSourcePull{title: "Due", branch: "due", commits: []string{"feat: due"}}
+	serveFirstSourcePull(t, fake, due, &pull)
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	r.readsEveryWord = true
+	err := r.reconcilePullRequestHeads(rig.ctx, firstSourceMerged.Add(time.Hour))
+	if _, limited := githubapp.AsRateLimit(err); !limited {
+		t.Errorf("the pass answered %v, want the limit on the observed words", err)
+	}
+	if got := readHead(t, rig.ctx, rig.pool, gadgetsRepo, due); got.CheckedAt == nil {
+		t.Error("the pass did not read the head that was due")
+	}
+}
+
 func TestReconcileObservedUnreadBackoffGrowsAndClearsOnCompleteRead(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadRemovalRig(t)
