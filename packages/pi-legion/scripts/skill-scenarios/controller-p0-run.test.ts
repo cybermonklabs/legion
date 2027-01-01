@@ -39,6 +39,29 @@ import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
+// PROBE ONLY (INFRA-9347 timing; never merged): the rig's own scripts write a wall-clock
+// xtrace into this target's undeclared outputs. A traced parent passes xtrace to child bash
+// processes, so the hook first turns it off, with that one trace line sent nowhere.
+const RIG_TRACE_HOOK = [
+  "{ set +x; } 2>/dev/null",
+  'case "${0##*/}" in',
+  "rig.sh | rpc.sh | launch-rpc.sh | launch-pane.sh | label-texts.sh)",
+  '  if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] && [ -d "$TEST_UNDECLARED_OUTPUTS_DIR" ]; then',
+  '    exec {__rig_trace_fd}>>"$TEST_UNDECLARED_OUTPUTS_DIR/trace.$$.log"',
+  "    BASH_XTRACEFD=$__rig_trace_fd",
+  "    PS4='+ ${EPOCHREALTIME} ${BASHPID} ${BASH_SOURCE[0]-c}:${LINENO} ${FUNCNAME[0]-main} '",
+  '    printf \'# start %s pid %s argv %s\\n\' "$EPOCHREALTIME" "$$" "$0 $*" >&"$__rig_trace_fd"',
+  "    set -x",
+  "  fi",
+  "  ;;",
+  "esac",
+  "",
+].join("\n");
+if (process.env.TEST_UNDECLARED_OUTPUTS_DIR) {
+  const hook = path.join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "rig-trace-env.sh");
+  writeFileSync(hook, RIG_TRACE_HOOK);
+  process.env.BASH_ENV = hook;
+}
 const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
