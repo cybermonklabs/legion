@@ -58,11 +58,20 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 		requests[name] = request
 	}
-	for name, drive := range testserver.ReadRowDrives {
-		add(name, callerGET(drive))
+	named := map[string][]string{}
+	for _, mount := range mounts {
+		address := mount.method + " " + mount.pattern
+		named[address] = append(named[address], mount.Name())
 	}
-	for name, drive := range apitest.GetWriteDrives {
-		add(name, callerGET(drive))
+	for _, drives := range []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives} {
+		for name, drive := range drives {
+			if len(named[name]) == 0 {
+				add(name, callerGET(drive))
+			}
+			for _, mount := range named[name] {
+				add(mount, callerGET(drive))
+			}
+		}
 	}
 	written := callerWrites()
 	for name, request := range written {

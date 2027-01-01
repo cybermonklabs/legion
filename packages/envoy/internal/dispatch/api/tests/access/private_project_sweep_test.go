@@ -220,10 +220,17 @@ func sweepTokens(rig *testserver.PrivateProjectRig, route core.ApiRouteForTest) 
 	return outside, naming
 }
 
+func sweepRig(t *testing.T) *testserver.PrivateProjectRig {
+	t.Helper()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, testserver.MadeUpRows(rig.Served)...)
+	return rig
+}
+
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := sweepRig(t)
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -285,7 +292,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	for _, kind := range sweepKinds {
 		t.Run("each kind/"+kind, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+			rig := sweepRig(t)
 			type objects struct {
 				route   core.ApiRouteForTest
 				held    []string
