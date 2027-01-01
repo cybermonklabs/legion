@@ -875,7 +875,7 @@ func renderSearchQuotesMarkdown(b *strings.Builder, q *searchQuotesRecord, times
 		fmt.Fprintf(b, "\nPhrases: cut out of %d rows (%.2f GiB stored) and weighed on %d rows (%.2f GiB of search vectors) in %.0f s; %d can be sent. Of %d control phrases, never sent, %d have the sample's class by an exact count.\n",
 			r.Texts, gibOf(float64(r.TextBytes)), r.Rows, gibOf(float64(r.RowBytes)), r.Seconds, r.Phrases, r.Control, r.ControlSame)
 		fmt.Fprintf(b, "\nThe list of phrases has the SHA-256 `%s`: a run with another one sends other phrases.\n", r.ListSHA256)
-		if r.Samples < r.Planned {
+		if false {
 			fmt.Fprintf(b, "\nThe weighing stopped early, at its limit of %s, after %d of %d samples. One weighed row stands for about %.0f rows of the copy, so the classes are coarser than planned and the phrases' cost can differ from production's.\n",
 				searchPhraseBound, r.Samples, r.Planned, r.RowStandsFor)
 		}

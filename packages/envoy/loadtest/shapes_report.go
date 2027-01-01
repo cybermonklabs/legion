@@ -3283,7 +3283,6 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			runRow(c.Name, c.shapeRun)
 		}
 	}
-	writeShapePhraseLists(&b, sum)
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
 			if len(r.ScheduleOver) > 0 {
