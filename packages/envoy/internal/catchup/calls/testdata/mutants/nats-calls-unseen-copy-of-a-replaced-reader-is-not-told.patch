@@ -3,8 +3,8 @@
 # must fail: TestEachNextReaderHearsOfWhatTheOneBeforeCouldNotSee
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -127,7 +127,9 @@
- 		b.from = b.behind(got.entry, b.from)
+@@ -125,7 +125,9 @@
+ 		b.from = b.behind(got.Entry, b.from)
  	}
  	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 -		if number <= b.from.Seq {
