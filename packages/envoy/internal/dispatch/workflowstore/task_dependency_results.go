@@ -325,9 +325,9 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 					select from events moved
 					where moved.issue_key = $1 and moved.seq > accepted.seq and moved.payload->'changed' ? 'blocked_by'
 			       ) or exists (
-					select from jsonb_array_elements_text(basis.blockers) held(key)
-					join events reopened on reopened.issue_key = held.key
-					where reopened.id > accepted.id and reopened.type = 'issue.updated' and reopened.payload->'changed' ? 'closed_at'
+					select from events reopened
+					where reopened.issue_key = any(array(select jsonb_array_elements_text(basis.blockers)))
+					  and reopened.id > accepted.id and reopened.type = 'issue.updated' and reopened.payload->'changed' ? 'closed_at'
 			       )
 			from events accepted
 			join lateral (
