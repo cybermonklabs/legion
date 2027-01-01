@@ -436,8 +436,9 @@ func TestAResultWhoseCIReadFailsIsRefused(t *testing.T) {
 
 	call := rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", matrixCIResult(apitest.NewHeadCommit)))
 	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusConflict)
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, call); refusal.Code != "CHECK_PROVED_BY_CI" || strings.Contains(refusal.Error, "lock timeout") {
-		t.Errorf("the result answered %s, want CHECK_PROVED_BY_CI without the lock timeout", call.Body)
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, call); refusal.Code != "CHECK_PROVED_BY_CI" ||
+		!strings.Contains(refusal.Error, "Dispatch could not read its CI record of ") || strings.Contains(refusal.Error, "lock timeout") {
+		t.Errorf("the result answered %s, want CHECK_PROVED_BY_CI for the failed read without the lock timeout", call.Body)
 	}
 	if stored := apitest.CountRows(t, rig.Database, `select count(*) from check_results
 		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`, issue, apitest.NewHeadCommit); stored != 0 {

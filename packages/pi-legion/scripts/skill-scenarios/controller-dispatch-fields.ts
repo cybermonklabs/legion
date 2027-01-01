@@ -766,9 +766,8 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields, maps } of SCOPED_BODY) {
-    const reason =
-      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
+  for (const { match, fields } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

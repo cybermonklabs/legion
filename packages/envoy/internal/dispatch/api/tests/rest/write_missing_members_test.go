@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"encoding/json"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -20,7 +19,7 @@ type requestThatNeedsAMember struct {
 	class   string
 	values  core.StepPathForTest
 	body    map[string]any
-	needs   []string
+	needs   map[string]string
 	refused string
 }
 
@@ -51,11 +50,12 @@ func TestAWriteRefusesARequestWithoutAMemberItNeeds(t *testing.T) {
 			apitest.RequireCall(t, drive.route+" with each member", call, apitest.CallRefused(drive.refused))
 			refusal = call.Body
 		}
-		for _, member := range drive.needs {
+		for member, code := range drive.needs {
 			t.Run(drive.route+"/"+member, func(t *testing.T) {
 				call := send(apitest.WithoutMembers(t, whole, strings.Fields(member)))
-				if call.Status < http.StatusBadRequest || call.Status >= http.StatusInternalServerError || call.Body == refusal {
-					t.Errorf("the call without %s answered %d %s, want a refusal for what it leaves out", member, call.Status, call.Body)
+				apitest.RequireCall(t, "the call without "+member, call, apitest.CallRefused(code))
+				if call.Body == refusal {
+					t.Errorf("the call without %s answered %d %s as the call with it does", member, call.Status, call.Body)
 				}
 			})
 		}
@@ -77,52 +77,52 @@ func requestsThatNeedAMember(t *testing.T, rig testserver.WriteRig) []requestTha
 	recorded := core.StepPathForTest{"key": matrixUnlinked(matrixUnlinkedChecks)}
 	upload := map[string]any{"name": "left-out.md", "content": ""}
 	return []requestThatNeedsAMember{
-		{route: "PATCH /api/v2/asks/{id}", values: ask, body: map[string]any{"question": "Which one, then?"}, needs: []string{"question"}},
-		{route: "PUT /api/v2/asks/{id}/state", values: ask, needs: []string{"expected_edited_at"},
+		{route: "PATCH /api/v2/asks/{id}", values: ask, body: map[string]any{"question": "Which one, then?"}, needs: map[string]string{"question": ""}},
+		{route: "PUT /api/v2/asks/{id}/state", values: ask, needs: map[string]string{"expected_edited_at": ""},
 			body: map[string]any{"state": "answered", "text": "This one.", "expected_edited_at": nil}},
 		{route: "POST /api/v2/artifacts/{id}/plan-reviews", values: core.StepPathForTest{"id": read(matrixDocument(matrixPlan)["artifact"])},
-			body: map[string]any{"version": 1}, needs: []string{"version"}},
+			body: map[string]any{"version": 1}, needs: map[string]string{"version": ""}},
 		{route: "POST /api/v2/issues", body: map[string]any{"project": apitest.BrokerTestProject, "title": "Left out", "force": true},
-			needs: []string{"project", "title"}},
+			needs: map[string]string{"project": "", "title": ""}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, body: map[string]any{"status": "in_progress", "include_children": true},
-			needs: []string{"status"}},
-		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
+			needs: map[string]string{"status": ""}},
+		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: map[string]string{"advances_revision": ""}, refused: "ADVANCES_INPUT",
 			body: map[string]any{"advances": []any{writeMissingID, apitest.WriteCommentPrivate}, "advances_revision": 0}},
-		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: []string{"expected_sequence"}, refused: "STATUS_WRITE_NOT_PERMITTED",
+		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: map[string]string{"expected_sequence": ""}, refused: "STATUS_WRITE_NOT_PERMITTED",
 			body: map[string]any{"check_admission": true, "expected_sequence": json.Number(read(`select last_seq::text from issues where key = '` + apitest.WriteIssueTitled + `'`))}},
-		{route: "POST /api/v2/issues", needs: []string{"components.reason"},
+		{route: "POST /api/v2/issues", needs: map[string]string{"components.reason": ""},
 			body: map[string]any{"project": apitest.BrokerTestProject, "title": "Left out", "force": true,
 				"components": map[string]any{"mode": "none", "reason": "A chore."}}},
-		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: []string{"components.ids"}, refused: "COMPONENTS_INPUT",
+		{route: "PATCH /api/v2/issues/{key}", values: issue, needs: map[string]string{"components.ids": ""}, refused: "COMPONENTS_INPUT",
 			body: map[string]any{"components": map[string]any{"mode": "explicit", "ids": []any{"left-out-no-such-component"}}}},
-		{route: "POST /api/v2/issues/{key}/comments", values: core.StepPathForTest{"key": matrixCommentsIssue(matrixAnchorIssue)}, needs: []string{"anchor.quote"},
+		{route: "POST /api/v2/issues/{key}/comments", values: core.StepPathForTest{"key": matrixCommentsIssue(matrixAnchorIssue)}, needs: map[string]string{"anchor.quote": ""},
 			body: map[string]any{"body": "A comment.", "anchor": map[string]any{"artifact": read(matrixIssueDocumentID), "quote": matrixPendingQuote}}},
 		{route: "POST /api/v2/artifacts/{id}/edits", values: core.StepPathForTest{"id": read(matrixDocument(matrixEdited)["artifact"])},
-			needs: []string{"ops.*.with", "precondition.document"},
+			needs: map[string]string{"ops.*.with": "", "precondition.document": ""},
 			body: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta"}},
 				"precondition": map[string]any{"document": matrixStaleToken}}},
 		{route: "POST /api/v2/agents/{session_id}/messages", values: core.StepPathForTest{"session_id": apitest.UnreadableRowRecipient},
-			body: map[string]any{"body": "A message.", "delivery": "btw"}, needs: []string{"delivery"}},
+			body: map[string]any{"body": "A message.", "delivery": "btw"}, needs: map[string]string{"delivery": ""}},
 		{route: "POST /api/v2/messages/{id}/replies", values: core.StepPathForTest{"id": matrixMessageID(matrixTargetedIssueMessage)},
-			body: map[string]any{"attempt": 1, "body": "A reply."}, needs: []string{"attempt"}},
-		{route: "POST /api/v2/issues/{key}/results", values: recorded, needs: []string{"check", "commit", "verdict"},
+			body: map[string]any{"attempt": 1, "body": "A reply."}, needs: map[string]string{"attempt": "REPLY_FORBIDDEN"}},
+		{route: "POST /api/v2/issues/{key}/results", values: recorded, needs: map[string]string{"check": "RESULT_INPUT", "commit": "", "verdict": ""},
 			body: map[string]any{"check": matrixUnlinkedCheck, "commit": apitest.HeadCommit, "verdict": "fail"}},
-		{route: "POST /api/v2/issues/{key}/results", values: recorded, needs: []string{"negative_control"},
+		{route: "POST /api/v2/issues/{key}/results", values: recorded, needs: map[string]string{"negative_control": ""},
 			body: map[string]any{"check": matrixUnlinkedCheck, "commit": apitest.HeadCommit, "verdict": "pass", "negative_control": "The rule removed."}},
 		{route: "POST /api/v2/issues/{key}/result-carries", values: core.StepPathForTest{"key": matrixRecord(matrixCarryResults)},
-			needs: []string{"check", "commit", "carried_from", "reason"},
+			needs: map[string]string{"check": "RESULT_INPUT", "commit": "", "carried_from": "", "reason": ""},
 			body:  map[string]any{"check": matrixCarryCheck, "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason}},
 		{route: "POST /api/v2/deploys", body: map[string]any{"repo": "acme/matrix-deploys", "program": "worker", "commit": apitest.HeadCommit},
-			needs: []string{"repo", "program", "commit"}},
-		{route: "POST /api/v2/projects", body: map[string]any{"key": "LEFTOUT", "name": "Left out"}, needs: []string{"key"}},
-		{route: "POST /api/v2/projects", class: "shared-agent", needs: []string{"default_assignee"},
+			needs: map[string]string{"repo": "", "program": "", "commit": ""}},
+		{route: "POST /api/v2/projects", body: map[string]any{"key": "LEFTOUT", "name": "Left out"}, needs: map[string]string{"key": ""}},
+		{route: "POST /api/v2/projects", class: "shared-agent", needs: map[string]string{"default_assignee": ""},
 			body: map[string]any{"key": "LEFTOWNER", "name": "Left out", "default_assignee": matrixRecordsAssignee,
 				"actor": map[string]any{"kind": "session", "id": apitest.WriteActingSession}}},
 		{route: "POST /api/v2/issues/{key}/handoffs", values: issue, body: map[string]any{"phase": "implement", "body": `{"note":"done"}`},
-			needs: []string{"phase"}},
+			needs: map[string]string{"phase": ""}},
 		{route: "POST /api/v2/issues/{key}/lenses", values: core.StepPathForTest{"key": matrixRecord(matrixLenses)},
-			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, needs: []string{"on", "kind"}},
-		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, needs: []string{"name"}},
-		{route: "POST /api/v2/projects/{key}/artifacts", values: core.StepPathForTest{"key": apitest.BrokerTestProject}, body: upload, needs: []string{"name"}},
+			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, needs: map[string]string{"on": "LENS_INPUT", "kind": ""}},
+		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, needs: map[string]string{"name": ""}},
+		{route: "POST /api/v2/projects/{key}/artifacts", values: core.StepPathForTest{"key": apitest.BrokerTestProject}, body: upload, needs: map[string]string{"name": ""}},
 	}
 }

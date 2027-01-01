@@ -172,12 +172,16 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 	t.Run("a cross-origin cookie write", func(t *testing.T) {
 		handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
 		for _, path := range []string{"/auth/logout", "/api/v1/issues", "/api/v2/issues"} {
-			request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path, strings.NewReader(`{}`))
-			request.AddCookie(cookie)
-			request.Header.Set("Origin", "https://other.dispatch.example")
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			requireCodedRefusal(t, "foreign-origin POST "+path, response, http.StatusForbidden, "ORIGIN_REFUSED")
+			for name, origin := range map[string]string{"foreign-origin": "https://other.dispatch.example", "origin-less": ""} {
+				request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path, strings.NewReader(`{}`))
+				request.AddCookie(cookie)
+				if origin != "" {
+					request.Header.Set("Origin", origin)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				requireCodedRefusal(t, name+" POST "+path, response, http.StatusForbidden, "ORIGIN_REFUSED")
+			}
 		}
 	})
 

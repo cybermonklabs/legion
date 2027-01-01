@@ -19,84 +19,96 @@ type managementWriter struct {
 	as   apitest.LegionCredential
 }
 
+type takenIn int
+
+const (
+	takenNowhere takenIn = iota
+	takenUnlisted
+	takenEverywhere
+)
+
 type managementWrite struct {
-	name  string
-	shape apitest.TreeShape
-	issue func(apitest.ManagedTree) string
-	body  func(apitest.ManagedTree) map[string]any
+	name              string
+	shape             apitest.TreeShape
+	issue             func(apitest.ManagedTree) string
+	body              func(apitest.ManagedTree) map[string]any
+	architect, daemon takenIn
 }
 
 // TestAWriteOfLegionWorkIsTakenFromSomeWritersAlone: with a project's proven sessions on, a move to
-// triage, icebox, backlog or done of Legion work, or of its new parent, is refused to some writers
-// and taken from others, in a project that the parent-status rule lists and in one that it does not.
+// triage, icebox, backlog or done of Legion work, or of its new parent, is taken from a person and
+// the project's controller, and refused to a session with no role over that work. The managing
+// architect and the project's daemon may make some of these writes, the daemon fewer of them in a
+// project that the parent-status rule lists.
 func TestAWriteOfLegionWorkIsTakenFromSomeWritersAlone(t *testing.T) {
 	t.Parallel()
 	moves := func(status string) func(apitest.ManagedTree) map[string]any {
 		return func(apitest.ManagedTree) map[string]any { return map[string]any{"status": status} }
 	}
+	noParent := func(apitest.ManagedTree) map[string]any { return map[string]any{"parent": nil} }
+	underSibling := func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Sibling} }
+	underOther := func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Other} }
+	closing := func(apitest.ManagedTree) map[string]any {
+		return map[string]any{"status": "done", "include_children": true}
+	}
+	unlinking := func(apitest.ManagedTree) map[string]any {
+		return map[string]any{"status": "in_progress", "unlink_children": true}
+	}
+	child, root := apitest.ManagedChild, apitest.ManagedRoot
 	writes := []managementWrite{
-		{"triage of the child", apitest.WorkingChild, apitest.ManagedChild, moves("triage")},
-		{"icebox of the child", apitest.WorkingChild, apitest.ManagedChild, moves("icebox")},
-		{"backlog of the child", apitest.WorkingChild, apitest.ManagedChild, moves("backlog")},
-		{"done of the child", apitest.WorkingChild, apitest.ManagedChild, moves("done")},
-		{"icebox of the closed child", apitest.ClosedChild, apitest.ManagedChild, moves("icebox")},
-		{"triage of the root", apitest.RootOnly, apitest.ManagedRoot, moves("triage")},
-		{"backlog of the root", apitest.RootOnly, apitest.ManagedRoot, moves("backlog")},
-		{"done of the root", apitest.RootOnly, apitest.ManagedRoot, moves("done")},
-		{"no parent", apitest.WorkingChild, apitest.ManagedChild, func(apitest.ManagedTree) map[string]any { return map[string]any{"parent": nil} }},
-		{"a parent in its own tree", apitest.WholeTree, apitest.ManagedChild, func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Sibling} }},
-		{"a parent in another tree", apitest.WholeTree, apitest.ManagedChild, func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Other} }},
-		{"done of the root and its children", apitest.WorkingChild, apitest.ManagedRoot, func(apitest.ManagedTree) map[string]any {
-			return map[string]any{"status": "done", "include_children": true}
-		}},
-		{"no parent for the root's children", apitest.WorkingChild, apitest.ManagedRoot, func(apitest.ManagedTree) map[string]any {
-			return map[string]any{"status": "in_progress", "unlink_children": true}
-		}},
+		{"triage of the child", apitest.WorkingChild, child, moves("triage"), takenNowhere, takenUnlisted},
+		{"icebox of the child", apitest.WorkingChild, child, moves("icebox"), takenNowhere, takenUnlisted},
+		{"backlog of the child", apitest.WorkingChild, child, moves("backlog"), takenEverywhere, takenUnlisted},
+		{"done of the child", apitest.WorkingChild, child, moves("done"), takenNowhere, takenEverywhere},
+		{"icebox of the closed child", apitest.ClosedChild, child, moves("icebox"), takenNowhere, takenUnlisted},
+		{"triage of the root", apitest.RootOnly, root, moves("triage"), takenNowhere, takenEverywhere},
+		{"backlog of the root", apitest.RootOnly, root, moves("backlog"), takenNowhere, takenUnlisted},
+		{"done of the root", apitest.RootOnly, root, moves("done"), takenNowhere, takenEverywhere},
+		{"no parent", apitest.WorkingChild, child, noParent, takenNowhere, takenNowhere},
+		{"a parent in its own tree", apitest.WholeTree, child, underSibling, takenEverywhere, takenNowhere},
+		{"a parent in another tree", apitest.WholeTree, child, underOther, takenNowhere, takenNowhere},
+		{"done of the root and its children", apitest.WorkingChild, root, closing, takenNowhere, takenEverywhere},
+		{"no parent for the root's children", apitest.WorkingChild, root, unlinking, takenNowhere, takenNowhere},
 	}
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
-			writers := []managementWriter{
-				{"a plain session", rig.Credential(t, apitest.LegionSharedToken)},
-				{"an unproven session naming the architect", testserver.UnprovenArchitect(rig).As},
-				{"the managing architect", rig.ProvenSession(t, apitest.ChildStatusArchitect)},
-				{"the architect of another tree", rig.ProvenSession(t, apitest.ArchitectOfAnotherTree)},
-				{"the project's daemon", rig.Credential(t, apitest.LegionDaemonToken)},
-				{"the project's controller", rig.ProvenSession(t, apitest.ChildStatusController)},
-				{"a person", rig.Credential(t, "a personal token holding person")},
-			}
+			architect := managementWriter{"the managing architect", rig.ProvenSession(t, apitest.ChildStatusArchitect)}
+			daemon := managementWriter{"the project's daemon", rig.Credential(t, apitest.LegionDaemonToken)}
+			controller := managementWriter{"the project's controller", rig.ProvenSession(t, apitest.ChildStatusController)}
+			person := managementWriter{"a person", rig.Credential(t, "a personal token holding person")}
+			plain := managementWriter{"a plain session", rig.Credential(t, apitest.LegionSharedToken)}
+			unproven := managementWriter{"an unproven session naming the architect", testserver.UnprovenArchitect(rig).As}
+			other := managementWriter{"the architect of another tree", rig.ProvenSession(t, apitest.ArchitectOfAnotherTree)}
 			for _, write := range writes {
 				t.Run(write.name, func(t *testing.T) {
-					refused := 0
 					var tree apitest.ManagedTree
-					for _, writer := range writers {
+					for _, row := range []struct {
+						writer managementWriter
+						taken  takenIn
+					}{
+						{plain, takenNowhere}, {unproven, takenNowhere}, {other, takenNowhere},
+						{architect, write.architect}, {daemon, write.daemon},
+						{controller, takenEverywhere}, {person, takenEverywhere},
+					} {
 						if tree.Root == "" {
 							tree = rig.ManagedTree(t, write.shape)
 						}
-						if managementCall(t, writer, write, tree) {
-							tree = apitest.ManagedTree{}
-						} else {
-							refused++
+						want := apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED")
+						if row.taken == takenEverywhere || row.taken == takenUnlisted && project.Name == testserver.UnlistedProject.Name {
+							want = apitest.CallTaken()
 						}
-					}
-					if refused == 0 || refused == len(writers) {
-						t.Errorf("the calls of %d of %d writers were refused, want some and not all", refused, len(writers))
+						call := updateIssueAs(t, row.writer, write.issue(tree), write.body(tree))
+						apitest.RequireCall(t, row.writer.name, call, want)
+						if call.Status == http.StatusOK {
+							tree = apitest.ManagedTree{}
+						}
 					}
 				})
 			}
 		})
 	}
-}
-
-// managementCall says whether the call was taken.
-func managementCall(t *testing.T, writer managementWriter, write managementWrite, tree apitest.ManagedTree) bool {
-	t.Helper()
-	call := updateIssueAs(t, writer, write.issue(tree), write.body(tree))
-	if call.Status != http.StatusOK && call.Status != http.StatusForbidden && call.Status != http.StatusConflict {
-		t.Errorf("%s: the call answered %d %s, want it taken or refused to its writer", writer.name, call.Status, call.Body)
-	}
-	return call.Status == http.StatusOK
 }
 
 func updateIssueAs(t *testing.T, writer managementWriter, key string, body map[string]any) apitest.CallResult {

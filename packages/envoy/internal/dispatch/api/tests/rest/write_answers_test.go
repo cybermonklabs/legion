@@ -13,9 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -265,8 +263,8 @@ func TestANumberThatIsNoWholeOneIsRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Serve(writer.Request(t, row.method, row.path, json.RawMessage(row.body)))
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: row.method, Pattern: row.pattern}}, response)
-			if response.Code != http.StatusBadRequest {
-				t.Errorf("%s answered %d %s, want 400", row.name, response.Code, response.Body)
+			if code := apitest.GateRefusalOf(response).Code; response.Code != http.StatusBadRequest || code != "INVALID_JSON" {
+				t.Errorf("%s answered %d %s, want 400 INVALID_JSON", row.name, response.Code, response.Body)
 			}
 		})
 	}

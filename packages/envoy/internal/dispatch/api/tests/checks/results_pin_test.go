@@ -552,13 +552,18 @@ func TestAResultOfAHiddenCheckWithAnOwedIndexIsRefused(t *testing.T) {
 	} {
 		delete(row.body, "role")
 		t.Run(row.name, func(t *testing.T) {
-			for _, caller := range []apitest.CredentialClass{hidden, limited, lost} {
+			answers := func(caller apitest.CredentialClass, status int, code string) {
+				t.Helper()
 				call := rig.Serve(caller.Request(t, http.MethodPost,
 					strings.ReplaceAll(row.route, "{key}", apitest.WriteIssueTitled), row.body))
-				if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-					t.Errorf("the %s caller's call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK", caller.Name, call.Code, call.Body)
+				if said, _ := testserver.RefusalOf(t, call); call.Code != status || said != code {
+					t.Errorf("the %s caller's call of the parent's check: status=%d body=%s, want %d %s", caller.Name, call.Code, call.Body, status, code)
 				}
 			}
+			for _, caller := range []apitest.CredentialClass{hidden, limited, lost} {
+				answers(caller, http.StatusBadRequest, "UNKNOWN_CHECK")
+			}
+			answers(rig.Class(t, "browser"), http.StatusConflict, "BLOCK_INDEX_OWED")
 		})
 	}
 }
