@@ -188,11 +188,7 @@ import {
 } from "@legion/envoy-client/host/removals";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
-import type {
-  HandedOn,
-  SessionMailHarness,
-  StoppedMessage,
-} from "@legion/envoy-client/host/session-mail-host";
+import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
 import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
 import { createToldSilences } from "@legion/envoy-client/host/session-outage";
 import type {
@@ -389,6 +385,8 @@ import {
   type UntoldWithdrawalsHost,
   untoldStops,
   untoldWithdrawals,
+  type WithdrawnAttempts,
+  withdrawnNatively,
 } from "@legion/pi-shared/stop-told";
 import {
   confirmSessionSave,
@@ -6801,11 +6799,6 @@ interface StopWithdrawal {
   readonly saved: DispatchDelivery[];
 }
 
-interface WithdrawnAttempts {
-  readonly attempts: readonly DispatchDelivery[];
-  readonly names: string[];
-}
-
 const NOTHING_WITHDRAWN: WithdrawnAttempts = { attempts: [], names: [] };
 
 function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): WithdrawnAttempts {
@@ -6819,16 +6812,6 @@ function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): Withdra
   const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
   const names = [...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
   return { attempts, names };
-}
-
-function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
-  const isUnsure = (id: string): boolean =>
-    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
-  const attempts = messages.flatMap(({ delivery, end }) =>
-    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
-  );
-  const names = [...new Set(attempts.map(({ id }) => id))];
-  return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
 }
 
 function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {

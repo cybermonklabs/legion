@@ -1302,6 +1302,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
   For a Stop (`forStop`) the host ends the running turn in the same step, so the harness also takes back what that turn has taken and not shown.
+  All three hosts make what they place with `place` (`src/host/placed.ts`): once a message is taken back, an error of its work no longer ends it.
 
 - `accept` is called for a Send and an Aside alone, and asks Dispatch until it answers or `signal` is aborted.
   An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
@@ -1315,8 +1316,6 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
   The host asks it only where the record has no row, no owed answer and no end of the message.
   It has to settle: the message, a Stop and the mail behind wait for it.
-
-- `wasRead` is always true on Claude Code: its records find only a line that a request carried or that the conversation still holds.
 
 - `mailTimes` gives the times of the library's `status()`: those at which a call went out, so that none is too late.
 

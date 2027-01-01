@@ -3,6 +3,7 @@ import {
   isSameMessage,
   MAY_BE_A_REPEAT,
 } from "@legion/envoy-client/host/identity"
+import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
 import type {
   HostMessage,
@@ -12,13 +13,11 @@ import type {
   TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
-import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
+import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
 import { ModRequestGoneError } from "./mod-link"
 import type { ModSession } from "./mod-session"
-import { type PlacedWork, place } from "./placed"
 import {
-  attemptShown,
   createMailHarness,
   isCommand,
   type MailHarness,
@@ -216,7 +215,7 @@ function createClaudeMailHarness(
       const lines = await runtime.takenLines()
       const { person } = identity
       if (lines === undefined || person === undefined) return true
-      const present = (await attemptShown(host, person))?.body
+      const present = (await attemptShown(host.dispatch, runtime.binding.sessionId, person))?.body
       return await mayHoldTaken(lines, take, present ?? "", async () => present)
     },
   })

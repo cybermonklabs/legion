@@ -36,7 +36,7 @@ import type { NativeClock } from "@legion/envoy-client/native/clock"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
 import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import { tellUnmarkedWithdrawn } from "@legion/pi-shared/stop-told"
+import { tellUnmarkedWithdrawn, withdrawnNatively } from "@legion/pi-shared/stop-told"
 import type { ReopenConnection } from "./channel-connection"
 import type { ChannelConnection } from "./channel-topics"
 import { type ClaudeRecordRuntime, WITHDRAWAL_SAVE_MS } from "./claude-record-delivery"
@@ -436,10 +436,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
       const known = await Promise.race([ends, late.promise]).catch(() => [])
       cancel()
-      const notRun = (all: readonly StoppedMessage[]) =>
-        all.flatMap(({ delivery, end }) => (end === "not-run" ? [delivery] : []))
-      const named =
-        outcome.outcome === "stopped" ? [...new Set(notRun(known).map(({ id }) => id))] : []
+      const named = outcome.outcome === "stopped" ? withdrawnNatively(known).names : []
       void ends
         .then(async (all) => {
           const unsure = all.filter(({ end }) => end === "not-known")
@@ -453,7 +450,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
               failed: (messageId, error) =>
                 failed(`the person was not told what a Stop did to message ${messageId}`)(error),
             },
-            notRun(all),
+            withdrawnNatively(all).attempts,
             named,
           )
         })

@@ -4076,18 +4076,14 @@ describe("a record that is gone or older than the mail", () => {
     expect(world.read).toEqual([RECORD_LOST, UNSEEN, LAST_DAYS]);
   });
 
-  test.each([
-    ["counts as handled where the agent read it", true, []],
-    ["shows again where the agent did not read it", false, [`${MAY_BE_A_REPEAT}\nhello`]],
-  ])("a line in the conversation %s", async (_what, wasRead, again) => {
+  test("a line in the conversation counts as handled after its record was lost", async () => {
     const world = new World();
     await (await world.start()).handle(message("m-1", "hello", { mail: { first_at: T0 - 1 } }));
     world.loseRecord();
-    world.wasRead = wasRead;
     const process = await world.start({ record: "gone-beside-native-lines" });
     const item = message("m-1", "hello", { mail: { first_at: T0 - 1 } });
     expect(await process.handle(item)).toBe("handled");
-    expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello", ...again]);
+    expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello"]);
     expect(world.read).toContain(RECORD_LOST);
   });
 

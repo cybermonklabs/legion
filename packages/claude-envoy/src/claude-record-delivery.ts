@@ -40,6 +40,7 @@ import {
   sayingRepeat,
   wordsKey,
 } from "@legion/envoy-client/host/identity"
+import { MessageStopped } from "@legion/envoy-client/host/placed"
 import {
   type CommandStarters,
   createDeliveryCoordinator,
@@ -106,7 +107,7 @@ import type {
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
 import { ModRequestGoneError } from "./mod-link"
-import { type MessageEnd, MessageStopped, SHOW_TIMEOUT_MS } from "./mod-session"
+import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"

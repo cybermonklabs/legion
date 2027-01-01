@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { MessageStopped } from "@legion/envoy-client/host/placed"
 import {
   type ComposerRecovery,
   type ComposerRecoveryResult,
@@ -34,12 +35,6 @@ const STATE_READ_MAX_MS = 30_000
 export class ComposerSendRefused extends Error {}
 
 export class ComposerSendUnsure extends Error {}
-
-export class MessageStopped extends Error {
-  constructor() {
-    super("a Stop ended this message")
-  }
-}
 
 export class PromptDropped extends Error {}
 

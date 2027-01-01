@@ -405,7 +405,7 @@ describe("a role of the session", () => {
   const claimedAgain = async (label: string, options: RecordedHostOptions = {}) => {
     const { host, envoy } = await start(label, new StandInEnvoy(), options);
     await host.takeRole("deployer");
-    envoy.roleAnswer = "none";
+    envoy.roleAnswer = undefined;
     envoy.library.answerClaim({ kind: "lost" });
     await settleUntil(() => host.shown("role deployer").length > 0);
     expect(host.shown("role deployer")).toHaveLength(1);
@@ -469,7 +469,7 @@ describe("a role of the session", () => {
     "a role asked for just before the program ended, which another session has now, is told in one line",
     inRow(async () => {
       const first = new StandInEnvoy();
-      first.roleAnswer = "none";
+      first.roleAnswer = undefined;
       const { host } = await start("role-asked", first);
       void host.takeRole("deployer");
       await settleUntil(() => first.library.taken.length > 0);
@@ -541,7 +541,7 @@ describe("a role of the session", () => {
       await host.takeRole("deployer");
       const details = async () => (await host.getRole("deployer")).details;
       expect(await details()).toMatchObject({ holder: RECORDED_SESSION });
-      envoy.roleAnswer = "none";
+      envoy.roleAnswer = undefined;
       for (const kind of ["lost", "pending"] as const) {
         envoy.library.answerClaim({ kind });
         expect(await details()).toEqual({ role: "deployer", note: expect.any(String) });
@@ -556,7 +556,7 @@ describe("a role of the session", () => {
     "a claim that is granted after the tool has stopped waiting is told",
     inRow(async () => {
       const envoy = new StandInEnvoy();
-      envoy.roleAnswer = "none";
+      envoy.roleAnswer = undefined;
       const { host } = await start("role-granted-late", envoy);
       expect((await claimPastTheLimit(host)).isError).toBe(true);
       expect(host.shown("role deployer")).toEqual([]);

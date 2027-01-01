@@ -71,7 +71,6 @@ import {
   InvalidRecordError,
   projectRecords,
   type RecordView,
-  type RowReference,
   type Unavailable,
 } from "./records";
 import {
@@ -201,7 +200,6 @@ export interface SessionMailHarness {
   readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
-  wasRead(row: RowReference): Promise<boolean>;
 }
 
 export type MailTimes = Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
@@ -584,10 +582,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     appendIf: (...start) => write(() => setup.records.appendIf(...start)),
     async findRepeat(requested, identity, at) {
       if ([...sentAgain].some((held) => isSameMessage(held, identity))) return { kind: "absent" };
-      const row = await setup.records.findRepeat(requested, identity, at);
-      if (lostAt === undefined || row.kind !== "found") return row;
-      if (row.seenAt !== undefined && row.seenAt > lostAt) return row;
-      return (await harness.wasRead(row.value)) ? row : { kind: "absent" };
+      return setup.records.findRepeat(requested, identity, at);
     },
   };
   const coordinator = createDeliveryCoordinator({ records, now, recordId: newId, hold });
