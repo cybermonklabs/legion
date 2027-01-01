@@ -24,6 +24,7 @@ import type {
   ReferenceTarget,
   RequirementCoverage,
 } from "../../api/types";
+import { checkStanding } from "../../lib/check-state";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -32,7 +33,6 @@ import { parseNodeReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
-import { checkStanding } from "../verification/check-state";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
 import {

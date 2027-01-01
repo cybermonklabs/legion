@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup } from "@testing-library/react";
 
-import type { ConversationNode } from "./conversation-wire";
+import type { ConversationNode } from "../conversation-tree/conversation-wire";
+import { conversationPage } from "../conversation-tree/tree-fixtures";
+import { drawView, viewNodes } from "../conversation-tree/views/view-fixtures";
 import { treeCounts, treeCountsOf } from "./tree-counts";
-import { conversationPage } from "./tree-fixtures";
-import { drawView, viewNodes } from "./views/view-fixtures";
 
 afterEach(cleanup);
 

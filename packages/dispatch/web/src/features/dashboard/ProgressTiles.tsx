@@ -15,9 +15,9 @@ import {
   drawsWritten,
   entriesDrawn,
   type TreeCounts,
+  type TreeViewsDrawn,
   useTreeCounts,
-} from "../conversation-tree/tree-counts";
-import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
+} from "../issue/tree-counts";
 import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";

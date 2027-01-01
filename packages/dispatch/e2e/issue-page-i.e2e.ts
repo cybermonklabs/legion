@@ -28,7 +28,7 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import { checkStanding } from "../web/src/features/verification/check-state";
+import { checkStanding } from "../web/src/lib/check-state";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,

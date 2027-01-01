@@ -13,7 +13,7 @@ import { dispatchOrigins } from "../../api/origins";
 import { downloadsFile } from "../refs/file-address";
 import { parseIssuePath } from "../refs/page-routes";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { DETAILS_ATTRIBUTE } from "./details-attribute";
 
 const PARAMETER = "issue_page";
 

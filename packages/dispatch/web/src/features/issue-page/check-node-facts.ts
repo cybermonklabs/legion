@@ -1,7 +1,7 @@
 import { derivedResult } from "@legion/contracts/check-results-words";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
-import { speaksForTheCheckNow } from "../verification/check-state";
+import { speaksForTheCheckNow } from "../../lib/check-state";
 import { resultRoleWords } from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {

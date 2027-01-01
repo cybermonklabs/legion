@@ -2,9 +2,9 @@ import { type ReactNode, useMemo } from "react";
 
 import { FittingTabs } from "../../components/FittingTabs";
 import { type IssueTabRowProps, useIssueTabs } from "../issue/issue-tab-list";
+import { OutlineControl } from "../issue/OutlineControl";
 import type { IssueTab } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
-import { OutlineControl } from "./OutlineControl";
 import { usePageEscape } from "./usePageEscape";
 import { useViewCounts } from "./useViewCounts";
 

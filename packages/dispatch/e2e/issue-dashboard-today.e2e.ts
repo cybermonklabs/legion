@@ -15,7 +15,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { checkStanding, namedCommit } from "../web/src/features/verification/check-state";
+import { checkStanding, namedCommit } from "../web/src/lib/check-state";
 import {
   getArtifact,
   getAsk,

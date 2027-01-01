@@ -11,10 +11,10 @@ import { assembleTree, isAskedBack, treeMap } from "../conversation-tree/assembl
 import { TreeMap } from "../conversation-tree/TreeMap";
 import { TREE_WORDS } from "../conversation-tree/tree-words";
 import { useConversationTree } from "../conversation-tree/useConversationTree";
-import { keptConversationSwitch } from "../issue/conversation-switch";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import { buildIssuePath, treeRowOf, treeRowPath } from "../refs/page-routes";
 import { AppDialog } from "../shell/AppDialog";
-import { CONTROL_LABELS } from "./page-words";
+import { keptConversationSwitch } from "./conversation-switch";
 
 /** The list of the conversation, which has no room beside it on a narrow window, as a sheet. */
 export function OutlineControl({ issue }: { readonly issue: IssueDetails }): ReactNode {

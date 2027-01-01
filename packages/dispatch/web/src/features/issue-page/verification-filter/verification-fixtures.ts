@@ -1,5 +1,5 @@
 import type { CheckBlock, CheckResult } from "../../../api/types";
-import { checkStanding } from "../../verification/check-state";
+import { checkStanding } from "../../../lib/check-state";
 import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";

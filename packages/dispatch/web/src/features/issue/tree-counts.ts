@@ -1,11 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-
+import { assembleTree } from "../conversation-tree/assemble";
+import type { ConversationNode } from "../conversation-tree/conversation-wire";
+import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
+import {
+  type ConversationPages,
+  conversationTreeQuery,
+} from "../conversation-tree/useConversationTree";
+import { specGroups, verificationEntries } from "../conversation-tree/views/tree-views";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { assembleTree } from "./assemble";
-import type { ConversationNode } from "./conversation-wire";
-import type { TreeViewsDrawn } from "./tree-here";
-import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
-import { specGroups, verificationEntries } from "./views/tree-views";
+
+export type { TreeViewsDrawn };
 
 export interface TreeCounts {
   readonly spec: number;

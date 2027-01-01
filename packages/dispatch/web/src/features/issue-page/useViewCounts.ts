@@ -4,10 +4,14 @@ import { useMemo } from "react";
 import { roleDocument } from "../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, standingResultsQuery } from "../../api/queries";
 import type { ArtifactBlock, IssueDetails } from "../../api/types";
-import { drawsWritten, entriesDrawn, useTreeCounts } from "../conversation-tree/tree-counts";
-import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { TabCounts } from "../issue/issue-tab-list";
+import {
+  drawsWritten,
+  entriesDrawn,
+  type TreeViewsDrawn,
+  useTreeCounts,
+} from "../issue/tree-counts";
 import { EVENT_FRESH } from "../refs/reference-queries";
 
 const planTasksIn = (blocks: readonly ArtifactBlock[]): number =>

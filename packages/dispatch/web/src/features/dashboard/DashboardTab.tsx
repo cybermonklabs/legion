@@ -13,8 +13,8 @@ import {
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
 import { decisionHeading } from "../issue/decision-heading";
+import type { TreeViewsDrawn } from "../issue/tree-counts";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";

@@ -1,5 +1,5 @@
-import type { CheckBlock, CheckResult } from "../../api/types";
-import { newestTimeFirst } from "../../lib/timestamps";
+import type { CheckBlock, CheckResult } from "../api/types";
+import { newestTimeFirst } from "./timestamps";
 
 export type CheckState =
   | "failed"

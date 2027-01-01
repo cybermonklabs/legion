@@ -8,14 +8,9 @@ import type {
   IssueDetails,
   RequirementCoverage,
 } from "../../api/types";
+import { checkStanding, namedCommit, stateAtCommit, statementState } from "../../lib/check-state";
 import { blockNodeId, nodeIdOf } from "../issue-page/statement-rules";
 import { issueStatuses } from "../project/board-model";
-import {
-  checkStanding,
-  namedCommit,
-  stateAtCommit,
-  statementState,
-} from "../verification/check-state";
 import { readersTurn } from "./useWaitingItems";
 
 export interface Tile<Entry> {

@@ -67,26 +67,8 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/artifacts/AgentArtifactPage.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/artifacts/ArtifactDocument.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/conversation-tree/keep-tree-place.ts",
     "to": "packages/dispatch/web/src/features/shell/viewport-watch.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/DeliveryRecipient.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
     "owner": "INFRA-7732"
   },
   {
@@ -121,50 +103,8 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/conversation-comments.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/draft-pills.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/conversation/send-request.ts",
     "to": "packages/dispatch/web/src/features/refs/draft-party-reader.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/dashboard/DashboardTab.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/dashboard/useDashboardNames.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/dashboard/useWaitingItems.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/decision-card/useStatementExcerpts.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
     "owner": "INFRA-7732"
   },
   {
@@ -193,92 +133,8 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/inbox/useAskThreadRead.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/DecisionActions.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueComposer.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueContents.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueHistory.tsx",
-    "to": "packages/dispatch/web/src/features/conversation/failed-read-line.tsx",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueHistory.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/issue-page/IssueHistory.tsx",
     "to": "packages/dispatch/web/src/features/shell/viewport-watch.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueMargin.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssuePins.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/IssueTree.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/StagedDocument.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/TextMargin.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/TreeRows.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/address-target.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-entries.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
     "owner": "INFRA-1196"
   },
   {
@@ -289,26 +145,8 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/history-landing.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/node-references/NodeReferences.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/issue-page/node-references/references-list.ts",
     "to": "packages/dispatch/web/src/features/refs/edge-names.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/outline-thread-read.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
     "owner": "INFRA-1196"
   },
   {
@@ -316,108 +154,6 @@
     "from": "packages/dispatch/web/src/features/issue-page/outline-writer.tsx",
     "to": "packages/dispatch/web/src/features/conversation/useQuoteIntake.ts",
     "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/outline-writer.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/slots/view-decisions.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/slots/view-spec.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/slots/view-verification.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/text-comment-landing.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/threads/NewThread.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/threads/ThreadsView.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/threads/thread-lookup.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/threads/thread-reads.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-page/useIssueTree.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-threads/useIssueThreads.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue-threads/waiting.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue/RepoControl.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/issue/useItemLanding.ts",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/plan/PlanTab.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-queries.ts",
-    "owner": "INFRA-7732"
   },
   {
     "rule": "no-circular",
@@ -2194,12 +1930,6 @@
     "from": "packages/dispatch/web/src/components/list/status-glyph.ts",
     "to": "packages/dispatch/web/src/features/project/board-model.ts",
     "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/status-select.tsx",
-    "to": "packages/dispatch/web/src/features/issue/badge-select.ts",
-    "owner": "INFRA-1196"
   },
   {
     "rule": "shared-imports-no-feature",
