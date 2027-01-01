@@ -9,11 +9,7 @@ body: |-
   - Dispatch no longer writes the event `issue.deployed` on an issue. The stored events are still shown. Where a project is private, the live feed sends one only to a reader who sees every project.
   - The deploys that Dispatch recorded from these runs stay. Where Dispatch applies its row rules to the table `deploys`, only a reader who sees every project sees them.
   - Dispatch does not read a merged pull request again to find another issue for it. The pull request keeps the issue that it has.
-  - Dispatch no longer reads the default branch of a repository that only this record ties to an issue.
-  - A task that takes over a pull request stores no author where the stored head of the pull request has none.
   - A pull request with a row in this record and no stored head no longer starts from its earlier issue.
-  - A pull request that only this record tied to an issue of a private project is judged by its stored head, its links, its title and its branch.
-  - A repository that a project has only through a pull request of this record is no longer one of the project's repositories, so the secrets broker refuses it to the project's agents. To keep it, link that pull request from the issue.
 time: 2027-01-01T08:00:00Z
 custom:
   Issue: INFRA-10519
