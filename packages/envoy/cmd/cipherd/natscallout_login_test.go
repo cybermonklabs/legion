@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +30,7 @@ const (
 
 func TestLoginLevelHealthBeforeTheAuthServiceStarts(t *testing.T) {
 	t.Parallel()
-	if err := loginReady(new(atomic.Pointer[natscallout.Service]))(); !errors.Is(err, natscallout.ErrLoginPending) {
+	if err := new(natsSets).loginReady(); !errors.Is(err, natscallout.ErrLoginPending) {
 		t.Fatalf("the health check before the auth service starts: %v, want %v", err, natscallout.ErrLoginPending)
 	}
 }

@@ -26,8 +26,8 @@ import (
 // and #7 at rank 40 (a non-top sibling) or 20 (tied). #9, at rank 5, conflicts with nothing;
 // every layer asks about it, so its answer carries a member's conflict with main. Peer #3 can
 // conflict with #6's change (so with #1's landing), peer #10 with #7's change, or with #4's own
-// where #4 is alone. #11 is a queue entry with no recorded head. #20 takes one place of a queue
-// cap of three (room) or of one (full).
+// where #4 is alone. #11, at rank 15, above both members, is a queue entry with no recorded head.
+// #20 takes one place of a queue cap of three (room) or of one (full).
 
 // This test reads the dimensions of a shared head from shared_head_own_facts_test.go, which names
 // each landing, holder, own fact, queue entry with no head and queue cap. ownStrictGreen is the
@@ -185,11 +185,11 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	prs = append(prs, pull(9, issueAt("ACME", 5)))
 	switch c.noHead {
 	case noHeadQueued:
-		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), queued, func(p *mergewindow.PullRequest) {
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
 	case noHeadQueueUnread:
-		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), func(p *mergewindow.PullRequest) {
 			if p.GitHubReadiness != nil {
 				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
 			}

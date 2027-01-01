@@ -364,6 +364,7 @@ const (
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
 	catalogueFileID          = "ca7a0000-0000-4000-8000-000000000008"
+	catalogueDirectPostID    = "ca7a0000-0000-4000-8000-000000000009"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
 	catalogueSession = `insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`
@@ -398,6 +399,8 @@ const (
 	catalogueMessages = `insert into public.messages (id, issue_key, author, body, search, project_key, target) values
 		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'catalogueword', 'CAT', null),
 		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
+	catalogueDirectPost = `insert into public.comments (id, author, body, direct_session_id) values
+		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
 	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
@@ -412,8 +415,6 @@ const (
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
-	catalogueCoverageIssue = `insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
-		values ('CAT-1', true, false, 'cat-model', false, now(), '') on conflict do nothing`
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
 	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
@@ -562,8 +563,16 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueComponentMembers},
 		Calls: ownerCalls(`select * from public.dispatch_component_member_keys(array['CAT/cat-child'])`),
 	},
+	"dispatch_conversation_first": {
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueMessages, catalogueComments},
+		Calls: ownerCalls(
+			`select public.dispatch_conversation_first('message', '`+catalogueDirectMessageID+`')`,
+			`select public.dispatch_conversation_first('message', '`+catalogueMessageID+`')`,
+			`select public.dispatch_conversation_first('comment', '`+catalogueCommentID+`')`,
+		),
+	},
 	"dispatch_direct_message_keys": {
-		Rows:  []string{catalogueMessages},
+		Rows:  []string{catalogueMessages, catalogueDirectPost},
 		Calls: ownerCalls(`select * from public.dispatch_direct_message_keys('a')`),
 	},
 	"dispatch_document_search_keys": {
@@ -708,10 +717,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Tables: catalogueSearchedTables,
 		Unread: map[string]string{"agent_sessions": "only a filter by author reads it, and this function passes none; dispatch_search_items proves the same statement with one"},
 	},
-	"dispatch_search_coverage": {
-		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue, cataloguePublicProjects, catalogueNothingPrepared},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
-	},
 	"dispatch_role_for_build": {
 		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
 	},
@@ -762,6 +767,28 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_last_event_keys(array['cat-session'])`),
 	},
+	"dispatch_session_of_another": {
+		Rows:  []string{catalogueTiedSession},
+		Calls: ownerCalls(`select public.dispatch_session_of_another('cat-tied', 'b')`),
+	},
+	"dispatch_session_hidden": {
+		Rows: []string{
+			catalogueProject, cataloguePrivateProject, catalogueSession, catalogueReachedProject,
+			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
+			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
+			`insert into public.session_projects_filled default values on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
+			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-session', null)`},
+			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-token', null)`},
+			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
+		},
+		Unread: map[string]string{
+			"events":         "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+			"session_owners": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+		},
+	},
 	"dispatch_session_recorded": {
 		Rows: []string{catalogueListedSessions, catalogueListedWrites, catalogueTiedSession},
 		Calls: ownerCalls(
@@ -809,6 +836,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, 'CAT', 'a', true, null, 'session:cat-session')`,
 			`select * from public.dispatch_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
+	},
+	"document_version_words_may_wait": {
+		Calls: ownerCalls(`select public.document_version_words_may_wait()`),
 	},
 	"embedding_windows_dequeue": {
 		Rows:  []string{catalogueQueuedWindow},

@@ -27,7 +27,7 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 		{"nested-deep", strings.Repeat("*a ", 4_000) + "b" + strings.Repeat(" c*", 4_000), false},
 	}
 	for _, each := range cases {
-		created := apitest.DecodeBody[displaymodel.Priority](t, priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+		created := apitest.DecodeBody[displaymodel.Priority](t, priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 			map[string]any{"id": each.id, "title": each.id, "description": each.description}, http.StatusCreated))
 		requireExactness(t, "the create's answer of "+each.id, created, each.exact)
 	}
@@ -45,7 +45,7 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 	if strings.Contains(plain.Body.String(), "description_tree") {
 		t.Errorf("the listing without Dispatch-Trees: 1 carries a description_tree field: %.300s", plain.Body.String())
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "no-trees", "title": "No trees", "description": "# Why"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create without Dispatch-Trees: 1: status=%d body=%s", response.Code, response.Body.String())

@@ -2,6 +2,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/sh:defs.bzl", "harness_test")
 
 harness_test(
@@ -40,6 +41,7 @@ go_test(
     ],
     args = ["-test.v=false"],
     check = ":case_cap_check",
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/testwait",
         "//packages/envoy/testwait/slotwait",
@@ -73,4 +75,5 @@ sh_test(
         "//bazel/casecap:check",
         "//bazel/go:wrapper.sh",
     ],
+    tags = part_of("case_cap_stream_test"),
 )

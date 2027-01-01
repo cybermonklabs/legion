@@ -107,6 +107,10 @@ func TestRowsGivesEachRowAndMarkOfTheSlice(t *testing.T) {
 	if answer, err := s.WriteRow(ctx, 2, "session-1", copyRow(), 0); err != nil || answer.Outcome != Stored {
 		t.Fatalf("row of another slice: %+v, %v", answer, err)
 	}
+	marked, err := js.GetMsg("KV_envoy_fanout", standing.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
 	awaitPending(t, js, 0, sessions+4)
 	for pass := range 2 {
 		read, err := readRows(ctx, s, 0)
@@ -119,8 +123,8 @@ func TestRowsGivesEachRowAndMarkOfTheSlice(t *testing.T) {
 				t.Fatalf("pass %d, row %d: %+v, want number %d", pass, i, row, i+1)
 			}
 		}
-		if mark := read["1 session-1"]; mark.Err != nil || mark.Ended || mark.Revision != standing.Seq || mark.Behind.LogSeq != 7 {
-			t.Errorf("pass %d, standing mark: %+v", pass, mark)
+		if mark := read["1 session-1"]; mark.Err != nil || mark.Ended || mark.Revision != standing.Seq || mark.Behind.LogSeq != 7 || !mark.Written.Equal(marked.Time) {
+			t.Errorf("pass %d, standing mark: %+v, want the one of %s", pass, mark, marked.Time)
 		}
 		if mark := read["1 ended"]; mark.Err != nil || !mark.Ended || mark.Revision != ended.Seq {
 			t.Errorf("pass %d, ended mark: %+v", pass, mark)

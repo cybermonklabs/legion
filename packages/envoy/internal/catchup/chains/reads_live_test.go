@@ -34,6 +34,8 @@ func TestAPageReadsAtMostEightAtOnce(t *testing.T) {
 		Name: "KV_" + native.FanoutBucket, Subjects: []string{fanoutValues + ">"}, Storage: nats.FileStorage, Replicas: 3, MaxMsgsPerSubject: 1,
 		Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"},
 	})
+	cluster.AwaitStream(t, native.MailboxStream, native.SessionMailboxPrefix+"settled")
+	cluster.AwaitBucket(t, native.FanoutBucket)
 	key, err := native.FanoutLossKey(native.FanoutLossStoreMailboxes)
 	require.NoError(t, err)
 	loss, err := native.FanoutLoss{Value: strings.Repeat("2", 32), At: 1, StreamID: "mail-a"}.Encode()
@@ -74,7 +76,7 @@ func TestAPageReadsAtMostEightAtOnce(t *testing.T) {
 	}
 
 	relay.Arm(copied)
-	requireRun(t, walk(time.Now().Add(time.Second-walkFor)), nil, Waits, ForCopy)
+	requireRun(t, walk(time.Now().Add(time.Second-walkFor)), nil, Waits, ForTime)
 	require.Equal(t, 8, relay.Sent(), "while no answer comes")
 
 	relay.Arm(0)

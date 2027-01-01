@@ -215,8 +215,8 @@ type nativeBuilder struct {
 }
 
 // OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: the reads
-// that it has outside a stop. A store of the role service is deleted there by the operator's user of the
-// account that holds it.
+// that it has outside a stop, and its calls to the read service, which stands in the same account. A store of
+// the role service is deleted there by the operator's user of the account that holds it.
 func OperatorAtNative() natsgrant.Permissions { return natsgrant.Operator("") }
 
 func (n *nativeBuilder) right(to string, publish []string) {
@@ -228,6 +228,8 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			takesInfo = true
 		case !strings.HasPrefix(entry, jsSubjects):
 			n.publish(to, entry)
+		case stream == topology.LeftoverStream:
+			// It stands only on today's servers, and no table of theirs names it.
 		case n.account(stream) != "":
 			response, err := nativeResponse(entry)
 			if err != nil {
@@ -280,7 +282,7 @@ const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answ
 
 const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
 
-var subjectsWithoutAStore = []string{liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject}
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject)
 
 func todaysSubjects(stores []nativeStore) []string {
 	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}

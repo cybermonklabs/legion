@@ -1,3 +1,4 @@
+import type { BlockTypeSchema } from "@legion/contracts";
 import {
   type BlockPointerReading,
   blockPointerValueProblem,
@@ -9,7 +10,6 @@ import {
 import { hasControlCharacter } from "@legion/contracts/dispatch-href";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
