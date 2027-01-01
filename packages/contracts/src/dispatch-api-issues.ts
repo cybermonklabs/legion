@@ -258,8 +258,9 @@ export type RoleFailureKind = (typeof ROLE_FAILURE_KINDS)[number];
  * The payload of `issue.role_failed`: one failure of an agent of the issue's role, as the issue's
  * Legion daemon recorded it. `launch` is the daemon's number of the launch that failed and `at` the
  * time the daemon saw the failure. `task`, `session` and `detail` are absent where the failure names
- * none, and a frame holds `session` as "" for a reader who may not see that session. The event
- * notifies nobody.
+ * none, and a frame holds `session` as "" for a reader who may not see that session. For a task
+ * taken from another issue, `task` is the opaque UUID URN of the launch and `detail` is absent.
+ * The event notifies nobody.
  */
 export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueRoleFailedEventPayloadSchema",

@@ -7,17 +7,18 @@ import (
 	"time"
 )
 
-// RoleFailure is one failed start or one lost process of a launch of an issue's role. Dispatch keeps it as
-// the issue's issue.role_failed event, one for each role, task, launch and kind.
+// RoleFailure is one failed start or lost process on the executing issue. TaskBinding identifies
+// the retained workflow launch; Launch is the generation of the claim's process.
 type RoleFailure struct {
-	Kind    string    `json:"kind"`
-	Role    string    `json:"role"`
-	Task    string    `json:"task,omitempty"`
-	Session string    `json:"session,omitempty"`
-	Cause   string    `json:"cause"`
-	Detail  string    `json:"detail,omitempty"`
-	Launch  uint64    `json:"launch"`
-	At      time.Time `json:"at"`
+	Kind        string    `json:"kind"`
+	Role        string    `json:"role"`
+	Task        string    `json:"task,omitempty"`
+	TaskBinding string    `json:"task_binding,omitempty"`
+	Session     string    `json:"session,omitempty"`
+	Cause       string    `json:"cause"`
+	Detail      string    `json:"detail,omitempty"`
+	Launch      uint64    `json:"launch"`
+	At          time.Time `json:"at"`
 }
 
 // RoleFailureClient writes an issue's agent failures. A Dispatch that does not serve the route answers it
