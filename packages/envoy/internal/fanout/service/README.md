@@ -38,6 +38,9 @@ Its packages hold handles that go over the process's present connections at each
 The state of a slice changes its connections on the slice's own goroutine, after the last answer that it took from the old ones.
 The slice renews its claim before the next write that its owner number guards, so the server refuses a write of the old connections that lands later.
 Nothing that was judged on an ended connection counts on another: not the build, the end, the private list or the answer to an open write.
+So a copy is written only over the connections that its slice had when it gave the copy to the writer.
+Once the slice has moved on, a copy without an answer is looked for over the next connections and not written again: a copy that stands counts, and otherwise its message is judged again.
+What the old-log pass judged just before such a move is asked of it again.
 The old connections stay open until their own end, so that open writes can still be answered.
 
 When one storing connection is lost, all end at once.

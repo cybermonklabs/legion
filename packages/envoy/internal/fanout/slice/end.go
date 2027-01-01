@@ -16,11 +16,13 @@ var ErrGiven = errors.New("slice: the slice is given back")
 var ErrEnded = errors.New("slice: the slice has ended")
 
 // Move gives the slice its next connections: on puts them in place, on the slice's own goroutine. The claim is
-// renewed before the next write under it, since an earlier write without an answer can still be stored. Move
-// ends a stand.
+// renewed before the next write under it, since an earlier write without an answer can still be stored. A copy
+// that still waits is judged again before it goes out on them. Move ends a stand.
 func (r *Runner) Move(on func()) {
 	r.queue.put(func() {
+		r.core.takeBack()
 		on()
+		r.core.outdate()
 		r.core.renewal, r.core.stand = true, nil
 		r.core.causes()
 	})
@@ -31,7 +33,18 @@ func (r *Runner) Move(on func()) {
 func (r *Runner) Stand(stop native.FanoutStop) {
 	r.queue.put(func() {
 		r.core.stand, r.core.placeDue = &stop, true
+		r.core.takeBack()
 		r.core.causes()
+	})
+}
+
+// OwedAnew asks the old-log pass again for all that a session is owed, where the pass judged some of it on
+// connections that the slice no longer has. An older turn changes nothing.
+func (r *Runner) OwedAnew(session string, turn uint64) {
+	r.queue.put(func() {
+		if s := r.core.sessions[session]; s.owes(turn) {
+			r.core.fallBehind(s, native.FanoutBehindCopiesInLine)
+		}
 	})
 }
 
