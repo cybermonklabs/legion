@@ -7851,6 +7851,34 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   expect(tree.writer()?.landing).toBeUndefined();
 });
 
+test("a write that lands after a live update drew its row gives that row the focus at once", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root, "alice");
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  tree.redraw({
+    ...root,
+    children: [...root.children, comment("comment-3"), comment("comment-4")],
+  });
+  await act(async () =>
+    tree.writer()?.land({
+      made: "comment-3",
+      to: "newest",
+      under: undefined,
+    })
+  );
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
+  expect(tree.writer()?.landing).toBeUndefined();
+});
+
 test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
   setViewport(1440);
   const comment = (id: string) =>
