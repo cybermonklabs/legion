@@ -121,6 +121,7 @@ export interface Message {
   readonly isDamaged: boolean;
   /** @internal The daemon's instruction to this session alone. */
   readonly isInstruction?: true;
+  readonly mentions: readonly string[];
   /** @internal The text of the CI event of which the body is the reference, as long as its store has it. */
   readonly event?: string;
   readonly origin_subject: string;
