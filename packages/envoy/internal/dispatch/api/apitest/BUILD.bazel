@@ -325,6 +325,7 @@ go_library(
         "listed_count.go",
         "listener_front.go",
         "listener_takeover.go",
+        "live_delivery.go",
         "live_events.go",
         "live_events_horizon.go",
         "live_socket.go",
