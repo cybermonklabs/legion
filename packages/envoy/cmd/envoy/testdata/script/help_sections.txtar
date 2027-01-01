@@ -22,7 +22,8 @@ exec $CLI_BINARY slack message send --help
 ! stderr .
 stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy slack message send \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n(  \S[^\n]*\n)*\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy slack message send --channel C\S+ --message-file -\n\z'
 stdout '^  --channel \(string, default "", required true\)  \S'
-stdout '^  --thread \(string, default "", required false\)  \S'
+stdout '^  --thread-ts \(string, default "", required false\)  \S'
+! stdout '^  --thread '
 stdout '^  --message \(string, default "", required false\)  \S.* File form: \S'
 stdout '^  --message-file \(string, default "", required false\)  \S.* File form: \S'
 stdout '^  --json \(bool, default "false", required false\)  \S'

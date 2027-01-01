@@ -19,7 +19,8 @@ stdout '^message\t'
 exec $CLI_BINARY __complete slack message send --
 stdout '^--channel\t'
 exec $CLI_BINARY __complete slack message send --channel C00000000 --
-stdout '^--thread\t'
+stdout '^--thread-ts\t'
+! stdout '^--thread\t'
 stdout '^--message\t'
 stdout '^--message-file\t'
 stdout '^--json\t'
