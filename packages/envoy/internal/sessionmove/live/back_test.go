@@ -1,33 +1,21 @@
 package live_test
 
 import (
-	"context"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/signkey"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
-	"github.com/sjawhar/envoy/internal/sessionmove/live"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
-
-type hurried struct{ clock.Clock }
-
-func (h hurried) Sleep(ctx context.Context, d time.Duration) error {
-	return h.Clock.Sleep(ctx, min(d, 50*time.Millisecond))
-}
 
 type readService struct {
 	newStores
@@ -74,29 +62,13 @@ func (s newStores) servesSince(list, finished, unread uint64) {
 	s.put(topology.SessionRecordsBucket, "session."+s.ID, body, err)
 }
 
-func (m *mover) hurries(t *testing.T, to native.Side) <-chan sessionmove.Result {
-	t.Helper()
-	token := natscred.ServiceFile(m.token, "--token-file")
-	signIn, err := live.NewSignIn(m.signIn, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub, ended := open(t, m.servers), make(chan sessionmove.Result, 1)
-	go func() {
-		ended <- sessionmove.Mover{
-			Records: hub.Records(), OldSide: hub.OldSide(), NewSide: hub.NewSide(hub), SignIn: signIn, Clock: hurried{clock.Real()}, NewID: id.New, Progress: io.Discard,
-		}.Run(testwait.Context(t), sessionmove.Command{Session: m.ID, To: to})
-	}()
-	return ended
-}
-
 func (m *mover) goesOver(t *testing.T) {
 	t.Helper()
-	ended := m.hurries(t, native.SideNative)
+	run := m.start(t)
 	m.awaitPermission(t)
 	m.hasTheListenerAsk(t)
-	if result := testwait.Receive(t, "the end of the move to native", ended); result.Code != sessionmove.ExitDone {
-		t.Fatalf("the move to native ended with %d and\n%s", result.Code, result.Text)
+	if result, code := run.end(t); code != sessionmove.ExitDone {
+		t.Fatalf("the move to native ended with %d and\n%s\nstderr:\n%s", code, result, run.errout.String())
 	}
 }
 
@@ -146,7 +118,8 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 			t.Errorf("the old side delivered %d messages before the record closed", now-heard)
 		}
 	}}).ends)
-	ended := m.hurries(t, native.SideLegacy)
+	m.killedAtWrite(t, func(_ int, record native.Transfer) bool { return record.Step == native.TransferStepEnd }, true, "--to", "legacy")
+	run := m.start(t, "--to", "legacy")
 	testwait.Until(t, "the move back to close", func() (native.Transfer, bool) {
 		record, _ := m.record(t)
 		return record, record.State == native.TransferClosed && record.Change.Side == native.SideLegacy
@@ -157,10 +130,10 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 	})
 	m.hearsNext(t, "unread on native", "finished on native")
 	m.hearsNext(t, "while the move is open", "finished on native")
-	result := testwait.Receive(t, "the end of the command", ended)
+	result, code := run.end(t)
 	record, _ := m.record(t)
-	if start := record.Change.Start; result.Code != sessionmove.ExitDone || record.Change.Place != 2 || start.Seq != finished || start.Source != native.StartSourceNewSide || len(start.Lost) > 0 || start.Back.Places != nil {
-		t.Fatalf("the move back ended with %d and\n%s\nthe start %+v, want it at message %d", result.Code, result.Text, start, finished)
+	if start := record.Change.Start; code != sessionmove.ExitDone || record.Change.Place != 2 || start.Seq != finished || start.Source != native.StartSourceNewSide || len(start.Lost) > 0 || start.Back.Places != nil {
+		t.Fatalf("the move back ended with %d and\n%s\nthe start %+v, want it at message %d\nstderr:\n%s", code, result, start, finished, run.errout.String())
 	}
 
 	last := m.mail(t, m.Follows, "on legacy again")

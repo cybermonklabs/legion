@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Transfer) bool, after bool) {
+func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Transfer) bool, after bool, args ...string) {
 	t.Helper()
 	number, killed := 0, make(chan struct{})
-	relay := testnats.StartPublishRewriteRelayOn(t, m.servers, recordSubject+m.ID, func(data []byte) ([]byte, error) {
+	server, _, _ := strings.Cut(m.servers, ",")
+	relay := testnats.StartPublishRewriteRelayOn(t, server, recordSubject+m.ID, func(data []byte) ([]byte, error) {
 		number++
 		record, err := native.DecodeTransfer(data)
 		if err != nil || !at(number, record) {
@@ -37,7 +38,7 @@ func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Tr
 	})
 	straight := m.servers
 	m.servers = relay.URL()
-	run := m.start(t)
+	run := m.start(t, args...)
 	testwait.Receive(t, "the command to be killed at its write", killed)
 	if result, _ := run.end(t); result != "" {
 		t.Errorf("the killed command said\n%s", result)
