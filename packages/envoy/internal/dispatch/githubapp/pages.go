@@ -151,8 +151,10 @@ func replayedPage(response *github.Response) bool {
 }
 
 // readListPage reads the list page at target, through retry where set. A durable read (restOptions.
-// durable) loads its kept answer before its first call starts and saves the answer it read once
-// its last call has ended (durableStep), so neither store step runs within a call's timeout.
+// durable) loads its kept answer before its first call starts and saves the answers its calls'
+// trips kept once its last call has ended (durableStep); the Load of a URL a redirect names runs
+// between the call's trips, with the call's end moved as late as it took (restCall.pause). So no
+// store step runs within a call's timeout.
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var step *durableStep
 	if options.durable {

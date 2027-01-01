@@ -8,23 +8,44 @@ body: |-
   hold the call: one bucket read and one database read per such call. Where Dispatch cannot read the
   bucket, a process's App calls go out one at a time, so GitHub refuses at most one of them. The
   listener keeps the answer to each page of the delivery listing a sweep reads, with its ETag,
-  compressed, in the bucket keys `validator` (an index), `validator.index.<gen>.<part>` and
-  `validator.<page>[.<gen>.<part>]`, the pages used most recently within 1 GiB charged as
-  Dispatch's conditional reads charged them and 65,536 pages, so a restarted listener sends each
-  page conditionally and GitHub answers an unchanged page with a free 304: for a page of one key,
-  1 read a page and 2 reads and 2 writes for each page answered in full. Past 65,536 pages it
-  evicts the least recently used page Dispatch charged at most 16 KiB, a partly filled last page,
-  never a full page: at most 1 charged full GET per such page evicted. A page GitHub redirects keeps
-  the answer of the URL that answered it, so a restarted listener sends the redirected request
-  with its ETag, as Dispatch did. It reads a page's kept answer before the page's GitHub request
-  starts and saves it after the request ends, so the request keeps all of its 20-second timeout for
-  GitHub. It writes a page by compare-and-set, so an answer saved from an older read never replaces
-  a newer one, and only then the index, by compare-and-set, naming the page at the revision the
-  bucket keeps; a page whose index write fails is deleted and then dropped from the index. A page
-  whose write's reply is lost is read back, and loads whole or not at all. It saves the answer a
-  304 confirms where the bucket holds none. It saves a page's answer again at a read an hour or
-  more after its last save, so only a page no sweep reads for 71 hours loses its answer to the
-  bucket's 72-hour TTL: at most 1 charged full GET per page after 71 hours without a read.
+  compressed, in the bucket keys `validator` (an index), `validator.index.<gen>.<part>`,
+  `validator.used` and `validator.<page>[.<gen>.<part>]`, the pages used most recently within 1 GiB
+  charged exactly as Dispatch's conditional reads charged them and 65,536 pages, so a restarted
+  listener sends each page conditionally and GitHub answers an unchanged page with a free 304. Past
+  65,536 pages it evicts the least recently used page that is the listing's last page or holds
+  fewer than 100 deliveries, never a full page while such a page is kept: at most 1 charged full GET
+  per such page evicted. Proposal for the architect: where more than 65,536 pages are kept within
+  1 GiB and none of them is a last or partly filled page, it evicts the least recently used page, at
+  most 1 charged full GET per page so evicted. A page read since the last save keeps its place
+  across a restart: the listener writes the pages it read to `validator.used` at most once every 10
+  seconds, and the next save puts them first. Proposal for the architect: a page read less than 10
+  seconds before its listener stops, and, past 32,767 pages read since the last save, each but the
+  newest 32,767, keep the place the last save gave them: at most 1 charged full GET per such page,
+  only where the byte bound or the count evicts it before its next read. A page GitHub redirects
+  keeps the answer of each URL that answered it as a page of its own, under the SHA-256 of that
+  URL's key, so a restarted listener sends each redirected request with its ETag, as Dispatch did,
+  and the bucket holds no text of any URL. It reads a page's kept answer before the page's GitHub
+  request starts, and that of a URL a redirect names between the request's trips, with the
+  request's end moved as late as that read took, and saves after the request ends, so the request
+  keeps all of its 20-second timeout for GitHub. It writes a page by compare-and-set, so an answer
+  saved from an older read never replaces a newer one, and only then the index, by compare-and-set,
+  naming the page only while the bucket keeps it at the revision that write answered; a page whose
+  index write fails is deleted and the index is written once more, without it. A page whose write's
+  reply is lost is read back, and loads whole or not at all; a kept page it cannot read whole loads
+  as none and is logged, as is a read of the bucket that fails. It saves the answer a 304 confirms
+  where the bucket holds none, or where the 304 changes the Link GitHub pages by. It saves a page's
+  answer again at a read an hour or more after the NATS server stored it, on the server's clock,
+  which runs the TTL, so only a page no sweep reads for 71 hours (less the time a listener's clock
+  runs behind the server's) loses its answer to the bucket's 72-hour TTL: at most 1 charged full GET
+  per page after 71 hours without a read. A refresh that fails is logged and counts as a failed
+  save. A failed validator load or save gives at most 1 charged full GET per page per failed load,
+  and per failed save at most 1 at a later load of that page plus, when its index clean-up also
+  fails, at most 1 for one page the stale entry displaces; on the listing's App JWT. Proposal for the
+  architect: at the 1 GiB bound a stale entry displaces, at a save, pages that, but the first of
+  them, charge less in all than it does, at most 1 charged full GET per page, each page at most
+  once. For a page of one key the listener makes 1 NATS read a page and 1 more for each URL a
+  redirect names, 4 reads and 2 writes for each page it saves, 3 reads and 2 writes for each
+  refresh, and at most 1 read and 1 write of `validator.used` per 10 seconds of reads.
   `envoy-dispatch redeliver-webhooks --since <d> [--dry-run]` and `--continuous` run the sweep with
   the database and NATS while no Dispatch server runs, as before the move; the `ci-backfill` Job now
   carries `DISPATCH_REDELIVERY_HOOK`. A dry run saves no backoff and no strike. Each sweep reports
