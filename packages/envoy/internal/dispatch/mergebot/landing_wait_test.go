@@ -472,6 +472,16 @@ func TestALandingRecordsTheMemberOfAJoinedWait(t *testing.T) {
 	}
 }
 
+func TestALandingDoesNotUsePodClockSkewToRetryAnUnansweredCall(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	w.g.fail[1] = true
+	w.step(t)
+	w.requireMerges(t, "after the first call", "merge #1 head-1")
+	mergebot.RestartForTest(w.b)
+	w.stepAfter(t, 91*time.Second)
+	w.requireMerges(t, "immediately after restart with the pod clock ahead", "merge #1 head-1")
+}
+
 // GitHub can answer each read of a pull request and still not give one fact of it. A member that lacks a fact
 // which GitHub gives for another member leaves at the limit. While GitHub gives that fact for no member,
 // nobody leaves.
