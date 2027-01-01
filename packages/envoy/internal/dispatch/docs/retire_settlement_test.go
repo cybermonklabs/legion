@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -38,7 +39,7 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -77,7 +78,7 @@ func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T)
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
