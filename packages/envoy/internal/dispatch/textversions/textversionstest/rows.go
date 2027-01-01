@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,38 +18,6 @@ func RowsOf(t testing.TB, database *store.Store, ids ...int64) int {
 		t.Fatalf("count the rows of events %v: %v", ids, err)
 	}
 	return count
-}
-
-func RowVectors(t testing.TB, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select kind || '/' || id || '/' || event_seq, md5(search::text) from search_text_versions`)
-	if err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	vectors := map[string]string{}
-	var key, vector string
-	if _, err := pgx.ForEachRow(rows, []any{&key, &vector}, func() error {
-		vectors[key] = vector
-		return nil
-	}); err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	return vectors
-}
-
-func MarkedKeys(t testing.TB, database *store.Store, specVector string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select id || '/' || event_seq from search_text_versions_spec where spec_vector = $1 order by id, event_seq`, specVector)
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	return keys
 }
 
 func RequireRowsOf(t testing.TB, database *store.Store, want []Written) {
