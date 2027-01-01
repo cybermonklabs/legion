@@ -113,7 +113,7 @@ FAKE_SEARCH_READ=2026-12-22T09:05:12.5Z FAKE_SEARCH_READ_FROM=3 search_read_repl
 ((RC == 0)) || fail "replay-mix --expect-search-read exited $RC: $(cat "$tmp/out")"
 read=$(awk -v b="$base" 'NR > b && index($0, "-since-time=2026-12-22T09:00:00.25Z -timestamps") && ++n == 3 { print NR; exit }' "$fake/kubectl.log")
 in_order "third-read=$read" "roll=$(rline 'rollout status deployment/dispatch ')" "statements=$(rline 'loadgen pg-statements')" "load=$(rline 'run -source mix')"
-jq -e '.expected and .database_started_at == "2026-12-22T09:00:00.25Z" and .read_at == "2026-12-22T09:05:12.5Z" and .pod != null and .limit_s == 1200 and .waited_s >= 1
+jq -e '.expected and .database_started_at == "2026-12-22T09:00:00.25Z" and .read_at == "2026-12-22T09:05:12.5Z" and .pod != null and .limit_s == 7200 and .waited_s >= 1 and .expected_bytes == 7340032
   and (.said | endswith(" relations=2 bytes=7340032 seconds=288.4 unread=search_items_bm25"))' "$run_dir/steps/warm/search-read.json" >/dev/null ||
   fail "the run's record does not hold when the pages were in memory and the server's whole line: $(cat "$run_dir/steps/warm/search-read.json")"
 run_cluster down --namespace "$ns"
@@ -127,8 +127,12 @@ FAKE_SEARCH_READ=2026-12-22T09:00:40Z search_read_replay never 'SEARCH_READ_LIMI
 { ((RC != 0)) && grep -qE "replay-mix never: dispatch-[^ ]+ logged '$stop' since the database's start at 2026-12-22T09:00:00.25Z" "$tmp/out"; } ||
   fail "replay-mix waited on after a server said that it will not read, or does not name the line (exit $RC): $(cat "$tmp/out")"
 [ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load that no read will come before"
+FAKE_SEARCH_READ_REFUSED="it read 7340032 bytes of 9437184" FAKE_SEARCH_READ=2026-12-22T09:00:40Z search_read_replay short SEARCH_READ_POLL_SECONDS=1
+{ ((RC != 0)) && grep -qE "replay-mix short: dispatch-[^ ]+ logged '$search_read_line' .*but it read 7340032 bytes of 9437184" "$tmp/out"; } ||
+  fail "replay-mix took a read that left out what the machine has room for, or does not name its bytes (exit $RC): $(cat "$tmp/out")"
+[ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load after a read that does not count"
 run_cluster down --namespace "$ns"
-pass "a server's line that the read of search_items cannot come ends replay-mix at once with that line named, before any load"
+pass "a server's line that the read of search_items cannot come ends replay-mix at once with that line named, and so does a read of too few bytes, before any load"
 }
 
 part_start_tables_replay_search_read_old() {
@@ -150,13 +154,19 @@ part_start_tables_search_read_kept() {
   PREWARM_REQUESTED_AT=2026-12-22T11:59:30Z PREWARM_ACCEPTING_AT=2026-12-22T12:00:05Z PREWARM_READY_AT=2026-12-22T12:00:06Z
   mkdir -p "$RUN_DIR/tmp" "$RUN_DIR"/steps/{shape,headroom-1.2,prewarm-stop,prewarm-restart}
   keyword_list_one() { [ -z "${no_list:-}" ]; }
-  runner_exec() { [[ $* != *"# database-start"* ]] || echo "$db_start"; }
+  runner_exec() {
+    case $* in
+      *"# database-start"*) echo "$db_start" ;;
+      *"# search-read-check"*) cat ;;
+      *prewarm-report*) [[ $* == *"-search-read-before /work/steps/prewarm-stop/search-read.json"* ]] ;;
+    esac
+  }
   runner_put() { :; }
   step_job_files() { :; }
   dispatch_pods_started() { echo 'dispatch-1|dispatch|2026-12-22T09:01:00Z'; }
   kube_read() {
     case $* in
-      *"cat /work/steps/prewarm-stop/prewarm-stop.json") jq -n --arg d "$db_start" '{search_read: {expected: true, database_started_at: $d, read_at: "2026-12-22T12:04:00Z", pod: "dispatch-2"}}' ;;
+      *"cat /work/steps/prewarm-stop/prewarm-stop.json") jq -n --arg d "$db_start" '{search_read: ({expected: true, database_started_at: $d, read_at: "2026-12-22T12:04:00Z", pod: "dispatch-2"} + if env.short then {refused: "it read 1 byte of 2"} else {} end)}' ;;
       *) echo read >>"$RUN_DIR/log-reads" && printf '2026-12-22T09:05:00Z time=2026-12-22T09:05:00Z level=INFO msg="%s"\n' "$search_read_line" ;;
     esac
   }
@@ -165,8 +175,10 @@ part_start_tables_search_read_kept() {
   db_start=2026-12-22T12:00:00.5Z
   shape_prewarm_report stop
   replay_search_read prewarm-restart
+  if (export short=1 && shape_prewarm_report stop && replay_search_read prewarm-restart); then fail "a step started on a restart whose read of search_items does not count"; fi
   if (no_list=1 && replay_search_read shape); then fail "a run whose servers read nothing ahead took --expect-search-read"; fi
 ) >"$tmp/out" 2>&1 || fail "the steps after the first one's wait ended the run: $(cat "$tmp/out")"
+grep -qF "but it read 1 byte of 2" "$tmp/out" || fail "the step after a restart whose read does not count ended without that read named: $(cat "$tmp/out")"
 grep -qF "servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one" "$tmp/out" || fail "--expect-search-read was refused without the missing setting named: $(cat "$tmp/out")"
 [ "$(wc -l <"$tmp/search-read-kept/log-reads")" = 1 ] || fail "a later step read the servers' logs again for a line that comes once after each start of the database: $(cat "$tmp/out")"
 jq -es '[.[] | [.database_started_at, .read_at, .waited_s]] == [["2026-12-22T09:00:00.25Z", "2026-12-22T09:05:00Z", 0], ["2026-12-22T12:00:00.5Z", "2026-12-22T12:04:00Z", 0]]' \

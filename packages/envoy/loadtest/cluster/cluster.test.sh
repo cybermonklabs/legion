@@ -1884,6 +1884,9 @@ case $verb in
         exit $?
         ;;
       "sh -c # database-start"*) echo "${FAKE_DATABASE_START:-2026-12-22T09:00:00.25Z}" ;;
+      "sh -c # search-read-check"*)
+        jq --arg r "${FAKE_SEARCH_READ_REFUSED:-}" '. + {bytes: 7340032, expected_bytes: 7340032} + if $r == "" then {} else {refused: $r} end'
+        ;;
       # loadgen connection-memory-states' one count at the start of the measured step's drain, where
       # FAKE_SESSIONS has the server answer it.
       "sh -c # connection-memory-states"*)
@@ -4385,6 +4388,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_DATABASE_START FAKE_DATABASE_SETTING
   FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT FAKE_KEYWORD_INDEXES \
   FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_DATABASE_START
+  FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_SEARCH_READ_REFUSED FAKE_DATABASE_START FAKE_DATABASE_SETTING
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
