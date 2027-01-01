@@ -405,18 +405,13 @@ func (s Store) Config() nats.StreamConfig {
 // its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
 // store made again from the one it replaced. Config does not hold the identity.
 func (s Store) CarriesStreamID() bool {
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
 	switch s.Name() {
 	case "KV_" + PrivateProjectsBucket,
-		"KV_" + SessionRecordsBucket:
+		"KV_" + SessionRecordsBucket,
+		"KV_" + native.FanoutBucket:
 		return true
 	}
 	return false
-||||||| ae444f0a6c5
-	return s.Name() == "KV_"+PrivateProjectsBucket
-=======
-	return s.Name() == "KV_"+PrivateProjectsBucket || s.Name() == "KV_"+native.FanoutBucket
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

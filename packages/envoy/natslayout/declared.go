@@ -879,41 +879,24 @@ func validate(l Layout) error {
 	return nil
 }
 
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
-// TopologyInputs derives the declaration's inputs from topology's stores and context-source rows,
-// catch-up's storage grant, and the edge machines whose inbox prefixes the delivery exports name.
+// TopologyInputs derives the declaration's inputs from fan-out's readers (topology.FanoutReaders),
+// topology's context-source rows, catch-up's storage grant, and the edge machines whose inbox
+// prefixes the delivery exports name.
 // Each entry of the grant takes its response type from its call and its target from the stream the
 // call names or, for a publish, from the stream whose capture holds it; a notification subject
 // that no capture holds is added to the notification stream's. A JetStream call whose response
 // type is not known, a publish that a capture holds only in part and a publish that finds no store
 // of catch-up's are refused.
-||||||| ae444f0a6c5
-// TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
-// for the edge machines edgeMachines (topologyInputs): the one converter of those rows, which
-// infra/core's Render takes.
-=======
-// TopologyInputs are the declaration's inputs from fan-out's readers (topology.FanoutReaders) and
-// topology's context-source rows, for the edge machines edgeMachines (topologyInputs): the one
-// converter of those rows, which infra/core's Render takes.
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
 	return topologyInputs(topology.FanoutReaders(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
-func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+func topologyInputs(readers []topology.FixedReader, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
 	if err != nil {
 		return Inputs{}, err
 	}
 	in.EdgeMachines = slices.Clone(edgeMachines)
-||||||| ae444f0a6c5
-func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
-	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
-=======
-func topologyInputs(readers []topology.FixedReader, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
-	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 	for _, row := range rows.Services {
 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
 		if err := checkContextService(service); err != nil {

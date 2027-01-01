@@ -1641,16 +1641,13 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 	for _, f := range reviewed.Families() {
 		sends = append(sends, writerSubjects(t, step, f, account)...)
 	}
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
 	if account == natslayout.CatchupStoreAccount {
 		sends = append(sends, slices.Sorted(maps.Keys(catchupPublishes))...)
-||||||| ae444f0a6c5
-=======
+	}
 	if account == natslayout.FanoutAccount {
 		for _, subject := range natsgrant.Fanout().Publish {
 			sends = append(sends, instance(subject))
 		}
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 	}
 	if account == natslayout.ClientsAccount {
 		for _, carried := range bus.StreamCarriedSubjects() {

@@ -75,22 +75,10 @@ accounts {
       {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.C.>"}
       {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.M.>"}
       {"accounts": ["MOVETOOL"], "service": "$KV.envoy_transfers.>"}
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
       {"accounts": ["MOVETOOL", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
       {"accounts": ["MOVETOOL", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
       {"accounts": ["MOVETOOL", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
       {"accounts": ["MOVETOOL", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
-||||||| ae444f0a6c5
-      {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
-      {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
-      {"accounts": ["MOVETOOL", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
-      {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
-=======
-      {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
-      {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
-      {"accounts": ["MOVETOOL", "FANOUT", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
-      {"accounts": ["MOVETOOL", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
       {"accounts": ["MOVETOOL"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}
@@ -101,73 +89,7 @@ accounts {
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
-||||||| ae444f0a6c5
-      {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
-=======
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-1"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-1"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-2"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-2"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-3"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-3"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-4"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-4"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-5"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-5"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-6"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-6"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-7"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-7"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-0"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-0"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-0"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-1"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-1"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-1"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-1"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-2"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-2"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-2"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-2"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-3"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-3"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-3"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-3"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-4"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-4"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-4"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-4"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-5"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-5"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-5"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-5"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-6"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-6"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-6"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-6"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-7"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-log-7"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-oldlog-7"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.fanout-oldlog-7"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.newest.*.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.behind.*.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.place.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.owner.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
       {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
@@ -184,16 +106,9 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
       {"accounts": ["ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
       {"accounts": ["ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
-||||||| ae444f0a6c5
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
-=======
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}

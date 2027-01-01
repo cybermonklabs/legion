@@ -37,18 +37,6 @@ type listing struct {
 	} `json:"readers"`
 }
 
-<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
-// `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
-// the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable.
-||||||| ae444f0a6c5
-// `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
-// the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable.
-=======
->>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

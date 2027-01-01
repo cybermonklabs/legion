@@ -61,6 +61,7 @@ go_test_part(
     args = ["-test.run=^TestLive"],
     deadline = 60,
     gotags = ["natslive"],
+    shards = 3,
     target_compatible_with = ["@platforms//os:linux"],
 )
 
