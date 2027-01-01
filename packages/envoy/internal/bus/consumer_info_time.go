@@ -1,8 +1,10 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -24,11 +26,34 @@ import (
 // time of a consumer's info: a caller that needs the server's time then reads the stream's
 // (StreamInfoTime), never its own clock. A successful answer with no "ts" returns the zero time.
 func (c *Client) ConsumerInfoWithTime(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, time.Time, error) {
-	return stampedRead(c, func(js nats.JetStreamContext) (*nats.ConsumerInfo, error) {
+	info, extra, err := stampedRead(c, func(js nats.JetStreamContext) (*nats.ConsumerInfo, error) {
 		info, err := js.ConsumerInfo(stream, consumer, opts...)
 		eventline.APIError("Client.ConsumerInfoWithTime", "CONSUMER.INFO", err)
 		return info, err
 	})
+	return info, extra.TimeStamp, err
+}
+
+// ConsumerInfoCounted is the read that ConsumerInfoWithTime makes. In place of the time it returns
+// whether the server was still counting the messages that wait for the consumer (WatchCounting).
+func (c *Client) ConsumerInfoCounted(stream, consumer string, opts ...nats.JSOpt) (info *nats.ConsumerInfo, counting bool, err error) {
+	info, extra, err := stampedRead(c, func(js nats.JetStreamContext) (*nats.ConsumerInfo, error) {
+		info, err := js.ConsumerInfo(stream, consumer, opts...)
+		eventline.APIError("Client.ConsumerInfoCounted", "CONSUMER.INFO", err)
+		return info, err
+	})
+	return info, extra.Counting, err
+}
+
+type countingKey struct{}
+
+// WatchCounting returns ctx with a flag for Client.ConsumerInfo and the reads built on it. The flag is
+// set where the server was still counting the messages that wait for the consumer. Its answer then
+// carries "counting": true, which nats.go has no field for, and its num_pending is an upper bound: 0 is
+// exact, and every other value can be too high.
+func WatchCounting(ctx context.Context) (context.Context, *atomic.Bool) {
+	counting := new(atomic.Bool)
+	return context.WithValue(ctx, countingKey{}, counting), counting
 }
 
 // StreamInfoTime reads stream's info as c.JS().StreamInfo(stream, opts...) does, with one
@@ -39,15 +64,20 @@ func (c *Client) ConsumerInfoWithTime(stream, consumer string, opts ...nats.JSOp
 // found (ConsumerInfoWithTime). Its request, bounds and errors are ConsumerInfoWithTime's, and a
 // successful answer with no "ts" returns the zero time.
 func (c *Client) StreamInfoTime(stream string, opts ...nats.JSOpt) (time.Time, error) {
-	_, at, err := stampedRead(c, func(js nats.JetStreamContext) (*nats.StreamInfo, error) {
+	_, extra, err := stampedRead(c, func(js nats.JetStreamContext) (*nats.StreamInfo, error) {
 		info, err := js.StreamInfo(stream, opts...)
 		eventline.APIError("Client.StreamInfoTime", "STREAM.INFO", err)
 		return info, err
 	})
-	return at, err
+	return extra.TimeStamp, err
 }
 
-func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) (T, time.Time, error) {
+type unreadFields struct {
+	TimeStamp time.Time `json:"ts"`
+	Counting  bool      `json:"counting"`
+}
+
+func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) (T, unreadFields, error) {
 	var none T
 	var answer []byte
 	conn := c.Connection()
@@ -55,17 +85,15 @@ func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) 
 		ResponseReceived: func(_ string, payload []byte, _ nats.Header) { answer = payload },
 	})
 	if err != nil {
-		return none, time.Time{}, err
+		return none, unreadFields{}, err
 	}
 	value, err := read(c.readsOwnRefusals(conn, js))
 	if err != nil {
-		return none, time.Time{}, err
+		return none, unreadFields{}, err
 	}
-	var stamped struct {
-		TimeStamp time.Time `json:"ts"`
+	var extra unreadFields
+	if err := json.Unmarshal(answer, &extra); err != nil {
+		return none, unreadFields{}, fmt.Errorf("bus: read the time the server wrote on its answer: %w", err)
 	}
-	if err := json.Unmarshal(answer, &stamped); err != nil {
-		return none, time.Time{}, fmt.Errorf("bus: read the time the server wrote on its answer: %w", err)
-	}
-	return value, stamped.TimeStamp, nil
+	return value, extra, nil
 }

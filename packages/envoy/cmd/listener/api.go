@@ -3316,6 +3316,9 @@ func (d *listenerDeps) registerPass(
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written.Revision {
 		registered.entry = stored
 	}
+	if outcome.relayed() {
+		d.consumers.failed.forgetOwed(body.SessionID)
+	}
 	if outcome.relayed() && !outcome.creating {
 		confirmCtx, cancel := withoutCancel(locked, d.clk(), budgetEnds)
 		repair := d.consumers.confirmRegistered(confirmCtx, d, body.SessionID, repairFloor{seq: outcome.ackFloor, created: outcome.consumerCreatedAt}, &unlock)
@@ -3448,7 +3451,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		warnings = append(warnings, d.registry.LegacyTopicWarnings(body.SessionID, stored)...)
 		warnings = append(warnings, delivery.warnings...)
-		if delivery.relayed() && !delivery.creating {
+		if delivery.relayed() && (!delivery.creating || delivery.createLate) {
 			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard, delivery.floor)
 		}
 		renewal := renewRoles(ctx, body, hold.roleRule(), registered.row, registered.registeredAt, registrationLogLevel(registered.unchanged), stated)

@@ -126,7 +126,7 @@ export function Chip({
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHasPopup}
       aria-label={ariaLabel}
-      aria-pressed={selected}
+      aria-pressed={removable ? undefined : selected}
       className={className}
       data-control={CONTROL.chip}
       onClick={onClick}
