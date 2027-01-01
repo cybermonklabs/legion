@@ -1,13 +1,13 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds four of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the Dispatch server and the secrets broker.
+The Go module `github.com/sjawhar/envoy` holds six of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the read service, fan-out, the Dispatch server and the secrets broker.
 Agent host plugins reach the listener and Dispatch through `@legion/envoy-client`.
-The daemon calls both servers and reads Envoy's stream.
+The daemon calls the listener and Dispatch, and reads Envoy's stream.
 `AGENTS.md` says how to work here, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The four share one module, which pins their dependency versions, and one image; the module is no component boundary.
+The six share one module, which pins their dependency versions, and one image; the module is no component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -259,6 +259,15 @@ The four share one module, which pins their dependency versions, and one image; 
   Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
   What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
   `former_handled` goes out once the session's own place has reached it.
+
+- After a loss of the session records or of the mailboxes, nobody knows any more how far a replaced session or its reader had come.
+  So the first write of the session's record under the new stores notes the newest number of the mailboxes as `maybe_up_to`, also where the record is gone and the service takes the session's list back out of the log.
+  Whoever reads the mailbox of a replaced session gets each copy up to there with `maybe`, and later ones with `no`.
+  Mail that arrives after the loss and before that write says `maybe` too.
+  Where the new mailbox refuses the copies of the replaced session, fan-out marks that session as behind, its place goes on without them, and that write does not wait for them.
+  They come later with higher numbers and say `no`, although somebody can have handled them before the loss.
+  A session's own copy still says `no` while no other session has read its mailbox.
+  A session that moves over from the relay has no entry in the log, so its record gets no such note.
 
 - A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
@@ -692,6 +701,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a subject lower in the order calls it, that package stands beside core: `core/documentkit`, `core/conversationkit`, `core/legionkit` and `core/checkkit`.
   Otherwise it stands below its subject: `search/searchkit`, `graph/graphkit` and `issues/issuekit`.
   `core/wirekit` holds how a request is read, how an answer or a refusal is written, and the keys that make a repeated write safe; it needs no `Server`.
+  `core/sightkit` holds who the caller is and what it may see; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
@@ -797,8 +807,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
   An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
-  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides; the check of the whole edit takes what the last operation has read.
+  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.
+  An edit keeps what it has read until that is longer than the document, so the check of the whole edit, or an operation that brings a text back, does not read it again.
   Both read the whole text where those blocks read back otherwise, where all that the edit has changed so far holds half of the document or more, and where the marker of a list that the edit left alone turns with the list before it.
+  Once a whole text does not read back as its document, the rest of the edit reads whole texts alone.
   Most edits then read less than one whose operations each read the whole document.
   One whose checks need the whole text all the same reads those blocks beside it.
   The answers are in every case those of an edit whose operations each read the whole document.
@@ -809,6 +821,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
+  The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
+  They write only into blocks that the replacement made anew, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -1102,6 +1116,21 @@ The four share one module, which pins their dependency versions, and one image; 
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
+  Any other row keeps its writer, because a reader can be allowed to see the row and not the event.
+  So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
+  The event is then the only record of that writer, so no change may delete or rewrite an event that such a row names.
+  An operator's reset of the event log (`truncate events restart identity`) takes those writers away, because `graph_tuples` outlives it.
+  The numbers of the events then start again, so once a new event has the number that such a row names, the row names that event's actor as its writer.
+  The first write of a block leaves out its first `live` state where it also writes the block's first `part_of` and its `in_document` row under one event.
+  It leaves out that `in_document` row too where it has the time and the writer of the `part_of`.
+  The `part_of` row then gives both.
+  `dispatch_block_live_placement` answers which row gives the state.
+  That row gives the join too where no `in_document` row of the block is stored before it, and the first one after it, if there is one, comes after a `gone`.
+  A later row is left out only where it repeats such a row under the event of that `part_of`, which the table refuses for a stored row as well.
+  Each other `gone`, `live` and `in_document` row is stored.
+  For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.
+
 - A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
   `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
   `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
@@ -1211,6 +1240,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - Under the lock, an edit takes only what changed since its load or its copy.
   Of its tree it then reads again only the top-level blocks that the change touched (`pmdoc.ReadUnsharedAfter`).
   It reads the whole tree again only after an install of another block schema, and where it takes a new copy.
+  After its write it reads only what the write made or changed (`pmdoc.UpdateEditedDocument`).
+  It reads the whole tree there where that read is in doubt: the block schema changed since the tree was read, the tree was not read from this copy, what the write left breaks a rule, or another change came with the write.
   A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
   By the end of that check, the edit takes a new copy if the open document that it copied has changed or closed.
   A copy that came from the store also gives way to an open document that now holds all that the store holds, because a page can have typed there since.
@@ -1590,8 +1621,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Two tokens act for the project they name, whoever their entry's person is.
   A Legion daemon's own token sees its project in every read and every write, and no other private project (`DaemonProject`, `internal/dispatch/access/credential.go`).
   A route that refuses a restricted member refuses the daemon whose entry names that member too.
-  The caller that Dispatch keeps of its request, as in a search's record, is the daemon's session and not that person (`noteBrokerCaller`, `internal/dispatch/api/core/broker_token.go`).
-  A CI run's results token writes its results there (`HoldListed`, `internal/dispatch/api/core/sight.go`).
+  The caller that Dispatch keeps of its request, as in a search's record, is the daemon's session and not that person (`noteBrokerCaller`, `internal/dispatch/api/core/sightkit/broker_token.go`).
+  A CI run's results token writes its results there (`HoldListed`, `internal/dispatch/api/core/sightkit/sight.go`).
   A token of no person sees the private projects it lists.
 
 - Remove a route only when nothing calls it, in the code and in what runs.
@@ -1640,7 +1671,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - An issue that a PATCH names and its first read does not find stays missing for that attempt of the request, whoever creates the issue in between.
   A new attempt, after a conflict in the database, reads again and can find it.
 
-- Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
+- Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/sightkit/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `store.LockOwners` or `events.Broker.LockOwners` before it changes or locks a row, so concurrent writers take locks in the same order and no other write waits for a row behind a busy owner.
   A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
@@ -1678,9 +1709,9 @@ The four share one module, which pins their dependency versions, and one image; 
   To a retry, a message that was withdrawn at or after the press is done, so it withdraws no other attempt of it.
   A first press withdraws the latest attempt that existed at the press, also while another Stop withdraws an earlier one.
 
-- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row of `/api/v2`, and as `{code, error}` on `/api/v1` and on the test hooks (`ApiRoute.RefusalFormForAPI`).
   The router's refusals that write through `apirefusal` follow the version of the path.
-  Two checks hold every row of `/api/v2`, in either form: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
+  Two checks hold every row of `/api/v2`: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
   The second check reads an answer with a status of 400 or more, and a problem at any status.
   A test hook declares no codes, so the policy reads none of its answers, and its bodies are held to the hooks' own document.
   It lists a route that no document has, such as one that a test makes up, and does not hold its refusals.
@@ -1797,7 +1828,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Shutdown joins the saves of parked document edits, those that came before one they build on, after the sockets' handlers: a handler does not wait for such a save, and can start one until it ends.
 
-- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `docs/site/src/content/docs/dispatch/running-dispatch.md` leaves out.
+- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/sightkit/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `docs/site/src/content/docs/dispatch/running-dispatch.md` leaves out.
   No other work runs on it.
   Dispatch's limit on that time is judged from the series the timer feeds, `envoy_dispatch_auth_duration_seconds`, so a gate that is not timed, a wait that is, or a request nothing observes makes the judgement false.
   A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.
@@ -2078,7 +2109,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The removal of a document leaves no row for the gate in front to judge its repeat by, so whoever removed the document under that key passes before the gate (`ownRemovalFirst`, `internal/dispatch/api/sight.go`).
   The key is read before the row, so that neither the answer nor its time tells a removed document from a hidden one.
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
-  A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/v2_me.go`), because any difference between the two would tell a hidden target from a missing one.
+  A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/mark_writes.go`), because any difference between the two would tell a hidden target from a missing one.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
   Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
@@ -2296,8 +2327,16 @@ The four share one module, which pins their dependency versions, and one image; 
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
   A continued list (`continuation=true`) holds the rule at its first page, which keeps the keys it read under it, and every project its reader saw, for 15 minutes; a later page reads only those keys, and is refused where its reader does not see one of those projects: with `410 PAGE_TOKEN_EXPIRED`, judged before the token's place and filters, so that no answer tells of the list, or with the `404 PROJECT_NOT_FOUND` of a project route whose own project it is.
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
+  A list without `continuation=true` keeps nothing between two pages: the `page_token` in its `next` holds the values of the last row in the list's order, and each page applies the rule anew to the rows behind them.
+  That token is not signed, so an order holds only values that each reader of the list may see.
   These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
+
+- A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
+  An address with cases states none: each case is paged in the orders of its own entry.
+  The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
+  The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
+  `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 
 - A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
   An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
@@ -3241,6 +3280,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener without a list judges such a copy too.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 
+- A copy that fan-out stores is judged two times by `internal/visible`: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
+  The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.
+  So the copy names those projects beside its text (`source_projects`), and only where fan-out knew all of them: without the list the second look takes them for unknown and keeps none of those results and asks.
+
 - The first-handling proof of a direct Send is two stream records that the listener writes apart from the Send, so either can land after the session asks Dispatch to accept the Send.
   The session's accept names in `Prefer: wait` how long it still waits, and Dispatch waits for the records until one second before that end and accepts nothing by them after it, because a session that has given up already shows the Send as a card.
   The session sends it on every try, and after a lost answer it asks again at the latest halfway to that end.
@@ -4069,6 +4112,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a limited member writes is stored whether or not an agent gets it, and the answer of the write counts no agent that cannot get it.
   Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
+  Such a mention ends before Dispatch asks the listener anything, and its attempt names no session, so the writer reads the same of an agent of another project as of an id that no agent has (`endUnnamed`).
   Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
   A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
@@ -4465,9 +4509,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy with no sender produces no sender notice.
 
 - `internal/copyform` gives a message of the log the form in which every reader gets it: its id and digest, publisher, project and text, or the word that the text was too large.
-  A copy is judged two times: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
-  The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.
-  So the copy names those projects beside its text (`source_projects`), and only where fan-out knew all of them: without the list the second look takes them for unknown and keeps none of those results and asks.
   Whoever shows a stored message takes the form from there, so a session that gets one message by mail and by a page of stored messages sees one id.
   It takes only a message that `copyrules.ReadStoredFrame` admitted, and makes a copy of no other.
   It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.

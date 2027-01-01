@@ -38,12 +38,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	embeddedByName := make(map[string]pgmigrate.Migration, len(allMigrations))
-	for _, m := range allMigrations {
-		embeddedByName[m.Name] = m
-	}
 	for _, name := range lockForms {
-		if _, embedded := embeddedByName[name]; !embedded && !pgmigratetest.CoveredAndGone(allMigrations, name) {
+		if !slices.ContainsFunc(allMigrations, func(m pgmigrate.Migration) bool { return m.Name == name }) {
 			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
 		}
 	}
@@ -89,6 +85,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20270101151037_events_issue_stopped": {
 			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101153000_graph_tuples_left_out_rows": {
+			"graph_tuples": {"AccessExclusiveLock"},
 		},
 	}
 

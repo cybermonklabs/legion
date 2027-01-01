@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ type V2IssueListTestPage struct {
 	Total  *int                  `json:"total"`
 	Limit  int                   `json:"limit"`
 	Offset int                   `json:"offset"`
+	Next   *string               `json:"next"`
 }
 
 func DecodeV2IssueListPage(t testing.TB, resp *httptest.ResponseRecorder) V2IssueListTestPage {
@@ -39,7 +41,51 @@ func DecodeV2IssueListPage(t testing.TB, resp *httptest.ResponseRecorder) V2Issu
 		t.Fatalf("the page answers no items: %s", resp.Body.String())
 	}
 	RequireStatedEventIDs(t, resp, len(page.Items))
+	RequireNextOfLink(t, resp, page.Next)
 	return page
+}
+
+// RequireNextOfLink fails the test where an issue list's page carries a Link header with rel="next" and
+// its next is another address than the header's.
+func RequireNextOfLink(t testing.TB, resp *httptest.ResponseRecorder, next *string) {
+	t.Helper()
+	for _, link := range resp.Header().Values("Link") {
+		target, named := strings.CutSuffix(link, `>; rel="next"`)
+		if named && (next == nil || "<"+*next != target) {
+			t.Fatalf("the page's Link is %s and its next %v: %s", link, next, resp.Body.String())
+		}
+	}
+}
+
+// FollowV2IssuePages reads an issue list from the address of its first page to its last page, by
+// each page's next as it stands. It fails the test where a page is no whole page and names a next one,
+// or where a page counts another total than want.
+func FollowV2IssuePages(t testing.TB, send func(target string) *httptest.ResponseRecorder, first string, want int) []string {
+	t.Helper()
+	keys := []string{}
+	for target, pages := first, 0; ; pages++ {
+		if pages > want {
+			t.Fatalf("%s: %d pages of a list of %d issues, and no last one", first, pages, want)
+		}
+		resp := send(target)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
+		}
+		page := DecodeV2IssueListPage(t, resp)
+		if page.Total == nil || *page.Total != want {
+			t.Fatalf("GET %s: total %v, want %d: %s", target, page.Total, want, resp.Body.String())
+		}
+		for _, item := range page.Items {
+			keys = append(keys, item.Key)
+		}
+		if page.Next == nil {
+			return keys
+		}
+		if len(page.Items) != page.Limit {
+			t.Fatalf("GET %s: %d items at limit %d, and a next page %s", target, len(page.Items), page.Limit, *page.Next)
+		}
+		target = *page.Next
+	}
 }
 
 func RequireStatedEventIDs(t testing.TB, resp *httptest.ResponseRecorder, items int) {

@@ -138,10 +138,6 @@ func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
 	return &RouteRoster{Reason: f.Reason}
 }
 
-func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSubjectList {
-	return &serviceSubjectList{entries: f.Entries}
-}
-
 func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
 	return &StreamOrigins{viewer: viewer, seen: seen}
 }
@@ -263,22 +259,6 @@ const RouteRosterTimeoutForTest = RouteRosterTimeout
 var ServerSendRouteRosterForTest = (*Server).sendRouteRoster
 
 var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
-
-var ServesServiceTokenForTest = servesServiceToken
-
-const ServiceListAccessAccountsForTest = serviceListAccessAccounts
-
-type ServiceListForTest = ServiceList
-
-const ServiceListNoneForTest = serviceListNone
-
-const ServiceListProjectRepositoryReadersForTest = serviceListProjectRepositoryReaders
-
-type ServiceSubjectListFieldsForTest struct {
-	Entries []ServiceSubject
-}
-
-type ServiceSubjectListsForTest = serviceSubjectLists
 
 var StatusGroupForTest = StatusGroup
 
