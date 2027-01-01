@@ -371,6 +371,7 @@ function PaintedBody({
         }
       } else {
         chipped.add(reference.route.key);
+        reference.anchor.removeAttribute("data-dispatch-authored-link");
         reference.anchor.replaceChildren();
         const time = reference.anchor.closest<HTMLElement>(`[${TIME_LINK_ATTRIBUTE}]`);
         chips.push({

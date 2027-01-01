@@ -19,6 +19,7 @@ import {
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
+export const COPY_PROTECTED_PROJECTS_MAX = 1_024;
 export const COPY_PUBLISHERS = [
   "agent",
   "dispatch",
@@ -246,6 +247,13 @@ export const COPY_WIRE_FORMS = {
       go: "OriginProject",
       kind: "project",
       doc: "The message's project, empty for one of none.",
+    },
+    {
+      name: "protected_projects",
+      go: "ProtectedProjects",
+      kind: "projects",
+      max: COPY_PROTECTED_PROJECTS_MAX,
+      doc: "The private projects, and those being prepared, that protect the message's item: sorted by their bytes, each once, and empty where none does. They stand here because the body is without them. Whoever gets the text must see each of them, and no session is shown the list.",
     },
     {
       name: "body",

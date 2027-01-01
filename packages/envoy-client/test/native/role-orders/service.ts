@@ -62,6 +62,7 @@ export class RoleService {
   #lastOfOurs: Hold | undefined;
   granted: readonly Hold[] = [];
   caller = ME;
+  readonly hidden = new Set<string>();
 
   get hold(): Hold | undefined {
     return this.#hold;
@@ -199,7 +200,8 @@ export class RoleService {
     if (ours?.handedBack === false) return { result: "held", holder_epoch: ours.epoch };
     const other = this.refuses(claim, now);
     if (other !== undefined) {
-      return { result: "refused", reason: "held_by_other", holder: this.#holderOf(other) };
+      const holder = this.hidden.has(other.session) ? {} : { holder: this.#holderOf(other) };
+      return { result: "refused", reason: "held_by_other", ...holder };
     }
     this.grant(this.caller.session, this.caller.process, now, isLate);
     return { result: "held", holder_epoch: this.epoch };
@@ -209,6 +211,7 @@ export class RoleService {
     const hold = this.holdAt(now);
     if (!isAllowed && hold?.session !== this.caller.session) return { result: "not_allowed" };
     if (hold !== undefined) {
+      if (this.hidden.has(hold.session)) return { result: "no_lease" };
       return { result: "lease", holder: this.#holderOf(hold), holder_epoch: hold.epoch };
     }
     if (!this.#wasHeld || this.#areLeasesGone) return { result: "no_lease" };
