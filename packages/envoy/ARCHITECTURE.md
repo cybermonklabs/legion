@@ -362,7 +362,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
   The rollback comes before the next gate, so a create never holds two pool connections.
   A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
-  A create that went past one for want of its record also goes past a refusal of a later gate, and nothing records that one.
+  A create that went past one for want of its record also goes past a refusal of a later gate, whose row then says that the check was not made.
 
 - A direct write that splits or judges block-schema content owns its schema check at the transaction boundary (`docs.UnderTransactionSchema`, `FenceTransactionSchema`).
   Its callback stages the whole decision, including refusals, and releases an uncommitted attempt before it runs again under the installed schema, as often as an install overtakes it.
@@ -373,7 +373,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
   Such a judgment runs once for each run of the callback, so nothing but the callback repeats it.
   No block schema changes what GitHub answers, so the repeats of a close and of a plan selection share its answers.
-  A state write keeps a set of answers for each issue that it closes, and asks again where a read of that issue went stale.
+  A state write keeps a set of answers for each issue that it closes, and starts that set again where a read of that issue went stale.
   Each other question of a request to GitHub keeps its first answer within one round of `core.ResolveThenLock`, an error included (`core.FirstAnswer`); a merge gate round reads GitHub again when it repeats.
   Background item and document indexes use the same transaction fence for one attempt alone: an overtaken attempt writes nothing, leaves the work owed for the next tick and counts no failure.
   Edit notices and issue task counts compare the schema directly before their commits: an overtaken notice stays due for the next sweep, and an overtaken batch of counts is counted again in its pass.
@@ -884,7 +884,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Dispatch judges the answer and the reason of a check's `pass_stands` on every result, for every reader, and takes the roles, the results and the commit that it names from the results the reader is shown.
   So a yes can come with no result named.
-  Each decision of a close, its dry run's included, counts every result too, and its refusal names the check and the reason and never a result.
+  Each decision of a close, its dry run's included, counts every result too, and its refusal names the check and the reason.
+  Only `CLOSE_DEFECT_OPEN`, which the verified `POST /close` and `GET /close` give, names results: the failed ones that its caller may see.
 
 - A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
   Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/access/credential.go`).
@@ -1364,10 +1365,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A refusal is also confirmed with the other answers that the attempt holds and storage lacks.
   Of those a pass rests on two: that GitHub knows no open or merged pull request at a result's commit beyond those that storage holds and, in the verified POST alone, that a commit is not on a branch.
   The verified POST stores that a commit is on a branch and never that it is not, since every later read would take a stored no for five minutes; where the row gives an answer, the row counts.
-  An issue takes no GitHub answer that was given for another member of its group.
-  Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it keeps only whether one commit holds another, and asks GitHub again for what else storage lacks.
-  While this process holds a lookup of a commit's pull requests as failed, for at most five minutes from its start, no repeat asks for it.
-  It takes a default branch as this process last read it, at most five minutes ago, and otherwise asks again.
+  No issue takes a GitHub answer that the close got for another member of its group.
+  Two answers are this process's and serve every request: a lookup of a commit's pull requests that ended, and a default branch.
+  While this process holds such a lookup as finished, or as failed for at most five minutes from its start, no issue and no repeat asks for it.
+  A close takes a default branch as this process last read it, at most five minutes ago, and otherwise asks; the verified POST keeps one that it read itself for that attempt alone.
+  Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it keeps of its own answers only whether one commit holds another, and asks GitHub again for what else storage lacks.
   A state write does the same for an issue that it reads again because its Verification document changed.
   The verified POST asks for each exact branch a second time before its transaction.
   A schema install that overtakes a closing transaction makes the close take both decisions again from what GitHub already answered, that second answer included; it asks again only for an answer that was not whole.
@@ -1384,7 +1386,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It leaves the issue open, and a retry reads the facts again.
   A check that refuses the close on a fact of GitHub's that storage does not keep refuses it all the same.
   A refusal stands only while every branch answer that its live read took from storage, or stored, is still the stored one, whatever the second decision says.
-  A status change that its first read of the checks refuses, and that no later read lets pass, answers its last refusal instead.
+  A status change that its first read of the checks refuses, and that no later attempt closes, answers its last refusal instead.
   A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
 
 - A close of a Verification that nobody approved, where the close does not write that document itself, starts from the block index and only takes results away.

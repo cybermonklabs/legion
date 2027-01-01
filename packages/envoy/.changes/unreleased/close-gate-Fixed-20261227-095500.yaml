@@ -3,8 +3,8 @@ body: |-
   Where its checks decide the close of an issue with a merged pull request, Dispatch
   decides them a second time over what it has stored before it closes the issue. A live
   answer of GitHub that Dispatch should have stored and did not can no longer close it,
-  except whether one commit holds another, which cannot change, and two answers that each
-  attempt of a close asks for again: that GitHub knows no open or merged pull request at a
+  except whether one commit holds another, which cannot change, and two answers that it
+  takes from the live read alone: that GitHub knows no open or merged pull request at a
   result's commit beyond those it has stored and, for the verified POST /close, that a
   commit is not on a branch. What the checks never read from storage, such as the default
   branch, still comes from the live read. A PATCH, a status change, an issue-state PUT and

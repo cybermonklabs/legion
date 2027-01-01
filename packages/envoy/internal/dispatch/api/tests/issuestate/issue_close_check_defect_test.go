@@ -137,6 +137,50 @@ func TestAVerifiedCloseReadsAgainWhereADefectIsNoneAnyMore(t *testing.T) {
 	testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
 }
 
+const closeArchitect = "session-architect"
+
+func (rig turningCloseRig) publishesArchitect(t *testing.T) {
+	t.Helper()
+	holders := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/role-holder-session-set"}})
+	apitest.WantStatus(t, "publish the issue's architect", rig.Serve(rig.Request(t, holders, testserver.TourRequest{As: rig.Daemon,
+		Body: map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: closeArchitect}}}}, "")), http.StatusOK)
+}
+
+func (rig turningCloseRig) toldOf(t *testing.T, failed string) []string {
+	t.Helper()
+	var targets []string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(target order by created_at), '{}') from messages
+		where issue_key = $1 and strpos(body, $2) > 0`, rig.Issue, failed).Scan(&targets); err != nil {
+		t.Fatalf("read the messages naming the failure %s: %v", failed, err)
+	}
+	return targets
+}
+
+func TestARepeatOfACheckRefusalTellsOfADefectThatItsReadFinds(t *testing.T) {
+	t.Parallel()
+	rig, failed := newCheckDefectCloseRig(t, "VCDH")
+	rig.publishesArchitect(t)
+	rig.lacksMerge.Store(true)
+	request, revision := uuid.NewString(), rig.Revision(t)
+	refused := rig.Close(t, rig.Daemon, request, revision)
+	testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "d1")
+	if before := rig.toldOf(t, failed); len(before) != 0 {
+		t.Fatalf("premise: before the repeat the failure was already sent to %v", before)
+	}
+	rig.lacksMerge.Store(false)
+	rig.landed.Store(true)
+	rig.forgetsReads(t)
+	if again := rig.Close(t, rig.Daemon, request, revision); !sameCloseRecord(again, refused) {
+		t.Errorf("the repeat that found a defect answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
+	}
+	if got := rig.toldOf(t, failed); !slices.Equal(got, []string{"session:" + closeArchitect}) {
+		t.Errorf("after the repeat the failure %s was sent to %v, want its architect once", failed, got)
+	}
+	if records := rig.CloseRecords(t); records != 1 || rig.Status(t) == "done" {
+		t.Errorf("the repeat left %d close records and %s %s, want the first refusal and the issue open", records, rig.Issue, rig.Status(t))
+	}
+}
+
 func TestAVerifiedCloseThatTellsOfADefectAnswersThatItsRevisionMoved(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -150,25 +194,13 @@ func TestAVerifiedCloseThatTellsOfADefectAnswersThatItsRevisionMoved(t *testing.
 			t.Parallel()
 			rig, failed := newCheckDefectCloseRig(t, tc.project)
 			rig.landed.Store(true)
-			const architect = "session-architect"
-			holders := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/role-holder-session-set"}})
-			apitest.WantStatus(t, "publish the issue's architect", rig.Serve(rig.Request(t, holders, testserver.TourRequest{As: rig.Daemon,
-				Body: map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}}}, "")), http.StatusOK)
-			told := func() []string {
-				t.Helper()
-				var targets []string
-				if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(target order by created_at), '{}') from messages
-					where issue_key = $1 and strpos(body, $2) > 0`, rig.Issue, failed).Scan(&targets); err != nil {
-					t.Fatalf("read the messages naming the failure %s: %v", failed, err)
-				}
-				return targets
-			}
-			if before := told(); len(before) != 0 {
+			rig.publishesArchitect(t)
+			if before := rig.toldOf(t, failed); len(before) != 0 {
 				t.Fatalf("premise: before the close the failure was already sent to %v", before)
 			}
 			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)-tc.behind), apicode.CloseRevisionStale)
 			for _, when := range []string{"after the close that told of it", "after a later close"} {
-				if got := told(); !slices.Equal(got, []string{"session:" + architect}) {
+				if got := rig.toldOf(t, failed); !slices.Equal(got, []string{"session:" + closeArchitect}) {
 					t.Fatalf("%s the failure %s was sent to %v, want its architect once", when, failed, got)
 				}
 				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDefectOpen, failed)

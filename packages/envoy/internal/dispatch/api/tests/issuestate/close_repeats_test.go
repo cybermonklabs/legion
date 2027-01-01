@@ -365,6 +365,33 @@ func TestARepeatOfAVerifiedCloseTakesWhatGitHubAnswersByThen(t *testing.T) {
 	}
 }
 
+func TestARepeatOfACheckRefusalClosesOnceStorageHoldsTheBranchAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newTurningCloseRig(t, "VCHM")
+	rig.lacksMerge.Store(true)
+	request, revision := uuid.NewString(), rig.Revision(t)
+	refused := rig.Close(t, rig.Daemon, request, revision)
+	testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "d1")
+	rig.lacksMerge.Store(false)
+	rig.forgetsReads(t)
+	closeCheckRefuseWrites(t, rig.Database, "branch_commits", "true")
+	confirmations := countVerifiedCloseConfirmations(rig.CloseRig, nil)
+	if again := rig.Close(t, rig.Daemon, request, revision); !sameCloseRecord(again, refused) {
+		t.Errorf("the repeat whose branch answer storage lacks answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
+	}
+	if confirmations.Load() == 0 {
+		t.Error("premise: the repeat confirmed no read, so GitHub's answers did not let it pass")
+	}
+	if records := rig.CloseRecords(t); records != 1 || rig.Status(t) == "done" || rig.Events(t, "issue.closed") != 0 || rig.Revision(t) != revision {
+		t.Fatalf("the unconfirmed repeat left %s %s at revision %d with %d close records, want it open at %d with the first one", rig.Issue, rig.Status(t), rig.Revision(t), records, revision)
+	}
+	apitest.SeedExec(t, rig.Database, "take the branch answers again", `drop trigger refuse_branch_commits_write on branch_commits`)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, request, revision), core.CloseOutcomeClosedForTest)
+	if records := rig.CloseRecords(t); records != 1 || rig.Events(t, "issue.closed") != 1 {
+		t.Errorf("the repeat that closed left %d close records and %d issue.closed events, want one of each", records, rig.Events(t, "issue.closed"))
+	}
+}
+
 // A PATCH marks a commit as looked up when it stores what GitHub answered there, so its repeat asks
 // for that commit no more than a later close does.
 func TestARepeatOfAPatchTakesTheLookupThatItsFirstAttemptStored(t *testing.T) {
