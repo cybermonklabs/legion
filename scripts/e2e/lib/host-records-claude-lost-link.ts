@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { handled, tag } from "./host-records-claude-handled";
 import { claudeProcess } from "./host-records-claude-stop";
-import { inspect, signal } from "./host-records-codex-process";
+import { freeze, inspect, signal } from "./host-records-codex-process";
 import {
   endHost,
   type Json,
@@ -35,6 +35,13 @@ const holdsAt = (plugin: string, operation: string): boolean =>
     .filter((name) => /\.[cm]?js$/.test(name) && !name.includes("node_modules"))
     .some((name) => readFileSync(join(plugin, name), "utf8").includes(`"${operation}"`));
 
+/** tmux sends a stopped program of its pane on at once, so it has to stand still first. */
+function tmuxAbove(pid: number): number {
+  for (let at = inspect(pid)?.parent ?? 0; at > 1; at = inspect(at)?.parent ?? 0)
+    if (inspect(at)?.argv[0]?.split("/").at(-1)?.startsWith("tmux")) return at;
+  throw new Refusal("Claude Code does not run under tmux");
+}
+
 /**
  * Claude Code stands still for longer than the plugin waits for it, while an agent's card is on its way.
  * `taken`: its open question at the plugin is answered with the card after it stood still, so it can write a card that the
@@ -54,6 +61,11 @@ async function cutAt(scenarios: Scenarios, dir: string, cut: Cut): Promise<strin
     } catch (error) {
       throw new Refusal(`The row did not find Claude Code's own process: ${error}`);
     }
+    const tmux = tmuxAbove(claude);
+    const standsStill = async (): Promise<void> => {
+      await freeze(tmux);
+      await freeze(claude);
+    };
     await Bun.sleep(3_000);
     const control = join(host.root, "proof", "control.json");
     const words = tag(cut);
@@ -71,7 +83,7 @@ async function cutAt(scenarios: Scenarios, dir: string, cut: Cut): Promise<strin
     let nextHandOverAfterMs: number | null = null;
     try {
       if (cut === "not-taken") {
-        signal(claude, "SIGSTOP");
+        await standsStill();
         stoppedAt = Date.now();
         await Bun.sleep(QUESTION_MS);
         delivery = await scenarios.send(host, words);
@@ -85,7 +97,7 @@ async function cutAt(scenarios: Scenarios, dir: string, cut: Cut): Promise<strin
         ).catch((error: unknown) => {
           throw new Refusal(`The plugin never came to hand the card over: ${error}`);
         });
-        signal(claude, "SIGSTOP");
+        await standsStill();
         stoppedAt = Date.now();
         rmSync(control, { force: true });
       }
@@ -107,6 +119,7 @@ async function cutAt(scenarios: Scenarios, dir: string, cut: Cut): Promise<strin
     } finally {
       rmSync(control, { force: true });
       signal(claude, "SIGCONT");
+      signal(tmux, "SIGCONT");
     }
     const wentOnAt = Date.now();
     let shown: string[] = [];
