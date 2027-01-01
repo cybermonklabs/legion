@@ -72,47 +72,48 @@ func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fit
 	defer context.AfterFunc(s.spaceWaits, end)()
 	for {
 		last := search.Err() != nil
-		fits, loads, err := s.makeSpace(ctx, search.Done(), room, charge)
-		if fits || err != nil || last || loads == nil {
+		fits, loads, closes, err := s.makeSpace(ctx, search.Done(), room, charge)
+		if fits || err != nil || last || loads == nil && closes == nil {
 			return fits, err
 		}
-		s.serviceSeams.runAwaitingLoads(room)
+		if loads != nil {
+			s.serviceSeams.runAwaitingLoads(room)
+		}
 		select {
 		case <-loads:
+		case <-closes:
 		case <-search.Done():
 		}
 	}
 }
 
-func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room string, charge int64) (fits bool, loads <-chan struct{}, err error) {
+func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room string, charge int64) (fits bool, loads, closes <-chan struct{}, err error) {
 	select {
 	case s.limitTurn <- struct{}{}:
 	default:
 		select {
 		case s.limitTurn <- struct{}{}:
 		case <-ended:
-			return s.lookForSpace(ctx, room, charge)
+			fits, loads, err = s.lookForSpace(ctx, room, charge)
+			return fits, loads, nil, err
 		}
 	}
 	defer func() { <-s.limitTurn }()
 	for {
 		if fits, _, err := s.lookForSpace(ctx, room, charge); fits || err != nil {
-			return fits, nil, err
+			return fits, nil, nil, err
 		}
-		if s.closeUnusedRoom() {
-			continue
-		}
-		closing, retiring := s.closingRoom()
-		if retiring == nil {
-			return s.lookForSpace(ctx, room, charge)
-		}
-		s.serviceSeams.runAwaitingRetirement(closing)
-		select {
-		case <-retiring.done:
-		case <-ended:
-			return s.lookForSpace(ctx, room, charge)
+		if !s.closeUnusedRoom() {
+			break
 		}
 	}
+	closing, retiring := s.closingRoom()
+	fits, loads, err = s.lookForSpace(ctx, room, charge)
+	if fits || err != nil || retiring == nil {
+		return fits, loads, nil, err
+	}
+	s.serviceSeams.runAwaitingRetirement(closing)
+	return false, loads, retiring.done, nil
 }
 
 func (s *Service) lookForSpace(ctx context.Context, room string, charge int64) (fits bool, loads <-chan struct{}, err error) {

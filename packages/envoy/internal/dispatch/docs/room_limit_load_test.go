@@ -25,7 +25,7 @@ import (
 )
 
 type loadingDocument struct {
-	id, other           string
+	id, other, third    string
 	beforeLoad, holding int64
 	page                <-chan openedSocket
 	waiting             <-chan struct{}
@@ -55,7 +55,7 @@ func holdFirstLoad(t *testing.T, service *Service, serverURL string, atEnd func(
 	}
 
 	loading, finish, waiting := make(chan struct{}, 1), make(chan struct{}), make(chan struct{}, 1)
-	document := loadingDocument{id: ids[0], other: ids[1], beforeLoad: beforeLoad, holding: holding, waiting: waiting}
+	document := loadingDocument{id: ids[0], other: ids[1], third: ids[2], beforeLoad: beforeLoad, holding: holding, waiting: waiting}
 	document.finish = sync.OnceFunc(func() { close(finish) })
 	testcleanup.Add(t, document.finish)
 	service.afterLoadDeletesRead = func(room string) {
@@ -231,6 +231,44 @@ func TestAWaitForALoadEnds(t *testing.T) {
 	}
 }
 
+func holdAClose(t *testing.T, service *Service, id string) (waiting <-chan struct{}, closed <-chan error, letClose func()) {
+	t.Helper()
+	waits, ended := make(chan struct{}, 1), make(chan error, 1)
+	service.awaitingRetirement = func(string) { signal(waits) }
+	closing, letClose := holdCloses(t, service)
+	go func() {
+		_, err := service.retireRoom(withRoomClose(context.Background()), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+		ended <- err
+	}()
+	testwait.Receive(t, "the unused document to start its close", closing)
+	return waits, ended, letClose
+}
+
+func TestAPageThatWaitsForACloseTakesTheSpaceOfALoad(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstanceOnClock(t, storetest.Open(t), nil, clocktest.New(time.Now()))
+	first := holdFirstLoad(t, service, server.URL, func(string) {})
+	openWithNoPage(t, service, first.third)
+	waiting, closed, letClose := holdAClose(t, service, first.third)
+	lowerLimit(service, first.beforeLoad+2*first.holding+first.holding/2)
+
+	second := dialSocketAsync(t, server.URL, first.other)
+	testwait.Receive(t, "the second page to wait for the close and the load", waiting)
+	first.finish()
+	if code := pageOutcome(t, "the second page's socket to open while the third document still closes", second); code != 0 {
+		t.Errorf("the second page's socket closed with %d, want an open document", code)
+	}
+	select {
+	case err := <-closed:
+		t.Errorf("the third document's close ended with %v before the page came in, so nothing here is tested", err)
+	default:
+	}
+	letClose()
+	if err := testwait.Receive(t, "the third document's close to end", closed); err != nil {
+		t.Errorf("close the third document: %v", err)
+	}
+}
+
 func TestAWaitForACloseEnds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -249,16 +287,8 @@ func TestAWaitForACloseEnds(t *testing.T) {
 			service.srv.RoomIdleTimeout = time.Hour
 			ids := denseDocuments(t, service, 2, 1)
 			charge := storedLogOf(t, service, ids[1]).charge()
-			waiting := make(chan struct{}, 1)
-			service.awaitingRetirement = func(string) { signal(waiting) }
 			openWithNoPage(t, service, ids[0])
-			closing, letClose := holdCloses(t, service)
-			closed := make(chan error, 1)
-			go func() {
-				_, err := service.retireRoom(withRoomClose(context.Background()), ids[0], func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
-				closed <- err
-			}()
-			testwait.Receive(t, "the unused document to start its close", closing)
+			waiting, closed, letClose := holdAClose(t, service, ids[0])
 
 			page, leave := context.WithCancel(t.Context())
 			defer leave()

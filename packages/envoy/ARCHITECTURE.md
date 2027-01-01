@@ -929,7 +929,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A load, a write and the end of a page count as uses, and a read of the open document does not.
   Where nothing unused is left, a page waits for a close that is under way, because that close gives its space back.
   If it still does not fit while another document loads, its page waits for that load too, because a loaded document is charged much less than one that is about to load.
-  Both waits together last at most 45 seconds (`loadWait`).
+  It looks again when the first of them ends, and waits at most 45 seconds in all (`loadWait`).
   If there is no space then, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
   Once the server stops, a page that waits gets its 503 at once and starts no load (`EndWaitsForSpace`), because the stop waits for it.
 

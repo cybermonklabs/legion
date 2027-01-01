@@ -265,21 +265,8 @@ func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
 	ids := denseDocuments(t, service, 2, 1)
-	closing, waiting, resume := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
-	finishClose := sync.OnceFunc(func() { close(resume) })
-	testcleanup.Add(t, finishClose)
-	service.afterRetireReserved = func(string) {
-		signal(closing)
-		<-resume
-	}
-	service.awaitingRetirement = func(string) { signal(waiting) }
 	openWithNoPage(t, service, ids[0])
-	closed := make(chan error, 1)
-	go func() {
-		_, err := service.retireRoom(withRoomClose(context.Background()), ids[0], func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
-		closed <- err
-	}()
-	testwait.Receive(t, "the unused document to start its close", closing)
+	waiting, closed, letClose := holdAClose(t, service, ids[0])
 
 	page := dialSocketAsync(t, server.URL, ids[1])
 	testwait.UntilBeforeAnswer(t, "the page of the other document to wait for the close", "the page", page, func() (bool, bool) {
@@ -290,7 +277,7 @@ func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
 			return false, false
 		}
 	})
-	finishClose()
+	letClose()
 	if err := testwait.Receive(t, "the close to end", closed); err != nil {
 		t.Fatalf("close the unused document: %v", err)
 	}
