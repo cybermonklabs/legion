@@ -5,7 +5,16 @@ import {
   encodeRoleLeaseRead,
 } from "@legion/contracts/envoy-native";
 import { MINUTE, OTHER_SESSION, REVIEWER } from "../../test/native/role-bench";
-import { free, held, heldWithOpen, isKept, newBench, takeOver } from "../../test/native/role-cases";
+import {
+  free,
+  held,
+  heldWithOpen,
+  idle,
+  isKept,
+  newBench,
+  takeOver,
+  told,
+} from "../../test/native/role-cases";
 
 for (const asks of ["heartbeat", "host"] as const) {
   test(`K22: the ${asks} reads a lease beside a thirty-minute claim pause`, async () => {
@@ -85,6 +94,21 @@ for (const isForced of [false, true]) {
     expect(bench.hears()).toContain("reviewer held");
   });
 }
+
+test("K25, fourth run: the look for a claim by force is told to wait two minutes and gives no epoch, and no claim goes before a look has named the holder", async () => {
+  const bench = await idle();
+  const other = bench.service.give("reviewer", OTHER_SESSION);
+  bench.service.plan("read", told(120));
+  bench.program.mail.take(REVIEWER);
+  await bench.run(119);
+  expect([bench.asked("claim", "read"), bench.hears()]).toEqual([["read reviewer"], []]);
+  await bench.run(MINUTE);
+  expect(bench.hears()).toContain(`reviewer lost to ${OTHER_SESSION}`);
+  bench.program.mail.take(REVIEWER, other.epoch);
+  await bench.run(1);
+  expect(bench.asked("claim")).toEqual([`claim reviewer hard seen ${other.epoch}`]);
+  expect(isKept(bench)).toBe(true);
+});
 
 test("rule 5: a page is told to wait a minute just after its hold has ended, and the page of the next hold waits as long", async () => {
   const bench = await held();
