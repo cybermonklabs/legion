@@ -5,9 +5,11 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,198 @@ func boundRun(a fanouttest.Arrangement) Result {
 
 func ledBy(server string) *fanouttest.Leads {
 	return &fanouttest.Leads{Streams: map[string]fanouttest.Lead{bus.Stream: {Leader: server}, native.MailboxStream: {Leader: server}}}
+}
+
+func onTwoSets(r *Result) {
+	log := &Servers{OfLog: true, SyncAlways: true, Apart: r.Servers.Apart, Wait: r.Servers.Wait, Disks: slices.Clone(r.Servers.Disks), Members: make([]fanouttest.MemberAbout, 3)}
+	of := func(stream, leader string) *fanouttest.Leads {
+		return &fanouttest.Leads{On: []string{stream}, Streams: map[string]fanouttest.Lead{stream: {Leader: leader}}}
+	}
+	log.Leads = &LeadRecord{Play: of(bus.Stream, "log-n2"), Window: of(bus.Stream, "log-n2"), End: of(bus.Stream, "log-n2")}
+	r.Servers.Leads = &LeadRecord{Server: "n1", Play: of(native.MailboxStream, "n1"), Window: of(native.MailboxStream, "n1"), End: of(native.MailboxStream, "n1")}
+	for i := range log.Members {
+		r.Limits.Cores["nats "+log.name(i)], r.Limits.Procs["nats "+log.name(i)] = "0-7", fanouttest.Procs{GOMAXPROCS: 8, Visible: 8}
+	}
+	r.LogServers = log
+}
+
+func TestSettleCountsTheLogsOwnServers(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		spoil func(*Result)
+		want  string
+		names string
+	}{
+		{"two sets that kept every bar", func(*Result) {}, Passed, ""},
+		{"a log's server that does not sync each write", func(r *Result) { r.LogServers.SyncAlways = false }, NoResult, "that the log's servers sync each write"},
+		{"a log whose leader does not wait", func(r *Result) { r.LogServers.Wait.Entries = 0 }, NoResult, "that the log's servers' leaders wait"},
+		{"a log's server without its cores", func(r *Result) { delete(r.Limits.Cores, "nats log-n3") }, NoResult, "nats log-n3"},
+		{"a log's server that ended", func(r *Result) { r.LogServers.Ended = []string{"log-n2: exit status 1"} }, Missed, "log-n2: exit status 1"},
+		{"messages stored late with room", func(r *Result) { r.Judged.LoggedLate = "the log stored 9 of 100 messages late" }, NoResult, "the log stored 9"},
+		{"messages stored late with room, for the second time in the window", func(r *Result) {
+			r.Judged.LoggedLate, r.Repeated = "the log stored 9 of 100 messages late", true
+		}, NoResult, "the log stored 9"},
+		{"messages stored late with room, and a bar missed from when the log stored them", func(r *Result) {
+			r.Judged.LoggedLate, r.Judged.Failures = "the log stored 9 of 100 messages late", []string{"slice 1 was late"}
+		}, Missed, "slice 1 was late"},
+		{"messages stored late with room, and a bar missed only from when they were ready to be sent", func(r *Result) {
+			r.Judged.LoggedLate, r.Judged.FailuresFromSent = "the log stored 9 of 100 messages late", []string{"slice 1 was late"}
+		}, NoResult, "the log stored 9"},
+		{"a lead of the log that moved", func(r *Result) {
+			r.LogServers.Leads.End = &fanouttest.Leads{On: []string{bus.Stream}, Streams: map[string]fanouttest.Lead{bus.Stream: {Leader: "log-n1"}}}
+		}, Passed, ""},
+		{"a lead of the mailboxes that moved", func(r *Result) {
+			r.Servers.Leads.End = &fanouttest.Leads{On: []string{native.MailboxStream}, Streams: map[string]fanouttest.Lead{native.MailboxStream: {Leader: "n2"}}}
+		}, NoResult, "during the play the lead of"},
+		{"a log's disk that nobody watched in the window", func(r *Result) { r.LogServers.Disks[2] = fanouttest.DiskTimes{} }, NoResult, "what log-n3's disk did in the window"},
+		{"a log whose leader nobody read after the play", func(r *Result) { r.LogServers.Leads.End = nil }, NoResult, "who led the log's stream after the replica's end"},
+		{"a log's machine without its CPU in a minute", func(r *Result) {
+			r.Servers.Apart, r.LogServers.Apart, r.Servers.Clocks = true, true, make([]fanouttest.ClockReading, 1)
+			r.LogServers.Members, r.LogServers.MemberMinutes = r.LogServers.Members[:1], [][]fanouttest.MinuteUse{{{}}}
+		}, NoResult, "the machine of log-n1's CPU in 1 of the window's 2 minutes"},
+	} {
+		r := boundRun(measuredArrangement)
+		onTwoSets(&r)
+		c.spoil(&r)
+		err := r.Settle(runProcesses)
+		if said := strings.Join(slices.Concat(r.NoResult, r.Failures), "; "); r.Outcome != c.want || (err == nil) != (c.want == Passed) || !strings.Contains(said, c.names) {
+			t.Errorf("%s: outcome %q with error %v for %q, want %q for %q", c.name, r.Outcome, err, said, c.want, c.names)
+		}
+	}
+}
+
+func TestAPassOfTheOneSetNeedsItsOldBlocksRead(t *testing.T) {
+	a := measuredArrangement
+	a.OldBlocks = true
+	for _, c := range []struct {
+		name     string
+		filling  *fanouttest.FillRecord
+		failures []string
+		want     string
+		names    string
+	}{
+		{"half of the blocks", &fanouttest.FillRecord{OldBlocks: 40, OldBlocksRead: new(20)}, nil, Passed, ""},
+		{"fewer than half", &fanouttest.FillRecord{OldBlocks: 40, OldBlocksRead: new(19)}, nil, NoResult, "19 of the 40 old blocks"},
+		{"fewer than half, and a missed bar", &fanouttest.FillRecord{OldBlocks: 40, OldBlocksRead: new(19)}, []string{"slice 1 was late"}, Missed, "slice 1 was late"},
+		{"no block that a quiet copy needs", &fanouttest.FillRecord{OldBlocksRead: new(0)}, nil, NoResult, "0 of the 0 old blocks"},
+		{"blocks that nobody read", &fanouttest.FillRecord{OldBlocks: 40}, nil, NoResult, "how many of the old blocks"},
+		{"empty mailboxes", nil, nil, NoResult, "how many of the old blocks"},
+	} {
+		r := boundRun(a)
+		r.Filling, r.Judged.Failures = c.filling, c.failures
+		err := r.Settle(runProcesses)
+		if said := strings.Join(slices.Concat(r.NoResult, r.Failures), "; "); r.Outcome != c.want || (err == nil) != (c.want == Passed) || !strings.Contains(said, c.names) {
+			t.Errorf("%s: outcome %q with error %v for %q, want %q for %q", c.name, r.Outcome, err, said, c.want, c.names)
+		}
+	}
+}
+
+func TestABuildWithoutTheLeadersWaitIsTakenOnlyWhereTheRunAllowsIt(t *testing.T) {
+	lacks, other := fmt.Errorf("%w: 500 messages made 400 entries", fanouttest.ErrNoLeaderWait), errors.New("no answer")
+	for _, c := range []struct {
+		name    string
+		allowed bool
+		refused error
+		want    string
+	}{
+		{"a build that waits", false, nil, ""},
+		{"a build without the wait", false, lacks, "500 messages made 400 entries"},
+		{"a build without the wait, which the run allows", true, lacks, ""},
+		{"a build that waits, in a run that was told that it does not", true, nil, "leaders do not wait, and they do"},
+		{"servers that could not be asked, in a run that allows it", true, other, "no answer"},
+	} {
+		s := Servers{Lacks: Lacks{LeaderWait: c.allowed}}
+		if err := s.judgeWait(c.refused); (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	r := boundRun(measuredArrangement)
+	r.Servers.Lacks = Lacks{LeaderWait: true, NewestNumbers: true}
+	if err := r.Settle(runProcesses); err != nil {
+		t.Errorf("a run on such a build that met every bar: %v, want a pass", err)
+	}
+	const says = "the build of n1 to n3 has no wait of the leader between two entries and keeps no newest numbers in memory, which this run was told to allow\n"
+	if summary := Summarize(r); !strings.Contains(summary, says) {
+		t.Errorf("the summary lacks %q:\n%s", says, summary)
+	}
+	record, err := json.Marshal(r.Servers)
+	if err != nil || !strings.Contains(string(record), `"lacks":{"leader_wait":true,"newest_numbers":true}`) {
+		t.Errorf("the record does not say what the build lacks: %s, %v", record, err)
+	}
+}
+
+func TestARunWithSlowedServersHasToShowThemSlowTwice(t *testing.T) {
+	of := func(medians ...float64) (times []fanouttest.SyncTimes) {
+		for _, median := range medians {
+			times = append(times, fanouttest.SyncTimes{Syncs: 1200, Median: median})
+		}
+		return times
+	}
+	for _, c := range []struct {
+		name  string
+		spoil func(*Slowed)
+		names string
+	}{
+		{"both followers slow at both times", func(*Slowed) {}, ""},
+		{"one of them fast before the first message", func(s *Slowed) { s.Before = of(0.005, 0.001, 0.0038) }, "the synced writes of n3 took at least 3.9ms before the first message"},
+		{"both fast after the window", func(s *Slowed) { s.After = of(0.001, 0.001, 0.001) }, "the synced writes of n1 and n3 took at least 3.9ms after the window"},
+		{"disks that nobody timed after the window", func(s *Slowed) { s.After = nil }, "the synced writes of n1 and n3 took at least 3.9ms after the window"},
+	} {
+		r := boundRun(measuredArrangement)
+		r.Servers.Slowed = &Slowed{Servers: []string{"n1", "n3"}, By: 3900 * time.Microsecond, From: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC), Before: of(0.005, 0.001, 0.0039), After: of(0.005, 0.001, 0.005)}
+		c.spoil(r.Servers.Slowed)
+		err := r.Settle(runProcesses)
+		if said := strings.Join(r.NoResult, "; "); (err == nil) != (c.names == "") || (r.Outcome == Passed) != (c.names == "") || !strings.Contains(said, c.names) {
+			t.Errorf("%s: outcome %q with %v for %q, want %q", c.name, r.Outcome, err, said, c.names)
+		}
+		if summary := Summarize(r); !strings.Contains(summary, "SLOWED ON PURPOSE: n1 and n3, whose synced writes each waited 3.9ms before they started, from 12:00:00 until the run's end\n") {
+			t.Errorf("%s: the summary does not say which servers were slowed:\n%s", c.name, summary)
+		}
+	}
+	never := boundRun(measuredArrangement)
+	never.Servers.Slowed = &Slowed{Servers: []string{"n1"}, By: time.Millisecond}
+	if summary := Summarize(never); strings.Contains(summary, "SLOWED") || !strings.Contains(summary, "n1: to be slowed by 1ms, which never began\n") {
+		t.Errorf("the summary of a run that slowed no server:\n%s", summary)
+	}
+}
+
+func TestTheSummaryShowsBothSetsApart(t *testing.T) {
+	r := boundRun(measuredArrangement)
+	r.Servers.Use = []fanouttest.PlaceUse{{Process: fanouttest.ProcessUse{Process: "loader"}}, {Process: fanouttest.ProcessUse{Process: "n1"}}}
+	r.Servers.Versions = []string{"nats-server v2, git commit a"}
+	r.Servers.Members = []fanouttest.MemberAbout{{Machine: "1", Program: fanouttest.File{SHA256: "one sum"}}}
+	r.Servers.Before = []fanouttest.SteadyWindow{{Disks: make([]fanouttest.SyncTimes, 3), LogDisks: []fanouttest.SyncTimes{{Syncs: 60, Median: 0.009, P99: 0.02}}}}
+	before, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(before), "log_servers") || strings.Contains(string(before), "of_log") {
+		t.Errorf("the record of one set names two: %v", err)
+	}
+	onTwoSets(&r)
+	r.LogServers.Versions = []string{"nats-server v2, git commit b"}
+	r.LogServers.Members[0] = fanouttest.MemberAbout{Machine: "2", Program: fanouttest.File{SHA256: "another sum"}}
+	r.LogServers.Use = []fanouttest.PlaceUse{{Process: fanouttest.ProcessUse{Process: "loader"}}, {Process: fanouttest.ProcessUse{Process: "log-n1", PeakCores: 4}}}
+	r.LogServers.ReadBytes, r.LogServers.StartsRead, r.Servers.StartsRead = []int64{3 << 20}, true, true
+	r.ServerCores, r.ServerCoresHigh = 5, 3
+	_ = r.Settle(runProcesses)
+	summary := Summarize(r)
+	for _, want := range []string{
+		"TWO SETS OF SERVERS: the log stands on log-n1 to log-n3, the mailboxes and fan-out's bucket on n1 to n3\n",
+		"log-n1: ", "git commit b, its program's sha256 another sum",
+		"servers: nats-server v2, git commit a; sync always true",
+		"the log's servers: nats-server v2, git commit b; sync always true",
+		"who led the log's stream, no server was to lead it:", "who led the streams, n1 was to lead them all:",
+		"read from the disk in the window: log-n1's process 3.0 MiB",
+		"A SERVER ABOVE 3 CORES IN ITS BUSIEST SECOND: log-n1 4.00\n",
+		"no server restarted between its start and the end of the run",
+		"disk of log-n2 in the window:", "all of the log's servers' disks together:",
+		"on the log's servers, of which nothing was wanted: median 9.00 ms, p99 20.00 ms over 60",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary lacks %q:\n%s", want, summary)
+		}
+	}
+	if n := strings.Count(summary, "  loader "); n != 1 {
+		t.Errorf("the summary shows the loader's use %d times, want once:\n%s", n, summary)
+	}
 }
 
 func TestSettleGivesEachRunItsOutcome(t *testing.T) {
