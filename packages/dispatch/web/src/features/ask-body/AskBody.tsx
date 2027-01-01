@@ -1251,12 +1251,22 @@ export function AskBody({
             >
               {documents}
             </div>,
+            (threadQuery.data?.replies ?? []).length === 0 ? null : (
+              <div className="mt-4 border-page-hair border-t" key="fault" />
+            ),
             inFoot ? turnRegion : null,
             heldForm,
           ]
         : answerFirst && !inFoot
           ? [heldForm, threadBlock]
-          : [threadBlock, inFoot ? turnRegion : null, heldForm]}
+          : [
+              threadBlock,
+              (threadQuery.data?.replies ?? []).length === 0 ? null : (
+                <div className="mt-4 border-page-hair border-t" key="fault" />
+              ),
+              inFoot ? turnRegion : null,
+              heldForm,
+            ]}
       {menu.overlays}
     </>
   );

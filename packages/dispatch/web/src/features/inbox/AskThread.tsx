@@ -626,7 +626,7 @@ export function AskThread({
   return (
     <section
       aria-label="Replies"
-      className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
+      className={ruled ? `mt-4 space-y-3 border-t pt-4 pb-[60vh] ${borderDefault}` : "space-y-3"}
       data-ask-thread=""
       data-ask-thread-ruled={ruled ? "" : undefined}
       data-testid={`thread-${ask.id}`}

@@ -15,7 +15,7 @@ function PaneScroller({ children, pane }: { children: ReactNode; pane: PaneScrol
   return (
     <section
       aria-label="Question body"
-      className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset ${CARD_SCROLLER_CORNERS} ${focusVisibleRing}`}
+      className={`min-h-0 flex-1 overflow-y-auto [overflow-anchor:none] outline-none focus-visible:ring-2 focus-visible:ring-inset ${CARD_SCROLLER_CORNERS} ${focusVisibleRing}`}
       data-inbox-pane-scroller=""
       data-testid="inbox-pane-scroller"
       ref={scroller}
