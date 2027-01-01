@@ -1,7 +1,6 @@
 package conversations
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 
@@ -75,12 +74,6 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
-		if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-			asof.LeaveOut(r.Context(), "/items", "/total")
-			core.WriteJSON(w, http.StatusOK, sessionAnswersV2{SessionID: session, From: from, To: query.To,
-				Page: core.Page[displaymodel.SessionAnswerWithTrees]{Limit: query.Limit, Offset: query.Offset}})
-			return
-		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

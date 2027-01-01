@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Server) eventLogEnd(ctx context.Context) (int64, error) {
-	through, err := s.SinceHorizon(asof.WithoutCut(ctx), core.ReferencesSinceWait)
+	through, _, err := s.SinceHorizon(asof.WithoutCut(ctx), core.ReferencesSinceWait)
 	if err != nil {
 		return 0, err
 	}
