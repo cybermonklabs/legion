@@ -45,6 +45,7 @@ type leftIssue struct {
 	failed            bool
 	finishedUncounted bool
 	leftUncounted     bool
+	readmitted        leftReadmission
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -96,6 +97,7 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	r.on(created.Key)
 	r.specs[created.Key] = spec
 	r.seedLeft(created, spec)
+	r.seedReadmission()
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
