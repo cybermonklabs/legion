@@ -80,7 +80,7 @@ When the caller asks for architecture review alone, check items 9 and 10 and the
    Report a blocking defect that you notice elsewhere, but do not search for one.
    Keep each earlier blocker the revision does not close.
    Treat a blocker as closed when the decider settles it, even without a plan revision.
-   Use the caller's brief to identify the decider: the issue's architect or the owner above the sub-owner for their part.
+   Use the caller's brief to identify the decider: the issue's architect or, for a part of a plan, the agent that gave out that part.
 3. **Identify a round with no progress.** A repair round makes no progress if it closes no earlier blocker and finds no unreported blocker.
    In each repeated blocker's entry, explain why it survived the repair.
    Tell the author to change how they address the cause before starting another round.

@@ -142,7 +142,7 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
 	}
-	inputs, ready := w.generatedInputs(duty)
+	inputs, ready := w.generatedInputs(duty, false)
 	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
 		return true
 	}
@@ -209,7 +209,12 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 
 // IsGeneratedRetro reports whether the attempt is for a generated retro.
 func IsGeneratedRetro(a *TaskAttempt) bool {
-	task, generated := generatedTaskOf(a.TaskKey)
+	return GeneratedRetro(a.TaskKey)
+}
+
+// GeneratedRetro reports whether key names a generated retrospective task.
+func GeneratedRetro(key string) bool {
+	task, generated := generatedTaskOf(key)
 	return generated && task.role == generatedRetro
 }
 
@@ -290,15 +295,34 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
+func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
+	repo, number := a.Definition.Repository, a.Definition.PullRequest
+	producer := w.MergeProducer(repo, number)
+	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(repo, number)
+}
+
 // ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
 // the report of the producer whose result binds that pull request (MergeProducer): the head is the
-// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
-// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
-// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
-// no report, no head is approved.
+// reported commit, or a merge of main that carries the report. A converted merger launches at a
+// head other than its latest launch's only when this holds. With no producer, or with more than
+// one, no moved head is approved; the merger's first launch, and a launch at the head that its
+// latest launch had, need no approval.
 func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
 	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
+func (w *TaskWorkflow) producerTakenAgain(repo string, number int) bool {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if !w.resultBindsPull(a, repo, number) {
+			continue
+		}
+		if result := w.TaskResultAttempt(w.Slot(a.TaskKey)); result == nil || result.ID != a.ID && !result.PassStands {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
@@ -306,7 +330,7 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
 }
 
-func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
 	if source == nil || !source.PassStands && !source.Delivered {
 		return nil, false
@@ -319,6 +343,13 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		return inputs, duty.role == generatedRetro
 	}
 	pull := w.ReportedPull(source)
+	if pull == nil && replayMerger {
+		pull = w.DeliveryPull(source)
+	}
+	replayUnreadPull := pull == nil && replayMerger
+	if replayUnreadPull {
+		pull = w.ReportedPullObservation(source)
+	}
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
@@ -337,7 +368,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
+		if a == nil || !a.PassStands || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
 		if pull != nil && !w.pullHoldsReport(pull, a.Report) {

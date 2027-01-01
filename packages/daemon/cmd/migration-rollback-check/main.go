@@ -25,11 +25,11 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
-	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
-	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
+	records := flag.Bool("records", false, "check only the accepted-migration records; with --release, against the previous release and the candidate")
+	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record fails the check when the candidate lacks its exact bytes or the previous release already has its file")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
-		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] CANDIDATE")
+		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] PREVIOUS_RELEASE CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -38,11 +38,11 @@ func main() {
 		return
 	}
 	if *records {
-		if flag.NArg() != 1 || *replay || *apply != "" {
+		if flag.NArg() != 2 || *replay || *apply != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
-		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0), flag.Arg(1), *release))
 		return
 	}
 	if flag.NArg() != 2 || *apply != "" || *release {
