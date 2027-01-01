@@ -685,18 +685,15 @@ The results routes report failures they encounter when they read CI, regardless 
 A reset of the event log publishes no state again: until a check's next event, only a change of its
 state counts as a change.
 
-A release of Dispatch that withheld the event still stored
-each state, and the first start of a release that appends it publishes one event for each of
-those stored states. None of them is a change anybody made then, so each such event carries
-`quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
-check ended at the head carries `quiet: true` the same way where the check held no state at the
-head, as each check of a push's new head does and as a check a version of the Verification
-document adds does at each open head, or where the check already held a state of no result there:
-it tells a session of no change it can act on. A state of no result that replaces a pass, a fail
-or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
-`cancelled`), is not quiet. The `yes` of a check new at a head that already holds states, as a
-check a version of the Verification document adds is, carries `quiet: true` too, since a check
+Some `check.state_changed` events carry `quiet: true` in the payload and the envelope, and a session
+subscribed to the issue's topic is not shown them. A check's state of no result (`state: no`,
+`reason: no_result`) before any CI run of the check ended at the head is quiet where the check
+held no state at the head, as each check of a push's new head does and as a check a version of the
+Verification document adds does at each open head, or where the check already held a state of no
+result there: it tells a session of no change it can act on. A state of no result that replaces a
+pass, a fail or `unknown`, or that follows a CI run that ended proving nothing (`neutral`,
+`skipped`, `cancelled`), is not quiet. The `yes` of a check new at a head that already holds states,
+as a check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.

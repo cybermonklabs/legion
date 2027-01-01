@@ -1873,18 +1873,6 @@ go_binary(
     race = "off",
 )
 
-_RANK_CUTOVER_STAMP = "6648664866486648664866486648664866486648"
-
-# keep
-go_binary(
-    name = "dispatch_test_rank_cutover",
-    basename = "dispatch",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
-)
-
 dispatch_tree_build(
     name = "dispatch_current_build",
     blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -1927,25 +1915,12 @@ _CURRENT_ENV = {
             ],
             "command": "envoy-dispatch",
         },
-        {
-            "binaries": [{
-                "flags": [
-                    "-tags",
-                    SERVER_TAG,
-                    "-ldflags",
-                    "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
-                ],
-                "path": "$(rlocationpath :dispatch_test_rank_cutover)",
-            }],
-            "command": "envoy-dispatch-rank-cutover",
-        },
     ]),
 }
 
 _CURRENT_DATA = [
     "//packages/envoy/cmd/dispatch-seed",
     ":dispatch_test_current",
-    ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
 ]
 

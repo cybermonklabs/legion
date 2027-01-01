@@ -1802,11 +1802,10 @@ Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets 
 
 ## Migrations
 
-**Before this version's migrations first run on a database that a release before `legion-envoy-v51.5.9` created, run the query on the one-time fills below, and go on only when it answers `0`.**
-They run in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
-They drop the tables that record the fills, and after that no release can finish a fill.
-
-**Before this version first runs on a database that a release before `legion-envoy-v79.6.0` last served, and on which the one-time work listed below is not done yet, run `legion-envoy-v79.6.0` until it is done.**
+**Before this version first runs on a database that a release before `legion-envoy-v79.6.0` created, take the steps below that start at "To upgrade an existing database", in their order.**
+It first runs there in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
+`legion-envoy-v79.6.0` finishes one-time work that this version does not do.
+Its own migrations drop the tables of the older one-time fills, which only an earlier release can finish, so those fills come first.
 
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
@@ -1873,60 +1872,76 @@ The `owed index build` job below waits for its builds' locks with the longest bo
 If a lock holder outlasts the attempts of any other migration, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
-A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
-Before you upgrade any other database that still has those tables, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)): its next pass replaces an older release with the newest image, which drops the tables even while the fills are unfinished.
-Then take a backup of the database and run the query on it.
-If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
-After that, upgrade, or start the auto-deployer's service again, which does it for you.
-Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
-A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
-That release, like every later one before this version, also gives the asks and followers of older releases their nodes before it serves.
-This version no longer does.
-A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
-A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once this version's migrations have dropped them.
-Stop that release before this version's migrations run, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
-The migration that drops the tables does not check the fills.
-If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade, with the restore steps below.
+**To upgrade an existing database** that a release before `legion-envoy-v79.6.0` created, take these steps in order.
+A database that `legion-envoy-v79.6.0` or a later release created needs none of them.
+This version does none of the work that they finish, and reads what that work wrote as complete.
 
-```sql
-select (select count(*) from session_titles_backfill)
-     + (select count(*) from issue_sessions_fill)
-     + case when exists (select from document_search_backfill where done) then 0 else 1 end
-     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
-     + case when exists (select from search_items_fill where done) then 0 else 1 end
-     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
-     + case when exists (select from priority_members_fill where done) then 0 else 1 end
-     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
-     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
-     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
-```
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 5.
+   Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
-Otherwise searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
-`GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
-With `priority=` it leaves that issue out.
+2. Take a backup of the database.
 
-This version also reads what the following one-time work of earlier releases wrote as complete, and does none of it.
-`legion-envoy-v79.6.0` does it, as does each later release before this version:
+3. Finish the ten one-time fills of older releases, by the release that last migrated the database:
 
-- its `envoy-dispatch migrate`, or with the step off its start, writes the newest event of each issue, the version count of each document, and the rows of each person's answers and replies;
-- its servers queue the search words of each title, document name and slug that holds a `/`, once every running server serves that release;
-- its servers pin the content hash of each review, and send the event of each check state that no event carried.
+   - **Before `legion-envoy-v51.1.1`:** run `legion-envoy-v51.1.1` on the database, and go on only when the query below answers `0`.
+     That release also gives the asks and followers of older releases their nodes before it serves, which `legion-envoy-v79.6.0` does not.
 
-A database that `legion-envoy-v79.6.0` or a later release created needs none of it.
-Any other database first takes the steps for the ten fills above, where they apply, and then `legion-envoy-v79.6.0` on every server.
-Keep the auto-deployer's service, where one runs, stopped until the work is done, because its next pass installs the newest image.
-The work is done once each server answers `/readyz` with `200`, `/healthz` names that release's commit as `fleet_commit`, and this query answers `0`:
+   - **From `legion-envoy-v51.1.1` up to, but not including, `legion-envoy-v59.0.0`:** run the query.
+     If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does.
 
-```sql
-select (select count(*) from artifact_reviews
-         where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null)
-     + (select count(*) from check_states where event_seq = 0)
-     + (select count(*) from check_state_sets where event_seq = 0)
-     + case when exists (select from release_pass_receipts where pass = 'search-names-split-at-slash') then 0 else 1 end as unfinished;
-```
+   - **`legion-envoy-v59.0.0` or later:** go to step 4.
+     The tables of the fills are gone, so the query fails, and `schema_migrations` holds the version `20261228100954`, which dropped them.
 
-Otherwise `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
+   A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query answers.
+
+   ```sql
+   select (select count(*) from session_titles_backfill)
+        + (select count(*) from issue_sessions_fill)
+        + case when exists (select from document_search_backfill where done) then 0 else 1 end
+        + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+        + case when exists (select from search_items_fill where done) then 0 else 1 end
+        + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+        + case when exists (select from priority_members_fill where done) then 0 else 1 end
+        + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+        + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+        + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
+   ```
+
+   A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
+   `legion-envoy-v51.1.1` starts with or without `pg_textsearch`.
+   Give it only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
+
+   The migration that drops the tables does not check the fills.
+   If it has already run on unfinished fills, no release can finish them there: go back to the backup from before that upgrade, with the restore steps below.
+   Without the fills, searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
+   `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
+   With `priority=` it leaves that issue out.
+
+4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
+   Where a later release, but still one before this version, last served the database, run that release in its place: it does the same work.
+
+   Stop a release before `legion-envoy-v51.5.9`, such as `legion-envoy-v51.1.1`, before the migrations of `legion-envoy-v79.6.0` run, or roll out `legion-envoy-v51.5.9` in between.
+   The older release still reads the tables of the fills, so its searches can fail once they are dropped; `legion-envoy-v51.5.9` reads none of them and keeps them.
+
+   The work is this:
+
+   - its `envoy-dispatch migrate`, or with the step off its start, writes the newest event of each issue, the version count of each document, and the rows of each person's answers and replies;
+   - its servers queue the search words of each title, document name and slug that holds a `/`, once every running server serves that release;
+   - its servers pin the content hash of each review, and send the event of each check state that no event carried.
+
+   It is done once each server answers `/readyz` with `200`, `/healthz` names the commit of the release that serves as `fleet_commit`, and this query answers `0`:
+
+   ```sql
+   select (select count(*) from artifact_reviews
+            where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null)
+        + (select count(*) from check_states where event_seq = 0)
+        + (select count(*) from check_state_sets where event_seq = 0)
+        + case when exists (select from release_pass_receipts where pass = 'search-names-split-at-slash') then 0 else 1 end as unfinished;
+   ```
+
+   Without it, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
+
+5. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
@@ -1983,6 +1998,7 @@ A login that may not make roles, such as the one the AWS bootstrap makes, stops 
 **After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
 The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
 Stop the auto-deployer's service, which starts Dispatch as soon as a newer image is published, then every Dispatch process, and start none of them before step 7.
+The release that you start next is the first one that the upgrade steps above have you run on the restored database, or this version where they have you run none.
 An email can hold a `'`: write it twice in the SQL statements below, and as `'\''` in the command of step 5.
 
 A backup from before the migration `20261201141645_project_rank_order` lacks a table that these steps use, and an older one lacks more.
@@ -2071,8 +2087,9 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
 6. Run the query of step 1 on the restored database again, and check that nobody sees more than before the restore.
    Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
 
-7. Start Dispatch, then the auto-deployer's service.
-   Where you start `legion-envoy-v51.1.1`, start that service only once [the query on the one-time fills](#migrations) answers `0`.
+7. Start Dispatch from the release that you start next.
+   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step, once the query on the work of `legion-envoy-v79.6.0` answers `0`.
+   Otherwise start that service now.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
@@ -2107,7 +2124,7 @@ select priority_members_recompute(array(select key from issues), null, false);
 While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
 **Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand,** as step 4 after a restore says.
-If the restored database still has the tables of the one-time fills, run the query above on it before you choose the release, and where it does not answer `0`, start `legion-envoy-v51.1.1` first, as above.
+The upgrade steps above say which release to start first on it.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.

@@ -147,7 +147,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: false,
 		},
 		{
-			name:  "a check state of the backlog",
+			name:  "a check state marked quiet",
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
 			quiet: true,
 		},

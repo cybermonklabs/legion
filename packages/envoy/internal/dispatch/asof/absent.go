@@ -22,8 +22,8 @@ import (
 // display trees; the snippet of an ask hit,
 // SearchFields), the route's status reason of an ask's reach (RouteReachFields), each reply of an
 // ask's thread (CommentFields), the documents of an approval request in the inbox (AskFields), the
-// content hash of a document's latest review and its source where the fill at boot pinned the
-// review with no event (DocumentFields), the place of an anchored block, and of the blocks that
+// content hash of a document's latest review and its source where the review took the hash after
+// its insert with no event (DocumentFields), the place of an anchored block, and of the blocks that
 // the text route gives, the anchored counts and the ids of a table's rows and cells, which the
 // block routes leave out too (BlockFields), whether a result counts where that depends on the
 // current deploy or workflow (not_counted, ReasonResultQualification), the repository that a
@@ -84,7 +84,7 @@ const (
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
+	reasonReviewHashFill = "A fill in an earlier release pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.
 	ReasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
@@ -232,7 +232,8 @@ func RouteReachFields(prefix string) []AbsentField {
 
 // DocumentFields are the fields of a document at prefix: the documents of the approval request
 // that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives.
+// which a review whose source is backfill took after its insert with no event and no record of
+// the time.
 func DocumentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
