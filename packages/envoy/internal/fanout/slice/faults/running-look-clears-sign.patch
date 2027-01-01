@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -88,7 +88,7 @@
+@@ -86,7 +86,7 @@
  	}
  	c.watching = true
  	p, at := c.front.place(), c.front.m
@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/inter
  	c.workers.Add(1)
  	go func() {
  		defer c.workers.Done()
-@@ -96,7 +96,6 @@
+@@ -94,7 +94,6 @@
  		defer cancel()
  		found := c.lookAgain(ctx, placed, stood)
  		c.r.queue.put(func() {

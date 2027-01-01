@@ -42,6 +42,15 @@ type endedMark struct {
 	last    uint64
 }
 
+// settledLeader gives the lead of the log as older than it is, since a test's servers have only just chosen it.
+type settledLeader struct{ *look.StreamLeader }
+
+func (l settledLeader) Leader(ctx context.Context) (look.Leadership, error) {
+	lead, err := l.StreamLeader.Leader(ctx)
+	lead.Since -= int64(2 * look.LeadSettles)
+	return lead, err
+}
+
 type watchedRun struct {
 	*state.State
 	*slice.Runner
@@ -84,6 +93,8 @@ func newWatchedRun(r *liveRig, n, marks int) *watchedRun {
 	return w
 }
 
+func (w *watchedRun) PlaceWritten(context.Context, int) (time.Time, error) { return time.Now(), nil }
+
 func (w *watchedRun) markStands(r *liveRig, session string, mark native.FanoutBehind) {
 	r.t.Helper()
 	w.start.Behind[session] = mark
@@ -111,7 +122,7 @@ func (w *watchedRun) passes(r *liveRig, cfg Config, window int) *Pass {
 		cancel()
 		_ = writer.Close(ended)
 	})
-	leader, copies := look.NewStreamLeader(r.js, bus.Stream), look.NewStreamLeader(r.js, native.MailboxStream)
+	leader, copies := settledLeader{look.NewStreamLeader(r.js, bus.Stream)}, look.NewStreamLeader(r.js, native.MailboxStream)
 	w.Runner = slice.New(slice.Config{Slice: cfg.Slice, RecordsID: fanouttest.FixtureRecordsID}, slice.Dependencies{
 		Log: r.js, Mailboxes: r.js, State: w, Writer: watchedWriter{writer, w}, Lists: originLists{}, Visible: fanouttest.FixtureVisibility{},
 		OwnCopies: look.NewMailboxes(copies, copies, look.Config{Loss: w.stores.Mailboxes.Now.Loss}),

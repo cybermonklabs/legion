@@ -1,7 +1,6 @@
 package slice
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -28,6 +28,7 @@ var ErrLogSettings = errors.New("slice: the log's settings let it lose messages"
 // one.
 type Kept interface {
 	Signs
+	PlaceTimes
 	ReadLoss(ctx context.Context, store string) (native.FanoutLoss, uint64, error)
 	WriteLoss(ctx context.Context, store string, loss native.FanoutLoss, revision uint64) (state.Answer, error)
 	WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner state.Owner) (state.Answer, error)
@@ -105,6 +106,9 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 		return Start{}, err
 	}
 	start.dropEarlierStays()
+	if err := start.readAges(ctx, cfg, d); err != nil {
+		return Start{}, err
+	}
 	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
 	return start, nil
 }
@@ -118,12 +122,13 @@ func (s *Start) readPlace(ctx context.Context, cfg Config, d Takeover) error {
 		return err
 	}
 	s.Place, s.placed = place, true
-	return nil
+	s.written, err = d.Kept.PlaceWritten(ctx, cfg.Slice)
+	return err
 }
 
 func (s *Start) readKept(ctx context.Context, cfg Config, d Takeover) error {
 	for {
-		s.Rows, s.Behind = make(map[string]Row), make(map[string]native.FanoutBehind)
+		s.Rows, s.Behind, s.markWritten = make(map[string]Row), make(map[string]native.FanoutBehind), make(map[string]time.Time)
 		err := s.readRows(ctx, cfg, d)
 		if !errors.Is(err, state.ErrReadCutShort) {
 			return err
@@ -147,7 +152,7 @@ func (s *Start) readRows(ctx context.Context, cfg Config, d Takeover) error {
 		case entry.Kind == state.BehindEntry && entry.Ended:
 			delete(s.Behind, entry.Session)
 		case entry.Kind == state.BehindEntry:
-			s.Behind[entry.Session] = entry.Behind
+			s.Behind[entry.Session], s.markWritten[entry.Session] = entry.Behind, entry.Written
 		case entry.Err != nil:
 			slog.ErrorContext(ctx, "fanout: a row is not readable and counts as missing",
 				"slice", cfg.Slice, "session", entry.Session, "revision", entry.Revision, "error", entry.Err)
@@ -181,7 +186,28 @@ func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge L
 	case at.Verdict == look.Uncounted:
 		return nil, ErrStoreChanged
 	case at.Verdict == look.Sign:
-		return signAt(look.Known{LogID: logID, Seq: max(s.Place.LogSeq, 1), StoredAt: cmp.Or(s.Place.LogAt, at.Store.At.UnixNano())}, "", nil), nil
+		return signOfPlace(s.Place, at.Store, nil), nil
+	}
+	s.Unread = at.Unread
+	return s.lookFromStart(ctx, judge)
+}
+
+func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSign, error) {
+	start := lookStart(s.Place)
+	if start.Seq == s.Place.LogSeq {
+		return nil, nil
+	}
+	if start.Seq == s.Stores.Log.LossThrough {
+		start.StoredAt = 0
+	}
+	at, err := judge.Place(ctx, look.Place{Known: start})
+	switch {
+	case err != nil:
+		return nil, err
+	case at.Verdict == look.Uncounted:
+		return nil, ErrStoreChanged
+	case at.Verdict == look.Sign:
+		return signAt(start, ""), nil
 	}
 	s.Unread = at.Unread
 	return nil, nil
@@ -190,7 +216,8 @@ func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge L
 func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign, error) {
 	log := s.Stores.Log
 	s.limit = nil
-	if log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() && s.Place.LogSeq >= log.LossThrough {
+	if start := lookStart(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
+		(start.Seq > log.LossThrough || start.Seq == log.LossThrough && start.Seq == s.Place.LogSeq) {
 		return nil, nil
 	}
 	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
@@ -198,7 +225,7 @@ func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign
 	case err != nil:
 		return nil, err
 	case verdict == look.Sign:
-		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, "", nil), nil
+		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, ""), nil
 	case verdict == look.NoLoss:
 		s.limit = &stands
 	}
@@ -208,8 +235,33 @@ func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign
 func (s *Start) dropEarlierStays() {
 	newest := newestPassed(s.Lists, s.Place.LogSeq)
 	for session, mark := range s.Behind {
-		if list, ok := newest[session]; ok && list.Entry.Change != mark.Change {
+		list, ok := newest[session]
+		switch {
+		case !ok || list.Entry.Change == mark.Change:
+		case mark.OwesSince == 0:
 			delete(s.Behind, session)
+		case list.Raw != nil:
+			s.Behind[session] = native.FanoutBehind{
+				LogID: s.Place.LogID, LogSeq: max(lookStart(s.Place).Seq+1, list.firstSeq()), List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: s.Place.LogID,
+				ListWriteID: list.Entry.WriteID, ListCountFrom: list.firstSeq(), Change: list.Entry.Change, Reason: mark.Reason, OwesSince: mark.OwesSince,
+			}
+		}
+	}
+}
+
+func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
+	for {
+		ages, err := readAges(ctx, d.Kept, clockNow())
+		if err == nil {
+			var next route.Message
+			if next, err = messageAt(ctx, d, lookStart(s.Place).Seq+1); err == nil {
+				s.ages, s.next = ages, next.StoredAt
+				return nil
+			}
+		}
+		slog.WarnContext(ctx, "fanout: when the places were last written is not readable", "slice", cfg.Slice, "error", err)
+		if err := pause(ctx, cfg.RetryEvery); err != nil {
+			return err
 		}
 	}
 }

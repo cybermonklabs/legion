@@ -256,6 +256,14 @@ func (p *Pass) hand(m route.Message, verdict route.Verdict, entry *route.ListEnt
 		o.copies = append(o.copies, c)
 		s.unwritten++
 	}
+	for _, drop := range verdict.Dropped {
+		if s := p.owes(drop.Session, m.Seq); s != nil && drop.Reason == route.DropUnreadable && of[s.name] == nil {
+			o := &owed{logID: m.LogID, seq: m.Seq, at: m.StoredAt, list: s.list}
+			of[s.name], names = o, append(names, s.name)
+			s.handed = append(s.handed, o)
+			s.unwritten++
+		}
+	}
 	sessions := make([]*session, len(names))
 	for i, name := range names {
 		s := p.sessions[name]
@@ -281,7 +289,7 @@ func (p *Pass) stored(s *session, o *owed, err error) {
 	o.done = true
 	for len(s.handed) > 0 && s.handed[0].done {
 		s.written = s.handed[0]
-		s.unwritten -= len(s.written.copies)
+		s.unwritten -= max(len(s.written.copies), 1)
 		s.written.copies = nil
 		s.handed = s.handed[1:]
 	}
