@@ -1,75 +1,39 @@
-_RUN_FETCH = """\
-set -euo pipefail
-work=$(mktemp -d "${TMPDIR:-/tmp}/proof-sdk-offline.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
-status=0
-timeout --verbose --signal=KILL 300s /bin/bash -c "$1" proof-sdk-offline "$work" "${@:2}" || status=$?
-if [ "$status" != 0 ]; then
-  printf 'offline SDK cache fetch failed (exit %s)\\n' "$status" >&2
-  exit "$status"
-fi
-"""
-
-_FETCH = """\
-set -euo pipefail
-umask 022
-work=$1
-out=$PWD/$2
-bun=$PWD/$3
-script=$PWD/$4
-proxy=$PWD/$5
-tar=$PWD/$6
-zstd=$PWD/$7
-shift 7
-mkdir -p "$work/bin" "$work/home" "$work/project" "$work/tmp"
-cp --parents -- "$@" "$work/project"
-ln -s "$bun" "$work/bin/bun"
-cd "$work/project"
-PATH="$work/bin:$PATH" HOME="$work/home" XDG_CONFIG_HOME="$work/home" XDG_CACHE_HOME="$work/home" \\
-  TMPDIR="$work/tmp" DO_NOT_TRACK=1 CI_FAULT_PROXY="$proxy" bash "$script" fetch "$work/result"
-"$tar" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work/result" -cf - . | "$zstd" -q -1 --single-thread -c > "$out"
-"""
-
-def _proof_sdk_offline_archive_impl(ctx):
-    archive = ctx.actions.declare_file(ctx.label.name + ".tar.zst")
-    tools = [ctx.file._bun, ctx.file._script, ctx.file._proxy, ctx.file._tar, ctx.file._zstd]
+def _proof_sdk_offline_archives_impl(ctx):
+    archives = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
-    args.add_all(ctx.files._install_inputs)
-    ctx.actions.run_shell(
-        command = _RUN_FETCH,
-        arguments = [_FETCH, archive.path] + [tool.path for tool in tools] + [args],
-        inputs = depset(
-            ctx.files._install_inputs + tools,
-            transitive = [
-                ctx.attr._tar[DefaultInfo].data_runfiles.files,
-                ctx.attr._zstd[DefaultInfo].data_runfiles.files,
-            ],
-        ),
-        outputs = [archive],
-        env = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+    args.add(ctx.file._script)
+    args.add("fetch")
+    args.add(ctx.file._lock)
+    args.add(archives.path)
+    ctx.actions.run(
+        executable = ctx.executable._bun,
+        arguments = [args],
+        inputs = [ctx.file._lock, ctx.file._script],
+        outputs = [archives],
+        env = {
+            "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0",
+            "DO_NOT_TRACK": "1",
+        },
         execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
         mnemonic = "ProofSdkOfflineFetch",
-        progress_message = "Fetching the offline proof SDK cache for %{label}",
+        progress_message = "Downloading the npm archives bun.lock names for %{label}",
     )
-    return [DefaultInfo(files = depset([archive]), runfiles = ctx.runfiles(files = [archive]))]
+    return [DefaultInfo(files = depset([archives]), runfiles = ctx.runfiles(files = [archives]))]
 
-proof_sdk_offline_archive = rule(
-    implementation = _proof_sdk_offline_archive_impl,
+proof_sdk_offline_archives = rule(
+    implementation = _proof_sdk_offline_archives_impl,
     attrs = {
-        "_bun": attr.label(default = Label("@bun//:bun"), allow_single_file = True, cfg = "exec"),
-        "_install_inputs": attr.label(default = Label("//:bun_install_inputs")),
-        "_proxy": attr.label(default = Label("//bazel/bun:ci-fault-proxy.py"), allow_single_file = True),
-        "_script": attr.label(default = Label("//bazel/bun:proof-sdk-offline.sh"), allow_single_file = True),
-        "_tar": attr.label(default = Label("@tar//:tar"), allow_single_file = True, cfg = "exec"),
-        "_zstd": attr.label(default = Label("@zstd//:zstd"), allow_single_file = True, cfg = "exec"),
+        "_bun": attr.label(default = Label("@bun//:bun"), allow_single_file = True, cfg = "exec", executable = True),
+        "_lock": attr.label(default = Label("//:bun.lock"), allow_single_file = True),
+        "_script": attr.label(default = Label("//bazel/bun:npm-archives.ts"), allow_single_file = True),
     },
 )
 
 def _proof_sdk_offline_repository_impl(rctx):
     rctx.file("BUILD.bazel", """\
-load("@@//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_offline_archive")
+load("@@//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_offline_archives")
 
-proof_sdk_offline_archive(
+proof_sdk_offline_archives(
     name = "fetch",
     visibility = ["//visibility:public"],
 )
@@ -78,5 +42,5 @@ proof_sdk_offline_archive(
 
 proof_sdk_offline_repository = repository_rule(
     implementation = _proof_sdk_offline_repository_impl,
-    doc = "A repository whose :fetch build action supplies the archive outside the main runfiles tree.",
+    doc = "A repository whose :fetch build action supplies the archives outside the main runfiles tree.",
 )

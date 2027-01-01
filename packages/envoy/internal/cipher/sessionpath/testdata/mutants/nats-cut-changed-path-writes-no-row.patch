@@ -1,0 +1,22 @@
+# nats-cut-changed-path-writes-no-row: a changed path writes no row for the old one, so nothing looks for its connections.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAChangedPathLeavesTheOldOneToTheCut
+# package: ./cmd/cipherd/
+# must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/a-changed-path/tcp
+# must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/a-changed-path/websocket
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -371,11 +371,8 @@
+ 	case err != nil:
+ 		return nil, fmt.Errorf("sessionpath: read the path that ends: %w", err)
+ 	}
+-	number, err := ends.Store{Schema: s.Schema}.WritePath(ctx, tx, session, link)
+-	if err != nil {
+-		return nil, err
+-	}
+-	return &number, nil
++	_ = ends.Store{}
++	return nil, nil
+ }
+ 
+ func (s Store) setPath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) error {

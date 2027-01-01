@@ -15,9 +15,8 @@ import (
 
 // The order model (TestTheMentionCopyOrderModel) restates model.MentionCopyHolderSQL as
 // moRuleOwedSeq, so this runs both on the same rows, the SQL through copyrule.Holder, the one read
-// of the rule (relayIntentLane; the code-rule analyzer copyrule, internal/lint/copyrule). Each
-// first-event configuration gets its own issue (T-1 through T-36) with two earlier events, a
-// comment that mentions s1, and a later unrecorded event.
+// of the rule (relayIntentLane). Each first-event configuration gets its own issue (T-1 through
+// T-36) with two earlier events, a comment that mentions s1, and a later unrecorded event.
 // The earlier events cover every pairing of published or not, every owed_keys shape (null,
 // empty, topic family, s1, s2, or both subjects), and each owed_seq (null, one behind last_seq,
 // or at it). The SQL's answer for s1's copy must match the model's, event for event. No role
@@ -36,7 +35,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 		message := func(id, body string) model.Event {
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new(key), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: id, IssueKey: new(key), Body: body},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: id, IssueKey: new(key), Body: body}},
 			})
 		}
 		first := message("6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0201", "first")
@@ -58,7 +57,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 		if sequence != lastSeq || len(ids) != lastSeq {
 			t.Fatalf("%s's last_seq is %d and the fixture has %d events, want both to be %d", key, sequence, len(ids), lastSeq)
 		}
-		if _, err := database.Pool.Exec(ctx, `update events set owed_keys = null, owed_seq = null where id = $1`, later.ID); err != nil {
+		if _, err := database.Pool.Exec(ctx, `update event_delivery_state set owed_keys = null, owed_seq = null where id = $1`, later.ID); err != nil {
 			t.Fatalf("leave the later event unrecorded: %v", err)
 		}
 		return ids, comment
@@ -106,7 +105,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 			keys = cfg.owed.keys
 		}
 		if _, err := database.Pool.Exec(ctx, `
-			update events set published_at = case when $2 then now() end, owed_keys = $3::text[], owed_seq = $4
+			update event_delivery_state set published_at = case when $2 then now() end, owed_keys = $3::text[], owed_seq = $4
 			where id = $1
 		`, id, cfg.published, keys, cfg.seq); err != nil {
 			t.Fatalf("set event %d: %v", id, err)

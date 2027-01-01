@@ -85,22 +85,26 @@ func (r timerTest) sql(q Execer, sql string, args ...any) {
 	must(r.t, err)
 }
 
-func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
+func (r timerTest) query(q Querier, lock Take) {
 	r.t.Helper()
-	rows, err := OwnerLocks(mode, keys).Query(r.ctx, q)
+	rows, err := lock.Query(r.ctx, q)
 	must(r.t, err)
 	for rows.Next() {
 	}
 	must(r.t, rows.Err())
 }
 
+type holdRow struct {
+	name string
+	run  func(timerTest)
+}
+
+var taggedHoldRows []holdRow
+
 //nolint:paralleltest // each row installs a fresh process-wide metrics registry, and the blocking rows measure at least 1 s of real time after PostgreSQL confirms the take is queued.
 func TestTheHoldTable(t *testing.T) {
 	pool := testPool(t, true)
-	for _, tc := range []struct {
-		name string
-		run  func(timerTest)
-	}{
+	for _, tc := range append([]holdRow{
 		{"histograms have only lock labels and the specified buckets", func(r timerTest) {
 			r.take(r.pool, LockIssueRank("ACME"))
 			for _, metric := range []string{"envoy_dispatch_advisory_lock_wait_seconds", "envoy_dispatch_advisory_lock_hold_seconds"} {
@@ -130,8 +134,8 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 		{"transaction re-take on a write batch", func(r timerTest) {
 			tx := r.tx()
-			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
-			stmt := OwnerWrite("issue:ACME-1")
+			r.query(tx, ownerLock(&OwnerIssue, Exclusive, "issue:ACME-1"))
+			stmt := ownerWrite(&OwnerIssue, "issue:ACME-1")
 			sql, args := stmt.SQL()
 			var batch pgx.Batch
 			q := batch.Queue(sql, args...)
@@ -189,7 +193,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.take(tx, LockIssueRank("ACME"))
 			sp, err := tx.Begin(r.ctx)
 			must(r.t, err)
-			r.take(sp, LockSpecTerms("ACME-1"))
+			r.take(sp, TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1"))
 			r.counts(&SpecTerms, 1, 0)
 			must(r.t, sp.Rollback(r.ctx))
 			r.counts(&SpecTerms, 1, 1)
@@ -232,39 +236,6 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 		{"batch take waits for its own lock", func(r timerTest) {
 			r.waitBehind(true)
-		}},
-		{"one statement over two rows", func(r timerTest) {
-			tx := r.tx()
-			var batch pgx.Batch
-			var tracked Batch
-			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}))
-			batch.Queue(`select 1`)
-			results := tracked.Send(r.ctx, tx, &batch)
-			defer func() { _ = results.Close() }()
-			rows, err := item.Query(results)
-			must(r.t, err)
-			if !rows.Next() {
-				r.t.Fatalf("owner lock gave no row: %v", rows.Err())
-			}
-			rows.Close()
-			must(r.t, rows.Err())
-			r.counts(&OwnerIssue, 1, 0)
-			r.counts(&OwnerProject, 1, 0)
-			must(r.t, results.Close())
-			must(r.t, tx.Commit(r.ctx))
-			r.counts(&OwnerIssue, 1, 1)
-			r.counts(&OwnerProject, 1, 1)
-		}},
-		{"only the granted row starts a hold in a multi-row try", func(r timerTest) {
-			holder, tx := r.tx(), r.tx()
-			sql, args := OwnerWrite("issue:ACME-1").SQL()
-			r.sql(holder, sql, args...)
-			r.ownerLocks(tx, Tried, "issue:ACME-1", "project:ACME")
-			r.counts(&OwnerIssue, 1, 0)
-			r.counts(&OwnerProject, 1, 0)
-			must(r.t, tx.Commit(r.ctx))
-			r.counts(&OwnerIssue, 1, 0)
-			r.counts(&OwnerProject, 1, 1)
 		}},
 		{"a select that answers its grants holds the key of each ask it answers", func(r timerTest) {
 			holder, tx, refused := r.tx(), r.tx(), r.tx()
@@ -339,7 +310,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"test-hook hold ends only at listener close", func(r timerTest) {
 			conn := r.conn().Hijack()
 			defer func() { _ = conn.Close(context.Background()) }()
-			granted, err := LockTestHook(conn).Try(r.ctx, conn)
+			granted, err := take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID())).Try(r.ctx, conn)
 			must(r.t, err)
 			if !granted {
 				r.t.Fatal("test hook did not take its connection's PID key")
@@ -352,19 +323,18 @@ func TestTheHoldTable(t *testing.T) {
 			})
 			r.counts(&TestHook, 1, 1)
 		}},
-		{"SQL gate and trigger takes emit no series", func(r timerTest) {
+		{"a trigger's take emits no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
-			r.sql(tx, `select public.owner_lock_fleet(600, 3600)`)
-			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
+			r.query(tx, ownerLock(&OwnerIssue, Exclusive, "issue:ACME-1"))
 			var sqlOnly int
-			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid in (6900,1331121735)`).Scan(&sqlOnly))
-			if sqlOnly != 2 {
-				r.t.Fatalf("trigger and fleet took %d locks inside SQL, want both", sqlOnly)
+			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid = 6900`).Scan(&sqlOnly))
+			if sqlOnly != 1 {
+				r.t.Fatalf("the trigger took %d locks inside SQL, want one", sqlOnly)
 			}
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&OwnerIssue, 1, 1)
-			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) || strings.Contains(text, OwnerLockGate.Name) {
+			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) {
 				r.t.Errorf("lock takes inside SQL exposed metrics:\n%s", text)
 			}
 		}},
@@ -391,7 +361,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.take(tx, LockIssueRank("ACME"))
 			var batch pgx.Batch
 			var tracked Batch
-			tracked.Queue(&batch, LockSpecTerms("ACME-1"))
+			tracked.Queue(&batch, TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1"))
 			must(r.t, tracked.Send(r.ctx, tx, &batch).Close())
 			if _, marked := tx.Conn().PgConn().CustomData()[stateKey]; marked {
 				r.t.Fatal("untraced connection has hold state")
@@ -403,7 +373,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"polled try measures the whole loop", func(r timerTest) {
 			holder, conn := r.tx(), r.conn()
 			r.sql(holder, `select pg_advisory_xact_lock($1)`, MigrationKey)
-			lock := LockMigration()
+			lock := take(&Migration, Tried, Session, "", MigrationKey)
 			start := time.Now()
 			for range 2 {
 				granted, err := lock.PollTry(r.ctx, conn.Conn(), start)
@@ -438,17 +408,18 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&IssueRank, 0, 0)
 		}},
-	} {
+	}, taggedHoldRows...) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(instrumented(t, pool))
 		})
 	}
 }
 
-// A batched take on a traced connection with no write clock - its pool's config set, after
-// TracePool, an AfterNetConnect of its own that wraps the connection, as a diagnostic wrapper does
-// - has no S: its part logs one error that names the missing clock and the take's lock, and the
-// take observes no wait and no hold, while the connection still keeps its hold to the commit.
+// A batched take and a statement over keys on a traced connection with no write clock - its pool's
+// config set, after TracePool, an AfterNetConnect of its own that wraps the connection, as a
+// diagnostic wrapper does - have no S: their part logs one error that names the take's lock and the
+// statement's, and neither observes a wait or a hold, while the connection still keeps both holds
+// to the commit.
 //
 //nolint:paralleltest // it installs the process's lock timers and default logger.
 func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
@@ -468,16 +439,18 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 	var batch pgx.Batch
 	var locks Batch
 	locks.Queue(&batch, LockIssueRank("UNCLOCKED"))
+	locks.QueueKeys(&batch, WaitKeys(LockSpecTerms("UNCLOCKED").Keys(), []Mode{Exclusive}))
 	must(t, locks.Send(r.ctx, tx, &batch).Close())
 	held := 0
 	if s, _ := tx.Conn().PgConn().CustomData()[stateKey].(*connection); s != nil {
 		held = len(s.tx)
 	}
-	if held != 1 {
-		t.Errorf("the connection keeps %d transaction holds after the take, want its one", held)
+	if held != 2 {
+		t.Errorf("the connection keeps %d transaction holds after the take and the statement, want their two", held)
 	}
 	must(t, tx.Commit(r.ctx))
 	r.counts(&IssueRank, 0, 0)
+	r.counts(&SpecTerms, 0, 0)
 	failures := slices.DeleteFunc(logged.Records(), func(record slog.Record) bool { return record.Level != slog.LevelError })
 	var named []string
 	if len(failures) == 1 {
@@ -488,8 +461,8 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 			return true
 		})
 	}
-	if len(failures) != 1 || !strings.Contains(failures[0].Message, "no write clock") || !slices.Contains(named, IssueRank.Name) {
-		t.Errorf("the take logged %d errors (%v), want one that names the missing write clock and the lock %s", len(failures), failures, IssueRank.Name)
+	if len(failures) != 1 || !slices.Equal(named, []string{IssueRank.Name, SpecTerms.Name}) {
+		t.Errorf("the part logged %d errors (%v), want one that names the locks %s and %s", len(failures), failures, IssueRank.Name, SpecTerms.Name)
 	}
 }
 

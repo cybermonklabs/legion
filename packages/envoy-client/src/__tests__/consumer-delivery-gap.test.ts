@@ -69,7 +69,7 @@ function setup(durableGap?: DurableGap, deliver?: ConsumerDeliveryHost["deliver"
       handed.push(received);
       return deliver?.(received);
     },
-    gap: async (notice) => {
+    gap: (notice) => {
       told.push(notice);
     },
     log: (message) => logs.push(message),
@@ -168,6 +168,15 @@ describe("keyed gaps", () => {
       expect(started).toHaveLength(1);
     });
   }
+
+  test("the key of a relay's own start goes back exactly as the listener sent it", async () => {
+    const sent = '{"stream_id":"front:start:stream-gap","sequence":1798696800123456}';
+    const { delivery, registration } = setup(async () => {});
+    registration();
+    delivery.receive(frame(200, true, JSON.parse(sent)));
+    await turn();
+    expect(JSON.stringify(registration().confirmed_gap)).toBe(sent);
+  });
 
   test("a pending gap does not block first handling, ordered admission or frame progress", async () => {
     const writing = Promise.withResolvers<void>();

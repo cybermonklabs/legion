@@ -1,10 +1,12 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -288,10 +290,13 @@ func owedWakes(t *testing.T, database *store.Store) func() bool {
 }
 
 var refsIndexes = map[string][]string{
-	"refs_pkey":           {"from_id", "from_kind", "to_id", "to_kind"},
-	"refs_to":             {"to_id", "to_kind"},
-	"refs_to_block_range": {"to_id", "to_kind"},
-	"refs_excerpt_drift":  {"excerpt_version", "from_id", "from_kind"},
+	"refs_pkey":             {"from_id", "from_kind", "to_id", "to_kind"},
+	"refs_to":               {"to_id", "to_kind"},
+	"refs_to_block_range":   {"to_id", "to_kind"},
+	"refs_to_on_purpose":    {"kind", "to_id", "to_kind"},
+	"refs_excerpt_drift":    {"excerpt_version", "from_id", "from_kind"},
+	"refs_from_block_owner": {"from_id", "from_kind"},
+	"refs_from_on_purpose":  {"from_id", "from_kind", "kind"},
 }
 
 const refsIndexQuery = `
@@ -332,7 +337,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		want, known := refsIndexes[name]
 		switch {
 		case !known:
-			t.Errorf("refs has the index %s (keys %v, expressions %q, predicate %q), which reads %v: it is none of refs_pkey, refs_to and refs_excerpt_drift, so what a write of a mention row costs it is a decision no one has made; make it in refsIndexes",
+			t.Errorf("refs has the index %s (keys %v, expressions %q, predicate %q), which reads %v: it is none of refsIndexes, so what a write of a mention row costs it is a decision no one has made; make it in refsIndexes",
 				name, keys, expressions, predicate, columns)
 		case !slices.Equal(columns, want):
 			t.Errorf("refs' index %s reads %v, and refsIndexes says it reads %v: a change of what it reads is a decision; make it in refsIndexes", name, columns, want)
@@ -786,7 +791,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	cutOne := model.GraphExcerpt{BlockID: "b1", Text: "cut one"}
 	served := func(t *testing.T, document string) (model.GraphExcerpt, bool) {
 		t.Helper()
-		stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, core1.Kind, core1.ID)
+		stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, core1.Kind, core1.ID, []string{document})
 		if err != nil {
 			t.Fatalf("read the stored excerpts of CORE-1: %v", err)
 		}
@@ -875,7 +880,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 						writeVersion2(t, tx, document)
 					}
 					var err error
-					if moved, err = ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
+					if moved, _, err = ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
 						t.Fatalf("work out what version 2 moves: %v", err)
 					}
 					writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, candidate.excerpts) })
@@ -911,7 +916,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			writeVersion2(t, tx, document)
-			moved, err := ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
+			moved, _, err := ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
 			if err != nil {
 				t.Fatalf("work out what version 2 moves: %v", err)
 			}
@@ -1026,4 +1031,274 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	requireFreshness(t, database.Pool, "the orphan sweep", checked, 4)
 	requireFreshness(t, database.Pool, "the orphan sweep", kept, 1)
 	requireFreshness(t, database.Pool, "the orphan sweep", mains, 1)
+}
+
+func planVersionExcerpts(ctx context.Context, q store.Queryer, replacement Replacement, document string, version int, excerpts map[Target]model.GraphExcerpt, queued bool) ([]Target, func(*store.WriteBatch), error) {
+	moved, record, err := ExcerptsMoved(ctx, q, document, version, replacement.Held(), excerpts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if queued {
+		record = record.Whole()
+	}
+	return moved, func(b *store.WriteBatch) {
+		replacement.QueueWithExcerpts(b, version, excerpts)
+		record.Queue(b)
+	}, nil
+}
+
+type sendingTx struct {
+	pgx.Tx
+	sent []recordedStatement
+}
+
+func (tx *sendingTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		tx.sent = append(tx.sent, recordedStatement{sql: queued.SQL, args: queued.Arguments})
+	}
+	return tx.Tx.SendBatch(ctx, batch)
+}
+
+type sentVersion struct {
+	moved   []Target
+	texts   []string
+	bytes   int
+	updated int64
+}
+
+func sendVersion(t *testing.T, database *store.Store, document string, number int, cut cutText) sentVersion {
+	t.Helper()
+	ctx := context.Background()
+	var sent sentVersion
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')
+		`, document, number, cut.markdown); err != nil {
+			t.Fatalf("write version %d: %v", number, err)
+		}
+		replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(cut.located), nil)
+		if err != nil {
+			t.Fatalf("plan the references of version %d: %v", number, err)
+		}
+		moved, write, err := planVersionExcerpts(ctx, tx, replacement, document, number, cut.excerpts, false)
+		if err != nil {
+			t.Fatalf("work out what version %d writes: %v", number, err)
+		}
+		recorded := &sendingTx{Tx: tx}
+		sent.moved, sent.updated = moved, writePhase(t, recorded, fmt.Sprintf("write version %d", number), write)
+		isExcerpt := make(map[string]bool, len(cut.excerpts))
+		for _, excerpt := range cut.excerpts {
+			isExcerpt[excerpt.Text] = true
+		}
+		count := func(value string) {
+			sent.bytes += len(value)
+			if isExcerpt[value] {
+				sent.texts = append(sent.texts, value)
+			}
+		}
+		for _, statement := range recorded.sent {
+			for _, arg := range statement.args {
+				switch values := arg.(type) {
+				case string:
+					count(values)
+				case []string:
+					for _, value := range values {
+						count(value)
+					}
+				case []*string:
+					for _, value := range values {
+						if value != nil {
+							count(*value)
+						}
+					}
+				}
+			}
+		}
+	})
+	slices.Sort(sent.texts)
+	return sent
+}
+
+func citedIssues(from, to int) []string {
+	keys := make([]string, 0, to-from+1)
+	for i := from; i <= to; i++ {
+		keys = append(keys, fmt.Sprintf("CORE-%d", i))
+	}
+	return keys
+}
+
+func requireSent(t *testing.T, version string, sent sentVersion, cut cutText, moved, texts []string) {
+	t.Helper()
+	wantMoved := make([]Target, 0, len(moved))
+	for _, key := range moved {
+		wantMoved = append(wantMoved, issueTarget(key))
+	}
+	slices.SortFunc(wantMoved, compareTargets)
+	if !slices.Equal(sent.moved, wantMoved) {
+		t.Errorf("%s names the mentions %v, want %v", version, sent.moved, wantMoved)
+	}
+	wantTexts := make([]string, 0, len(texts))
+	for _, key := range texts {
+		wantTexts = append(wantTexts, cut.excerpts[issueTarget(key)].Text)
+	}
+	slices.Sort(wantTexts)
+	if !slices.Equal(sent.texts, wantTexts) {
+		t.Errorf("%s sends %d excerpts, want %d, those of %v; beyond them it sends %q, and it leaves out %q",
+			version, len(sent.texts), len(wantTexts), texts, linesOnly(sent.texts, wantTexts), linesOnly(wantTexts, sent.texts))
+	}
+}
+
+const citesNothing = "A paragraph that cites nothing."
+
+func TestAVersionSendsOnlyTheExcerptsThatDiffer(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	document := writeStateOfNewProject(t, database, "fifty")
+	rewritten := map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."}
+	want := map[string]stampedExcerpt{}
+	for index, version := range []struct {
+		what    string
+		cut     cutText
+		changed []string
+		updated int64
+	}{
+		{"which adds 50 mentions", cutOf(citingParts(50, nil, citesNothing), ""), citedIssues(1, 50), 0},
+		{"which edits a paragraph that cites nothing", cutOf(citingParts(50, nil, citesNothing+" It was edited."), ""), nil, 0},
+		{"which rewrites one cited paragraph of 50", cutOf(citingParts(50, rewritten, citesNothing), ""), []string{"CORE-7"}, 1},
+		{"which adds one mention to 50", cutOf(citingParts(51, rewritten, citesNothing), ""), []string{"CORE-51"}, 0},
+	} {
+		number := index + 1
+		name := fmt.Sprintf("version %d, %s,", number, version.what)
+		before := documentRows(t, database.Pool, document)
+		sent := sendVersion(t, database, document, number, version.cut)
+		t.Logf("%s sends %d excerpts and %d bytes of text", name, len(sent.texts), sent.bytes)
+		requireSent(t, name, sent, version.cut, version.changed, version.changed)
+		if sent.updated != version.updated {
+			t.Errorf("%s updates %d mention rows, want %d", name, sent.updated, version.updated)
+		}
+		after := documentRows(t, database.Pool, document)
+		requireUntouched(t, name, before, after, version.changed...)
+		for _, key := range version.changed {
+			want[key] = stamped(number, version.cut.excerpts[issueTarget(key)])
+		}
+		if len(after) != len(want) {
+			t.Errorf("after %s the document holds %d mentions, want %d", name, len(after), len(want))
+		}
+		for _, key := range slices.Sorted(maps.Keys(want)) {
+			if got := after[key].excerpt; got != want[key] {
+				t.Errorf("after %s the mention of %s holds %+v, want %+v", name, key, got, want[key])
+			}
+		}
+		requireFreshness(t, database.Pool, name, document, number)
+	}
+}
+
+func TestAVersionNamesTheMentionThatLostItsExcerpt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	document := writeStateOfNewProject(t, database, "loses-one")
+	sendVersion(t, database, document, 1, cutOf(citingParts(50, nil, citesNothing), ""))
+	second := cutOf(citingParts(50, map[int]string{7: "Paragraph 7 cites nothing now."}, citesNothing), "And dispatch://CORE-7, which sits in no block.")
+	if _, cut := second.excerpts[issueTarget("CORE-7")]; cut || len(second.excerpts) != 49 {
+		t.Fatalf("version 2 cuts %d excerpts, CORE-7's among them: %t; want the 49 others", len(second.excerpts), cut)
+	}
+	before := documentRows(t, database.Pool, document)
+
+	sent := sendVersion(t, database, document, 2, second)
+
+	requireSent(t, "version 2", sent, second, []string{"CORE-7"}, nil)
+	if sent.updated != 1 {
+		t.Errorf("version 2 updates %d mention rows, want the one that lost its excerpt", sent.updated)
+	}
+	after := documentRows(t, database.Pool, document)
+	if len(after) != 50 {
+		t.Errorf("after version 2 the document holds %d mentions, want 50", len(after))
+	}
+	requireUntouched(t, "version 2", before, after, "CORE-7")
+	if got := after["CORE-7"].excerpt; got != (stampedExcerpt{version: 2}) {
+		t.Errorf("after version 2 the mention of CORE-7 holds %+v, want no excerpt at version 2", got)
+	}
+	if got, want := servedBy(t, database.Pool, false, document, citedIssues(1, 50)), cutAnswers(second, citedIssues(1, 50)); !maps.Equal(got, want) {
+		t.Errorf("after version 2 the document's mentions are served as %v, want %v", got, want)
+	}
+	requireFreshness(t, database.Pool, "version 2", document, 2)
+}
+
+func TestAVersionOfADocumentOwedWholeSendsEveryExcerpt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	first := cutOf(citingParts(50, nil, citesNothing), "")
+	second := cutOf(citingParts(50, nil, citesNothing+" It was edited."), "")
+	third := cutOf(citingParts(50, map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."}, citesNothing), "")
+	for _, test := range []struct {
+		name  string
+		owe   func(t *testing.T, document string)
+		moved []string
+	}{
+		{"owed whole", func(t *testing.T, document string) {
+			t.Helper()
+			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { oweVersion(t, tx, document, 2, second, false) })
+			requireFreshness(t, database.Pool, "version 2, which owes the document", document, 1)
+		}, citedIssues(1, 50)},
+		{"an old owed row that the freshness has passed", func(t *testing.T, document string) {
+			t.Helper()
+			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+				writeVersion(t, tx, document, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, second.excerpts) })
+				writeOwedRow(t, tx, document, 2)
+			})
+			requireFreshness(t, database.Pool, "version 2", document, 2)
+		}, []string{"CORE-7"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := writeState(t, database, strings.ReplaceAll(test.name, " ", "-"), excerptState{})
+			sendVersion(t, database, document, 1, first)
+			test.owe(t, document)
+			if owed := owedVersionOf(t, database.Pool, document); owed != 2 {
+				t.Fatalf("before version 3 the document has an owed row at version %d, want 2", owed)
+			}
+			before := documentRows(t, database.Pool, document)
+
+			sent := sendVersion(t, database, document, 3, third)
+
+			requireSent(t, "version 3", sent, third, test.moved, citedIssues(1, 50))
+			if owed := owedVersionOf(t, database.Pool, document); owed != 0 {
+				t.Errorf("after version 3 the document has an owed row at version %d, want none", owed)
+			}
+			after := documentRows(t, database.Pool, document)
+			requireUntouched(t, "version 3", before, after, "CORE-7")
+			if got, want := after["CORE-7"].excerpt, stamped(3, third.excerpts[issueTarget("CORE-7")]); got != want {
+				t.Errorf("after version 3 the mention of CORE-7 holds %+v, want %+v", got, want)
+			}
+			if got, want := servedBy(t, database.Pool, false, document, citedIssues(1, 50)), cutAnswers(third, citedIssues(1, 50)); !maps.Equal(got, want) {
+				t.Errorf("after version 3 the document's mentions are served as %v, want %v", got, want)
+			}
+			requireFreshness(t, database.Pool, "version 3", document, 3)
+		})
+	}
+}
+
+func writeStateOfNewProject(t *testing.T, database *store.Store, slug string) string {
+	t.Helper()
+	writeInTx(t, context.Background(), database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	return writeState(t, database, slug, excerptState{})
+}
+
+func issueTarget(key string) Target {
+	return Target{Kind: "issue", ID: key}
+}
+
+func compareTargets(a, b Target) int {
+	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+}
+
+func linesOnly(reading, other []string) []string {
+	lines := []string{}
+	for _, line := range reading {
+		if !slices.Contains(other, line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }

@@ -1,0 +1,14 @@
+# nats-mailrules-full-refusals-look-like-a-late-row: a refusal that finds no room for its number is told as one whose copy fan-out has not named yet.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARefusalTellsTheSender
+--- a/packages/envoy/internal/catchup/mailrules/refusal.go
++++ b/packages/envoy/internal/catchup/mailrules/refusal.go
+@@ -58,7 +58,7 @@
+ 		return RefusalDecision{Status: "refused"}
+ 	}
+ 	if at < 0 && len(f.Reservations) >= reservationsMax {
+-		return RefusalDecision{Status: "full"}
++		return RefusalDecision{Status: "later"}
+ 	}
+ 	if f.CopyState == "unread" && at < 0 {
+ 		return RefusalDecision{Status: "read"}

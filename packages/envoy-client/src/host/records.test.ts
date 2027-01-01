@@ -569,3 +569,32 @@ test("keeps committed completion authoritative after successful whole history ro
   expect(await work.effect).toEqual(shown);
   expect(effects).toBe(0);
 });
+
+test("the coordinator names each of its questions for a delivery as one to the records or one about the rows", async () => {
+  const records = deterministicStore(false).open();
+  const asked: string[] = [];
+  const spied = new Proxy(records, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        asked.push(String(key));
+        return value.apply(target, args);
+      };
+    },
+  });
+  const work = createDeliveryCoordinator({ records: spied, now: () => T0 }).deliver({
+    binding: BINDING,
+    identity: PERSON,
+    effect: () => immediate(shown),
+    waitsForRecords: (asks) => {
+      asked.push(asks);
+      return () => undefined;
+    },
+  });
+  expect(await work.effect).toEqual(shown);
+  const named = asked.flatMap((kind, index) =>
+    kind === "records" || kind === "rows" ? [`${kind} ${asked[index + 1]}`] : []
+  );
+  expect([...new Set(named)].sort()).toEqual(["records append", "records read", "rows findRepeat"]);
+});

@@ -59,8 +59,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 		_, err := client.PublishAckWithin(ended, unacknowledgedEnvelope(topic))
-		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
-			t.Fatalf("a publish under an ended context = %v, want the context's error and no ErrUnacknowledged", err)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) || !bus.PublishUnanswered(err) {
+			t.Fatalf("a publish under an ended context = %v, want the context's error, no ErrUnacknowledged and the publish unanswered", err)
 		}
 		if _, err := client.PublishAckWithin(testwait.Context(t), unacknowledgedEnvelope(topic)); err != nil {
 			t.Fatalf("the live publish after it on %s: %v", topic, err)
@@ -95,15 +95,19 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}()
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish its server's answer is held from", func() (string, bool) {
-			failIfReturned(t, "the publish", "the stream stored it", published)
-			stored := server.StoredOn(t, reads, bus.Stream, topic)
+			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", published)
+			stored, gaveUp := server.StoredOnInWait(t, reads, bus.Stream, topic)
+			if gaveUp != nil {
+				return fmt.Sprintf("the stream's read had no answer by the give-up: %v", gaveUp), false
+			}
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
 		cancel()
 		err := testwait.Receive(t, "the publish whose context ended after its send to return", published)
 		thaw()
-		if !errors.Is(err, bus.ErrUnacknowledged) || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("a publish to a server whose answer was held = %v, want ErrUnacknowledged around the context's error", err)
+		if !errors.Is(err, bus.ErrUnacknowledged) || !bus.PublishUnanswered(err) ||
+			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a publish to a server whose answer was held = %v, want ErrUnacknowledged around the context's error and the publish unanswered", err)
 		}
 		if stored := storedOn(t, topic); stored != 1 {
 			t.Fatalf("the stream holds %d messages on %s, want the one the unacknowledged publish stored", stored, topic)
@@ -123,12 +127,17 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			answered <- answer{ack, err}
+			if err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- answer{ack, err}
+			}
 		}()
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish before its connection closes", func() (string, bool) {
-			failIfReturned(t, "the publish", "the stream stored it", answered)
-			stored := server.StoredOn(t, reads, bus.Stream, topic)
+			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", answered)
+			stored, gaveUp := server.StoredOnInWait(t, reads, bus.Stream, topic)
+			if gaveUp != nil {
+				return fmt.Sprintf("the stream's read had no answer by the give-up: %v", gaveUp), false
+			}
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
 		closing.Close()
@@ -163,10 +172,12 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := reconnecting.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			answered <- answer{ack, err}
+			if err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- answer{ack, err}
+			}
 		}()
 		testwait.Until(t, "the publish to reach the server before reconnecting", func() (string, bool) {
-			failIfReturned(t, "the publish", "the stream stored it", answered)
+			failIfReturnedWithin(ctx, t, "the publish", "the stream stored it", answered)
 			stored := storedOn(t, topic)
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
@@ -203,12 +214,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			_, err := reconnecting.PublishCursorAt(ctx, subject, body, 0)
-			answered <- err
+			if _, err := reconnecting.PublishCursorAt(ctx, subject, body, 0); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the cursor write to be stored before reconnecting (the last read is how many writes the stream held on the subject)",
 			func() (uint64, bool) {
-				failIfReturned(t, "the cursor write", "the stream stored it", answered)
+				failIfReturnedWithin(ctx, t, "the cursor write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
@@ -252,11 +264,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			answered <- reconnecting.WriteTakeoverRecord(ctx, subject, record)
+			if err := reconnecting.WriteTakeoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the takeover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
-				failIfReturned(t, "the takeover record write", "the stream stored it", answered)
+				failIfReturnedWithin(ctx, t, "the takeover record write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
@@ -290,22 +304,28 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
 		t.Cleanup(func() { bustest.Close(t, reconnecting) })
-		proxy.FreezeServerReplies()
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream's last sequence: %v", err)
+		}
+		held := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
+		t.Cleanup(held.Release)
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			answered <- reconnecting.WriteHandoverRecord(ctx, subject, record)
+			if err := reconnecting.WriteHandoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+				answered <- err
+			}
 		}()
 		testwait.Until(t, "the handover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
-				failIfReturned(t, "the handover record write", "the stream stored it", answered)
+				failIfReturnedWithin(ctx, t, "the handover record write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
 		if err := reconnecting.Connection().ForceReconnect(); err != nil {
 			t.Fatalf("force reconnect: %v", err)
 		}
-		proxy.Restore()
 		got := testwait.Receive(t, "the handover record write interrupted by reconnect to return", answered)
 		if got != nil {
 			t.Fatalf("a handover record write the stream stored before the reconnect = %v, want nil: the subject holds the record", got)
@@ -332,8 +352,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		_, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
-			t.Fatalf("a publish while the client reconnects = %v, want the context's error and no ErrUnacknowledged", err)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) || !bus.PublishUnanswered(err) {
+			t.Fatalf("a publish while the client reconnects = %v, want the context's error, no ErrUnacknowledged and the publish unanswered", err)
 		}
 		server.Start(t)
 		testwait.Until(t, "the stream to answer again after its server started", func() (string, bool) {

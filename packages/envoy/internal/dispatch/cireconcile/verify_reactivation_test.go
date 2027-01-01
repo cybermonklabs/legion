@@ -11,13 +11,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const verifyReactivated = "ci reconcile reactivated a stopped head"
 
-func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscription, *nats.Subscription, contracts.CIVerifyRequest, cistore.State) {
+func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscription, *nats.Subscription, contracts.CIVerifyRequest, cirecord.State) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
@@ -227,10 +227,10 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			writer := h.interposeProofWriter()
 			h.reconciler.startRead = true
-			var newer cistore.State
+			var newer cirecord.State
 			var newerRevision uint64
 			var newerRequest contracts.CIVerifyRequest
-			writer.afterCarriage = func(carriage cistore.Carriage) {
+			writer.afterCarriage = func(carriage cirecord.Carriage) {
 				if !carriage.Stopped {
 					return
 				}
@@ -245,10 +245,10 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 				}
 				newerRequest = h.waitForRequest(oldRequest.Revision)
 				outcome, _, err := writer.Writer.RetireVerify(h.ctx, newerRequest)
-				if err != nil || outcome != cistore.RetirementStopped {
+				if err != nil || outcome != cirecord.RetirementStopped {
 					t.Fatalf("write the newer real stop: %v, %v", outcome, err)
 				}
-				if err := writer.Writer.DoneVerifying(h.ctx, newerRequest.Head, newerRequest.Revision); err != nil {
+				if err := writer.Writer.DoneVerifying(h.ctx, newerRequest); err != nil {
 					t.Fatalf("delete the newer stopped request: %v", err)
 				}
 				newer, newerRevision, _ = h.record()
@@ -355,7 +355,7 @@ func TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writer.DoneVerifying(h.ctx, request.Head, request.Revision); err != nil {
+			if err := writer.DoneVerifying(h.ctx, request); err != nil {
 				t.Fatalf("delete the request as a permanent verify failure does: %v", err)
 			}
 			h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Minute))
@@ -446,7 +446,7 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	writer := h.interposeProofWriter()
 	h.reconciler.startRead = true
 	var raced uint64
-	writer.afterCarriage = func(carriage cistore.Carriage) {
+	writer.afterCarriage = func(carriage cirecord.Carriage) {
 		if !carriage.Stopped {
 			return
 		}
@@ -598,7 +598,7 @@ type clearFailure struct {
 	calls int
 }
 
-func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cirecord.VerifyStop, stream int64) (bool, error) {
 	w.calls++
 	if w.calls <= w.fail {
 		return false, w.err
@@ -663,7 +663,7 @@ func TestWorkflowListingFailureKeepsStoppedHeadRecovery(t *testing.T) {
 			h.askWholeRead(fakePull{number: 7, sha: headSHA})
 			if raced {
 				writer := h.interposeProofWriter()
-				writer.afterCarriage = func(carriage cistore.Carriage) {
+				writer.afterCarriage = func(carriage cirecord.Carriage) {
 					if carriage.Stopped {
 						writer.afterCarriage = nil
 						h.putProofRecord(stopped)

@@ -7,30 +7,33 @@ import itertools
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
 
-import copy_run_test
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
-from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
-from quality_judge import Judge, JudgePrompt, JudgingResult, kappa_text
-from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT
+from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture, GateRun
+from quality_judge import Judge, JudgePrompt
+from quality_judge_test import OTHER_MODEL, PROMPT, publish_prompt
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
+from quality_run_test import production_run
 from quality_score import ScoreRefused
-from quality_score_test import answer, request
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, ClassRule, classify, read_set
-from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
+from quality_score_test import answer, request, run_main
+from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set
+from quality_set_test import (CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person,
+                             sourced)
 from score_set import main
+from stand_in_dispatch import V2Reads, file_id, file_path, file_row
 
 BAD = "issue:ACME-2"
 COMMIT = "a" * 40
 CHANGED_COMMIT = "b" * 40
+MAIN_PIPELINE, CHANGE_PIPELINE = "1" * 16, "2" * 16
 RULING_CASES = "INFRA-8556/ruling-search-cases.json@1"
-RULING_INDEX = "/api/v1/issues/INFRA-8556/artifacts"
-RULING_FILE = f"{RULING_INDEX}/ruling-search-cases-json/versions/1"
+RULING_INDEX = "/api/v2/issues/INFRA-8556/artifacts"
+RULING_FILE = file_path("INFRA-8556", "ruling-search-cases-json")
 
 
 def pinned_cases(wording="blue PARCEL label"):
@@ -154,12 +157,13 @@ class LeaveOutTest(unittest.TestCase):
 class GateDispatch(DispatchFixture):
     def set_rows(self, rows):
         super().set_rows(rows)
-        self.routes[f"/api/v1/issues/{CHANGE}/artifacts"] = []
-        self.routes[f"/api/v1/issues/{ITEM.split(':', 1)[1]}"] = {
-            "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
+        self.routes[f"/api/v2/issues/{CHANGE}/artifacts"] = []
+        for key in (ITEM, BAD):
+            self.routes[f"/api/v2/issues/{key.split(':', 1)[1]}"] = {
+                "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
 
 
-class LeaveOutGateTest(unittest.TestCase):
+class LeaveOutGateTest(GateRun, unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ids = (f"H{n:04d}" for n in itertools.count())
@@ -169,16 +173,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.ids = [*self.held, *self.tuning]
         self.client = GateDispatch([agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids])
         self.records = {}
-        self.enterContext(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
-        self.enterContext(patch("score_set.ReadOnlyDispatch", return_value=self.client))
-        self.enterContext(patch("quality_gate.ReadOnlyDispatch", return_value=self.client))
-
-        def write_artifact(issue, name, path, **_):
-            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
-
-        self.enterContext(patch("quality_gate.write_artifact", side_effect=write_artifact))
-        self.enterContext(patch("score_set.write_artifact", side_effect=write_artifact))
-        self.enterContext(patch("quality_judge.write_artifact", side_effect=write_artifact))
+        self.patch_gate(self.enterContext)
         self.saved_runs(2)
 
     def saved_runs(self, version, *, commit=COMMIT):
@@ -195,19 +190,28 @@ class LeaveOutGateTest(unittest.TestCase):
         meta = {"label": f"{side}-{mode}", "mode": mode, "set_version": version}
         if version >= 3:
             meta["commit"] = commit if side == "change" else "c" * 40
-        write_saved_run(path, meta, lines)
+        write_saved_run(path, *production_run(meta, lines,
+                                              pipeline=CHANGE_PIPELINE if side == "change" else MAIN_PIPELINE))
 
     def gate(self, *extras, status=0, commit=COMMIT, no_judge=True):
-        args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
-                "--cache", str(self.root / "cache"), "--model-under-test", "none",
-                "--aim", "short", *self.run_options, *extras]
-        if no_judge:
-            args.append("--no-judge")
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            result = main(args)
-        self.assertEqual(result, status, err.getvalue() + out.getvalue())
-        return out.getvalue(), err.getvalue()
+        return self.run_gate(commit, "--no-mark", "fixture runs show no change", *self.run_options, *extras,
+                             *(("--no-judge",) if no_judge else ()), status=status)
+
+    def publish_prompt(self, *rows):
+        listed = self.client.routes[f"/api/v2/issues/{ISSUE}/artifacts"]
+        publish_prompt(self.client.routes, listed)
+        listed.extend(rows)
+
+    def gateway(self):
+        token = self.root / "gateway-token"
+        token.write_text("fixture-token", encoding="utf-8")
+        return "--gateway-url", "http://127.0.0.1:1", "--gateway-token-file", str(token)
+
+    def left_out_options(self, *listed, asked=()):
+        left_out, asked_path = self.root / "left-out", self.root / "asked"
+        left_out.write_text("".join(f"{key}\n" for key in listed), encoding="utf-8")
+        asked_path.write_text("".join(f"{key}\n" for key in (*listed, *asked, ITEM, BAD)), encoding="utf-8")
+        return "--left-out-items", str(left_out), "--asked-items", str(asked_path)
 
     def assert_hidden(self, values, out, err):
         for hidden in values:
@@ -231,28 +235,25 @@ class LeaveOutGateTest(unittest.TestCase):
         self.ids.append(people["id"])
         rows.append(people)
         self.client.set_rows(rows)
-        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
         meta = header(3)
         if prompt_name is not None:
             meta["judge_prompt"] = prompt_name
-        self.client.routes[f"{prefix}/set-v1-jsonl-gz/versions/1"] = data(agent("older", text="shipping cart"))
-        self.client.routes[f"{prefix}/set-v2-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v1-jsonl-gz")] = data(agent("older", text="shipping cart"))
+        self.client.routes[file_path(ISSUE, "set-v2-jsonl-gz")] = data(
             *(dict(agent(qid, text="parcel conveyor"), context=context()) for qid in (by_id, tuning_left)),
             meta=header(2))
-        self.client.routes[f"{prefix}/set-v3-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v3-jsonl-gz")] = data(
             *(sourced(row) for row in rows), meta=meta)
-        reference = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
-        self.client.routes[reference] = [entry for entry in self.client.routes[prefix]
-                                         if entry["slug"] == "set-v2-jsonl-gz"]
-        self.client.routes[f"{reference}/set-v2-jsonl-gz/versions/1"] = data(
+        reference = f"/api/v2/issues/{REFERENCE_SET_ISSUE}/artifacts"
+        self.client.routes[reference] = [file_row(REFERENCE_SET_ISSUE, "set-v2-jsonl-gz")]
+        self.client.routes[file_path(REFERENCE_SET_ISSUE, "set-v2-jsonl-gz")] = data(
             *(dict(agent(qid, text="parcel conveyor"), context=context()) for qid in (by_id, tuning_left)),
             *(dict(agent(f"PRIOR{i:03d}", text=f"archived manifest {i}"), context=context()) for i in range(298)),
             meta=header(2))
         self.client.routes[RULING_INDEX] = [
-            {"kind": "file", "slug": "ruling-search-cases-json", "name": "ruling-search-cases.json",
-             "versions": [{"number": 1}, {"number": 2}]}]
+            file_row("INFRA-8556", "ruling-search-cases-json", name="ruling-search-cases.json", version=2)]
         self.client.routes[RULING_FILE] = json.dumps(pinned_cases()).encode()
-        self.client.routes[RULING_FILE[:-1] + "2"] = json.dumps(
+        self.client.routes[file_path("INFRA-8556", "ruling-search-cases-json", 2)] = json.dumps(
             {"cases": [{"id": "S2", "queries": [{"q": "garden tools"}]}]}).encode()
         self.saved_runs(3)
         return by_id, by_wording
@@ -329,61 +330,249 @@ class LeaveOutGateTest(unittest.TestCase):
             self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in answers
                               if "rerank_fallback" in row["requests"][0]}, expected, side)
 
+    def test_v3_gate_counts_a_rerank_step_mark_and_prints_only_tuning_ids_without_its_sign(self):
+        self.version_three()
+        silent = {self.held[2], self.tuning[-1]}
+        for mode in MODES:
+            meta = {"label": f"change-{mode}", "mode": mode, "set_version": 3, "commit": COMMIT}
+            header, lines = production_run(meta, [answer(qid, ITEM) for qid in self.ids], pipeline=CHANGE_PIPELINE,
+                                           steps=[{"name": "rerank", "outcome": "reranked"}] if mode == "full" else [])
+            for line in lines:
+                if line["id"] in silent:
+                    line["requests"][0]["record"]["steps"].pop()
+            write_saved_run(self.paths["change", mode], header, lines)
+        out, err = self.gate("--mark", "full:step=rerank")
+        self.assertEqual(err, "")
+        n = len(self.ids)
+        self.assertIn(f"Mark full:step=rerank, main: worked 0, fell back 0, no sign {n}\n", out)
+        self.assertIn(f"Mark full:step=rerank, change: worked {n - 2}, fell back 0, no sign 2\n", out)
+        self.assertIn(f"Mark full:step=rerank, change, queries with no sign, tuning: {self.tuning[-1]}\n", out)
+        self.assertIn("Mark full:step=rerank, change, queries with no sign, held-out: 1\n", out)
+        self.assertNotIn(self.held[2], out)
+        sides = json.loads(self.records[CHANGE, GATE_RECORD][-1])["sides"]
+        self.assertEqual(sides["marks"], [{"mark": "full:step=rerank",
+                                           "main": {"worked": 0, "fell_back": 0, "no_sign": n},
+                                           "change": {"worked": n - 2, "fell_back": 0, "no_sign": 2}}])
+        self.assertEqual(sides["no_mark"], "fixture runs show no change")
+
     def test_v3_gate_sends_only_retained_candidates_to_the_judges(self):
         excluded, _ = self.version_three()
         kept = self.tuning[-1]
-        index = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.client.routes[index].extend([
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
-            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
-             "versions": [{"number": 1}]},
-        ])
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        self.client.routes[f"{index}/judge2-sample-v3-jsonl/versions/1"] = b"".join(
-            json.dumps({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n"
-            for qid in (excluded, kept))
+        self.publish_prompt(file_row(ISSUE, "judge2-sample-v3-jsonl", name="judge2-sample-v3.jsonl"))
+        self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = json_lines(
+            *({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3} for qid in (excluded, kept)))
         extra = {excluded: "issue:ACME-900", kept: "issue:ACME-901"}
         for qid, key in extra.items():
-            self.client.routes[f"/api/v1/issues/{key.split(':', 1)[1]}"] = {
+            self.client.routes[f"/api/v2/issues/{key.split(':', 1)[1]}"] = {
                 "status": "todo", "title": f"Synthetic item {qid}"}
         self.write_run(self.paths["change", "full"], "full", 3, "change", [
             answer(qid, ITEM, extra[qid]) if qid in extra else answer(qid, ITEM) for qid in self.ids
         ])
-        gateway_token = self.root / "gateway-token"
-        gateway_token.write_text("fixture-token", encoding="utf-8")
         with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
-            out, err = self.gate("--gateway-url", "http://127.0.0.1:1",
-                                 "--gateway-token-file", str(gateway_token), no_judge=False)
+            out, err = self.gate(*self.gateway(), no_judge=False)
         self.assertEqual(err, "")
         self.assertEqual(grade.call_count, 1, "only the retained novel item should reach the fake gateway")
         self.assertIn("ACME-901", grade.call_args.args[1])
         self.assertIn("over 1 pairs", out)
-        self.assertNotIn("/api/v1/issues/ACME-900", self.client.reads)
+        self.assertNotIn("/api/v2/issues/ACME-900", self.client.reads)
+
+    def test_a_judged_gate_reads_every_item_with_the_one_client_made_with_the_read_pace(self):
+        routes = self.client.routes
+        self.publish_prompt()
+        routes["/api/v2/comments/c1"] = {"id": "c1", "issue_key": "ACME-50", "created_at": "2026-11-01T00:00:00Z",
+                                         "author": {"kind": "user"}, "body": "a parcel note"}
+        routes["/api/v2/issues/ACME-50"] = {"status": "todo", "title": "Owner"}
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, 2, side, [answer(qid, ITEM, "comment:c1") for qid in self.ids])
+        made = []
+
+        def client(**options):
+            made.append((options.get("pace"), V2Reads(routes)))
+            return made[-1][1]
+
+        with (patch("score_set.ReadOnlyDispatch", client),
+              patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade):
+            self.gate("--read-pace", "3", *self.gateway(), no_judge=False)
+        self.assertGreater(grade.call_count, 0)
+        self.assertEqual([pace for pace, _ in made], [3.0])
+        self.assertIn("/api/v2/issues/ACME-50", made[0][1].reads)
+        issue_reads = [parts for parts in map(urlsplit, made[0][1].targets)
+                       if parts.path.startswith("/api/v2/issues/") and "/" not in parts.path[len("/api/v2/issues/"):]]
+        self.assertGreaterEqual(len(issue_reads), 3)
+        self.assertTrue(all(("exclude", "artifacts") in parse_qsl(parts.query) for parts in issue_reads), issue_reads)
+
+    def left_out_gate(self, version):
+        uuids = (f"{n:08x}-1234-4234-8234-123456789abc" for n in range(1, 10))
+        listed, on_listed_issue, readable, primary, notes, on_listed_doc, on_notes, ask, asks = uuids
+        if version == 3:
+            self.version_three()
+        else:
+            self.client.set_rows([agent(qid, pool={ITEM: 3, BAD: 0, f"comment:{listed}": 0}) for qid in self.ids])
+        routes = self.client.routes
+        self.publish_prompt()
+        at = "2026-11-01T00:00:00Z"
+        for comment, where, body in ((listed, {"issue_key": "ACME-50"}, "a parcel note that only members may read"),
+                                     (on_listed_issue, {"issue_key": "ACME-52"}, "a parcel note on a listed issue"),
+                                     (readable, {"issue_key": "ACME-51"}, "a parcel note anyone may read"),
+                                     (on_listed_doc, {"issue_key": "ACME-53", "anchor": {"artifact_id": primary}},
+                                      "a note on a listed document"),
+                                     (on_notes, {"issue_key": "ACME-52", "anchor": {"artifact_id": notes}},
+                                      "a note on a document of a listed issue")):
+            routes[f"/api/v2/comments/{comment}"] = {"id": comment, **where, "created_at": at,
+                                                     "author": {"kind": "user"}, "body": body}
+        routes[f"/api/v2/asks/{ask}"] = {"id": ask, "issue_key": "ACME-54", "artifact_id": None,
+                                         "block_artifact": {"id": asks}, "state": "open",
+                                         "question": "a question that only members may read", "created_at": at}
+        for key, title, primary_id in (("ACME-50", "Owner kept from the judge", None), ("ACME-51", "Owner", None),
+                                       ("ACME-52", "Listed issue", None),
+                                       ("ACME-53", "Issue with a listed primary document", primary),
+                                       ("ACME-54", "Issue whose primary document holds a listed ask", asks)):
+            routes[f"/api/v2/issues/{key}"] = {"key": key, "status": "todo", "title": title, "created_at": at,
+                                               "primary_artifact_id": primary_id}
+        for document, owner, markdown in ((primary, "ACME-53", "a primary document that only members may read"),
+                                          (notes, "ACME-52", "a document on a listed issue"),
+                                          (asks, "ACME-54", ":::ask\na question that only members may read\n:::")):
+            routes[f"/api/v2/artifacts/{document}"] = {"name": "Notes", "issue_key": owner, "markdown": markdown,
+                                                       "created_at": at}
+        hits = (f"comment:{listed}", f"comment:{on_listed_issue}", f"comment:{readable}", "issue:ACME-53",
+                f"doc:{notes}", f"comment:{on_listed_doc}", f"comment:{on_notes}", f"ask:{ask}", f"doc:{asks}",
+                "issue:ACME-54")
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, version, side, [answer(qid, *hits) for qid in self.ids])
+        options = self.left_out_options(f"comment:{listed.upper()}", "issue:acme-52", f"doc:{primary}", f"ask:{ask}",
+                                        asked=hits)
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            out, err = self.gate(*self.gateway(), *options, no_judge=False)
+        prompts = [call.args[1] for call in grade.call_args_list]
+        for kept in ("only members may read", "Owner kept from the judge", "a parcel note on a listed issue",
+                     "Listed issue", "Issue with a listed primary document", "a document on a listed issue",
+                     "a note on a listed document", "a note on a document of a listed issue",
+                     "Issue whose primary document holds a listed ask"):
+            self.assertFalse([prompt for prompt in prompts if kept in prompt], kept)
+        self.assertFalse({"/api/v2/issues/ACME-50", "/api/v2/issues/ACME-52"} & set(self.client.reads))
+        self.assertFalse([target for target in self.client.targets
+                          if target.startswith(tuple(f"/api/v2/artifacts/{doc}?" for doc in (primary, notes, asks)))])
+        self.assertIn("Items removed: 0 created after the first run began, 0 deleted", out)
+        self.assertIn("Items kept that answer 404 to this reader: 0 in a run's first ten, 0 only in the pool", out)
+        stored = [row for (issue, name), versions in self.records.items() if issue == ISSUE
+                  and name.startswith("judgments-") for row in map(json.loads, versions[-1].splitlines())]
+        withheld = [row for row in stored if row["item"] in hits[:2] + hits[3:]]
+        self.assertEqual({(row["grade"], row.get("unjudged")) for row in withheld}, {(None, "left out by rule")})
+        self.assertIn(f"left out by rule: {len(withheld)} pairs, 4 items listed", out)
+        self.assertEqual({row["grade"] for row in stored if row["item"] == hits[2]}, {0})
+        return prompts, withheld, hits
+
+    def test_a_left_out_item_and_every_item_that_carries_its_text_reach_no_model_and_are_not_gone_items(self):
+        prompts, withheld, hits = self.left_out_gate(2)
+        self.assertEqual(sum("a parcel note anyone may read" in prompt for prompt in prompts), len(self.ids))
+        self.assertEqual({row["item"] for row in withheld}, set(hits[:2] + hits[3:]))
+        self.assertEqual(sum(row["item"] in hits[1:2] + hits[3:] for row in withheld),
+                         len(hits[1:2] + hits[3:]) * len(self.ids))
+
+    def test_v3_gate_counts_the_pairs_left_out_by_rule(self):
+        prompts, withheld, hits = self.left_out_gate(3)
+        self.assertTrue(any("a parcel note anyone may read" in prompt for prompt in prompts))
+        self.assertEqual({row["item"] for row in withheld}, set(hits[:2] + hits[3:]))
+
+    def test_a_kept_text_that_carries_a_listed_issue_stays_unsent_once_its_item_answers_404(self):
+        routes = self.client.routes
+        self.publish_prompt()
+        comment = "00000005-1234-4234-8234-123456789abc"
+        routes[f"/api/v2/comments/{comment}"] = {"id": comment, "issue_key": "ACME-52", "author": {"kind": "user"},
+                                                 "created_at": "2026-11-01T00:00:00Z", "body": "a parcel note"}
+        routes["/api/v2/issues/ACME-52"] = {"key": "ACME-52", "status": "todo", "title": "Listed issue"}
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, 2, side, [answer(qid, ITEM, f"comment:{comment}") for qid in self.ids])
+        options = self.gateway()
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            self.gate(*options, no_judge=False)
+        self.assertTrue(any("Listed issue" in call.args[1] for call in grade.call_args_list))
+        del routes[f"/api/v2/comments/{comment}"]
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            self.gate(*options, *self.left_out_options("issue:ACME-52", asked=[f"comment:{comment}"]), no_judge=False)
+        self.assertFalse([call for call in grade.call_args_list if "Listed issue" in call.args[1]])
+
+    def test_with_a_list_a_kept_text_of_a_gone_primary_document_stays_unsent(self):
+        primary = "00000006-1234-4234-8234-123456789abc"
+        self.publish_prompt()
+        self.client.routes["/api/v2/issues/ACME-55"] = {"key": "ACME-55", "status": "todo", "title": "Issue",
+                                                        "primary_artifact_id": primary}
+        self.client.routes[f"/api/v2/artifacts/{primary}"] = {"name": "Primary", "issue_key": "ACME-55",
+                                                              "markdown": "a primary document deleted later"}
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, 2, side, [answer(qid, ITEM, "issue:ACME-55") for qid in self.ids])
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            self.gate(*self.gateway(), no_judge=False)
+        self.assertTrue(any("deleted later" in call.args[1] for call in grade.call_args_list))
+        del self.client.routes[f"/api/v2/artifacts/{primary}"]
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            self.gate(*self.gateway(), *self.left_out_options(BAD, asked=["issue:ACME-55"]), no_judge=False)
+        self.assertFalse([call for call in grade.call_args_list if "deleted later" in call.args[1]])
+
+    def test_an_empty_left_out_list_is_named_in_the_report(self):
+        self.publish_prompt()
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)):
+            out, _ = self.gate(*self.gateway(), *self.left_out_options(), no_judge=False)
+        self.assertIn("left out by rule: 0 pairs, 0 items listed", out)
+
+    def test_an_item_the_check_was_not_asked_about_counts_as_listed(self):
+        self.publish_prompt()
+        comment = "00000007-1234-4234-8234-123456789abc"
+        self.client.routes[f"/api/v2/comments/{comment}"] = {"id": comment, "issue_key": "ACME-51",
+                                                             "author": {"kind": "user"},
+                                                             "created_at": "2026-11-01T00:00:00Z",
+                                                             "body": "a note the check never saw"}
+        self.client.routes["/api/v2/issues/ACME-51"] = {"key": "ACME-51", "status": "todo", "title": "Owner"}
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, 2, side, [answer(qid, ITEM, f"comment:{comment}") for qid in self.ids])
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            out, _ = self.gate(*self.gateway(), *self.left_out_options(), no_judge=False)
+        self.assertFalse([call for call in grade.call_args_list if "never saw" in call.args[1]])
+        self.assertIn(f"left out by rule: {len(self.ids)} pairs, 0 items listed", out)
+
+    def test_a_left_out_items_file_holds_item_keys_only(self):
+        left_out = self.root / "left-out"
+        for version in (2, 3):
+            if version == 3:
+                self.version_three()
+            where = "--left-out-items line" if version == 2 else "--left-out-items row"
+            for text, problem in (("issue:ACME-1\nissue:ACME-50,\n", f"{where} 2: expected an item key"),
+                                  ("comment:c1\n", f"{where} 1: expected an item key"),
+                                  (None, "--left-out-items: cannot read")):
+                with self.subTest(version=version, problem=problem):
+                    if text is None:
+                        left_out.unlink()
+                    else:
+                        left_out.write_text(text, encoding="utf-8")
+                    _, err = self.gate("--left-out-items", str(left_out), status=1)
+                    self.assertIn(problem, err)
+                    self.assertEqual(self.records, {})
+            left_out.write_text("issue:ACME-1\n", encoding="utf-8")
+            for options, problem in ((("--left-out-items", str(left_out)), "needs --asked-items"),
+                                     (("--asked-items", str(left_out)), "needs --left-out-items"),
+                                     (("--left-out-items", str(left_out), "--asked-items", str(self.root / "asked")),
+                                      "was not asked")):
+                (self.root / "asked").write_text("issue:ACME-2\n", encoding="utf-8")
+                _, err = self.gate(*options, status=1)
+                self.assertIn(problem, err)
+                self.assertEqual(self.records, {})
 
     def test_v3_gate_judges_the_first_matched_block_from_a_digest(self):
         self.version_three()
         kept = self.tuning[-1]
-        index = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.client.routes[index].extend([
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
-            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
-             "versions": [{"number": 1}]},
-        ])
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        self.client.routes[f"{index}/judge2-sample-v3-jsonl/versions/1"] = json.dumps(
-            {"pair": f"{kept}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n"
+        self.publish_prompt(file_row(ISSUE, "judge2-sample-v3-jsonl", name="judge2-sample-v3.jsonl"))
+        self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = json_lines(
+            {"pair": f"{kept}|{ITEM}", "model": OTHER_MODEL, "score": 3})
 
         doc = "12345678-1234-4234-8234-123456789abc"
         prose = ("Document introduction " * 100 + " " * 2000 + "First matched excerpt" +
                  " " * 2000 + "Later matched excerpt")
         blocks = [("first author-controlled block", "First matched excerpt"),
                   ("later author-controlled block", "Later matched excerpt")]
-        path = f"/api/v1/artifacts/{doc}"
-        self.client.routes[path] = {"name": "Synthetic document", "issue_key": "ACME-1"}
-        self.client.routes[path + "/text"] = {"markdown": prose}
-        self.client.routes[path + "/blocks"] = [
+        path = f"/api/v2/artifacts/{doc}"
+        self.client.routes[path] = {"name": "Synthetic document", "issue_key": "ACME-1", "markdown": prose, "blocks": [
             {"id": block_id, "from": prose.index(text), "to": prose.index(text) + len(text)} for block_id, text in blocks
-        ]
+        ]}
         for mode, (block_id, _) in zip(MODES, blocks, strict=True):
             answers = [answer(qid, ITEM, f"doc:{doc}") if qid == kept else answer(qid, ITEM) for qid in self.ids]
             hit = answers[-2]["results"][-1]
@@ -391,11 +580,8 @@ class LeaveOutGateTest(unittest.TestCase):
             hit["block_sha256"] = hashlib.sha256(block_id.encode()).hexdigest()
             self.write_run(self.paths["change", mode], mode, 3, "change", answers)
 
-        gateway_token = self.root / "gateway-token"
-        gateway_token.write_text("fixture-token", encoding="utf-8")
         with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
-            _, err = self.gate("--gateway-url", "http://127.0.0.1:1",
-                               "--gateway-token-file", str(gateway_token), no_judge=False)
+            _, err = self.gate(*self.gateway(), no_judge=False)
         self.assertEqual(err, "")
         self.assertEqual(grade.call_count, 1)
         prompt = grade.call_args.args[1]
@@ -465,20 +651,13 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_v3_gate_rejects_unfiltered_rankings_before_any_judgment_or_upload(self):
         excluded, _ = self.version_three()
         retained = self.tuning[-1]
-        artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
         sample = "judge2-sample-v3-jsonl"
-        self.client.routes[artifacts].extend([
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
-            {"kind": "file", "name": "judge2-sample-v3.jsonl", "slug": sample, "versions": [{"number": 1}]},
-        ])
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        self.client.routes[f"{artifacts}/{sample}/versions/1"] = (
-            json.dumps({"pair": f"{retained}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n")
+        self.publish_prompt(file_row(ISSUE, sample, name="judge2-sample-v3.jsonl"))
+        self.client.routes[file_path(ISSUE, sample)] = json_lines(
+            {"pair": f"{retained}|{ITEM}", "model": OTHER_MODEL, "score": 3})
         extra = "issue:ACME-901"
-        self.client.routes["/api/v1/issues/ACME-901"] = {"status": "todo", "title": "Synthetic parcel"}
-        gateway_token = self.root / "gateway-token"
-        gateway_token.write_text("fixture-token", encoding="utf-8")
-        opts = ("--gateway-url", "http://127.0.0.1:1", "--gateway-token-file", str(gateway_token))
+        self.client.routes["/api/v2/issues/ACME-901"] = {"status": "todo", "title": "Synthetic parcel"}
+        opts = self.gateway()
         marker = "synthetic wording in an unchecked field"
         path = self.paths["change", "full"]
         baseline = self.paths["main", "full"]
@@ -520,17 +699,16 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_explicit_source_flags_cannot_skip_either_required_source(self):
         self.version_three()
-        index = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
         faults = [
             (RULING_FILE, ("--leave-out-set-version", "2"), RULING_CASES),
-            (f"{index}/set-v2-jsonl-gz/versions/1", ("--leave-out-cases", RULING_CASES), "set-v2.jsonl.gz"),
+            (file_path(REFERENCE_SET_ISSUE, "set-v2-jsonl-gz"), ("--leave-out-cases", RULING_CASES), "set-v2.jsonl.gz"),
         ]
         for path, options, source in faults:
             for dry_run in (False, True):
                 with self.subTest(source=source, dry_run=dry_run):
                     self.records.clear()
                     saved = self.client.routes.pop(path)
-                    self.client.routes.setdefault(f"/api/v1/issues/{DRY_ISSUE}/artifacts", [])
+                    self.client.routes.setdefault(f"/api/v2/issues/{DRY_ISSUE}/artifacts", [])
                     try:
                         flags = ("--dry-run", "--record-issue", DRY_ISSUE) if dry_run else ()
                         out, err = self.gate(*options, *flags, status=1)
@@ -543,10 +721,10 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_refuses_missing_default_sources_before_writing(self):
         self.version_three()
-        prefix = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
+        prefix = f"/api/v2/issues/{REFERENCE_SET_ISSUE}/artifacts"
         self.enterContext(patch("score_set._prepare_scoring", side_effect=AssertionError("scoring started")))
         for path, name in ((RULING_INDEX, RULING_CASES), (RULING_FILE, RULING_CASES),
-                           (f"{prefix}/set-v2-jsonl-gz/versions/1", "set-v2.jsonl.gz")):
+                           (file_path(REFERENCE_SET_ISSUE, "set-v2-jsonl-gz"), "set-v2.jsonl.gz")):
             with self.subTest(source=name, path=path):
                 route = self.client.routes.pop(path)
                 try:
@@ -576,7 +754,7 @@ class LeaveOutGateTest(unittest.TestCase):
         read = self.client.get
 
         def get(path):
-            if path == RULING_INDEX:
+            if urlsplit(path).path == RULING_INDEX:
                 raise DispatchUnanswered(path, 503, "unavailable")
             return read(path)
 
@@ -592,7 +770,7 @@ class LeaveOutGateTest(unittest.TestCase):
         read = self.client.get
 
         def get(path):
-            if path == f"/api/v1/issues/{hidden}/artifacts":
+            if urlsplit(path).path == f"/api/v2/issues/{hidden}/artifacts":
                 raise DispatchRefused(403, "synthetic private response")
             return read(path)
 
@@ -608,7 +786,7 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_invalid_default_set_does_not_expose_its_held_out_ids(self):
         self.version_three()
         repeated = self.held[0]
-        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(REFERENCE_SET_ISSUE, "set-v2-jsonl-gz")] = data(
             dict(agent(repeated), context=context(), held_out=False), meta=header(2))
         for flags in ((), ("--leave-out-set-version", "2")):
             with self.subTest(flags=flags):
@@ -621,7 +799,7 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_v3_gate_refuses_an_invalid_scored_set_without_a_held_out_id(self):
         self.version_three()
         qid = self.held[0]
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v3-jsonl-gz")] = data(
             sourced(agent(qid, held_out=False)), meta=header(3))
         out, err = self.gate(status=1)
         self.assertEqual(out, "")
@@ -694,7 +872,7 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_refuses_missing_or_mismatched_change_commit_in_either_mode(self):
         self.version_three()
-        self.client.routes[f"/api/v1/issues/{DRY_ISSUE}/artifacts"] = []
+        self.client.routes[f"/api/v2/issues/{DRY_ISSUE}/artifacts"] = []
         for mode in MODES:
             path = self.paths["change", mode]
             for saved_commit in (None, CHANGED_COMMIT):
@@ -714,14 +892,13 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_rejects_unknown_second_judge_argument_and_sample(self):
         self.version_three()
-        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+        prefix = f"/api/v2/issues/{ISSUE}/artifacts"
         self.client.routes[prefix].append(
-            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
-             "versions": [{"number": 1}]})
+            file_row(ISSUE, "judge2-sample-v3-jsonl", name="judge2-sample-v3.jsonl"))
         for hidden in ("synthetic private judge wording", "openai/gpt-synthetic-private-judge"):
             for from_sample in (False, True):
                 with self.subTest(model=hidden, from_sample=from_sample):
-                    self.client.routes[f"{prefix}/judge2-sample-v3-jsonl/versions/1"] = (
+                    self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = (
                         json.dumps({"pair": f"{self.tuning[-1]}|{ITEM}", "score": 3,
                                     "model": hidden if from_sample else OTHER_MODEL}).encode())
                     flags = () if from_sample else ("--second-judge", hidden)
@@ -785,7 +962,7 @@ class LeaveOutGateTest(unittest.TestCase):
         replacements = {qid: "query-sha256:" + hashlib.sha256(qid.encode()).hexdigest()
                         for qid in (hidden, hidden_held)}
         expected_ids = [replacements.get(qid, qid) for qid in self.ids]
-        route = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        route = file_path(ISSUE, "set-v3-jsonl-gz")
         trusted = read_set(self.client.routes[route], ISSUE)
         saved_path = self.root / "saved-comparison.jsonl.gz"
         for payload in saved:
@@ -803,17 +980,17 @@ class LeaveOutGateTest(unittest.TestCase):
         self.saved_runs(3, commit=CHANGED_COMMIT)
         hidden_case, hidden_step = "synthetic-cases-label", "synthetic-step-label"
         self.client.routes[RULING_INDEX].append(
-            {"kind": "file", "slug": "custom-cases-json", "name": f"{hidden_case}.json",
-             "versions": [{"number": 1}]})
-        self.client.routes[f"{RULING_INDEX}/custom-cases-json/versions/1"] = json.dumps(
+            file_row("INFRA-8556", "custom-cases-json", name=f"{hidden_case}.json"))
+        self.client.routes[file_path("INFRA-8556", "custom-cases-json")] = json.dumps(
             {"cases": [{"id": "X1", "queries": [{"q": "synthetic custom fixture"}]}]}).encode()
         steps = []
         for mode in MODES:
             path = self.root / f"private-{mode}.gz"
-            write_saved_run(path, {"label": hidden_step, "mode": mode, "set_version": 3,
-                                   "commit": CHANGED_COMMIT, "settings": {"private": hidden_case}},
-                            [answer(qid, BAD, ITEM) if qid == self.held[0] else answer(qid, ITEM)
-                             for qid in self.ids])
+            write_saved_run(path, *production_run(
+                {"label": hidden_step, "mode": mode, "set_version": 3, "commit": CHANGED_COMMIT,
+                 "settings": {"private": hidden_case}},
+                [answer(qid, BAD, ITEM) if qid == self.held[0] else answer(qid, ITEM) for qid in self.ids],
+                pipeline=CHANGE_PIPELINE))
             steps.append(str(path))
         step = f"{hidden_step}={','.join(steps)}"
         for path in steps:
@@ -846,23 +1023,19 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_score_uses_numbered_run_labels_in_reports_and_uploads(self):
         self.version_three()
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.publish_prompt()
         timed_out = self.held[2]
         self.write_run(self.paths["change", "full"], "full", 3, "change", [
             answer(qid, ITEM, requests=[request() | {"rerank_fallback": "timed_out"}]) if qid == timed_out
             else answer(qid, ITEM) for qid in self.ids])
-        out, err = io.StringIO(), io.StringIO()
         first, second = "private-score-before", "private-score-after"
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
-                           "--cache", str(self.root / "cache"), "--run", f"{first}={self.paths['main', 'full']}",
-                           "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
-        self.assertEqual(status, 0, err.getvalue())
-        self.assertIn("Paired difference: run 1 minus run 2", out.getvalue())
-        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out.getvalue())
-        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out.getvalue())
+        out, err = run_main(self, ["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
+                                   "--cache", str(self.root / "cache"),
+                                   "--run", f"{first}={self.paths['main', 'full']}",
+                                   "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
+        self.assertIn("Paired difference: run 1 minus run 2", out)
+        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out)
+        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out)
         self.assertEqual(set(self.records), {(ISSUE, "answers-run-1.jsonl.gz"), (ISSUE, "answers-run-2.jsonl.gz")})
         for index, expected in ((1, {}), (2, {timed_out: True})):
             [payload] = self.records[ISSUE, f"answers-run-{index}.jsonl.gz"]
@@ -871,7 +1044,7 @@ class LeaveOutGateTest(unittest.TestCase):
             self.assertEqual(first_row["results"], answer(self.ids[0], ITEM)["results"])
             self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in (first_row, *rows)
                               if "rerank_fallback" in row["requests"][0]}, expected)
-        self.assert_hidden([first, second], out.getvalue(), err.getvalue())
+        self.assert_hidden([first, second], out, err)
 
     def test_v3_gate_reports_invalid_options_without_echoing_caller_values(self):
         self.version_three()
@@ -897,7 +1070,7 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_invalid_gate_options_fail_closed_when_the_header_and_filename_disagree(self):
         for declared in (0, 1):
             with self.subTest(declared=declared):
-                self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
+                self.client.routes[file_path(ISSUE, "set-v2-jsonl-gz")] = data(
                     dict(agent(), context=context()), meta={**header(2), "version": declared})
                 _, err = self.gate("--leave-out-cases", "blue parcel", status=1)
                 self.assertEqual(err, "--leave-out-cases row 1: expected ISSUE/FILE@VERSION\n")
@@ -913,12 +1086,9 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_gate_cli_does_not_echo_an_unknown_model_value(self):
         hidden = person("P003")["text"]
-        err = io.StringIO()
-        with redirect_stderr(err):
-            status = main(["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden])
-        self.assertEqual(status, 1)
-        self.assertIn("--model-under-test row 1:", err.getvalue())
-        self.assertNotIn(hidden, err.getvalue())
+        _, err = run_main(self, ["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden], 1)
+        self.assertIn("--model-under-test row 1:", err)
+        self.assertNotIn(hidden, err)
 
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
@@ -973,13 +1143,11 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_hides_an_earlier_held_out_id_from_duplicate_judgments(self):
         self.version_three()
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.publish_prompt()
         judgments = self.root / "judgments.jsonl"
         row = {"query": "older", "item": "older", "grade": 2, "at": header(3)["frozen_at"],
                "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
-        judgments.write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
+        judgments.write_bytes(json_lines(row, row))
         out, err = self.gate("--judgments", str(judgments), status=1)
         self.assertEqual(out, "")
         self.assertIn("judgments row 2 query <unknown query ID>: duplicate judgment", err)
@@ -995,15 +1163,10 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_v3_gate_retains_sampled_second_judge_failures_offline(self):
         supplemental, owner_excluded = ("issue:ACME-901", "issue:ACME-902")
         self.version_three(extra_tuning_pool=(supplemental, owner_excluded))
-        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"] = {"children": [{"key": "ACME-902"}]}
-        self.client.routes["/api/v1/issues/ACME-902"] = {"children": []}
-        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[f"/api/v2/issues/{REFERENCE_SET_ISSUE}"] = {"children": [{"key": "ACME-902"}]}
+        self.client.routes["/api/v2/issues/ACME-902"] = {"children": []}
         second = Judge("kimi-k3.1-pro", JudgePrompt.parse(PROMPT))
-        self.client.routes[index].extend([
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
-            {"kind": "file", "slug": "second-judgments", "name": second.filename, "versions": [{"number": 1}]},
-        ])
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.publish_prompt(file_row(ISSUE, "second-judgments", name=second.filename))
         excluded, tuning = self.tuning
         extra = "issue:ACME-900"
         self.write_run(self.paths["change", "full"], "full", 3, "change", [
@@ -1023,7 +1186,7 @@ class LeaveOutGateTest(unittest.TestCase):
         primary.append(judgment(OTHER_MODEL, tuning, extra, 0))
         primary.extend(judgment(OTHER_MODEL, tuning, item, 0) for item in (supplemental, owner_excluded))
         local = self.root / "primary-judgments.jsonl"
-        local.write_text("".join(json.dumps(row) + "\n" for row in primary), encoding="utf-8")
+        local.write_bytes(json_lines(*primary))
         secondary = [
             judgment(second.model, tuning, ITEM, None, refused=secret),
             judgment(second.model, tuning, BAD, None, unjudged=secret),
@@ -1032,8 +1195,9 @@ class LeaveOutGateTest(unittest.TestCase):
             judgment(second.model, tuning, owner_excluded, None, refused=secret),
             judgment(second.model, "H0129", BAD, None, refused=secret),
         ]
-        self.client.routes[f"{index}/second-judgments/versions/1"] = (
-            "".join(json.dumps(row) + "\n" for row in secondary).encode())
+        self.client.routes[f"/api/v2/artifacts/{file_id(ISSUE, 'second-judgments')}/versions"] = [
+            {"number": 1, "token": "sha256:published"}]
+        self.client.routes[file_path(ISSUE, "second-judgments")] = json_lines(*secondary)
         out, err = self.gate("--judge-model", OTHER_MODEL, "--second-judge", second.model,
                              "--judgments", str(local))
         self.assertEqual(err, "")
@@ -1052,19 +1216,19 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def assert_stored_judgment_report(self, category, unjudged, refused):
         self.version_three()
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.publish_prompt()
         tuning = self.tuning[-1]
         held = person("P003")
         extra = "issue:ACME-900"
+        self.client.routes["/api/v2/issues/ACME-900"] = {"status": "todo", "title": "Parcel label",
+                                                        "created_at": "2026-11-01T00:00:00Z"}
         path = self.paths["main", "full"]
         self.write_run(path, "full", 3, "main", [
             answer(qid, ITEM, extra) if qid == tuning else answer(qid, ITEM) for qid in self.ids])
         judgments = self.root / "judgments.jsonl"
         row = {"query": tuning, "item": extra, "grade": None, category: f"{held['id']} {held['text']}",
                "at": header(3)["frozen_at"], "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
-        judgments.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        judgments.write_bytes(json_lines(row))
         out, err = self.gate("--judgments", str(judgments))
         self.assertEqual(err, "")
         self.assertIn(f"0 judge calls; {unjudged} unjudged pairs; {refused} refused pairs", out)
@@ -1079,7 +1243,7 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_gate_hides_ids_when_a_v3_header_uses_an_older_artifact_name(self):
         qid = self.held[0]
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v2-jsonl-gz")] = data(
             sourced(agent(qid, held_out=False)), meta=header(3))
         out, err = self.gate(status=1)
         self.assertEqual(out, "")
@@ -1090,78 +1254,70 @@ class LeaveOutGateTest(unittest.TestCase):
         qid = self.held[0]
         path = self.root / "set-v2.jsonl.gz"
         path.write_bytes(data(agent(qid, held_out=False), meta=header(1)))
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["read-set", "--issue", ISSUE, "--file", str(path)])
-        self.assertEqual(status, 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err.getvalue())
-        self.assertNotIn(qid, err.getvalue())
+        out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+        self.assertEqual(out, "")
+        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err)
+        self.assertNotIn(qid, err)
+
+    def test_read_set_names_a_set_file_that_is_not_gzip_or_is_cut_short(self):
+        path = self.root / "set-v1.jsonl.gz"
+        for case, content in (("not gzip", b"not gzip"), ("cut short", data(agent(), meta=header(1))[:-12])):
+            with self.subTest(case=case):
+                path.write_bytes(content)
+                out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+                self.assertEqual(out, "")
+                self.assertIn("set: invalid gzipped JSON Lines", err)
 
     def test_v3_read_set_names_only_aggregate_agreement_for_untrusted_sample(self):
         path = self.root / "set-v3.jsonl.gz"
         path.write_bytes(data(sourced(agent()), meta=header(3)))
         sample = self.root / "sample.jsonl"
         label, unknown = "synthetic private model", "synthetic private pair"
-        sample.write_text(json.dumps({"pair": f"{unknown}|{ITEM}", "score": 3, "model": label}) + "\n",
-                          encoding="utf-8")
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["read-set", "--issue", ISSUE, "--file", str(path), "--sample", str(sample)])
-        self.assertEqual(status, 0)
-        self.assertEqual(err.getvalue(), "")
-        self.assertIn("Pairs not found: 1", out.getvalue())
-        self.assertNotIn(label, out.getvalue())
-        self.assertNotIn(unknown, out.getvalue())
+        sample.write_bytes(json_lines({"pair": f"{unknown}|{ITEM}", "score": 3, "model": label}))
+        out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path), "--sample", str(sample)])
+        self.assertEqual(err, "")
+        self.assertIn("Pairs not found: 1", out)
+        self.assertNotIn(label, out)
+        self.assertNotIn(unknown, out)
 
     def test_v3_read_set_refuses_to_show_a_held_out_prompt(self):
         self.version_three()
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        out, err = io.StringIO(), io.StringIO()
+        self.publish_prompt()
         with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main(["read-set", "--issue", ISSUE, "--show-prompt", "P003"])
-        self.assertEqual(status, 1)
-        self.assertIn("cannot show a held-out prompt", err.getvalue())
-        self.assertNotIn("P003", err.getvalue())
-        self.assertEqual(out.getvalue(), "")
+            out, err = run_main(self, ["read-set", "--issue", ISSUE, "--show-prompt", "P003"], 1)
+        self.assertIn("cannot show a held-out prompt", err)
+        self.assertNotIn("P003", err)
+        self.assertEqual(out, "")
 
     def test_v3_read_set_reports_prompt_identity_without_previewing_query_wording(self):
         self.version_three()
         qid = self.tuning[0]
         hidden = "synthetic prompt wording probe"
-        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.client.routes[f"{prefix}/set-v3-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v3-jsonl-gz")] = data(
             sourced(agent(qid, text=hidden)), meta=header(3))
-        self.client.routes[prefix].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        out, err = io.StringIO(), io.StringIO()
+        self.publish_prompt()
         with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main(["read-set", "--issue", ISSUE, "--show-prompt", qid])
-        self.assertEqual(status, 0, err.getvalue())
-        self.assertEqual(out.getvalue(), f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
-        self.assert_hidden([hidden], out.getvalue(), err.getvalue())
+            out, err = run_main(self, ["read-set", "--issue", ISSUE, "--show-prompt", qid])
+        self.assertEqual(out, f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
+        self.assert_hidden([hidden], out, err)
 
     def test_v4_gate_uses_v2_and_pinned_cases_without_requiring_an_earlier_v3(self):
         excluded = self.version_three()
-        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.client.routes[f"{prefix}/set-v3-jsonl-gz/versions/1"] = data(
+        prefix = f"/api/v2/issues/{ISSUE}/artifacts"
+        self.client.routes[file_path(ISSUE, "set-v3-jsonl-gz")] = data(
             sourced(agent("older-v3")), meta=header(3, frozen=False))
         self.client.routes[prefix].append(
-            {"kind": "file", "slug": "set-v4-jsonl-gz", "versions": [{"number": 1}]})
+            file_row(ISSUE, "set-v4-jsonl-gz"))
         rows = (person(qid) if qid == "P003" else
                 agent(qid, text="ＢＬＵＥ parcel, label!" if qid == excluded[1] else "parcel delivery",
                       pool={ITEM: 3, BAD: 0}) for qid in self.ids)
-        self.client.routes[f"{prefix}/set-v4-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v4-jsonl-gz")] = data(
             *(sourced(row) for row in rows), meta=header(4))
         self.saved_runs(4)
         out, err = self.gate()
         self.assertEqual(err, "")
         self.assert_default_sources(out, excluded)
-        self.assertNotIn(f"{prefix}/set-v3-jsonl-gz/versions/1", self.client.reads)
+        self.assertNotIn(file_path(ISSUE, "set-v3-jsonl-gz"), self.client.reads)
 
     def test_v3_gate_loads_each_required_source_once_when_v2_is_explicit(self):
         excluded = self.version_three()
@@ -1179,64 +1335,8 @@ class LeaveOutGateTest(unittest.TestCase):
                                               f"{RULING_CASES} (104 queries)"])
         self.assertEqual(numbers["left_out"], 3)
         self.assertEqual(numbers["scored"]["sha256"], sha256_of(set(self.held) - set(excluded)))
-        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.assertNotIn(f"{prefix}/set-v1-jsonl-gz/versions/1", self.client.reads)
-        self.assertIn(f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts/set-v2-jsonl-gz/versions/1", self.client.reads)
-
-    def test_copy_run_gate_invocation_uses_the_same_default(self):
-        excluded = self.version_three()
-        index = f"/api/v1/issues/{ISSUE}/artifacts"
-        self.client.routes[index].extend([
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
-            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
-             "versions": [{"number": 1}]},
-        ])
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        self.client.routes[f"{index}/judge2-sample-v3-jsonl/versions/1"] = json.dumps(
-            {"pair": f"{self.tuning[1]}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode()
-        self.enterContext(patch("quality_judge._gateway_settings"))
-        self.enterContext(patch("quality_judge._gateway_grade", side_effect=AssertionError("unexpected grading call")))
-        copy = copy_run_test.CommandTest()
-        copy.setUp()
-        self.addCleanup(copy.doCleanups)
-        original_run = copy.runner.run
-        judges = copy_run_test.PLACEMENT_JUDGES
-        scorer_out = []
-
-        def invoke(argv, **options):
-            if Path(argv[1]).name != "score_set.py":
-                return original_run(argv, **options)
-            out, err = io.StringIO(), io.StringIO()
-            self.assertEqual(argv[2], "gate")
-            self.assertNotIn("--leave-out-set-version", argv)
-            self.assertNotIn("--leave-out-cases", argv)
-            self.assertIn("--judge-model", argv)
-            self.assertIn("--second-judge", argv)
-            self.assertEqual(argv[argv.index("--judge-model") + 1], judges["judge_model"])
-            self.assertEqual(argv[argv.index("--second-judge") + 1], judges["second_judge"])
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main([*argv[2:], "--no-judge", "--cache", str(self.root / "cache")])
-            self.assertEqual(err.getvalue(), "")
-            scorer_out.append(out.getvalue())
-            return SimpleNamespace(returncode=status, stdout=out.getvalue())
-
-        request = copy_run_test.spec(
-            builds=[copy_run_test.build("main", "main"), copy_run_test.build("change"), copy_run_test.build("extra")],
-            record_issue=CHANGE, set={"issue": ISSUE},
-            gate={"issue": CHANGE, "aim": ["short"], "steps": {"synthetic-private-step": "extra"}}, **judges)
-        with (patch("copy_run.REFERENCE_SET_ISSUE", ISSUE),
-              patch.object(copy.runner, "run", side_effect=invoke),
-              patch("quality_judge.check_judging", wraps=copy_run_test.copy_run.quality_judge.check_judging) as check):
-            self.assertEqual(copy.invoke(request, client=self.client), 0, copy.error)
-        check.assert_called_once()
-        self.assertEqual({field: check.call_args.kwargs.get(field) for field in judges}, judges)
-        [nested] = scorer_out
-        self.assert_default_sources(nested, excluded)
-        self.assertNotIn("Scored held-out queries:", "\n".join(copy.out))
-        [receipt] = [json.loads(content) for _, name, content in copy.uploads
-                     if name.startswith("copy-run-") and name != "copy-run-times.json"]
-        self.assertEqual(receipt["gate"]["steps"], {"step-1": "build 3"})
-        self.assertNotIn("synthetic-private-step", "\n".join(copy.out) + json.dumps(receipt))
+        self.assertNotIn(file_path(ISSUE, "set-v1-jsonl-gz"), self.client.reads)
+        self.assertIn(file_path(REFERENCE_SET_ISSUE, "set-v2-jsonl-gz"), self.client.reads)
 
     def test_gate_reads_the_list_prints_and_records_the_scored_count_and_hash(self):
         rule = ClassRule.parse(CLASS_RULE)
@@ -1246,13 +1346,13 @@ class LeaveOutGateTest(unittest.TestCase):
         self.client.set_rows(rows)
         # Set version 1 of the fixture holds the prior query alone, under another text, so it
         # leaves out that id and no text.
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1"] = data(
+        self.client.routes[file_path(ISSUE, "set-v1-jsonl-gz")] = data(
             agent(prior, text="an older text"))
         cases_issue = "ACME-7"
-        self.client.routes[f"/api/v1/issues/{cases_issue}"] = {"key": cases_issue}
-        self.client.routes[f"/api/v1/issues/{cases_issue}/artifacts"] = [
-            {"kind": "file", "slug": "ruling-cases-json", "name": "ruling-cases.json", "versions": [{"number": 1}]}]
-        self.client.routes[f"/api/v1/issues/{cases_issue}/artifacts/ruling-cases-json/versions/1"] = json.dumps(
+        self.client.routes[f"/api/v2/issues/{cases_issue}"] = {"key": cases_issue}
+        self.client.routes[f"/api/v2/issues/{cases_issue}/artifacts"] = [
+            file_row(cases_issue, "ruling-cases-json", name="ruling-cases.json")]
+        self.client.routes[file_path(cases_issue, "ruling-cases-json")] = json.dumps(
             {"cases": [{"id": "S20", "queries": [{"q": "refcount PUT_PWQ"}]}]}).encode()
         out, err = self.gate("--leave-out-set-version", "1", "--leave-out-cases", f"{cases_issue}/ruling-cases.json@1")
         self.assertEqual(err, "")
@@ -1280,7 +1380,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(record["numbers"]["leave_out"]["scored"]["count"], 100)
         self.assertEqual(record["numbers"]["leave_out"]["sources"], [])
         self.assertNotIn(RULING_INDEX, self.client.reads)
-        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1", self.client.reads)
+        self.assertNotIn(file_path(ISSUE, "set-v1-jsonl-gz"), self.client.reads)
         self.assertNotIn("tuning query IDs:", out)
 
     def test_gate_refuses_a_bad_cases_reference_before_any_write(self):
@@ -1301,120 +1401,6 @@ class LeaveOutGateTest(unittest.TestCase):
                 out, err = self.gate("--leave-out-set-version", version, status=1)
                 self.assertEqual((out, err), ("", message))
                 self.assertEqual(self.records, {})
-
-
-    def _check_copy_tuning_attribution(self, expected_judge):
-        self.version_three()
-        index = f"/api/v1/issues/{ISSUE}/artifacts"
-        query_set = read_set(self.client.routes[f"{index}/set-v3-jsonl-gz/versions/1"], ISSUE)
-        prompt = JudgePrompt.parse(PROMPT)
-        primary = Judge(OTHER_MODEL, prompt)
-        second = Judge("kimi-k3.1-pro", prompt)
-        self.client.routes[index].extend([
-            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
-            {"kind": "file", "slug": "second-judgments", "name": second.filename, "versions": [{"number": 1}]},
-        ])
-        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
-        tuning, held = self.tuning[-1], self.held[2]
-        reason = "synthetic private judgment reason"
-
-        def judgment(judge, qid, key, grade):
-            row = {"query": qid, "item": key, "grade": grade, "model": judge.model, "prompt": prompt.hash,
-                   "at": header(3)["frozen_at"]}
-            if grade is None:
-                row["refused"] = reason
-            return row
-
-        local = self.root / "primary-judgments.jsonl"
-        local.write_text("".join(
-            json.dumps(judgment(primary, query.id, key, None if (query.id, key) in ((tuning, ITEM), (held, ITEM))
-                                else grade)) + "\n"
-            for query in query_set.queries for key, grade in query.pool.items()), encoding="utf-8")
-        self.client.routes[f"{index}/second-judgments/versions/1"] = (
-            "".join(json.dumps(judgment(second, qid, ITEM, None)) + "\n" for qid in (tuning, held)).encode())
-        copy_run = copy_run_test.copy_run
-        direct, output = [], []
-
-        def score(argv, **_):
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main([*argv[2:], "--no-judge", "--judgments", str(local), "--cache", str(self.root / "cache")])
-            direct.extend(out.getvalue().splitlines())
-            self.assertEqual(err.getvalue(), "")
-            return SimpleNamespace(returncode=status, stdout=out.getvalue())
-
-        spec = {"set": {"issue": ISSUE}, "models_under_test": ["none"], "dry_run": None,
-                "judge_model": primary.model, "second_judge": second.model,
-                "gate": {"issue": CHANGE, "aim": ["short"], "change": "change", "main": "main", "steps": {}}}
-        builds = [{"name": "main", "commit": "c" * 40}, {"name": "change", "commit": COMMIT}]
-        status = copy_run._score_runs(spec, builds, query_set, self.paths, None, SimpleNamespace(run=score),
-                                      output.append, public=copy_run.PublicOutput(output.append))
-        self.assertEqual(status, 0, direct)
-        self.assertEqual(output[-1:], ["Gate verdict: pass"])
-        self.assertIn("  refused pairs, held-out: 2", direct)
-        direct_attribution = [line.strip() for line in direct if line.lstrip().startswith("refused tuning pair ")]
-        self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({expected_judge})", direct_attribution)
-        prefix = "Tuning judgment: "
-        records = [json.loads(line.removeprefix(prefix)) for line in output if line.startswith(prefix)]
-        self.assertIn({"result": "refused", "judge": expected_judge, "query_id": tuning, "item_key": ITEM}, records,
-                      f"direct scorer: {direct_attribution!r}\nprotected copy: {output!r}")
-        self.assertNotIn(held, "\n".join(output))
-        self.assertNotIn(reason, "\n".join(output))
-
-    def test_v3_copy_reports_primary_judge_tuning_attribution(self):
-        self._check_copy_tuning_attribution(OTHER_MODEL)
-
-    def test_v3_copy_reports_second_judge_tuning_attribution(self):
-        self._check_copy_tuning_attribution("kimi-k3.1-pro")
-
-    def test_v3_copy_normalizes_tuning_judgment_item_key(self):
-        tuning = self.tuning[-1]
-        raw_key, checked_key = "issue:acme-3", "issue:ACME-3"
-        second = "kimi-k3.1-pro"
-        query = sourced(agent(tuning, pool={ITEM: 3, raw_key: 1}))
-        query_set = read_set(data(query, meta=header(3)), ISSUE)
-        prompt = JudgePrompt.parse(PROMPT)
-        reason = "synthetic stored refusal"
-        judged = JudgingResult(f"{OTHER_MODEL}@{prompt.hash}", {}, 0, {},
-                               {(OTHER_MODEL, tuning, ITEM): reason, (second, tuning, raw_key): reason},
-                               second, kappa_text({}, {}))
-        copy_run = copy_run_test.copy_run
-        output, direct = [], io.StringIO()
-
-        def score(argv, **_):
-            with redirect_stdout(direct):
-                judged.report(query_set, structured_tuning="--copy-tuning-judgments" in argv)
-            return SimpleNamespace(returncode=0, stdout=direct.getvalue() + "Gate verdict: pass\n")
-
-        status = copy_run._score(["gate"], SimpleNamespace(run=score), output.append,
-                                 public=copy_run.PublicOutput(output.append), tuning_ids={tuning})
-        self.assertEqual(status, 0)
-        self.assertIn(f"refused tuning pair {tuning}|{checked_key} ({second})", direct.getvalue())
-        self.assertEqual(output[-1:], ["Gate verdict: pass"])
-        prefix = "Tuning judgment: "
-        records = [json.loads(line.removeprefix(prefix)) for line in output if line.startswith(prefix)]
-        self.assertCountEqual(records, [
-            {"result": "refused", "judge": OTHER_MODEL, "query_id": tuning, "item_key": ITEM},
-            {"result": "refused", "judge": second, "query_id": tuning, "item_key": checked_key},
-        ], f"protected copy: {output!r}")
-
-    def test_v3_copy_refuses_unchecked_tuning_judgment_rows(self):
-        copy_run = copy_run_test.copy_run
-        tuning, held = self.tuning[-1], self.held[2]
-        private = "synthetic private judgment reason"
-        valid = {"result": "refused", "judge": OTHER_MODEL, "query_id": tuning, "item_key": ITEM}
-        for row in (valid | {"query_id": held}, valid | {"reason": private}, valid | {"item_key": private},
-                    valid | {"judge": private}):
-            with self.subTest(fields=tuple(row)):
-                stdout = f"Tuning judgment: {json.dumps(valid)}\nTuning judgment: {json.dumps(row)}\nGate verdict: pass\n"
-                runner = SimpleNamespace(run=lambda *_, **__: SimpleNamespace(returncode=0, stdout=stdout))
-                output = []
-                with self.assertRaises(copy_run.PublicRefused) as refusal:
-                    copy_run._score(["gate"], runner, output.append, public=copy_run.PublicOutput(output.append),
-                                    tuning_ids={tuning})
-                self.assertEqual(output, [])
-                self.assertNotIn(private, str(refusal.exception))
-                self.assertNotIn(held, str(refusal.exception))
 
 
 if __name__ == "__main__":

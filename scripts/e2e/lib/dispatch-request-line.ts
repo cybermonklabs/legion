@@ -1,36 +1,20 @@
+import { damagedJsonMembers, jsonObject, textFields } from "./dispatch-log-line";
+
 const REQUEST_MESSAGE = "dispatch: request";
 
-const TEXT_FIELD = /(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g;
-
 export function dispatchRequestLine(line: string): Record<string, unknown> | undefined {
-  if (line.startsWith("{")) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return undefined;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const json = parsed as Record<string, unknown>;
-    return json.message === REQUEST_MESSAGE ? json : undefined;
-  }
-  const members: Record<string, unknown> = {};
-  for (const [, key, value] of line.matchAll(TEXT_FIELD)) {
-    if (key === undefined || value === undefined) continue;
-    members[key] = value.startsWith('"') ? unquoted(value) : value;
-  }
-  return members.msg === REQUEST_MESSAGE ? members : undefined;
+  if (jsonObject(line) !== undefined) return wholeRequestLine(line);
+  const left = line.endsWith("}") ? Object.fromEntries(damagedJsonMembers(line)) : {};
+  return left.message === REQUEST_MESSAGE ? left : textRequest(line);
 }
 
-export function requestNumber(value: unknown): number | undefined {
-  if (typeof value === "number") return Number.isSafeInteger(value) ? value : undefined;
-  return typeof value === "string" && /^\d+$/.test(value) ? Number(value) : undefined;
+export function wholeRequestLine(line: string): Readonly<Record<string, unknown>> | undefined {
+  if (!line.startsWith("{")) return textRequest(line);
+  const json = jsonObject(line);
+  return json?.message === REQUEST_MESSAGE ? json : undefined;
 }
 
-function unquoted(value: string): string {
-  try {
-    return JSON.parse(value) as string;
-  } catch {
-    return value;
-  }
+function textRequest(line: string): Record<string, unknown> | undefined {
+  const text = Object.fromEntries(textFields(line));
+  return text.msg === REQUEST_MESSAGE ? text : undefined;
 }

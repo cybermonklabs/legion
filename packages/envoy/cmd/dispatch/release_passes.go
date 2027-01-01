@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,9 +29,7 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
-	HoldDecisionsStep    bool
-	DecisionStep         *docs.DecisionStep
-	ParentStatusDeps     api.Deps
+	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
 	WebDistDir           string
@@ -40,51 +38,24 @@ type releasePassEnv struct {
 }
 
 const (
-	issueLastEventReleasePass = iota
-	versionCountsReleasePass
-	decisionsReleasePass
+	workflowStepOrderReleasePass = iota
+	workflowTaskAttemptKeysReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
 )
 
 var releasePasses = [...]releasePass{
-	issueLastEventReleasePass: {
-		Name: readiness.PassIssueLastEventFill,
+	workflowStepOrderReleasePass: {
+		Name: readiness.PassWorkflowStepOrderFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillIssueLastEventIDs(ctx)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
+			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
-	versionCountsReleasePass: {
-		Name: readiness.PassVersionCountsFill,
+	workflowTaskAttemptKeysReleasePass: {
+		Name: readiness.PassWorkflowTaskAttemptKeysFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillVersionCounts(ctx, env.Database.Pool)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
-		},
-	},
-	decisionsReleasePass: {
-		Name: readiness.PassDecisionsPhase1,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
-				return nil
-			}
-			if err := env.DecisionStep.Boot(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
+			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
 		},
 	},
 	parentStatusReleasePass: {
@@ -93,7 +64,7 @@ var releasePasses = [...]releasePass{
 			if !env.ParentStatusDeps.ParentStatusRule.On() {
 				return nil
 			}
-			if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
+			if err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)

@@ -1,0 +1,15 @@
+# nats-native-grant-unreadable-authority-as-an-empty-context: an authority that is missing or cannot be read counts as an empty context.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAnUnreadableAuthorityRefusesASessionOnNativeAlone/absent
+# must fail: TestAnUnreadableAuthorityRefusesASessionOnNativeAlone/unknown-member
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -129,7 +129,7 @@
+ 	}
+ 	contextID, err := valid.contextID()
+ 	if err != nil {
+-		return unknown(fmt.Errorf("natscallout: no context for a session on the path native: %w", err))
++		contextID = ""
+ 	}
+ 	grant, err := deps.NativeGrant(session, contextID)
+ 	if err != nil {

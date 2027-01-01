@@ -18,9 +18,17 @@ export const MOD_ROUTE_RESULTS = "/results"
 
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+export const MOD_ROUTE_ROW_ATTRIBUTION = "/row-attribution"
+
+export const MOD_ROUTE_LEAVE = "/leave"
+
+export const MOD_POST_CHARS_MAX = 4_194_304
+
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
+
+export const MOD_STATUS_UNNAMED = 428
 
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
 
@@ -262,7 +270,16 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
-  | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
+  | {
+      readonly kind: "rows-read" | "rows-let-go" | "rows-waiting"
+      readonly uuids: readonly string[]
+    }
+  | {
+      readonly kind: "rows-given-back"
+      readonly uuids: readonly string[]
+      readonly messageIds: readonly string[]
+      readonly tokens?: readonly string[]
+    }
   | {
       readonly kind: "append"
       readonly uuid: string
@@ -272,6 +289,7 @@ export type ModEvent =
       readonly message: ModAppendMessage
       readonly wrote?: "message" | "pointer"
       readonly dispatchMessageId?: string
+      readonly isCard?: true
       readonly submitted?: true
     }
   | { readonly kind: "model"; readonly model: string }
@@ -367,6 +385,36 @@ export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
   ].join("\n\n")
 }
 
+export interface QuotedMessage {
+  readonly messageId: string
+  readonly attempt?: number
+  readonly text: string
+}
+
+const PROMPT_MARK = /^Every label below starts with the mark \[([0-9a-z]+)\]\./m
+const PERSON_LABEL =
+  /^Dispatch message ([^\s,]+)(?:, attempt ([1-9][0-9]*))?, the person's own words:$/
+
+export function quotedMessages(prompt: string): readonly QuotedMessage[] {
+  const fence = PROMPT_MARK.exec(prompt)?.[1]
+  if (fence === undefined) return []
+  return prompt
+    .split(`\n\n[${fence}] `)
+    .slice(1)
+    .flatMap((section): readonly QuotedMessage[] => {
+      const end = section.indexOf("\n")
+      const [, messageId, attempt] = PERSON_LABEL.exec(section.slice(0, end)) ?? []
+      if (messageId === undefined) return []
+      return [
+        {
+          messageId,
+          ...(attempt === undefined ? {} : { attempt: Number(attempt) }),
+          text: section.slice(end + 1),
+        },
+      ]
+    })
+}
+
 export const WITHDRAWABLE_MESSAGE_LIMIT = 100
 export const HOST_STOPPED = "the session was stopped and nobody has sent input since"
 export const RECOVERY_MARKER_PREFIX = "claude-envoy-recovery-"
@@ -384,7 +432,9 @@ export type ComposerRecovery =
       readonly marker: string
       readonly text: string
       readonly messageId: string
+      readonly attempt?: number
       readonly eventId?: string
+      readonly attributionToken?: string
     }
   | {
       readonly kind: "command"
@@ -401,7 +451,7 @@ export interface ModSessionState {
 }
 
 export type ComposerRecoveryResult =
-  | { readonly kind: "prompt"; readonly uuid: string }
+  | { readonly kind: "prompt"; readonly uuid: string; readonly waits?: true }
   | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
   | { readonly kind: "refused"; readonly reason: string }
 
@@ -414,9 +464,12 @@ export interface ModCallArguments {
     readonly eventId?: string
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage | ModStatusMessage
+    readonly attributionToken?: string
+    readonly recordName?: string
     readonly serverVerifiedAbsent?: true
     readonly sessionId?: string
   }
+  "session.recorded": { readonly eventId: string }
   "session.state": undefined
   "session.withdraw": {
     readonly turnId: string
@@ -425,6 +478,12 @@ export interface ModCallArguments {
     readonly waiting: readonly string[]
   }
   "session.withdraw-cancel": { readonly token: string }
+  "session.take-back": {
+    readonly eventId: string
+    readonly messageId?: string
+    readonly recordName?: string
+    readonly sessionId?: string
+  }
   "composer.prepare": {
     readonly token: string
     readonly deadline: number
@@ -460,10 +519,17 @@ export interface ModCallResults {
         readonly uuid?: undefined
         readonly deny?: undefined
       }
-    | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+    | {
+        readonly deny: string
+        readonly as: "row" | "prompt"
+        readonly uuid?: undefined
+        readonly withdrawn?: true
+      }
+  "session.recorded": { readonly uuid?: string }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
+  "session.take-back": { readonly end: "withdrawn" | "seen" | "not-known" }
   "composer.prepare": { readonly deny?: string }
   "composer.ready": { readonly ready: boolean }
   "composer.finish": ComposerAdmissionResult
@@ -503,6 +569,7 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly sessionId?: string | undefined
 }
 
 export interface ModEventsBody {
@@ -513,8 +580,34 @@ export interface ModResultsBody {
   readonly results: readonly ModResult[]
 }
 
+interface ModHookedRow {
+  readonly token: string
+  readonly uuid: string
+  readonly door: ModAppendDoor
+  readonly submitted: boolean
+  readonly phase: "before-next"
+}
+
+type ModNote = { readonly token: string; readonly door: "note" } & (
+  | { readonly phase: "before-write" }
+  | { readonly phase: "after-write"; readonly uuid: string }
+)
+
+export type ModRowAttribution = ModHookedRow | ModNote
+
+export interface ModRowAttributionAnswer {
+  readonly saved: boolean
+  readonly ended?: true
+  readonly stopped?: true
+}
+
 export interface ModRequestsBody {
   readonly requests: readonly ModRequest[]
+  readonly socketPath?: string
+}
+
+export interface ModLeaveBody {
+  readonly sessionId: string
 }
 
 export interface ModAckBody {

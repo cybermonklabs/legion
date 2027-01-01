@@ -1,0 +1,61 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+func NewArchitectureSourceServer(t *testing.T, fake *apitest.FakeGitHubApp) (http.Handler, *store.Store) {
+	t.Helper()
+	handler, database, _ := NewTestServer(t, ArchitectureAppOptions(t, fake))
+	return handler, database
+}
+
+func ArchitectureAppOptions(t *testing.T, fake *apitest.FakeGitHubApp) TestServerOptions {
+	t.Helper()
+	pemText := apitest.FixtureAppPEM(t)
+	return TestServerOptions{
+		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: fake.Handler(t).ServeHTTP}),
+	}
+}
+
+type ArchitectureSourceWrite struct {
+	apitest.ArchitectureSourceResponse
+	core.WriteRecipientFieldsForTest
+}
+
+type architectureSyncWrite struct {
+	core.Page[apitest.ArchitectureSourceResponse]
+	core.WriteRecipientFieldsForTest
+}
+
+func PutSource(t *testing.T, handler http.Handler, project, repo, branch string) apitest.ArchitectureSourceResponse {
+	t.Helper()
+	saved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, map[string]string{"branch": branch}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("put %s source %s: status=%d body=%s", project, repo, saved.Code, saved.Body.String())
+	}
+	return apitest.DecodeStrict[ArchitectureSourceWrite](t, saved).ArchitectureSourceResponse
+}
+
+func SyncSource(t *testing.T, handler http.Handler, project, repo string) apitest.ArchitectureSourceResponse {
+	t.Helper()
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{repo}}, "alice")
+	if synced.Code != http.StatusOK {
+		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
+	}
+	sources := apitest.DecodeStrict[architectureSyncWrite](t, synced).Items
+	if len(sources) != 1 {
+		t.Fatalf("sync %s source %s answered %q, want that source alone", project, repo, apitest.SourceStrings(sources))
+	}
+	return sources[0]
+}

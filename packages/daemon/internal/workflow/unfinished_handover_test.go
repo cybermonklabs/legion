@@ -47,7 +47,7 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 		Clock: func() time.Time { return now }}, nil, testCore)
 	root, member, parked, unreleased := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-212"
 	rootKey := root
@@ -125,7 +125,7 @@ func TestLingerHandsOver(t *testing.T) {
 		want := []string{
 			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
 				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
+			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; no architect will be told of it" ` +
 				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
 		}
 		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
@@ -170,7 +170,7 @@ func TestLingerHandsOver(t *testing.T) {
 	t.Run("a parked root reads the pull request and not the phase alone", func(t *testing.T) {
 		pool := migratedPool(t)
 		now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 			Clock: func() time.Time { return now }}, nil, testCore)
 		rootKey := handsOverRoot
 		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -213,7 +213,7 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	logged := &bytes.Buffer{}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	rootKey := handsOverRoot
 	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

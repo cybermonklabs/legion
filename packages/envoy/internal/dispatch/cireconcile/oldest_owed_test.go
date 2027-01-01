@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -62,7 +63,7 @@ func (h *harness) seedUndatedHead(number int64, sha string) {
 func recorded(t *testing.T, h *harness) string {
 	t.Helper()
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 	return instance
 }
@@ -222,5 +223,38 @@ func TestTheCIReconcilePassRecordsItsOldestOwedHead(t *testing.T) {
 			t.Fatalf("leave the prior version stamped at the same SHA: %v", err)
 		}
 		wantOwed(t, measured(t, h, instance), &eventAt, 0)
+	})
+
+	t.Run("a head is owed until a pass reads it, and then the next oldest is", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, verdictAppID)
+		h.clockAt(h.ciClock.Now())
+		instance := recorded(t, h)
+		h.besideAListenerThatMarksRecords()
+		owe := func(pull fakePull, ago time.Duration) time.Time {
+			at := h.databaseTime(ago)
+			h.seedHead(gitHubRepository, pull.number, pull.sha, "open", at)
+			h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{
+				Checks: map[string]cirecord.Check{"test": {Name: "test", CheckRunID: 1, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-05T03:01:00Z"}},
+				Suites: map[string]cirecord.Suite{}, LastEventAt: h.ciClock.Now().UnixMilli(),
+			})
+			h.github.setCheckRuns(gitHubRepository, pull.sha,
+				listsPulls(atHead(gitHubRepository, pull.sha, checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z")), gitHubRepository, pull.number))
+			return at
+		}
+		wantRead := func(pull fakePull) {
+			t.Helper()
+			if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+				t.Fatalf("#%d is stamped read at %q, want %q: the pass did not read it", pull.number, read, pull.sha)
+			}
+		}
+		forty, thirty := head(1), head(2)
+		fortyAt := owe(forty, 40*time.Minute)
+		wantOwed(t, measured(t, h, instance), &fortyAt, 0)
+		wantRead(forty)
+		thirtyAt := owe(thirty, 30*time.Minute)
+		wantOwed(t, measured(t, h, instance), &thirtyAt, 0)
+		wantRead(thirty)
+		wantOwed(t, measured(t, h, instance), nil, 0)
 	})
 }

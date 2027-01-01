@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A person's Send that a session receives more than a minute after it was sent no longer arrives as a
+  card because one write of its proof failed. The listener tries the record of the first handling
+  again for as long as a session waits for its accept, and the record of the Send's origin for a
+  minute, past the answer of the Send. It also gives the read before the publish what is left of the
+  Send's time, less one second, where it had 500 ms, and logs a warning when that read fails.
+  Dispatch waits for both records until one second before the time the session names in
+  `Prefer: wait=<seconds>`, and accepts nothing by them after it. A session that names no time gets
+  the 750 ms it had.
+time: 2026-12-28T05:00:00Z
+custom:
+    Issue: INFRA-8445

@@ -1,6 +1,7 @@
 /** @stack real device grants decided on the real broker */
 import type { Browser } from "@playwright/test";
 import type { RecordResponse } from "../web/src/api/types";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";
 import {
   fakeBrokerDecisions,
@@ -8,7 +9,7 @@ import {
   setMachineLogins,
   setSignIns,
 } from "./fake-broker-helpers";
-import { answerTo, keyedWrite } from "./keyed-writes";
+import { answerTo, holdFirstRequest, keyedWrite, tabEntries, watchWrites } from "./keyed-writes";
 import { expectColumnFills } from "./layout-check";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
@@ -131,7 +132,9 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
     const refusal = await deciding;
     expect(refusal.status()).toBe(403);
     expect(await refusal.json()).toMatchObject({ code: "NOT_APPROVER" });
-    await expect(page.getByText("bob may not decide this request")).toBeVisible();
+    await expect(
+      page.getByText("you may not decide or manage this credential record")
+    ).toBeVisible();
   } finally {
     await bob.close();
   }
@@ -192,6 +195,21 @@ test("the machine-login page finds a pending login by its typed code and Approve
   });
 });
 
+test("the machine-login page is headed Machine logins, with the code form under Log in a machine and the list under Live logins", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    await page.goto("/credentials/machine");
+    await expect(page.getByRole("heading", { level: 1, name: "Machine logins" })).toBeVisible();
+    await expect(page).toHaveTitle("Machine logins · Dispatch");
+    const form = page.getByRole("region", { name: "Log in a machine" });
+    await expect(form.getByLabel("Code shown on the machine")).toBeVisible();
+    await expect(form.getByRole("button", { name: "Look up" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Live logins" })).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): the row reloads the page until it is gone after the broker stops the device grant, and again until it is back.
 test("the machine-code page is served only while the broker serves the device grant", async ({
   browser,
 }) => {
@@ -225,6 +243,52 @@ test("the machine-code page is served only while the broker serves the device gr
       .toBe(true);
   });
 });
+
+for (const late of [false, true]) {
+  // SLOW(>=2s): a real sign-in loads the page twice, and the row waits for a quiet network after the reload to show the lookup is not sent again.
+  test(`a lookup held through a reload ${late ? "after the resume window" : "at once"} leaves its code in no storage of the tab, and the page neither sends it again nor offers it back`, async ({
+    browser,
+  }) => {
+    await setMachineLogins([{ code: "WXYZ-4321", record: pendingLogin }]);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const lookupPath = "/api/v2/machine-login-lookups";
+      const lookups = watchWrites(page, "POST", lookupPath);
+      const prompts: string[] = [];
+      page.on("dialog", (dialog) => {
+        prompts.push(dialog.type());
+        void dialog.accept();
+      });
+      const reloaded = Promise.withResolvers<void>();
+      const held = holdFirstRequest(page, `**${lookupPath}`, "POST", reloaded.promise);
+      if (late) await page.clock.install();
+      await page.goto("/credentials/machine");
+      await page.getByLabel("Code shown on the machine").fill(typedCode);
+      await page.getByRole("button", { name: "Look up" }).click();
+      await held;
+      const stored = await tabEntries(page, "dispatch.write:");
+      expect(
+        Object.values(stored).filter((value) => value.includes("WXYZ-4321")),
+        "the tab's storage holds the code of the lookup still out"
+      ).toEqual([]);
+      if (late) await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+
+      await page.reload();
+      reloaded.resolve();
+      expect(prompts, "leaving with the lookup out asked first").toEqual(["beforeunload"]);
+      await expect(page.getByLabel("Code shown on the machine")).toHaveValue("");
+      await page.waitForLoadState("networkidle");
+      expect(lookups, "the page sent the lookup again after the reload").toHaveLength(1);
+      await expect(
+        page.locator("body"),
+        "the page offers the lookup back after the reload"
+      ).not.toContainText("Lookup of a machine login code");
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("a Dispatch sign-in asking only issue-create offers and approves only Create issues", async ({
   page,

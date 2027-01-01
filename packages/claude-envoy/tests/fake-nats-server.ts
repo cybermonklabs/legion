@@ -142,11 +142,14 @@ export class FakeNatsServer {
     return `nats://${this.listener.hostname}:${this.listener.port}`
   }
 
-  deliver(subject: string, payload: string): void {
+  deliver(subject: string, payload: string, reply?: string): void {
+    const answerOn = reply === undefined ? "" : ` ${reply}`
     for (const socket of this.clients) {
       for (const [sid, pattern] of socket.data.subscriptions) {
         if (!matches(pattern, subject)) continue
-        socket.write(`MSG ${subject} ${sid} ${Buffer.byteLength(payload)}\r\n${payload}\r\n`)
+        socket.write(
+          `MSG ${subject} ${sid}${answerOn} ${Buffer.byteLength(payload)}\r\n${payload}\r\n`,
+        )
       }
     }
   }
@@ -161,6 +164,7 @@ export class FakeNatsServer {
       readonly delivered?: number
       readonly storedAt?: string
       readonly streamID?: string
+      readonly scopeSubject?: string
     },
   ): void {
     const subject = `notifications.envoy.deliver.${sessionID}`
@@ -171,6 +175,7 @@ export class FakeNatsServer {
       `Envoy-Stream-Id: ${frame.streamID ?? "stream-1"}`,
       `Envoy-Delivered: ${frame.delivered ?? 1}`,
       `Envoy-Stored-At: ${frame.storedAt ?? new Date().toISOString()}`,
+      ...(frame.scopeSubject === undefined ? [] : [`Envoy-Scope-Subject: ${frame.scopeSubject}`]),
       "",
       "",
     ].join("\r\n")

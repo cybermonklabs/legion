@@ -25,7 +25,6 @@
 ["TestAHeadWhoseUnmarkedRecordItsReadNamesIsStampedAndNotReadAgain"]	300
 ["TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt"]	300
 ["TestAHoldThatChangesNoRecordIsLogged"]	300
-["TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease"]	300
 ["TestALimitInForceEndsThePassBeforeItReadsGitHub"]	300
 ["TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty"]	300
 ["TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads"]	300
@@ -36,8 +35,9 @@
 ["TestAPassBeforeItsProcessIsRegisteredRecordsNothing"]	300
 ["TestAPassCancelledByItsCallerRecordsThatItWasCancelled"]	300
 ["TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt"]	300
-["TestAPassHeldOpenReadsAsRunning"]	300
+["TestAPassHeldOpenRecordsNoEnd"]	300
 ["TestAPassKeysRecordsByTheNameGitHubGivesTheRepository"]	300
+["TestAPassLeavesTheOpenRowOfAKilledProcessAsItIs"]	300
 ["TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour"]	300
 ["TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles"]	300
 ["TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead"]	300
@@ -111,7 +111,6 @@
 ["TestAnEmptyCompleteVerifyReadAnswersTheRequest"]	300
 ["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300
 ["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300
-["TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem"]	300
 ["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300
 ["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300
 ["TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound"]	300
@@ -136,7 +135,6 @@
 ["TestRunningSuiteRetirementIsPerPullRequestNotPerSHA"]	300
 ["TestRunningSuiteRetirementPreservesAMarkedListenerRecord"]	300
 ["TestStoppedHeadReactivationRequiresConclusiveFreshEvidence"]	300
-["TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating"]	300
 ["TestThePassLeavesOutNonHoldingSuites"]	300
 ["TestTheRecordSurvivesARestartOfTheProcessThatWroteIt"]	300
 ["TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling"]	300
@@ -144,11 +142,8 @@
 ["TestTheStopIsInThePassLine"]	300
 ["TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules"]	300
 ["TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet"]	300
-["TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute"]	300
-["TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits"]	300
 ["TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted"]	300
 ["TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests"]	300
-["TestVerifyAnswersOpenHeadsFirst"]	300
 ["TestVerifyRequestsListsARequestWrittenAgainDuringTheRead"]	300
 ["TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader"]	300
 ["TestVerifySkipsFormerHeadReadAndMarksHoldingIssues"]	300

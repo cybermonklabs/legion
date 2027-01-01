@@ -2,13 +2,13 @@ package shim
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,16 +31,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
-	backlogLimit     = 1000
-	reconnectBase    = 200 * time.Millisecond
-	reconnectCap     = 5 * time.Second
-	DefaultGrace     = 5 * time.Second
-	DefaultStopGrace = 10 * time.Second
+	backlogLimit  = 1000
+	reconnectBase = 200 * time.Millisecond
+	reconnectCap  = 5 * time.Second
+	// DefaultGrace is how long the wrapped process has between its SIGTERM and its SIGKILL. Oh My Pi
+	// ends on SIGTERM within its cleanup pass of 10 s, which waits up to 7 s for its queued session
+	// writes and then names what it could not store; the 2 s beyond let it end by itself in a loaded pod.
+	DefaultGrace     = 12 * time.Second
+	DefaultStopGrace = 20 * time.Second
 	DrainTimeout     = time.Second
 	MinWarmUpDrain   = 3 * time.Second
 	MinStopGrace     = DefaultGrace + DrainTimeout + MinWarmUpDrain
@@ -74,8 +78,10 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 
 type Config struct {
 	Network, Address  string
+	StreamCAFile      string
 	BootToken         string
 	SessionEvidenceID string
+	ResumedSession    string
 	Argv              []string
 	Env               []string
 	ProviderEnv       []string
@@ -92,7 +98,11 @@ type Config struct {
 }
 
 func Run(ctx context.Context, cfg Config) (int, error) {
-	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	dial, err := transport.NewDial(cfg.Network, cfg.StreamCAFile)
+	if err != nil {
+		return 1, err
+	}
+	s := &shim{cfg: cfg, dial: dial, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
 	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
 	if s.clock == nil {
 		s.clock = realClock{}
@@ -140,6 +150,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 type shim struct {
 	cfg             Config
+	dial            transport.Dial
 	clock           Clock
 	grace           time.Duration
 	stopGrace       time.Duration
@@ -181,7 +192,8 @@ type shim struct {
 	terminating bool
 	childExited chan struct{}
 	thumbprint  string
-	renewing    bool
+	enrollment  string
+	endRenewal  context.CancelFunc
 
 	renewers sync.WaitGroup
 
@@ -239,8 +251,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(s.loop, s.cfg.Network, s.cfg.Address)
+	conn, err := s.dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
 	}
@@ -365,10 +376,12 @@ func (s *shim) checkTaskDelivery(prompt shimwire.Prompt) error {
 		BootCaller: claim.BootCaller{BootToken: s.cfg.BootToken},
 		Generation: generation, DeliveryID: prompt.DeliveryID, TaskLaunch: *prompt.TaskLaunch,
 	}
-	ctx, cancel := s.clock.WithTimeout(s.commands, DefaultGrace)
+	ctx, cancel := s.clock.WithTimeout(s.commands, taskDeliveryCheckBound)
 	defer cancel()
 	return request.Check(ctx, http.DefaultClient, shimwire.EnvValue(s.cfg.Env, "LEGION_DAEMON_URL"))
 }
+
+const taskDeliveryCheckBound = 5 * time.Second
 
 func frameType(line []byte) string {
 	var head struct {
@@ -465,7 +478,7 @@ func (s *shim) spawnOnce() bool {
 		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
 		return false
 	}
-	argv, session := agentSession(s.cfg.Argv, s.cfg.Env)
+	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
@@ -505,8 +518,8 @@ func (s *shim) spawnOnce() bool {
 
 const sessionIDVariable = "LEGION_SESSION_ID"
 
-func agentSession(argv, env []string) ([]string, string) {
-	if id := sessionOf(argv); id != "" {
+func agentSession(argv, env []string, resumed string) ([]string, string) {
+	if id := cmp.Or(resumed, sessionOf(argv)); id != "" {
 		return argv, id
 	}
 	if rel, err := filepath.Rel(workspace.VirtualRoot, shimwire.EnvValue(env, "LEGION_WORKSPACE")); err != nil || !filepath.IsLocal(rel) {
@@ -628,6 +641,10 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 				s.terminate("session evidence write failed")
 				return
 			}
+		}
+		if f.Continues() {
+			s.log.Print("[worker-shim] the agent goes on after this agent_end, so it ends no turn")
+			return
 		}
 	case shimwire.Response:
 		if strings.HasPrefix(f.ID, ownPrefix) {

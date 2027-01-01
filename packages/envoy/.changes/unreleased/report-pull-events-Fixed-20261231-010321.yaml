@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Dispatch uses the issue project's recorded repository ID and pull request observations to confirm task launches and reports. An observation can confirm a known repository across a rename. When the repository ID is unknown, a complete observation under the launch's repository name can establish it. A newer complete observation under that name from another repository keeps the report pending. The worker can retry the same submission after Dispatch records the matching event. After a rename, a new launch can name the current repository. Tasks that do not require pull identity can report while their observation is missing.
+  An imported launch with only a pull ID also supports reports from tasks that do not require confirmed identity.
+time: 2026-12-31T01:03:21Z

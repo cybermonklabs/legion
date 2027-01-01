@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -229,8 +230,8 @@ func (p *outboxPublisher) refuseWith(err error) {
 
 type publishedState struct {
 	topic, summary, key string
-	message             stateMessage
-	events              []stateEvent
+	message             stateevent.Message
+	events              []stateevent.Event
 }
 
 func statesPublished(t *testing.T, publisher *outboxPublisher, from int) []publishedState {
@@ -282,7 +283,7 @@ func decodeState(t *testing.T, topic, summary, key string, encoded []byte) publi
 		t.Fatalf("the state message's summary is %q, want %q", summary, want)
 	}
 	for i, raw := range message.Events {
-		var event stateEvent
+		var event stateevent.Event
 		strict(raw, &event)
 		if event.Seq != message.FirstSeq+int64(i) {
 			t.Fatalf("event %d of the message from %d carries sequence %d, want %d", i, message.FirstSeq, event.Seq, message.FirstSeq+int64(i))
@@ -440,6 +441,7 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	}
 
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	r.showClaimsAsOf(t, time.Now())
 	var served struct {
 		Daemon struct {
 			StateSeq *int64 `json:"stateSeq"`
@@ -499,7 +501,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			message.message.At != rows[0].at.UTC().Format(stateAtLayout) || message.message.More {
 			t.Fatalf("the message = %+v, want %d-%d at %s under %q, with no more: the transaction fits in one", message, rows[0].seq, rows[2].seq, rows[0].at.UTC().Format(stateAtLayout), r.key(t, ids[0]))
 		}
-		want := []stateEvent{
+		want := []stateevent.Event{
 			{Seq: rows[0].seq, Kind: "change", Issue: issue.Key, Changes: []record.StateFieldChange{
 				{Field: record.StateFieldSlot, Old: json.RawMessage(`0`), New: json.RawMessage(`null`)}}},
 			{Seq: rows[1].seq, Kind: "change", Issue: issue.Key, Changes: []record.StateFieldChange{
@@ -547,7 +549,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 		if message.key != r.key(t, ids[0]) || message.message.FirstSeq != rows[0].seq || message.message.Seq != rows[1].seq {
 			t.Fatalf("the message = %+v, want %d-%d under %q", message, rows[0].seq, rows[1].seq, r.key(t, ids[0]))
 		}
-		want := []stateEvent{
+		want := []stateevent.Event{
 			{Seq: rows[0].seq, Kind: "change", Issue: member.Key, Changes: []record.StateFieldChange{
 				{Field: record.StateFieldSlot, Old: json.RawMessage(`0`), New: json.RawMessage(`null`)}}},
 			{Seq: rows[1].seq, Kind: "change", Issue: root.Key, Changes: []record.StateFieldChange{
@@ -601,7 +603,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			t.Logf("message %d carries events %d-%d in %d bytes as the envelope carries it, more = %v", i, state.message.FirstSeq, state.message.Seq, carried, state.message.More)
 			events = append(events, state.message.Events...)
 		}
-		whole, err := json.Marshal(stateMessage{Project: "LEGION", Run: stateTestRun, StateID: published[0].message.StateID,
+		whole, err := json.Marshal(stateevent.Message{Project: "LEGION", Run: stateTestRun, StateID: published[0].message.StateID,
 			FirstSeq: rows[0].seq, Seq: rows[3].seq, At: rows[0].at.UTC().Format(stateAtLayout), Events: events})
 		if err != nil {
 			t.Fatal(err)
@@ -653,6 +655,7 @@ func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	r.showClaimsAsOf(t, time.Now())
 	return r
 }
 

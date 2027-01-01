@@ -1,0 +1,14 @@
+# nats-account-gate-proves-a-hub-that-changed-meanwhile: a StatefulSet that changed during the comparison passes.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsOneJobOfItsOwn
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -228,7 +228,7 @@
+ 	if err != nil {
+ 		return Passed{}, err
+ 	}
+-	if !now.sees(after) {
++	if after == nil {
+ 		return Passed{}, fmt.Errorf("%s changed while its servers were compared", g.name())
+ 	}
+ 	return now, natsproof.Write(ctx, g.proofs, run, digest)

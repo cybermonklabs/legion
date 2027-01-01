@@ -126,6 +126,18 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_ask_state",
 		},
 		{
+			name:      "the anchors of comments",
+			statement: asof.AnchorsAtCut("$1::text[]", "$2::timestamptz"),
+			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:     "events_comment_state",
+		},
+		{
+			name:      "the anchors of asks",
+			statement: asof.AnchorsAtCut("$1::text[]", "$2::timestamptz"),
+			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:     "events_ask_state",
+		},
+		{
 			name:      "the children of an issue",
 			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
 			arguments: []any{"IDX-1"},
@@ -315,6 +327,12 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					statement: asof.CommentAnchorsOrphanedNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
 					indexes:   []string{"events_comment_state"},
+				},
+				{
+					name:      "the anchors of comments and asks",
+					statement: asof.AnchorsAtCut("$1::text[]", "$2::timestamptz"),
+					arguments: []any{[]string{post}, cut.Time()},
+					indexes:   []string{"events_comment_state", "events_ask_state"},
 				},
 				{
 					name:      "the comment anchor blocks pinned with no event",

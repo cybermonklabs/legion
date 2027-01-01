@@ -570,12 +570,19 @@ func brokerRefusal(answer []byte) (code, message string) {
 }
 
 type forwarder struct {
-	url     string
-	mu      sync.Mutex
-	backend string
-	stalls  bool
-	closed  bool
-	open    map[net.Conn]struct{}
+	url      string
+	mu       sync.Mutex
+	backend  string
+	stalls   bool
+	closed   bool
+	open     map[net.Conn]struct{}
+	stalling int
+}
+
+func (f *forwarder) stalled() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stalling
 }
 
 func startForwarder(t *testing.T) *forwarder {
@@ -614,9 +621,15 @@ func startForwarder(t *testing.T) *forwarder {
 	return f
 }
 
+// route sends each new connection to addr. After takeAway(true) it also ends each connection that the
+// silent database held, as a database that answers again would answer or end it. pgx can take up to
+// 15 s to give up such a connection (pgconn's asyncClose), and the pool can keep its place until then.
 func (f *forwarder) route(addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stalls {
+		f.disconnect()
+	}
 	f.backend, f.stalls = addr, false
 }
 
@@ -624,6 +637,10 @@ func (f *forwarder) takeAway(stalls bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.backend, f.stalls = "", stalls
+	f.disconnect()
+}
+
+func (f *forwarder) disconnect() {
 	for conn := range f.open {
 		_ = conn.Close()
 	}
@@ -633,13 +650,21 @@ func (f *forwarder) pass(client net.Conn) {
 	defer client.Close()
 	f.mu.Lock()
 	backend, stalls := f.backend, f.stalls
-	f.mu.Unlock()
-	if backend == "" && !stalls || !f.hold(client) {
+	if f.closed || backend == "" && !stalls {
+		f.mu.Unlock()
 		return
 	}
+	f.open[client] = struct{}{}
+	if stalls {
+		f.stalling++
+	}
+	f.mu.Unlock()
 	defer f.release(client)
 	if stalls {
 		_, _ = io.Copy(io.Discard, client)
+		f.mu.Lock()
+		f.stalling--
+		f.mu.Unlock()
 		return
 	}
 	upstream, err := net.DialTimeout("tcp", backend, 5*time.Second)

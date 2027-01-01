@@ -1,0 +1,3 @@
+v1 v2 ACCEPT_NOT_ASIDE_OR_STEER 409, v1 ACCEPT_NOT_ASIDE_OR_STEER 409	409	application/json	{}	{"code":"ACCEPT_NOT_ASIDE_OR_STEER","error":"m"}
+v2 problem v2 ACCEPT_NOT_ASIDE_OR_STEER 409, v1 ACCEPT_NOT_ASIDE_OR_STEER 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#accept_not_aside_or_steer","title":"Conflict","status":409,"detail":"m","code":"ACCEPT_NOT_ASIDE_OR_STEER","error":"m"}
+v2 v2 ACCEPT_NOT_ASIDE_OR_STEER 409, v1 ACCEPT_NOT_ASIDE_OR_STEER 409	409	application/json	{}	{"code":"ACCEPT_NOT_ASIDE_OR_STEER","error":"m"}

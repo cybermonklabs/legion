@@ -18,7 +18,7 @@ import (
 )
 
 func setUpLogging(stderr io.Writer) {
-	logmask.SetDefault(logging.NewCloudHandler(logmask.Writer(stderr)))
+	logmask.SetDefault(logging.NewCloudHandlerThrough(stderr, logmask.Writer))
 	grpclog.SetLoggerV2(grpcLog{})
 	otel.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 }

@@ -98,7 +98,8 @@ func must[T any](v T, err error) T {
 
 // TestEachProxyTagRefusalNamesWhatIsWrong holds one row per load refusal of a secret's own proxy
 // tags, each with its detail: a proxy tag naming no kind of the file; a kind whose ways do not hold
-// the way the secret's type takes (an azure-login secret under a kind of swap and mint;
+// the way the secret's type takes (an azure-login secret under a kind of swap and mint; a
+// tailscale-federation secret, which takes no way, under a kind of swap, mint and exchange;
 // a stored value under the anthropic kind, which mints alone); a kind with a max_grant that the
 // secret's max-grant tag is absent under or above; and a proxy-narrowed tag of any value but true.
 // Each row's control is served: a kind that holds the way (a stored value under aws signs), a
@@ -117,6 +118,9 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 	azure := func() memory.Secret {
 		return policytest.TypeSecret("ROW_KEY", appOwner, policy.TierAgent, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin))
 	}
+	tailnet := func() memory.Secret {
+		return policytest.TypeSecret("ROW_KEY", appOwner, policy.TierAgent, policy.TypeTailscaleFederation, policytest.TypeValue(policy.TypeTailscaleFederation))
+	}
 	for _, row := range []struct {
 		name    string
 		kinds   string
@@ -127,6 +131,7 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 		{"a kind the file does not declare", policytest.Kinds, withTags(plain(), map[string]string{policy.TagProxy: "gitlab"}), policy.ReasonProxyKindUnknown, []string{`"gitlab"`, "no kind"}},
 		{"an empty proxy tag", policytest.Kinds, withTags(plain(), map[string]string{policy.TagProxy: ""}), policy.ReasonProxyKindUnknown, []string{`""`}},
 		{"an azure-login secret under a kind that does not exchange", policytest.Kinds, withTags(azure(), map[string]string{policy.TagProxy: "github"}), policy.ReasonProxyWay, []string{"azure-login", "exchange", "github", "swap, mint)"}},
+		{"a tailscale-federation secret under a kind of every other type's way", policytest.Kinds, withTags(tailnet(), map[string]string{policy.TagProxy: "example"}), policy.ReasonProxyWay, []string{"tailscale-federation", "example"}},
 		{"a stored value under a kind that mints alone", policytest.Kinds, withTags(plain(), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}), policy.ReasonProxyWay, []string{"stored-value", "swap", "anthropic"}},
 		{"no max-grant under a kind with a max_grant", capped, withTags(plain(), map[string]string{policy.TagProxy: "capped"}), policy.ReasonProxyMaxGrant, []string{"no max-grant", "capped", "12h"}},
 		{"a max-grant above the kind's", capped, withTags(plain(), map[string]string{policy.TagProxy: "capped", policy.TagMaxGrant: "13h"}), policy.ReasonProxyMaxGrant, []string{"13h", "above", "12h"}},
@@ -185,7 +190,8 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 
 // TestWayOfTakesTheWayOfEachType: a stored value swaps, or signs under a kind that signs and does
 // not swap; every minted type mints; azure-login exchanges; and the answer is false where the kind's
-// ways do not hold that way, or the type is none the broker knows.
+// ways do not hold that way, or the type takes none, as tailscale-federation does and a type the
+// broker does not know.
 // If this test fails because it is brittle, delete it.
 func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 	every := proxyrules.Kind{Ways: proxyrules.Ways}
@@ -207,6 +213,7 @@ func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 		{every, policy.TypeAzureLogin, proxyrules.WayExchange, true},
 		{proxyrules.Kind{Ways: []string{proxyrules.WaySwap}}, policy.TypeAnthropicFederation, proxyrules.WayMint, false},
 		{proxyrules.Kind{Ways: []string{proxyrules.WayMint}}, policy.TypeAzureLogin, proxyrules.WayExchange, false},
+		{every, policy.TypeTailscaleFederation, "", false},
 		{every, "no-such-type", "", false},
 	} {
 		if way, ok := policy.WayOf(row.kind, row.secretType); way != row.way || ok != row.ok {

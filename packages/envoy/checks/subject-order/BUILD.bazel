@@ -1,3 +1,4 @@
+load("@envoy_release_platforms//:platforms.bzl", "PLATFORMS")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
@@ -11,46 +12,98 @@ all_files()
         "--in",
         "packages/envoy",
         "--",
+    ] + wrapper + [
         "env",
+        "CGO_ENABLED=1",
+        "GOCACHE=$${TEST_TMPDIR}/go-cache",
         "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
+        "GOMODCACHE=$${TEST_TMPDIR}/go-mod",
+        "GOPATH=$${TEST_TMPDIR}/go-path",
+        "GOPROXY=off",
+    ] + environment + [
         "golangci-lint",
         "run",
         "--allow-parallel-runners",
         "--config",
         "checks/subject-order/depguard.yml",
-        "./cmd/dispatch/...",
-        "./cmd/dispatch-freeze-test/...",
-        "./cmd/dispatch-grant/...",
-        "./cmd/dispatch-migrate/...",
-        "./cmd/dispatch-seed/...",
-        "./cmd/dispatch-write-counts-test/...",
-        "./cmd/merge-bot-check/...",
-        "./cmd/merge-groups/...",
-        "./cmd/merge-window/...",
-        "./dispatchbody/...",
-        "./dispatchwire/...",
-        "./going/...",
-        "./internal/cistore/...",
-        "./internal/contracts/...",
-        "./internal/dispatch/...",
-        "./internal/tests3/...",
-        "./loadtest/...",
-        "./mergegroupcancel/...",
-        "./poolguard/...",
-        "./steprecord/...",
-    ] + flags,
+    ] + arguments,
     data = [
         "depguard.yml",
-        "//packages/envoy:go.mod",
+        "//:go_work",
         "//packages/envoy:go_tree",
-    ],
+    ] + data,
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "go",
+        "go_sdk",
         "golangci_lint",
         "source_tree",
     ],
-) for name, flags in {
-    "subject_order_test": [],
-    "subject_order_testhooks_test": ["--build-tags=testhooks"],
-}.items()]
+) for name, wrapper, environment, arguments, data in [
+    (
+        "subject_order%s_test" % ("" if (goos, goarch) == ("linux", "amd64") else "_%s_%s" % (goos, goarch)),
+        [],
+        [
+            "GOOS=" + goos,
+            "GOARCH=" + goarch,
+        ],
+        ["./..."],
+        [],
+    )
+    for goos, goarch in [platform.split("/") for platform in PLATFORMS]
+] + [
+    (
+        "subject_order_windows_test",
+        [],
+        ["GOOS=windows"],
+        ["./..."],
+        [],
+    ),
+    (
+        "subject_order_test_files_test",
+        # golangci-lint passes over an entry of exclusions.rules that no import needs, and only its
+        # verbose log says so. The last condition fails when a new version words that log differently.
+        [
+            "bash",
+            "-c",
+            "'log=$$(\"$$@\" 2>&1); code=$$?; grep -v \"Skipped [1-9]\" <<<\"$$log\"; [[ $$code = 0 && $$log != *\"Skipped 0 issues\"* && $$log = *\" issues by rules\"* ]]'",
+            "lint",
+        ],
+        [],
+        [
+            "--verbose",
+            "--tests",
+            "--disable=revive",
+            "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
+            "./...",
+        ],
+        # The whole tree, for the testdata that test files embed: where a go:embed pattern finds no
+        # file, golangci-lint reports that alone and no wrong import.
+        ["//packages/envoy:tree"],
+    ),
+    # Test support that ships in no build, in the variants that the runs above leave out.
+    (
+        "subject_order_race_test",
+        [],
+        [],
+        [
+            "--disable=revive",
+            "--build-tags=race,testhooks",
+            "./...",
+        ],
+        [],
+    ),
+    (
+        "subject_order_testhooks_darwin_test",
+        [],
+        [
+            "GOOS=darwin",
+            "GOARCH=arm64",
+        ],
+        [
+            "--disable=revive",
+            "--build-tags=testhooks",
+            "./...",
+        ],
+        [],
+    ),
+]]

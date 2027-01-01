@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -62,8 +63,6 @@ const (
 	TypeTesting        = "testing"
 	TypeReview         = "review"
 )
-
-const noCommit = "0000000000000000000000000000000000000000"
 
 const (
 	nullMergeableFloor     = 90 * 1000
@@ -218,7 +217,10 @@ func approvalSetAside(pr PullRequest, reviewed string) bool {
 
 func codeOnItsWay(pr PullRequest) bool {
 	return slices.ContainsFunc(pr.Pushes, func(p Push) bool {
-		return p.SHA != noCommit && (p.Before == "" || p.Before == pr.Head)
+		if isHead(p.SHA) && strings.Trim(p.SHA, "0") == "" {
+			return false
+		}
+		return p.Before == "" || p.Before == pr.Head
 	})
 }
 

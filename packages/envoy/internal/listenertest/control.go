@@ -28,6 +28,8 @@ const (
 	BarrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
 	BarrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	BarrierPresenceObserverBeforeExit            = "presence-observer-before-exit"
+	BarrierListenerBeforeDrain                   = "listener-before-drain"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -41,7 +43,36 @@ var Barriers = []string{
 	BarrierListenerBeforeOwnershipDrain,
 	BarrierRelayStartAfterJudgmentBeforeRecord,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierPresenceObserverBeforeExit,
+	BarrierListenerBeforeDrain,
 }
+
+// The census records' hooks of the listener's observation build, as the control server's
+// census-record-hooks routes name them (cmd/listener's census_record_hooks_control.go says where
+// each is): holds, which wait from a reach until their release, the two panics of a registration,
+// one registration served without the record wrapper, and the line each relay socket writes once
+// its handler has returned, which no test arms.
+const (
+	CensusHookBeforeWrapper        = "registration-before-wrapper"
+	CensusHookPanicBeforeStatus    = "registration-panic-before-status"
+	CensusHookPanicAfterCommit     = "registration-panic-after-commit"
+	CensusHookWithoutWrapper       = "registration-without-wrapper"
+	CensusHookSocketInUpgrade      = "socket-in-upgrade"
+	CensusHookSocketBeforeAttach   = "socket-before-attach"
+	CensusHookSocketLeft           = "socket-left"
+	CensusHookStoppingBeforeRecord = "stopping-before-record"
+	CensusHookExit                 = "exit"
+)
+
+// CensusHookLine is the message of the log line a census records' hook writes when a hold catches
+// a reach and when it releases it (step held, released) and when a relay socket's handler has
+// returned (step signalled, with the socket's pairing), its hook and step in their fields.
+const CensusHookLine = "census record hook"
+
+// EventLogWriterHold is the hold Options.Holds names to hold the listener's event Log's writer from
+// the Log's start, before any line or census record is queued, until ReleaseEventLog (cmd/listener's
+// event_log_hooks_control.go).
+const EventLogWriterHold = "event-log-writer"
 
 // The kinds of the control stream's events (Event.Kind).
 const (
@@ -64,7 +95,12 @@ const (
 	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
 	EventRunExit = "run-exit"
 	// EventBindHolderRead: an acquisition read found another process holding the binding.
-	EventBindHolderRead = "bind-holder-read"
+	EventBindHolderRead       = "bind-holder-read"
+	EventSocketCheckArmed     = "relay-socket-check-armed"
+	EventSocketCheckCompleted = "relay-socket-check-completed"
+	EventSocketWatchExited    = "relay-socket-watch-exited"
+	// EventKVLoopsWait: the ordered stop came to its wait for the key-value loops.
+	EventKVLoopsWait = "kv-loops-wait"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
@@ -76,6 +112,7 @@ type Point struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	SocketID    uint64 `json:"socket_id,omitempty"`
 }
 
 // Selector picks the reaches a hold catches (Point).
@@ -113,6 +150,17 @@ type PullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// SocketCheck describes a socket watch boundary on its lifecycle and watch clocks.
+type SocketCheck struct {
+	Ordinal    uint64    `json:"ordinal"`
+	At         time.Time `json:"at"`
+	NextWatch  time.Time `json:"next_watch,omitempty"`
+	NextExpiry time.Time `json:"next_expiry,omitempty"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Code       int       `json:"code,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+}
+
 // Event is one event of the listener's control stream, numbered by Seq in the one order of the
 // whole process.
 type Event struct {
@@ -126,6 +174,7 @@ type Event struct {
 	Owned    *bool        `json:"owned,omitempty"`
 	Reason   string       `json:"reason,omitempty"`
 	Sessions *int         `json:"sessions,omitempty"`
+	Socket   *SocketCheck `json:"socket,omitempty"`
 }
 
 // Clock is the listener's controlled clock as the control server reads it: its present, and the
@@ -178,6 +227,50 @@ func (c *Control) Holds(t testing.TB) []Hold {
 func (c *Control) Release(t testing.TB, id string) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/holds/"+url.PathEscape(id)+"/release", nil, http.StatusNoContent, nil)
+}
+
+// ArmCensusHook arms the census records' hook for its next reach (CensusHookBeforeWrapper and the
+// rest).
+func (c *Control) ArmCensusHook(t testing.TB, hook string) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/arm", nil, http.StatusNoContent, nil)
+}
+
+// ReleaseCensusHook lets the reach the census records' hook holds go on, or disarms the hook where
+// no reach took it yet. The process can end as soon as a reach goes on, so the listener answers first, and
+// the reach can go on a moment after the return.
+func (c *Control) ReleaseCensusHook(t testing.TB, hook string) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/release", nil, http.StatusNoContent, nil)
+}
+
+// HoldEventLog holds the listener's event Log's writer, and returns once the writer has written
+// what was queued before the hold and reached it.
+func (c *Control) HoldEventLog(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/event-log/hold", nil, http.StatusNoContent, nil)
+}
+
+// ReleaseEventLog releases the hold of the listener's event Log's writer, from HoldEventLog or
+// EventLogWriterHold.
+func (c *Control) ReleaseEventLog(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/event-log/release", nil, http.StatusNoContent, nil)
+}
+
+// HeldEventLog counts the lines and records that wait behind the hold of the listener's event Log's
+// writer, by their message. It answers false where ctx ended before the listener answered.
+func (c *Control) HeldEventLog(t testing.TB, ctx context.Context) (held map[string]int, ok bool) {
+	t.Helper()
+	ok = c.callWithin(t, ctx, http.MethodGet, "/test/event-log/held", nil, http.StatusOK, &held)
+	return held, ok
+}
+
+// CloseV1Socket closes the socket the listener serves /v1 on, so its HTTP server's Serve returns
+// that close's error and the listener comes to its ordered stop.
+func (c *Control) CloseV1Socket(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/v1-socket/close", nil, http.StatusNoContent, nil)
 }
 
 // Events is every event numbered after after, as the listener holds them now.
@@ -276,6 +369,26 @@ func (c *Control) Advance(t testing.TB, d time.Duration) Clock {
 func (c *Control) SetClock(t testing.TB, at time.Time) Clock {
 	t.Helper()
 	return c.moveClock(t, map[string]any{"set": at})
+}
+
+// NamedClock reads one controlled clock; an empty name selects presence.
+func (c *Control) NamedClock(t testing.TB, name string) Clock {
+	t.Helper()
+	var clock Clock
+	c.call(t, http.MethodGet, "/test/clock?name="+url.QueryEscape(name), nil, http.StatusOK, &clock)
+	return clock
+}
+
+// AdvanceNamed moves one controlled clock forward and reads its pending timers.
+func (c *Control) AdvanceNamed(t testing.TB, name string, d time.Duration) Clock {
+	t.Helper()
+	return c.moveClock(t, map[string]any{"name": name, "advance": d.String()})
+}
+
+// SetNamedClock rejects backward moves for named clocks. An empty name retains legacy presence behavior.
+func (c *Control) SetNamedClock(t testing.TB, name string, at time.Time) Clock {
+	t.Helper()
+	return c.moveClock(t, map[string]any{"name": name, "set": at})
 }
 
 func (c *Control) moveClock(t testing.TB, move map[string]any) Clock {

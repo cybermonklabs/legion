@@ -1,20 +1,47 @@
-import { expect, spyOn, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
-import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { expect, jest, spyOn, test } from "bun:test"
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
+import { digestOfWords } from "@legion/envoy-client/host/identity"
+import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
-import type { CodexCommand } from "../src/codex/codex-cli"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
-import { followRollout } from "../src/codex/codex-history"
-import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
-import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
-import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
+import type { CameBy } from "../src/came-by-move"
+import { type CodexCommand, CodexQueueRefusedError } from "../src/codex/codex-cli"
+import type { SettleHelp } from "../src/codex/codex-delivery"
+import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  inboxContext,
+  inboxDeliveries,
+  putInbox,
+  takeInbox,
+  waitingItems,
+  withdrawWaiting,
+} from "../src/codex/codex-inbox"
+import { uuidV7Time } from "../src/codex/codex-run-claims"
+import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
+import type { CodexTakeOptions } from "../src/codex/codex-takes"
+import { transcriptReader } from "../src/codex/codex-transcript"
+import { HeldElsewhereError } from "../src/held-elsewhere"
+import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
+import { StartupDeferral } from "../src/startup-deferral"
+import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
+import { QUEUE_FULL, queueAppServer, storeCall } from "./codex-queue-standin"
+import {
+  codexConversations,
+  hookContextRow,
+  inputRows,
+  NO_ANSWER,
+  writeRollout,
+} from "./codex-record-fixture"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
+const openConversation = codexConversations()
 
 function userLine(id: string, text: string, clientId?: string): string {
   return `${JSON.stringify({
@@ -32,7 +59,6 @@ function userLine(id: string, text: string, clientId?: string): string {
   })}\n`
 }
 
-const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
 const HOOK_THREAD = "019bff36-a138-7711-84e7-8179c9080710"
 
 const STAND_IN_RUN = `
@@ -95,187 +121,226 @@ function holdClockAtEachId(latestClientId: () => string | undefined): {
   return { held, restore: () => clock.mockRestore() }
 }
 
-function follow(
-  directory: string,
-  thread: string,
-  path: string,
-  takes: CodexTakes,
-): TranscriptFollower {
-  return followRollout({
-    inboxDirectory: codexInboxDirectory(directory, thread),
-    onEvent: (event) => takes.observe(event),
-    path,
-    stream: undefined,
-    warn: (warning) => {
-      throw new Error(warning)
-    },
-  })
-}
-
 function refuseWarnings(warning: string): never {
   throw new Error(warning)
 }
 
-test("a queue's return is no take: each run's own row takes its message, among identical words, and a restart's read of the rollout takes it again", async () => {
-  const directory = scratch()
-  const journal = join(directory, "rollout.jsonl")
-  await writeFile(journal, "")
-  const codex = await storingCodex(directory)
-  const takes = codexTakes(directory, refuseWarnings)
-  const runs: { readonly argument: string; readonly clientId: string }[] = []
-  const clock = holdClockAtEachId(codex.latestClientId)
-  try {
-    for (const messageId of ["first", "second"]) {
-      await takes.queue(
-        codex.command,
-        "thread",
-        { content: "identical body", take: { sessionId: "recipient", messageId } },
-        journal,
-      )
-      runs.push(await codex.run())
-    }
-  } finally {
-    clock.restore()
-  }
-  const [first, second] = runs
-  if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
-  expect(clock.held[0]).toBe(first.clientId)
-  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-  let follower = follow(directory, "thread", journal, takes)
-  try {
-    await appendFile(journal, userLine("typed", "identical body", TYPED))
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-    await appendFile(journal, userLine("first-row", first.argument, first.clientId))
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
-  } finally {
-    follower.stop()
-  }
-  await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
-  follower = follow(directory, "thread", journal, codexTakes(directory, refuseWarnings))
-  try {
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
-    await appendFile(journal, userLine("second-row", second.argument, second.clientId))
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first", "second"]))
-  } finally {
-    follower.stop()
-  }
-})
-
-test("a run that failed after Codex stored its message keeps its row's take apart from the next run of the same words", async () => {
-  const directory = scratch()
-  const journal = join(directory, "rollout.jsonl")
-  await writeFile(journal, "")
-  const failing = await storingCodex(directory, 1)
-  const codex = await storingCodex(directory)
-  const takes = codexTakes(directory, refuseWarnings)
-  const item = (messageId: string) => ({
-    content: "identical body",
-    take: { sessionId: "recipient", messageId },
+const takesWithoutRecords = (stateDirectory: string, command: () => CodexCommand) =>
+  takesOf({
+    stateDirectory,
+    command,
+    warn: refuseWarnings,
+    of: () => {
+      throw new Error("a message without a name asked for the records")
+    },
   })
-  const clock = holdClockAtEachId(codex.latestClientId)
-  let first: { readonly argument: string; readonly clientId: string }
-  let second: { readonly argument: string; readonly clientId: string }
-  try {
-    await expect(takes.queue(failing.command, "thread", item("first"), journal)).rejects.toThrow(
-      "queue exited 1",
+
+test.each([0, 1])(
+  "the row of a run that exits with %d names its message, and the next run of the same words names its own",
+  async (exitCode) => {
+    const directory = scratch()
+    const earlier = await storingCodex(directory, exitCode)
+    const later = await storingCodex(directory)
+    let command = earlier.command
+    const takes = takesWithoutRecords(directory, () => command)
+    const item = (dispatchMessageId: string) => ({ content: "identical body", dispatchMessageId })
+    const runs: { readonly argument: string; readonly clientId: string }[] = []
+    const clock = holdClockAtEachId(later.latestClientId)
+    try {
+      const running = takes.queue(HOOK_THREAD, item("first"))
+      if (exitCode === 0) await running
+      else await expect(running).rejects.toThrow(`queue exited ${exitCode}`)
+      runs.push(await earlier.run())
+      command = later.command
+      await takes.queue(HOOK_THREAD, item("second"))
+      runs.push(await later.run())
+    } finally {
+      clock.restore()
+    }
+    expect(clock.held[0]).toBe(runs[0]?.clientId ?? "")
+    const read = transcriptReader(inboxDeliveries(codexInboxDirectory(directory, HOOK_THREAD)))
+    const rows = runs.flatMap(({ argument, clientId }) =>
+      read(userLine(clientId, argument, clientId)),
     )
-    first = await failing.run()
-    await takes.queue(codex.command, "thread", item("second"), journal)
-    second = await codex.run()
-  } finally {
-    clock.restore()
-  }
-  expect(clock.held[0]).toBe(first.clientId)
-  const follower = follow(directory, "thread", journal, takes)
-  try {
-    await appendFile(journal, userLine("first-row", first.argument, first.clientId))
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
-    await appendFile(journal, userLine("second-row", second.argument, second.clientId))
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first", "second"]))
-  } finally {
-    follower.stop()
-  }
-})
+    expect(rows).toMatchObject([{ dispatchMessageId: "first" }, { dispatchMessageId: "second" }])
+  },
+)
 
-test("a fitted long queue's row takes the message of the recipient it was sent for, across /new, and the whole words take nothing", async () => {
+test("a queue run whose record waits when the session ends saves nothing and queues nothing", async () => {
   const directory = scratch()
   const codex = await storingCodex(directory)
-  const takes = codexTakes(directory, refuseWarnings)
-  const beforeNew = join(directory, "rollout-before-new.jsonl")
-  const afterNew = join(directory, "rollout-after-new.jsonl")
-  await writeFile(beforeNew, "")
-  await writeFile(afterNew, "")
-  const original = "long message ".repeat(10_000)
-  await takes.queue(
-    codex.command,
-    "thread-after-new",
-    { content: original, take: { sessionId: "original-recipient", messageId: "long" } },
-    afterNew,
-  )
-  const { argument, clientId } = await codex.run()
-  expect(argument).not.toBe(original)
-  expect(argument).toContain("the whole of it is in")
-  const followers = [
-    follow(directory, "thread-before-new", beforeNew, takes),
-    follow(directory, "thread-after-new", afterNew, takes),
-  ]
+  const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+  const file = codexHostRecordsFile(directory, thread)
+  const locked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const holder = withHostFileLock(file, async () => {
+    locked.resolve()
+    await release.promise
+  })
+  await locked.promise
+  const steps = hostFileSteps()
+  const stopping = new AbortController()
+  const records = createCodexHostRecords({
+    binding: { sessionId: thread, journalId: thread },
+    codexHome: directory,
+    stateDirectory: directory,
+    steps,
+  })
+  const queued = takesOf({
+    stateDirectory: directory,
+    command: () => codex.command,
+    of: () => records,
+    signal: stopping.signal,
+  })
+    .queue(thread, {
+      content: "a person's words",
+      identity: {
+        sessionId: thread,
+        source: "dispatch",
+        person: {
+          resource: "message",
+          id: "message-1",
+          attempt: 1,
+          mode: "steer",
+          target: `session:${thread}`,
+        },
+      },
+    })
+    .then(
+      () => "queued",
+      () => "ended",
+    )
   try {
-    await appendFile(beforeNew, userLine("wrong-thread", argument, clientId))
-    await appendFile(afterNew, userLine("unfitted", original, clientId))
-    for (const follower of followers) await follower.read()
-    expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set())
-    await appendFile(afterNew, userLine("actual-fitted-row", argument, clientId))
-    for (const follower of followers) await follower.read()
-    expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set(["long"]))
-    expect(await recordedTakes(directory, "thread-after-new")).toEqual(new Set())
+    stopping.abort()
+    await steps.end()
+    release.resolve()
+    await holder
+    expect(await queued).toBe("ended")
+    expect(existsSync(file)).toBe(false)
+    expect(codex.latestClientId()).toBeUndefined()
   } finally {
-    for (const follower of followers) follower.stop()
+    release.resolve()
+    await records.close()
   }
 })
 
-test("a failed queue's words typed later take nothing", async () => {
-  const directory = scratch()
-  const binary = join(directory, "codex")
-  const journal = join(directory, "rollout.jsonl")
-  await writeFile(binary, `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
-  await writeFile(journal, "")
-  const takes = codexTakes(directory, refuseWarnings)
-  await expect(
-    takes.queue(
-      { executable: binary, codexHome: directory, env: {} },
-      "thread",
-      { content: "failed queue", take: { sessionId: "recipient", messageId: "failed" } },
-      journal,
-    ),
-  ).rejects.toThrow("queue exited 1")
-  const follower = follow(directory, "thread", journal, takes)
-  try {
-    await appendFile(journal, userLine("typed-later", "failed queue", TYPED))
-    await follower.read()
-    expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-  } finally {
-    follower.stop()
-  }
-})
-
-// If this test fails because it is brittle, delete it.
-test("a queue with no transcript says that no take can be recorded", async () => {
+test("a queue run waits while another call of its session gets no answer from the store", async () => {
   const directory = scratch()
   const codex = await storingCodex(directory)
-  const warnings: string[] = []
-  await codexTakes(directory, (warning) => warnings.push(warning)).queue(
-    codex.command,
-    "thread",
-    { content: "ephemeral", take: { sessionId: "recipient", messageId: "ephemeral" } },
-    null,
+  const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+  const records = createCodexHostRecords({
+    binding: { sessionId: thread, journalId: thread },
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: hostFileSteps(),
+  })
+  const retry = Promise.withResolvers<void>()
+  const refused = Promise.withResolvers<void>()
+  const hold = createStoreHold({
+    awaitRetry: () => {
+      refused.resolve()
+      return retry.promise
+    },
+  })
+  let answers = false
+  const other = hold.ask(
+    async () =>
+      answers ? { kind: "found" as const } : { kind: "unavailable" as const, reason: "full" },
+    (work) => work,
   )
-  expect(warnings).toEqual(["the Codex queue has no transcript path; no take can be recorded"])
+  await refused.promise
+  const reached = Promise.withResolvers<void>()
+  const queued = takesOf({
+    stateDirectory: directory,
+    command: () => codex.command,
+    warn: refuseWarnings,
+    of: () => records,
+    hold: () => ({
+      waiting: hold.waiting,
+      silentMs: hold.silentMs,
+      ask(question, until) {
+        reached.resolve()
+        return hold.ask(question, until)
+      },
+    }),
+  }).queue(thread, {
+    content: "a person's words",
+    identity: {
+      sessionId: thread,
+      source: "dispatch",
+      person: {
+        resource: "message",
+        id: "message-1",
+        attempt: 1,
+        mode: "steer",
+        target: `session:${thread}`,
+      },
+    },
+  })
+  try {
+    await Promise.race([reached.promise, queued])
+    expect({ waiting: hold.waiting(), client: codex.latestClientId() }).toEqual({
+      waiting: true,
+      client: undefined,
+    })
+    answers = true
+    retry.resolve()
+    await other
+    await queued
+    expect((await codex.run()).argument).toBe("a person's words")
+  } finally {
+    answers = true
+    retry.resolve()
+    await records.close()
+  }
+})
+
+test("a store whose every save comes too late for a queue run is refused as an outage, and the run goes on once a save is in time", async () => {
+  const directory = scratch()
+  const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+  const told: string[] = []
+  const steps = hostFileSteps()
+  const records = createCodexHostRecords({
+    binding: { sessionId: thread, journalId: thread },
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: {
+      ...steps,
+      async run(step) {
+        const done = await steps.run(step)
+        if (told.length < 6) jest.advanceTimersByTime(11_000)
+        return done
+      },
+    },
+  })
+  const hold = createStoreHold({
+    awaitRetry: () => Promise.reject(new Error("the save was refused")),
+    refused: ({ reason }) => told.push(reason),
+    answered: () => told.push("answered"),
+  })
+  const person = {
+    resource: "message",
+    id: "message-1",
+    attempt: 1,
+    mode: "steer",
+    target: `session:${thread}`,
+  } as const
+  jest.useFakeTimers()
+  try {
+    const saved = await hold.ask(
+      () =>
+        records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
+      (work) => work,
+    )
+    expect(saved.kind).toBe("found")
+    expect(told).toEqual([
+      ...[5, 10, 15, 20, 25, 30].map((s) => `the store has not answered for ${s} seconds`),
+      "answered",
+    ])
+  } finally {
+    jest.useRealTimers()
+    await records.close()
+  }
 })
 
 test("the inbox's taken rename is not take evidence", async () => {
@@ -284,6 +349,81 @@ test("the inbox's taken rename is not take evidence", async () => {
   await putInbox(inbox, { content: "card", take: { sessionId: "recipient", messageId: "card" } })
   expect(await takeInbox(inbox, "hook")).toHaveLength(1)
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+})
+
+test("a person's queue run in a pod's thread is saved under the pod's session", async () => {
+  const directory = scratch()
+  const codex = await storingCodex(directory)
+  const sessionId = "019c0000-1234-7000-8000-000000000001"
+  const binding = { sessionId, journalId: sessionId }
+  const records = createCodexHostRecords({
+    binding,
+    thread: HOOK_THREAD,
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: hostFileSteps(),
+  })
+  const target = `session:${sessionId}`
+  const person = {
+    resource: "message",
+    id: "message-1",
+    attempt: 1,
+    mode: "steer",
+    target,
+  } as const
+  try {
+    await takesOf({
+      stateDirectory: directory,
+      command: () => codex.command,
+      warn: refuseWarnings,
+      sessionOf: () => sessionId,
+      of: (session) => {
+        if (session !== sessionId) throw new Error(`no records of ${session}`)
+        return records
+      },
+    }).queue(HOOK_THREAD, {
+      content: "Ship it.",
+      identity: { sessionId, source: "dispatch", person },
+    })
+    const read = await records.read(binding)
+    if (read.kind !== "found") throw new Error(`the run was not saved: ${JSON.stringify(read)}`)
+    expect([...read.value.personAttributions.values()]).toEqual([
+      expect.objectContaining({ ...person, recipient: sessionId, queueOutcome: "queued" }),
+    ])
+  } finally {
+    await records.close()
+  }
+})
+
+test("PostToolUse in a pod's thread leaves a take to the records of the pod's session", async () => {
+  const directory = scratch()
+  const sessionId = "019c0000-1234-7000-8000-000000000001"
+  await mkdir(join(directory, "codex-host-records"))
+  await writeFile(codexHostRecordsFile(directory, sessionId), "")
+  const inbox = codexInboxDirectory(directory, HOOK_THREAD)
+  await putInbox(inbox, { content: "Ship it.", dispatchMessageId: "message-1" })
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "../hooks/codex-tool-hook.ts")],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        PLUGIN_DATA: directory,
+        AGENT_SESSION_OMP_ID: sessionId,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          session_id: HOOK_THREAD,
+          transcript_path: join(directory, `rollout-2026-01-02T03-04-05-${HOOK_THREAD}.jsonl`),
+        }),
+      ),
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  )
+  expect(await new Response(child.stdout).text()).toContain("Ship it.")
+  expect(await child.exited).toBe(0)
+  expect(await readdir(join(directory, "turns")).catch(() => [])).toEqual([])
 })
 
 for (const [flush, person] of [
@@ -367,15 +507,12 @@ Bun.write = async (destination, value, ...rest) => {
 
 for (const path of ["idle", "turn-end-sweep"] as const) {
   for (const kind of ["person's Send", "card"] as const) {
-    test(`${path} keeps a ${kind}'s take with what it hands codex queue before the run, and records it only at the run's own row`, async () => {
+    test(`${path} keeps which ${kind} it hands codex queue before the run, so that the run's row can name it`, async () => {
       const directory = scratch()
       const kept = join(directory, "queue-observed.json")
       const binary = join(directory, "codex")
-      const journal = join(directory, "rollout.jsonl")
       const inbox = codexInboxDirectory(directory, "thread")
-      const take = { sessionId: "recipient", messageId: "message" }
       const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
-      await writeFile(journal, userLine("historical", content))
       await writeFile(
         binary,
         `#!${process.execPath}
@@ -388,18 +525,12 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
 `,
         { mode: 0o700 },
       )
-      const takes = codexTakes(directory, refuseWarnings)
-      const follower = follow(directory, "thread", journal, takes)
-      const delivery = createCodexDelivery({
+      const command = { executable: binary, codexHome: directory, env: {} }
+      const takes = takesWithoutRecords(directory, () => command)
+      const delivery = codexDelivery({
         inboxDirectory: () => inbox,
         sessionId: () => "thread",
-        queue: (item) =>
-          takes.queue(
-            { executable: binary, codexHome: directory, env: {} },
-            "thread",
-            item,
-            journal,
-          ),
+        queue: (item) => takes.queue("thread", item),
         warn: refuseWarnings,
       })
       try {
@@ -407,7 +538,6 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
         const written = delivery.deliver({
           content,
           ...(kind === "card" ? { eventId: "event" } : { dispatchMessageId: "message" }),
-          take,
         })
         if (path === "turn-end-sweep") {
           await until("the line entering the running-turn inbox", () =>
@@ -426,20 +556,515 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
               at: expect.any(Number),
               ...(path === "idle" ? { cut: true } : {}),
               ...(kind === "card" ? { eventId: "event" } : { dispatchMessageId: "message" }),
-              take,
             },
           ],
         ])
-        await follower.read()
-        expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-        await appendFile(journal, userLine("queue-user-row", run.argument, run.clientId))
-        await until("the queued input entering the transcript", async () =>
-          (await recordedTakes(directory, "recipient")).has("message"),
-        )
       } finally {
-        follower.stop()
         await delivery.stop()
       }
     })
   }
 }
+
+test("a message of the session that a thread's switch has just named waits until the plugin follows that thread", async () => {
+  const directory = scratch()
+  const takes = takesWithoutRecords(directory, () => {
+    throw new Error("nothing asks Codex's queue")
+  })
+  const item = {
+    content: "words",
+    cardIdentity: { sessionId: "the-resumed-thread", source: "github", eventId: "evt-early" },
+  }
+  const asked = takes.settle(HOOK_THREAD, item, settleAlone)
+  await expect(asked).rejects.toBeInstanceOf(StartupDeferral)
+})
+
+test("a message that is recorded as handled while the plugin waits for Codex's queue is not handed over again", async () => {
+  const directory = scratch()
+  const calls = join(directory, "calls")
+  await mkdir(join(calls, "1"), { recursive: true })
+  await writeFile(
+    join(calls, "1", "args"),
+    ["queue", "--thread", HOOK_THREAD, "--message=words"].join("\0"),
+  )
+  const executable = join(directory, "codex")
+  await writeFile(executable, `#!/bin/sh\n${queueAppServer(calls)}\n`, { mode: 0o700 })
+  const binding = { sessionId: HOOK_THREAD, journalId: HOOK_THREAD }
+  const records = createCodexHostRecords({
+    binding,
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: hostFileSteps(),
+  })
+  const identity = {
+    sessionId: HOOK_THREAD,
+    source: "agent",
+    eventId: "evt-held",
+    sender: "ses_peer",
+    wordsDigest: digestOfWords("words"),
+  }
+  const host = { pid: process.pid }
+  const rollout = writeRollout(directory, { thread: HOOK_THREAD, made: 1 })
+  const warnings: string[] = []
+  try {
+    await records.recordHeld(identity, "words", HOOK_THREAD, host)
+    const waits = Promise.withResolvers<void>()
+    const asked = takesOf({
+      stateDirectory: directory,
+      command: () => ({ executable, codexHome: directory, env: {} }),
+      warn: (text) => warnings.push(text),
+      of: () => records,
+      process: () => host,
+    }).settle(
+      HOOK_THREAD,
+      { content: "words", cardIdentity: identity },
+      { ...settleAlone, waits: waits.resolve },
+    )
+    await Promise.race([waits.promise, asked])
+    const saved = await records.append(binding, [
+      {
+        format: 1,
+        required: true,
+        ...binding,
+        id: "handled-elsewhere",
+        recordedAt: Date.now(),
+        kind: "completion",
+        payload: {
+          identity,
+          confirmation: "confirmed",
+          outcome: { kind: "passed-over", shown: false, reason: "another process handled it" },
+        },
+      },
+    ])
+    expect(saved.kind).toBe("committed")
+    await expect(asked).rejects.toBeInstanceOf(StartupDeferral)
+    expect(warnings).toEqual([])
+  } finally {
+    rollout.close()
+    await records.close()
+  }
+})
+
+const LEFT = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const MOVED = "evt-moved"
+
+async function movedSession(given: Partial<CodexTakeOptions> = {}) {
+  const directory = scratch()
+  const calls = join(directory, "calls")
+  await mkdir(calls)
+  const reads = join(directory, "codex")
+  await writeFile(reads, `#!/bin/sh\n${queueAppServer(calls)}\n`, { mode: 0o700 })
+  let executable = reads
+  const rollouts = [LEFT, HOOK_THREAD].map((thread, made) =>
+    writeRollout(directory, { thread, made: made + 1 }),
+  )
+  const stores = new Map(
+    [LEFT, HOOK_THREAD].map((thread) => [
+      thread,
+      createCodexHostRecords({
+        binding: { sessionId: thread, journalId: thread },
+        codexHome: directory,
+        stateDirectory: directory,
+        steps: hostFileSteps(),
+      }),
+    ]),
+  )
+  const recordsOf = (thread: string) => {
+    const store = stores.get(thread)
+    if (store === undefined) throw new Error(`no records of ${thread}`)
+    return store
+  }
+  const itemFor = (
+    sessionId: string,
+    eventId = MOVED,
+    cameBy: CameBy = "session",
+  ): CodexInboxItem => ({
+    content: `envoy:\n  id: ${eventId}\n  message: The build is green.`,
+    eventId,
+    cameBy,
+    cardIdentity: {
+      sessionId,
+      source: "agent",
+      sessionMail: true,
+      eventId,
+      sender: "ses_peer",
+      wordsDigest: digestOfWords("The build is green."),
+    },
+  })
+  const plain = itemFor(LEFT)
+  if (plain.cardIdentity === undefined) throw new Error("the card has no identity")
+  const { cardIdentity } = plain
+  const marked = await recordsOf(LEFT).prepareCard(cardIdentity, plain.content)
+  if (marked.kind !== "found") throw new Error("the card got no mark")
+  const item = { ...plain, content: marked.value }
+  const before = codexSessionsBefore(directory)
+  let isBroken = false
+  let refusals = 0
+  const takes = takesOf({
+    stateDirectory: directory,
+    command: () => ({ executable, codexHome: directory, env: {} }),
+    of: (thread) => ({
+      ...recordsOf(thread),
+      async openInputs(...asked) {
+        const [{ eventId }] = asked
+        if (!isBroken || thread !== LEFT || eventId !== MOVED) {
+          return await recordsOf(thread).openInputs(...asked)
+        }
+        refusals += 1
+        return { kind: "unavailable", reason: "the record cannot be read" }
+      },
+    }),
+    before,
+    ...given,
+  })
+  return {
+    directory,
+    calls,
+    item,
+    leaves: (role?: string) => before.note(LEFT, HOOK_THREAD, role),
+    breaks: (): (() => void) => {
+      isBroken = true
+      return () => {
+        isBroken = false
+      }
+    },
+    refusals: () => refusals,
+    inbox: codexInboxDirectory(directory, LEFT),
+    rollout: rollouts[0],
+    saves: async () => {
+      const held = await recordsOf(LEFT).recordHeld(cardIdentity, item.content, LEFT, {
+        pid: process.pid,
+      })
+      expect(held.kind).toBe("found")
+    },
+    async refusesLater() {
+      const [began, refuse] = [join(directory, "began"), join(directory, "refuse")]
+      executable = join(directory, "codex-full")
+      const lines = [
+        "#!/bin/sh",
+        `: > '${began}'`,
+        `while [ ! -e '${refuse}' ]; do sleep 0.02; done`,
+        `echo '${QUEUE_FULL}' >&2`,
+        "exit 1",
+      ]
+      await writeFile(executable, lines.join("\n"), { mode: 0o700 })
+      const refused = takes.queue(LEFT, item).catch((error: unknown) => error)
+      executable = reads
+      await until("the add to run", () => existsSync(began))
+      return { refused, refuse: () => writeFileSync(refuse, "") }
+    },
+    settleLeft: () => takes.settle(LEFT, item, settleAlone),
+    settle: (help: SettleHelp = settleAlone, eventId = MOVED, cameBy?: CameBy) =>
+      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId, cameBy), { ...help }),
+    async close() {
+      for (const rollout of rollouts) rollout.close()
+      for (const store of stores.values()) await store.close()
+    },
+  }
+}
+type MovedSession = Awaited<ReturnType<typeof movedSession>>
+
+const placesBefore: readonly (readonly [
+  string,
+  (moved: MovedSession) => Promise<void>,
+  "given" | "stays",
+])[] = [
+  ["has it nowhere", async () => undefined, "given"],
+  [
+    "has it in its inbox",
+    async ({ inbox, item }) => {
+      await putInbox(inbox, item)
+    },
+    "given",
+  ],
+  [
+    "has it in Codex's queue",
+    async ({ calls, item, saves }) => {
+      await saves()
+      storeCall(calls, { id: "1", thread: LEFT, text: item.content })
+    },
+    "stays",
+  ],
+  [
+    "showed it",
+    async ({ item, rollout, saves }) => {
+      await saves()
+      rollout?.append(...inputRows(item.content))
+    },
+    "stays",
+  ],
+  [
+    "showed it, and only its rollout still says so",
+    async ({ item, rollout }) => {
+      rollout?.append(hookContextRow(inboxContext([item])))
+    },
+    "stays",
+  ],
+]
+
+test.each(placesBefore)(
+  "after /new a message's copy for the next session, where the session before %s",
+  async (_, places, expected) => {
+    const moved = await movedSession()
+    try {
+      await places(moved)
+      await moved.leaves()
+      const settled = moved.settle()
+      if (expected === "given") {
+        expect(await settled).toEqual({ kind: "give", wasGiven: false })
+      } else await expect(settled).rejects.toBeInstanceOf(HeldElsewhereError)
+      expect(await waitingItems(moved.inbox)).toEqual([])
+    } finally {
+      await moved.close()
+    }
+  },
+)
+
+test.each([
+  ["moved with the session", "team.keeper", "stays"],
+  ["is another one than the session before held", "team.other", "given"],
+  ["came to a session whose session before held none", undefined, "given"],
+] as const)(
+  "after /new a role's copy of what the session before showed, where the role %s",
+  async (_, heldBefore, expected) => {
+    const moved = await movedSession()
+    try {
+      await moved.saves()
+      moved.rollout?.append(...inputRows(moved.item.content))
+      await moved.leaves(heldBefore)
+      const by = { roleTopic: `${ROLE_TOPIC_PREFIX}team.keeper` }
+      const settled = moved.settle(settleAlone, MOVED, by)
+      if (expected === "given") {
+        expect(await settled).toEqual({ kind: "give", wasGiven: false })
+      } else await expect(settled).rejects.toBeInstanceOf(HeldElsewhereError)
+    } finally {
+      await moved.close()
+    }
+  },
+)
+
+test("after /new a message that Codex refuses for the session before goes to the next session", async () => {
+  const moved = await movedSession()
+  try {
+    const { refused, refuse } = await moved.refusesLater()
+    await moved.leaves()
+    const waits = Promise.withResolvers<void>()
+    const settled = moved.settle({ ...settleAlone, waits: waits.resolve })
+    await Promise.race([waits.promise, settled])
+    refuse()
+    expect(await refused).toBeInstanceOf(CodexQueueRefusedError)
+    expect(await settled).toEqual({ kind: "give", wasGiven: false })
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a session before whose records do not answer holds messages for a limited time, and one look each after that", async () => {
+  const warnings: string[] = []
+  const moved = await movedSession({
+    warn: (text) => warnings.push(text),
+    lookAgainMs: 1,
+    beforeMaxMs: 20,
+  })
+  try {
+    await moved.saves()
+    storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
+    await moved.leaves()
+    const answers = moved.breaks()
+    const given = settledBeforeDeadline("the message to be given", moved.settle())
+    expect(await given).toEqual({ kind: "give", wasGiven: false })
+    const looks = moved.refusals()
+    expect(looks).toBeGreaterThan(1)
+    expect(await moved.settle()).toEqual({ kind: "give", wasGiven: false })
+    expect(moved.refusals()).toBe(looks + 1)
+    expect(warnings).toEqual([expect.stringContaining(LEFT)])
+    answers()
+    await expect(moved.settle()).rejects.toBeInstanceOf(HeldElsewhereError)
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message whose place in the session before cannot be read shows within the limit while other mail is read there", async () => {
+  const moved = await movedSession({ lookAgainMs: 1, lookAgainMaxMs: 4, beforeMaxMs: 200 })
+  let isOver = false
+  try {
+    await moved.leaves()
+    moved.breaks()
+    const given = settledBeforeDeadline("the message to be given", moved.settle())
+    const others = (async () => {
+      while (!isOver) await moved.settle(settleAlone, "evt-other")
+    })()
+    try {
+      expect(await given).toEqual({ kind: "give", wasGiven: false })
+    } finally {
+      isOver = true
+      await others
+    }
+  } finally {
+    await moved.close()
+  }
+})
+
+test("once the session before says that it has a message, a later failed read there starts the limit again", async () => {
+  const warnings: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    warn: (text) => warnings.push(text),
+  })
+  try {
+    await moved.saves()
+    moved.rollout?.append(...inputRows(moved.item.content))
+    await moved.leaves()
+    for (const waits of [1, 2]) {
+      const answers = moved.breaks()
+      const seen = moved.refusals()
+      const settled = moved.settle().catch((error: unknown) => error)
+      await until("a refused read", () => moved.refusals() > seen)
+      answers()
+      expect(await settledBeforeDeadline("the message", settled)).toBeInstanceOf(HeldElsewhereError)
+      expect(warnings).toHaveLength(waits)
+    }
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message that waits for a copy which this plugin still holds for the session before lets later ones pass", async () => {
+  const moved = await movedSession()
+  try {
+    const entry = await putInbox(moved.inbox, moved.item)
+    await moved.leaves()
+    const passes = Promise.withResolvers<void>()
+    const end = Promise.withResolvers<"free">()
+    const settled = moved.settle({
+      ...settleAlone,
+      waits: passes.resolve,
+      isOwned: async (held) => held.entry === entry,
+      endOf: (held) => (held.entry === entry ? end.promise : undefined),
+    })
+    await settledBeforeDeadline("later ones to pass", Promise.race([passes.promise, settled]))
+    expect(await withdrawWaiting(moved.inbox, entry)).toBe(true)
+    end.resolve("free")
+    expect(await settled).toEqual({ kind: "give", wasGiven: false })
+  } finally {
+    await moved.close()
+  }
+})
+
+test("while a place of the session itself cannot be read, a message waits, lets later ones pass after its longest pause, and is told as an outage", async () => {
+  const told: string[] = []
+  let passedAfter: number | undefined
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: () => ({
+      waits: () => told.push("waits"),
+      refused: () => told.push("refused"),
+      answered: () => told.push("answered"),
+    }),
+  })
+  const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
+  try {
+    await mkdir(dirname(waiting), { recursive: true })
+    symlinkSync(waiting, waiting)
+    const passes = Promise.withResolvers<void>()
+    const settled = moved.settle({
+      ...settleAlone,
+      waits: () => {
+        passedAfter ??= told.filter((each) => each === "refused").length
+        passes.resolve()
+      },
+    })
+    await settledBeforeDeadline("later ones to pass", Promise.race([passes.promise, settled]))
+    expect(passedAfter).toBe(3)
+    expect(told).not.toContain("answered")
+    rmSync(waiting)
+    expect(await settled).toEqual({ kind: "give", wasGiven: false })
+    expect(told.filter((each) => each !== "refused")).toEqual(["waits", "answered"])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message that is given back before its place could be read ends no outage, and the place that can be read again does", async () => {
+  const told: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: () => ({
+      waits: () => undefined,
+      refused: () => undefined,
+      answered: () => told.push("answered"),
+    }),
+  })
+  const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
+  try {
+    await mkdir(dirname(waiting), { recursive: true })
+    symlinkSync(waiting, waiting)
+    const left = new Error("the session was left")
+    const givenBack = moved.settle({
+      ...settleAlone,
+      waits: () => {
+        throw left
+      },
+    })
+    expect(await givenBack.catch((error: unknown) => error)).toBe(left)
+    expect(told).toEqual([])
+    rmSync(waiting)
+    await until("the end of the outage", () => told.length > 0)
+    expect(told).toEqual(["answered"])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("an outage is over for the session whose place can be read again, while another session's place cannot", async () => {
+  const refused = new Set<string>()
+  const answered: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: (thread) => ({
+      waits: () => undefined,
+      refused: () => refused.add(thread),
+      answered: () => answered.push(thread),
+    }),
+  })
+  const waitingOf = (thread: string): string =>
+    join(codexInboxDirectory(moved.directory, thread), "waiting")
+  try {
+    for (const waiting of [LEFT, HOOK_THREAD].map(waitingOf)) {
+      await mkdir(dirname(waiting), { recursive: true })
+      symlinkSync(waiting, waiting)
+    }
+    const settled = { left: moved.settleLeft(), own: moved.settle() }
+    await until("both places to be refused", () => refused.size === 2)
+    rmSync(waitingOf(HOOK_THREAD))
+    await settled.own
+    expect(answered).toEqual([HOOK_THREAD])
+    rmSync(waitingOf(LEFT))
+    await settled.left
+    expect(answered).toEqual([HOOK_THREAD, LEFT])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("recovers a delayed completed client id after restart", async () => {
+  const run = openConversation("01a2b5d3-56bd-7681-b489-339810d0ce49")
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const sends = {
+    taken: run.person("019c0000-0000-7000-8000-000000000001", "Ship it."),
+    waiting: run.person("019c0000-0000-7000-8000-000000000002", "Ship it."),
+  }
+  const taken = await run.handOver(sends.taken, NO_ANSWER)
+  await run.handOver(sends.waiting, NO_ANSWER)
+  await run.kill()
+  const takenAt = Date.now() + 45_000
+  journal.append(...inputRows(taken.message, taken.clientId, takenAt))
+  await run.start(journal, { preload: run.clockAhead() })
+  expect(await run.fates(sends)).toEqual({ taken: "done", waiting: "queued" })
+})

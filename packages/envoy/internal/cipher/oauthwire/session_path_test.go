@@ -12,10 +12,12 @@ func TestTheAnswerOverHTTPShowsThePathFieldsAloneAndOnlyWhereTheyAreSet(t *testi
 	inProcess := oauthwire.Introspection{
 		Active: true, Session: "ada-box-1",
 		Path:    oauthwire.SessionPath{Path: "native", Problem: "program_too_old", Programs: []string{"legacy"}},
-		Records: oauthwire.TokenRecords{Request: "example-request", Credential: "example-credential", SignIn: "example-sign-in", Registration: `["pod","example-pod","example-session"]`, Binding: "example-binding"},
+		Records: oauthwire.TokenRecords{Request: "example-request", Credential: "example-credential", SignIn: "example-sign-in", Registration: `["pod","example-pod","example-session"]`},
 	}
 	asked := inProcess
 	asked.StoredPath, asked.PathProblem, asked.PathInstall = "native", "program_too_old", "example-program 1.2.3 or later"
+	neverMoved := inProcess
+	neverMoved.StoredPath, neverMoved.StoredPathPlace = "legacy", new(int64(0))
 	for _, row := range []struct {
 		name   string
 		answer oauthwire.Introspection
@@ -24,6 +26,7 @@ func TestTheAnswerOverHTTPShowsThePathFieldsAloneAndOnlyWhereTheyAreSet(t *testi
 		{"an answer that nobody asked the path of", inProcess, `{"active":true,"session":"ada-box-1"}`},
 		{"an answer that was asked it", asked, `{"active":true,"session":"ada-box-1","envoy_stored_path":"native",` +
 			`"envoy_path_problem":"program_too_old","envoy_path_install":"example-program 1.2.3 or later"}`},
+		{"a session that never moved", neverMoved, `{"active":true,"session":"ada-box-1","envoy_stored_path":"legacy","envoy_stored_path_place":0}`},
 	} {
 		raw, err := json.Marshal(row.answer)
 		if err != nil {

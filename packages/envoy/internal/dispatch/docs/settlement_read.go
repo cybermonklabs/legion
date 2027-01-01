@@ -22,7 +22,7 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
-func (st *settlement) readLocked(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
+func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
 	if err != nil {
@@ -36,9 +36,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		}
 		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
 	}
-	if s.afterSettleLock != nil {
-		s.afterSettleLock(room)
-	}
+	s.serviceSeams.runAfterSettleLock(room)
 	if err := st.cursor.resolved(ctx); err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
@@ -65,10 +63,10 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			_ = tx.Rollback(ctx)
 			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
 				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
-			if parent.Err() != nil {
+			if st.parent.Err() != nil || onPeerReadLoop(st.parent) {
 				return settleDone, st.stoppedShort(refusal)
 			}
-			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
+			s.reloadReplacedRoom(st.parent, room, state, st.generation, st.doc, refusal)
 			return settleDone, settleOutcome{next: settleReloaded}
 		}
 		if stand := st.cursor.stand(); roomOffHistory(stand, stored) {
@@ -76,7 +74,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 				ErrRoomBehindHead, room, stand.through, stand.generation, head, historyGeneration))
 		}
 	}
-	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+	first, err := s.readSettlementTree(state, st.doc, room, false)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
@@ -84,9 +82,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		return settleDone, st.stoppedShort(err)
 	}
 	st.first, st.read = first, first.tree
-	if s.afterSettleTreeRead != nil {
-		s.afterSettleTreeRead(room, st.read)
-	}
+	s.serviceSeams.runAfterSettleTreeRead(room, st.read)
 	credit, err := s.settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
@@ -94,8 +90,6 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	st.credit = credit
 
 	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
-	if s.afterSettleRead != nil {
-		s.afterSettleRead(room)
-	}
+	s.serviceSeams.runAfterSettleRead(room)
 	return settleOn, settleOutcome{}
 }

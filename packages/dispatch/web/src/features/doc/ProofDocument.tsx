@@ -1,5 +1,6 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -16,52 +17,63 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
+import { versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
+  isDocumentLive,
+  isDocumentLoads,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
-import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import {
+  artifactBlocksQuery,
+  artifactQueryOptions,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  type SignedInUser,
+} from "../../api/queries";
+import {
+  invalidateWaitingForPaused,
+  lastReadContext,
+  replaceQueryData,
+} from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Artifact,
+  ArtifactText,
   Ask,
   AskWithTrees,
-  AuthenticatedUser,
   RequirementCoverage,
+  ShownArtifact,
   Version,
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
-import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
+import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadRow,
@@ -69,6 +81,9 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { editorPlacement, markAnchor } from "../conversation/composer-model";
+import { AskCard } from "../inbox/AskCard";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -83,23 +98,52 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
+import {
+  DOCUMENT_PLACE,
+  heldKeysNow,
+  leaveCursor,
+  leftCursor,
+  onHeldKeys,
+  onLeaving,
+} from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
+import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
+import { useBuildBehind } from "./build-behind";
 import { ChangeView } from "./ChangeView";
-import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
+import {
+  type ConnectionState,
+  colorForLogin,
+  SCHEMA_REFUSAL_DELAYS_MS,
+  type ShownPending,
+} from "./connection";
+import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
+import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
+import { cursorLeftIn, returnToTheCursor } from "./left-cursor";
+import {
+  liveTextQueryOptions,
+  readLiveTextAnew,
+  refreshReadsBesideText,
+  useTextAgainOnFocus,
+} from "./live-text";
+import { drawLostDocumentLine } from "./lost-document-line";
 import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
@@ -131,12 +175,6 @@ function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
-
-export const liveTextQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
-  });
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
@@ -182,8 +220,6 @@ function admissionBlock(error: unknown): AdmissionBlock {
   return { kind: "failed", message };
 }
 
-const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
-
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
 const FIRST_SYNC_WAIT_MS = 2_500;
@@ -219,16 +255,20 @@ export interface ProofDocumentProps {
     readonly children: ReactNode;
     readonly markId: string | null;
   };
-  artifact: Artifact;
+  artifact: ShownArtifact;
+  closeComparison?: (() => void) | undefined;
+  factsInHeader?: boolean;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  hostedBlockId?: string;
   insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
   onAskAnswered?: AskAnswered;
+  onBusy?(): void;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -239,7 +279,7 @@ export interface ProofDocumentProps {
   };
   surface?: "page" | "pane";
   undo?: EditorOptions["undo"];
-  user: AuthenticatedUser;
+  user: SignedInUser;
   version?: number;
 }
 
@@ -312,14 +352,18 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  closeComparison,
+  factsInHeader,
   firstTextTiming,
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
+  onBusy,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
@@ -339,6 +383,7 @@ export function ProofDocument({
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
   const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
+  const [cursorGone, setCursorGone] = useState(false);
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
   const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
@@ -346,6 +391,8 @@ export function ProofDocument({
   const wasClosedRef = useRef(isClosed);
   const schemaReadOnlyRef = useRef(false);
   const userRef = useRef(user);
+  const artifactRef = useRef(artifact);
+  artifactRef.current = artifact;
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
   const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
   const hasRequirementSlots = requirementCoverage !== undefined;
@@ -357,7 +404,12 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const closeComparisonRef = useRef(closeComparison);
+  closeComparisonRef.current = closeComparison;
+  const onBusyRef = useRef(onBusy);
+  onBusyRef.current = onBusy;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   const [refusedEdits, setRefusedEdits] = useState<
     Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
@@ -377,6 +429,7 @@ export function ProofDocument({
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [syncGivenUp, setSyncGivenUp] = useState(false);
+  const [refusing, setRefusing] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
@@ -393,18 +446,31 @@ export function ProofDocument({
   const openLink = useLinkOpener();
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
+  const quoteReply = useDocumentQuoteReply(
+    artifact,
+    surface === "page",
+    undefined,
+    setQuoteRefusal,
+    editorRef
+  );
+  const quoteVersion = useDocumentQuoteReply(
+    artifact,
+    surface === "page",
+    version,
+    setQuoteRefusal
+  );
   const tooltips = useTooltips();
   const failedText = tooltips ? dangerText : pageFailedText;
-  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
-  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const palette = tooltips ? null : "page";
+  const countPill = `flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip}`;
   const versionCount =
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
       : undefined;
+  const withVersions = "versions" in artifact ? artifact : undefined;
   const artifactQuery = useQuery({
+    ...artifactQueryOptions(artifact.id),
     enabled: versionCount === undefined,
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
@@ -425,6 +491,12 @@ export function ProofDocument({
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
+  const leaveTheCursor = useCallback(() => {
+    const construction = constructionRef.current;
+    if (construction === undefined) return;
+    leaveCursor(construction.view.dom, (field) => cursorLeftIn(construction, field));
+  }, []);
+  useEffect(() => onLeaving(leaveTheCursor), [leaveTheCursor]);
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
       connection !== undefined && connection === refusedConnectionRef.current
@@ -442,26 +514,30 @@ export function ProofDocument({
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
   const [, holdThroughRecovery] = useReadBound(recoveryKey);
-  const recoveryCommit = useRef<(() => void) | null>(null);
+  const awaitingRecovery = repairError !== undefined || rebuildError !== undefined;
+  const recoveryDrawn = useRef<Promise<void> | undefined>(undefined);
   useEffect(() => {
-    if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
-  }, [repairError, rebuildError]);
-  useEffect(() => () => recoveryCommit.current?.(), []);
-  const recoverAfterWrite = async (press: WritePress) => {
+    if (!awaitingRecovery) return;
     const drawn = Promise.withResolvers<void>();
-    recoveryCommit.current = drawn.resolve;
-    try {
-      await holdThroughRecovery(
-        invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
-          queryClient.getQueryState(recoveryKey)?.status === "success" ? drawn.promise : undefined
-        ),
-        press
-      );
-    } finally {
+    recoveryDrawn.current = drawn.promise;
+    return () => {
       drawn.resolve();
-      if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
-    }
-  };
+      if (recoveryDrawn.current === drawn.promise) recoveryDrawn.current = undefined;
+    };
+  }, [awaitingRecovery]);
+  const recoverAfterWrite = (press: WritePress) =>
+    holdThroughRecovery(
+      invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
+        queryClient.getQueryState(recoveryKey)?.status === "success"
+          ? recoveryDrawn.current
+          : undefined
+      ),
+      press
+    );
+  const readRebuilt = (press: WritePress | undefined) =>
+    press === undefined
+      ? queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] })
+      : recoverAfterWrite(press);
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -506,12 +582,7 @@ export function ProofDocument({
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
       ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
-  const { define, popover: definition } = useDocumentDefine(
-    root,
-    definePlace,
-    blockAsks,
-    defineRetryKey
-  );
+  const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -554,14 +625,16 @@ export function ProofDocument({
       setIsNameDialogOpen(false);
       if (created === null) return;
       replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? artifact;
-        return {
-          ...source,
-          versions: [
-            ...(source.versions ?? []).filter(({ number }) => number !== created.number),
-            created,
-          ],
-        };
+        const source = current ?? withVersions;
+        return (
+          source && {
+            ...source,
+            versions: [
+              ...(source.versions ?? []).filter(({ number }) => number !== created.number),
+              created,
+            ],
+          }
+        );
       });
       onVersionChange(created.number);
     },
@@ -569,13 +642,12 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
-    onMutate: tooltips ? pressOfWrite : undefined,
-    onSuccess: (_result, _variables, press) =>
-      tooltips
-        ? recoverAfterWrite(press)
-        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
+    onMutate: tooltips ? pressOfWrite : undefined,
+    onError: (error, _variables, press) =>
+      isDocumentLoads(error) || isDocumentLive(error) ? readRebuilt(press) : undefined,
+    onSuccess: (_result, _variables, press) => readRebuilt(press),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
   const versionMarkdown =
@@ -584,9 +656,9 @@ export function ProofDocument({
       : undefined;
   const versions = useMemo(() => {
     if (versionCount === undefined) {
-      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
+      return versionsNewestFirst(artifactQuery.data?.versions ?? withVersions?.versions ?? null);
     }
-    const kept = artifact.versions ?? [];
+    const kept = withVersions?.versions ?? [];
     const selected = versionQuery.data;
     return versionsNewestFirst(
       selected !== undefined &&
@@ -595,7 +667,7 @@ export function ProofDocument({
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
+  }, [artifactQuery.data?.versions, withVersions?.versions, versionCount, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
@@ -622,6 +694,20 @@ export function ProofDocument({
       onAskAnswered?.(askId);
     },
     [queryClient, artifact.id, onAskAnswered]
+  );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
   );
   const openBlockAsks = useMemo(
     () =>
@@ -655,20 +741,23 @@ export function ProofDocument({
     }, editorRef.current?.view.dom);
   }, []);
   const followedHashRef = useRef<string | undefined>(undefined);
+  const showsLive = useRef(version === undefined);
+  showsLive.current = version === undefined;
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
+      if (!showsLive.current || blockLink === followedHashRef.current || theReaderCameBack()) {
         return;
       }
       followedHashRef.current = blockLink;
+      if (!blockLink.startsWith("#b-")) return;
       const linkedBlockId = decodeBlockId(blockLink.slice(3));
       if (linkedBlockId === undefined) {
         return;
       }
       let linkHash = blockLink;
       focusInEditor((reveal) => {
-        if (window.location.hash !== linkHash) {
+        if (!showsLive.current || window.location.hash !== linkHash) {
           return false;
         }
         const whole = isIdPrefix(linkedBlockId)
@@ -680,7 +769,7 @@ export function ProofDocument({
         if (whole !== linkedBlockId) {
           linkHash = blockFragment(whole);
           followedHashRef.current = linkHash;
-          window.history.replaceState(null, "", linkHash);
+          window.history.replaceState(window.history.state, "", linkHash);
         }
         return handle.focusBlock(whole, { reveal });
       });
@@ -688,7 +777,8 @@ export function ProofDocument({
     [focusInEditor]
   );
   useEffect(() => {
-    if (!page) {
+    if (!page || version !== undefined) {
+      followedHashRef.current = undefined;
       return;
     }
     const follow = () => {
@@ -699,10 +789,12 @@ export function ProofDocument({
     };
     if (routedHash !== "") {
       follow();
+    } else {
+      followedHashRef.current = undefined;
     }
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash]);
+  }, [followBlockHash, page, routedHash, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
     return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
@@ -753,6 +845,8 @@ export function ProofDocument({
         ]
       : []),
     ...(definable ? [defineKey(root, () => editorRef.current)] : []),
+    documentQuoteKey(() => editorRef.current, quoteReply),
+    documentQuoteKey(() => editorRef.current, quoteReply, true),
   ]);
   useEffect(() => {
     setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
@@ -814,7 +908,31 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
+  // The document each row this page saves names, as it stands when the row is saved: the writer
+  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
+  // keeps the artifact's id and reconnects nothing, name the new name.
+  const writerDocument = useEffectEvent(() => ({
+    issue: owner.kind === "issue" ? owner.key : null,
+    name: artifact.name,
+    slug: artifact.slug,
+  }));
+  useLayoutEffect(
+    () => () => {
+      leaveTheCursor();
+      sessionRef.current?.takeUnreadInput();
+    },
+    [leaveTheCursor]
+  );
+
+  const returnTheCursor = useCallback(() => {
+    const construction = constructionRef.current;
+    if (construction === undefined) return;
+    const cursor = leftCursor(construction.view.dom);
+    if (cursor === undefined || aDialogIsOpen()) return;
+    const answer = returnToTheCursor(construction, cursor);
+    if (answer === "back") followedHashRef.current = window.location.hash;
+    setCursorGone(answer === "gone");
+  }, []);
 
   useEffect(() => {
     const parent = root.current;
@@ -859,6 +977,7 @@ export function ProofDocument({
       setLoadError(error instanceof Error ? error.message : String(error));
     };
     const teardown = () => {
+      leaveTheCursor();
       const tornDown = editor;
       currentSync = undefined;
       if (mounted && syncWaitOver) setSyncGivenUp(true);
@@ -875,11 +994,14 @@ export function ProofDocument({
       }
       if (refusedConnectionRef.current === document) {
         refusedConnectionRef.current = undefined;
+        setRefusing(false);
       }
       if (tornDown !== undefined) {
         parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
       }
       setEditorHandle((current) => (current === tornDown ? undefined : current));
+      setCursorGone(false);
+      followedHashRef.current = undefined;
       if (handedOver) onEditorHandleRef.current?.(undefined);
       handedOver = false;
       disposeEditorBindings = undefined;
@@ -891,22 +1013,30 @@ export function ProofDocument({
       handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
       handle.setBlockMarks(blockMarksRef.current);
       let bound = true;
-      if (page) {
-        followedHashRef.current = undefined;
-        followBlockHash(handle);
-      }
+      if (page && leftCursor(handle.view.dom) === undefined) followBlockHash(handle);
       if (page) {
         marginRef.current.registerDocument({
           artifactId: artifact.id,
           focusComment: (anchor) => {
-            if (bound) handle.focusComment(anchor);
+            if (bound) handle.focusComment({ ...anchor, placement: editorPlacement(anchor) });
           },
           focusBlock: (blockId) => {
+            closeComparisonRef.current?.();
             requestAnimationFrame(() => {
               if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
             });
           },
-          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
+          focusMark: (markId) => {
+            const focus = () => focusInEditor((reveal) => handle.focusMark(markId, { reveal }));
+            if (closeComparisonRef.current === undefined) {
+              focus();
+              return;
+            }
+            closeComparisonRef.current();
+            requestAnimationFrame(() => {
+              if (bound) focus();
+            });
+          },
           removeMark: (markId) => handle.removeMark(markId),
           remarkMark: (markId, kind, quote, placement) =>
             handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
@@ -975,7 +1105,7 @@ export function ProofDocument({
       }
       setConnection("connecting");
       refusalTimer = window.setTimeout(
-        after === undefined ? admit : () => void after.then(admit),
+        after === undefined ? reopen : () => void after.then(reopen),
         delay
       );
     };
@@ -993,17 +1123,22 @@ export function ProofDocument({
       );
       refusals += 1;
     };
-    const admit = () => {
+    let openedText: ArtifactText | undefined;
+    const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      const textRead = queryClient
-        .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
-        .then(
-          (text) => {
-            deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-            return undefined;
-          },
-          (error: unknown) => admissionBlock(error)
-        );
+      let cachedText: ArtifactText | undefined;
+      const textRead = (
+        reopening
+          ? readLiveTextAnew(queryClient, artifact.id)
+          : queryClient.fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
+      ).then(
+        (text) => {
+          deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+          cachedText = queryClient.getQueryData(liveTextQueryOptions(artifact.id).queryKey);
+          return undefined;
+        },
+        (error: unknown) => admissionBlock(error)
+      );
       void Promise.all([textRead, loadTransport(), keptInputSettled(userRef.current.login)])
         .then(([block, connect]) => {
           if (!mounted) {
@@ -1016,7 +1151,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(admit, delay);
+            refusalTimer = window.setTimeout(() => readingAs(backgroundRead(), admit), delay);
             return;
           }
           if (block !== undefined) {
@@ -1033,6 +1168,11 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          setBusy(false);
+          if (reopening && cachedText !== openedText) {
+            refreshReadsBesideText(queryClient, artifactRef.current);
+          }
+          openedText = cachedText;
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
@@ -1043,7 +1183,16 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
+              if (readOnly) leaveTheCursor();
               construction?.setAccess(liveAccess(connection, isClosedRef.current));
+            },
+            onBusy: (refused) => {
+              if (!mounted || currentSync !== sync) return;
+              if (refused && !page && editor === undefined) {
+                onBusyRef.current?.();
+                return;
+              }
+              setBusy(refused);
             },
             onOutsideSchema: () => readAfterRefusal(sync),
             onDeletedSinceOpened: () => readAfterRefusal(sync),
@@ -1055,6 +1204,8 @@ export function ProofDocument({
                 return;
               }
               refusedConnectionRef.current = connection;
+              setRefusing(true);
+              leaveTheCursor();
               construction?.setAccess("read");
               void outcome.then(({ changed, dropped, kept, keptInTab }) => {
                 if (!mounted || document !== connection) {
@@ -1066,7 +1217,7 @@ export function ProofDocument({
                 }
                 if (changed) {
                   setConnection("connecting");
-                  admit();
+                  reopen();
                   return;
                 }
                 backOff(
@@ -1091,10 +1242,8 @@ export function ProofDocument({
               }
             },
             writer: {
-              document: {
-                issue: owner.kind === "issue" ? owner.key : null,
-                name: artifact.name,
-                slug: artifact.slug,
+              get document() {
+                return writerDocument();
               },
               login: userRef.current.login,
             },
@@ -1120,18 +1269,14 @@ export function ProofDocument({
                 openLink,
                 caretShortcutInHost: page,
                 onDefine: definable ? define : undefined,
+                onQuoteReply: quoteReply,
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":
                     case "suggest":
                     case "ask":
                       return marginRef.current.composeForMark({
-                        anchor: {
-                          artifact: artifact.id,
-                          mark_id: action.markId,
-                          placement: action.placement ?? undefined,
-                          quote: action.quote,
-                        },
+                        anchor: markAnchor(artifact.id, action),
                         kind: composerKindFor(action.kind),
                       });
                     case "quote-comment": {
@@ -1150,10 +1295,6 @@ export function ProofDocument({
                         kind: "comment",
                       });
                     }
-                    default:
-                      throw new Error(
-                        `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
-                      );
                   }
                 },
                 onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
@@ -1189,6 +1330,9 @@ export function ProofDocument({
                   session.mount(built);
                   built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
+                onBatch: () => () => {
+                  if (mounted && document === connection) returnTheCursor();
+                },
                 undo,
                 ydoc: connection.doc,
               })
@@ -1214,6 +1358,7 @@ export function ProofDocument({
         })
         .catch(reportLoadFailure);
     };
+    const reopen = () => readingAs(backgroundRead(), () => admit(true));
     admit();
 
     return () => {
@@ -1235,31 +1380,52 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    leaveTheCursor,
     liveAccess,
     loadTransport,
     openLink,
     page,
     pendingWaiter,
     queryClient,
+    quoteReply,
+    returnTheCursor,
     undo,
     whenSent,
   ]);
 
   const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;
   useEffect(() => {
-    if (textReadAt !== undefined) {
-      readmitRef.current?.();
-    }
-  }, [textReadAt]);
+    if (textReadAt === undefined || admission === undefined) return;
+    const { queryKey } = liveTextQueryOptions(artifact.id);
+    const text = queryClient.getQueryCache().find({ exact: true, queryKey });
+    const refreshed = text !== undefined && lastReadContext(text)?.purpose === "background";
+    readingAs(refreshed ? backgroundRead() : readContext(), () => readmitRef.current?.());
+  }, [admission, artifact.id, queryClient, textReadAt]);
+
+  useTextAgainOnFocus({
+    artifact,
+    artifactId: artifact.id,
+    failed: admission !== undefined || liveTextQuery.isError,
+    watches: page,
+  });
+  useEffect(() => {
+    const reconnect = () => connectionRef.current?.reconnect();
+    window.addEventListener("focus", reconnect);
+    return () => window.removeEventListener("focus", reconnect);
+  }, []);
 
   useEffect(() => {
     setQuoteRefusal(undefined);
+    if (isClosed) leaveTheCursor();
     constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
     wasClosedRef.current = isClosed;
-  }, [isClosed, liveAccess, readmit]);
+  }, [isClosed, leaveTheCursor, liveAccess, readmit]);
+
+  useEffect(returnTheCursor);
+  useEffect(() => afterTheLastDialog(returnTheCursor), [returnTheCursor]);
 
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
@@ -1283,8 +1449,34 @@ export function ProofDocument({
     };
   }, [editorHandle, highlightTerm, page]);
 
+  useEffect(() => {
+    drawLostDocumentLine();
+    return drawLostDocumentLine;
+  }, []);
+  const allHeldKeys = useSyncExternalStore(onHeldKeys, heldKeysNow);
+  const heldKeys = allHeldKeys?.document === artifact.id ? allHeldKeys : undefined;
+  const admittedReadOnly = schemaReadOnly && !isClosed && connection === "connected";
+  const buildBehind = useBuildBehind(admittedReadOnly);
+  const textIs = ((): TextIs => {
+    if (admittedReadOnly && buildBehind) return "of a retired build";
+    if (isClosed || schemaReadOnly || shownLoadError !== undefined) return "closed";
+    if (admission !== undefined && !newerContent) return "closed";
+    if ((editorHandle === undefined && !cursorGone) || refusing) return "coming back";
+    if (editorAccess(page, isClosed, schemaReadOnly) === "edit") return "there";
+    const question = heldKeys?.question;
+    const boxIsBack =
+      question === undefined
+        ? anchoredThread !== undefined
+        : openBlockAsks.some((ask) => ask.block_id === question);
+    return boxIsBack ? "there" : "closed";
+  })();
+
   return (
-    <section aria-label="Document editor" className="space-y-4">
+    <section
+      aria-label="Document editor"
+      className="space-y-4"
+      {...{ [DOCUMENT_PLACE]: artifact.id }}
+    >
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
@@ -1295,9 +1487,12 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
+      )}
+      {rebuild.unanswered === undefined ? null : (
+        <LandedWithoutAnswer what={`The rebuild of ${artifact.name}`} />
       )}
       {isClosed ? <p>This issue is closed. Its document is read-only.</p> : null}
       {newerContent ? (
@@ -1306,8 +1501,16 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
+      {busy ? <DispatchBusy /> : null}
+      {rebuild.data?.source === "saved_version" ? (
+        <p role="status">
+          Dispatch rebuilt this document from version {rebuild.data.source_version}, its latest
+          saved version. Any edits made after that version are gone.
+        </p>
+      ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
+      <HeldKeysLine held={heldKeys} text={textIs} />
       {removedAdmission === undefined ? null : (
         <div className="space-y-3" data-testid="removed-document">
           <p className={failedText} role="alert">
@@ -1333,49 +1536,48 @@ export function ProofDocument({
         <div className="space-y-3" role="alert">
           <p className={failedText}>{rebuildError.message}</p>
           <p>
-            Rebuilding discards the unreadable document history and restores its latest saved
-            version.
+            A rebuild gives this document a new history. It keeps every edit that Dispatch could add
+            to its text, if its stored updates still give a document that Dispatch can read and
+            store. If not, it restores the latest saved version, and later edits are gone.
           </p>
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
-            {...heldPress(rebuild.isPending, () => {
-              if (
-                window.confirm(
-                  "Rebuild this document from its latest version? This discards its unreadable history."
-                )
-              ) {
-                rebuild.mutate();
-              }
-            })}
-            type="button"
-          >
-            {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
-          </button>
+          <PaletteScope name={palette}>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                if (window.confirm("Rebuild this document? This replaces its stored history.")) {
+                  rebuild.mutate();
+                }
+              }}
+              pending={rebuild.isPending}
+            >
+              {rebuild.isPending ? "Rebuilding…" : "Rebuild this document"}
+            </Button>
+          </PaletteScope>
           {rebuild.isError ? (
             <p className={failedText}>
               {}
-              {rebuild.error instanceof SendStoppedError
-                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-                    anew: "Rebuilding again sends a new rebuild.",
-                  })
-                : rebuild.error instanceof Error
+              {doubtedNote(
+                rebuild.error,
+                `the rebuild of ${artifact.name}`,
+                "made",
+                "Rebuilding again sends a new rebuild."
+              ) ??
+                (rebuild.error instanceof Error
                   ? rebuild.error.message
-                  : "Could not rebuild this document."}
+                  : "Could not rebuild this document.")}
             </p>
           ) : null}
         </div>
       )}
       {}
-      {schemaReadOnly && !isClosed && connection === "connected" ? <p>Reload to edit.</p> : null}
+      {admittedReadOnly && heldKeys === undefined ? <p>Reload to edit.</p> : null}
       {}
       {page && version === undefined && openDecision !== undefined ? (
         <nav
           aria-label="Open decisions"
           className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
         >
-          <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
-          >
+          <span className={countPill}>
             {openBlockAsks.length === 1
               ? "1 open decision"
               : `${openBlockAsks.length} open decisions`}
@@ -1388,7 +1590,7 @@ export function ProofDocument({
             surface="document-open-decision"
             tree={openDecision.question_tree}
           >
-            {(question) => (
+            {(question, label) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
                 href={blockFragment(openDecision.block_id ?? "")}
@@ -1401,7 +1603,7 @@ export function ProofDocument({
                   window.location.hash = blockFragment(blockID);
                   focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
-                title={tooltips ? (question ?? openDecision.question) : undefined}
+                title={tooltips ? (label ?? openDecision.question) : undefined}
               >
                 {tooltips ? (
                   <TruncatedText>{question ?? openDecision.question}</TruncatedText>
@@ -1412,18 +1614,17 @@ export function ProofDocument({
             )}
           </PlainText>
           {openBlockAsks.length > 1 ? (
-            <button
-              aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
-              onClick={() =>
-                setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
-              }
-              type="button"
-            >
-              <svg aria-hidden="true" className="h-3 w-3" fill="none" viewBox="0 0 16 16">
-                <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-            </button>
+            <span className="ml-auto flex">
+              <PaletteScope name={palette}>
+                <IconButton
+                  icon="chevron-right"
+                  label="Next open decision"
+                  onClick={() =>
+                    setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
+                  }
+                />
+              </PaletteScope>
+            </span>
           ) : null}
         </nav>
       ) : null}
@@ -1446,15 +1647,18 @@ export function ProofDocument({
       ) : null}
       <article
         aria-label="Document"
-        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+        // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
+        className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
-        {anchoredThread === undefined || anchoredHost === undefined
-          ? null
-          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {anchoredThread === undefined ? null : (
+          <AnchoredThread key={anchoredThread.blockId} slot={anchoredHost?.slot}>
+            {anchoredThread.children}
+          </AnchoredThread>
+        )}
         {version === undefined && requirementCoverage !== undefined ? (
           <RequirementMarks
             hosts={requirementHosts}
@@ -1471,6 +1675,12 @@ export function ProofDocument({
           }
         >
           <DocumentReferences editor={editorHandle} source={textSource} />
+          {version === undefined && !admissionHidesEditor ? (
+            <DocumentParagraphs
+              classifier={page ? undefined : classifyIssueQueryParagraph}
+              editor={editorHandle}
+            />
+          ) : null}
           <DocumentRefPicker
             editor={editorHandle}
             enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
@@ -1479,13 +1689,14 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
-                onAnswered={blockAnswered}
                 owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}
@@ -1497,35 +1708,45 @@ export function ProofDocument({
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
-            className="pointer-events-none absolute top-0 right-0 z-10 w-8"
+            className="pointer-events-none absolute top-0 right-0 w-12"
           >
             {}
-            <ul>
-              {blockReferencesQuery.data
-                .filter((block) => block.references.comments + block.references.asks > 0)
-                .map((block) => {
-                  const count = block.references.comments + block.references.asks;
-                  return (
-                    <li key={block.id}>
-                      <button
-                        aria-label={`${count} references on block`}
-                        className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}
-                        data-block-references={block.id}
-                        onClick={() => {
-                          marginRef.current.filterToBlock(block.id);
-                          focusInEditor((reveal) =>
-                            editorRef.current?.focusBlock(block.id, { reveal })
-                          );
-                        }}
+            <PaletteScope name={palette}>
+              <ul>
+                {blockReferencesQuery.data
+                  .filter((block) => block.references.comments + block.references.asks > 0)
+                  .map((block) => {
+                    const count = block.references.comments + block.references.asks;
+                    return (
+                      <li
+                        className="pointer-events-auto absolute right-0 flex any-pointer-coarse:-mt-2"
+                        key={block.id}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
-                        type="button"
                       >
-                        {count}
-                      </button>
-                    </li>
-                  );
-                })}
-            </ul>
+                        <TextButton
+                          aria-label={`${count} references on block`}
+                          corner="full"
+                          data-block-references={block.id}
+                          onClick={() => {
+                            marginRef.current.filterToBlock(block.id);
+                            focusInEditor((reveal) =>
+                              editorRef.current?.focusBlock(block.id, { reveal })
+                            );
+                          }}
+                          tone="inherit"
+                          wrap
+                        >
+                          <span className="flex items-center justify-center any-pointer-coarse:size-11">
+                            <span className={`${countPill}${tooltips ? "" : " border"}`}>
+                              {count}
+                            </span>
+                          </span>
+                        </TextButton>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </PaletteScope>
           </aside>
         ) : null}
       </article>
@@ -1565,9 +1786,11 @@ export function ProofDocument({
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
             definePlace={definePlace}
+            factsInHeader={factsInHeader}
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}
+            onQuoteReply={quoteVersion}
             owner={owner.kind === "document" ? owner : undefined}
             servedAsk={servedAsk}
             version={version}

@@ -5,20 +5,17 @@ import (
 	"testing"
 )
 
-// A status answer's body round-trips: StatusListAnswerBody of GitHub's REST statuses decodes, by
-// DecodeStatusListAnswer, to each status's id, state (lower-cased), context, times and texts, and to
-// no creator, whatever the list names as one (INFRA-7179 v29 dropped the creator). A body with no
-// statuses member, or a status with no context, is an error. Mutant: the list's creator kept (the
-// first status names account-b; fails).
+// A status list decodes to each status's id, lower-cased state, context, times and texts, and to no
+// creator, whatever the list names as one. A body with no statuses member or context is an error.
 func TestAStatusListAnswerCarriesEachStatusWithNoCreator(t *testing.T) {
 	t.Parallel()
-	body := StatusListAnswerBody([]map[string]any{
-		{"id": 41.0, "state": "FAILURE", "context": "ci/x", "created_at": "2026-12-20T02:00:00Z", "target_url": "https://example.invalid/b",
-			"description": "B failed", "creator": map[string]any{"login": "account-b", "id": 7.0}},
-		{"id": 40.0, "state": "success", "context": "ci/x", "created_at": "2026-12-20T01:00:00Z", "creator": map[string]any{"login": "bot-a[bot]", "id": 5.0}},
-		{"id": 39.0, "state": "pending", "context": "ci/x", "created_at": "2026-12-20T00:30:00Z", "creator": map[string]any{"login": "ghost", "id": 10137.0}},
-		{"id": 38.0, "state": "error", "context": "ci/x", "created_at": "2026-12-20T00:00:00Z", "creator": nil},
-	})
+	body := []byte(`{"statuses":[
+		{"id":41,"state":"FAILURE","context":"ci/x","created_at":"2026-12-20T02:00:00Z","target_url":"https://example.invalid/b",
+		 "description":"B failed","creator":{"login":"account-b","id":7}},
+		{"id":40,"state":"success","context":"ci/x","created_at":"2026-12-20T01:00:00Z","creator":{"login":"bot-a[bot]","id":5}},
+		{"id":39,"state":"pending","context":"ci/x","created_at":"2026-12-20T00:30:00Z","creator":{"login":"ghost","id":10137}},
+		{"id":38,"state":"error","context":"ci/x","created_at":"2026-12-20T00:00:00Z","creator":null}
+	]}`)
 	answer, err := DecodeStatusListAnswer(body)
 	if err != nil {
 		t.Fatal(err)

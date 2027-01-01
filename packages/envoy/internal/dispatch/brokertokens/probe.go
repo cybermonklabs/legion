@@ -2,12 +2,15 @@ package brokertokens
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -39,6 +42,29 @@ func (c *Client) Probe(ctx context.Context, apiBase string, repos, profiles []st
 	return failed
 }
 
+type readRefused struct {
+	target string
+	status int
+}
+
+func (e *readRefused) Error() string {
+	return fmt.Sprintf("GET %s through the airlock proxy answered HTTP %d", redact.URL(e.target), e.status)
+}
+
+// Unanswered reports a Grant or a Probe that failed with no decision by the broker, the airlock
+// proxy, Google's identity services or GitHub, so the same call can succeed later with nothing changed.
+func Unanswered(err error) bool {
+	var tunnel *TunnelRefused
+	var read *readRefused
+	switch {
+	case errors.As(err, &tunnel):
+		return httpoutage.Is(tunnel.Status)
+	case errors.As(err, &read):
+		return httpoutage.Is(read.status)
+	}
+	return cipherclient.Unanswered(err)
+}
+
 func readRepository(ctx context.Context, client *http.Client, apiBase, repo, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -56,7 +82,7 @@ func readRepository(ctx context.Context, client *http.Client, apiBase, repo, tok
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s through the airlock proxy answered HTTP %d", redact.URL(target), resp.StatusCode)
+		return &readRefused{target: target, status: resp.StatusCode}
 	}
 	return nil
 }

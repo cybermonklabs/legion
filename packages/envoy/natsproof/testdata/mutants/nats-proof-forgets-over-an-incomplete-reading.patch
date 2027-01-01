@@ -1,0 +1,17 @@
+# nats-proof-forgets-over-an-incomplete-reading: a reading that is not complete takes away what the one before it showed.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_a_silent_server
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/before_a_silent_server_at_the_end
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -55,6 +55,9 @@
+ 			stored = r.stored
+ 		}
+ 		if !r.complete {
++			if len(r.files) > 0 {
++				seen = map[place]sight{}
++			}
+ 			continue
+ 		}
+ 		looked := map[place]sight{}

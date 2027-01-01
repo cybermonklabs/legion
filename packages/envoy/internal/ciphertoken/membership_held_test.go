@@ -16,7 +16,7 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	held := liveToken(caller.jkt, time.Hour)
 	held.Held = true
 	rig.broker.Says(token, held)
-	validity := time.Duration(*held.ValidFor) * time.Second
+	validity := oauthwire.MaxValidFor
 
 	for request := range 2 {
 		decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
@@ -95,7 +95,7 @@ func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, heldToken)); err != nil || !decided.Held || rig.broker.Count() != 4 {
 		t.Fatalf("Verify of a held token carrying a deadline = %+v, %v after %d introspections; want held and 4 introspections", decided, err, rig.broker.Count())
 	}
-	rig.clock.advance(time.Duration(*held.ValidFor)*time.Second - time.Millisecond)
+	rig.clock.advance(oauthwire.MaxValidFor - time.Millisecond)
 	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, heldToken)); err != nil || !decided.Held || rig.broker.Count() != 4 {
 		t.Fatalf("Verify of the held token past its not_held_until, before its answer's deadline = %+v, %v after %d introspections; want the kept held answer, never lapsed",
 			decided, err, rig.broker.Count())

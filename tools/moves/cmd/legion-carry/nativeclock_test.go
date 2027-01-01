@@ -453,7 +453,7 @@ func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
 func TestNativeClockPrerequisites(t *testing.T) {
 	dropped := func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"TEST_SRCDIR", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"}, name) || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
+		return slices.Contains([]string{"TEST_SRCDIR", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE", "LEGION_CARRY_BIOME"}, name) || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
 	}
 	for _, input := range nativeClockInputs {
 		cmd := exec.Command(os.Args[0], "-test.run", "^TestNativeClockCarry$", "-test.v")
@@ -1464,7 +1464,7 @@ func nativeClockWriteCarried(t *testing.T, c *nativeCheckout, base, head, out st
 	repo := filepath.Join(parent, "carried.git")
 	testrepo.Git(t, parent, "init", "-q", "--bare", "--template=", repo)
 	testrepo.Git(t, c.dir, "push", "-q", repo, carriedBase+":refs/heads/base", carriedHead+":refs/heads/head")
-	testrepo.Git(t, repo, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-f", "-q")
+	testrepo.Git(t, repo, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-F", "-q")
 	nativeClockTar(t, parent, "carried.git", out)
 	t.Logf("the carried fixture holds the clock move's map commit %s and its output %s", carriedBase, carriedHead)
 }

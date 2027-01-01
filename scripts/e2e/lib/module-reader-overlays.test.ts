@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import {
   copy,
   functionDefinitions,
   type Layout,
+  moduleReaderGoEnv,
   moduleReaderHarness,
   oldDaemon,
   repository,
@@ -17,6 +19,23 @@ import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functio
 
 const { scratch, parserScratch, run, shell, git, commit, daemonTree, goTest } =
   moduleReaderHarness("module-reader-overlays");
+
+if (!process.env.LEGION_GO_STDLIB) {
+  function prepare(args: string[], extra: Record<string, string> = {}) {
+    const command = ["go", "build", ...args];
+    const part = command.join(" ");
+    const result = spawnWithin({ part, boundMs: 15_000 }, command, {
+      cwd: repository,
+      env: { ...moduleReaderGoEnv(), ...extra },
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(`${part} failed: ${result.stderr}${result.stdout}`);
+    }
+  }
+  prepare(["-trimpath", "fmt", "go/parser"], { CGO_ENABLED: "0" });
+  prepare(["encoding/json", "testing", "testing/internal/testdeps"]);
+}
+
 const contractID = "20261201000000";
 const broker = join(repository, "scripts/e2e/broker-boot-recovery.sh");
 const news = join(repository, "scripts/e2e/approved-version-news.sh");
@@ -24,9 +43,10 @@ const composed = join(repository, "scripts/e2e/composed-workflows.sh");
 const twoTree = join(import.meta.dir, "two-tree-completion.sh");
 const brokerAssignment = scriptAssignments(broker);
 const newsAssignment = scriptAssignments(news);
-const brokerFunctions = functionDefinitions(broker);
+const natsServer = `. ${shellQuote(join(import.meta.dir, "nats-server.sh"))}`;
+const brokerFunctions = `${natsServer}\n${functionDefinitions(broker)}`;
 const newsFunctions = functionDefinitions(news);
-const composedFunctions = functionDefinitions(composed);
+const composedFunctions = `${natsServer}\n${functionDefinitions(composed)}`;
 test("the generic parser rewrite changes only import literals for arbitrary module prefixes", () => {
   const target = scratch("generic-import-parser");
   write(target, "go.mod", "module example.test/target\n\ngo 1.24.0\n");
@@ -389,6 +409,7 @@ import "testing"
 func TestApprovedVersionOwnSeams(t *testing.T) {
   if got := versionNewsPluginContract(); got != 371 { t.Fatal(got) }
   if got := versionNewsPhase(); got != "verifying" { t.Fatal(got) }
+  if got := "/api/v2/projects"; got[len("/api/"):] != "v1"+"/projects" { t.Fatal(got) }
 }
 `
       );
@@ -459,6 +480,7 @@ func TestSelectedTreeContractOrder(t *testing.T) {
       success(
         shell(`
 root=${shellQuote(target.root)}
+${natsServer}
 ${buildDriver}
 build_daemon_driver ${shellQuote(binary)} v1:20261201000000
 `)

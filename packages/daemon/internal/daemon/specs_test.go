@@ -264,54 +264,11 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
 				gate := DesignGateFragment(deployment.steps)
-				check := " " + ProductionCheckFragment("")
-				if told := strings.Contains(spec.Prompt.Addressing, gate); told != tc.root || tc.root && !strings.HasSuffix(spec.Prompt.Addressing, gate+check) {
-					t.Fatalf("addressing %q, want the gate fragment %q before the production check on the root only (root %t)", spec.Prompt.Addressing, gate, tc.root)
+				if told := strings.Contains(spec.Prompt.Addressing, gate); told != tc.root || tc.root && !strings.HasSuffix(spec.Prompt.Addressing, gate) {
+					t.Fatalf("addressing %q, want the final gate fragment %q on the root only (root %t)", spec.Prompt.Addressing, gate, tc.root)
 				}
-				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, check, architect)
-				}
-			})
-		}
-	}
-}
-
-func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	for _, setting := range []struct {
-		name  string
-		check claim.Role
-	}{
-		{"tester", claim.RoleTester},
-		{"off", ""},
-	} {
-		line := ProductionCheckFragment(setting.check)
-		for _, tc := range []struct {
-			name, issue string
-			role        claim.Role
-			told        bool
-		}{
-			{"the root architect", "S1-1", claim.RoleArchitect, true},
-			{"a sub-architect", "S1-2", claim.RoleArchitect, true},
-			{"a tester on the root", "S1-1", claim.RoleTester, false},
-		} {
-			t.Run(setting.name+"/"+tc.name, func(t *testing.T) {
-				token, err := claim.NewToken("s1", tc.issue, tc.role)
-				if err != nil {
-					t.Fatal(err)
-				}
-				s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateRootIssues.Steps(),
-					productionCheck: setting.check, appOwners: noAppOwners}
-				spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: tc.issue, Tree: "S1-1", Role: tc.role})
-				if err != nil {
-					t.Fatalf("SpawnSpec: %v", err)
-				}
-				if told := strings.Contains(spec.Prompt.Addressing, line); told != tc.told || tc.told && !strings.HasSuffix(spec.Prompt.Addressing, line) {
-					t.Fatalf("addressing %q, want it to end with %q: %t", spec.Prompt.Addressing, line, tc.told)
+				if strings.Contains(spec.Prompt.Addressing, "Production check:") {
+					t.Fatalf("addressing still advertises the retired production check: %q", spec.Prompt.Addressing)
 				}
 			})
 		}
@@ -363,6 +320,76 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 			}
 			if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 				t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
+			}
+		})
+	}
+}
+
+func TestModelKeyCommandFollowsTheEffectiveClaudeRole(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-393"
+	const helper = "cat /var/run/operator/token"
+	const variable = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+	cfg := config.Config{
+		Project: "LEGION", StateDir: t.TempDir(), Runtime: config.Runtime{Name: "kubernetes"},
+		ModelKeyCommand: helper,
+		WorkerBackends: map[claim.Role]runtime.Backend{
+			claim.RoleReviewer:    runtime.BackendClaude,
+			claim.RoleImplementer: runtime.BackendCodex,
+		},
+	}
+	bundle, err := prompts.New(cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan{project: "legion", prompts: bundle, secrets: map[string]string{"ENVOY_TOKEN": "fixture"}}
+	builder := launchSpecs(cfg, &p, quietLogger(), false, nil, nil, nil)
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		backend runtime.Backend
+		resume  bool
+	}{
+		{"Claude launch", claim.RoleReviewer, runtime.BackendClaude, false},
+		{"Claude resume", claim.RoleReviewer, runtime.BackendClaude, true},
+		{"Oh My Pi", claim.RolePlanner, runtime.BackendOmp, false},
+		{"Codex", claim.RoleImplementer, runtime.BackendCodex, false},
+		{"controller", claim.RoleController, runtime.BackendOmp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := supervise.Claim{Role: tc.role, Project: cfg.Project, Token: claim.ControllerToken(cfg.Project)}
+			if tc.role != claim.RoleController {
+				token, err := claim.NewToken(p.project, issue, tc.role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Token, c.Issue, c.Tree = token, issue, issue
+				if tc.resume {
+					c.Session, c.SessionRun.Backend = "session", tc.backend
+				}
+			}
+			spec, err := builder.SpawnSpec(t.Context(), c)
+			if err != nil {
+				t.Fatal("building the role's spawn spec failed")
+			}
+			if spec.Backend != tc.backend {
+				t.Fatalf("spawn spec chose backend %s, want %s", spec.Backend, tc.backend)
+			}
+			for _, name := range []string{variable, variable + "_FILE"} {
+				if _, set := spec.Env[name]; set {
+					t.Errorf("the spawn spec put %s into the role's environment before the runtime wrote private files", name)
+				}
+			}
+			command, carried := spec.Secrets[variable]
+			if tc.backend == runtime.BackendClaude {
+				if !carried || command != helper {
+					t.Error("Claude Code did not receive the configured helper command")
+				}
+			} else if carried {
+				t.Error("a role on another backend received the Claude Code helper")
+			}
+			if _, leaked := p.secrets[variable]; leaked {
+				t.Error("the Claude Code helper entered the shared launch secrets")
 			}
 		})
 	}

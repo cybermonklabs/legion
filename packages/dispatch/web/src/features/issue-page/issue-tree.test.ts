@@ -1,5 +1,4 @@
 import { beforeAll, expect, test } from "bun:test";
-import { renderHook, waitFor } from "@testing-library/react";
 import type {
   Artifact,
   ArtifactBlock,
@@ -22,13 +21,16 @@ import type {
   MessageRead,
   ReferenceTarget,
   RequirementCoverage,
-} from "../../api/types";
+} from "@legion/contracts";
+import { render, renderHook, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { parseNodeReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { textSourceOf } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
@@ -881,6 +883,39 @@ test("a needs chip of a block the read sent no words for is named by its kind's 
   ]);
 });
 
+test.each(["", "\u0085"])(
+  "a role's task of the blank steps %j has a chip for each need, a whole issue and a default task among them",
+  (steps) => {
+    const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+    const plan = artifact("artifact-plan", "plan-md", "plan.md");
+    const needs = [
+      "dispatch://HIDE-1",
+      `dispatch://${KEY}/artifact/plan-md#b-t0`,
+      "dispatch://HIDE-1/tasks/default/change",
+    ];
+    const typed = block("t1", "plan_task", { needs: needs.join(" ") });
+    const task: ArtifactBlock = {
+      ...typed,
+      attributes: [
+        ...(typed.attributes ?? []),
+        { kind: "string", name: "role", value: "implementer" },
+        { kind: "string", name: "steps", value: steps },
+      ],
+    };
+    const root = buildIssueTree({
+      documents: [{ artifactId: plan.id, blocks: [block("t0", "plan_task"), task] }],
+      issue: issueDetails([spec, plan]),
+    });
+
+    const chips = nodeOf(root, blockNodeId("plan-md", "t1"))?.chips ?? [];
+    expect(chips.map(({ localNeedId, ref }) => ({ localNeedId, ref }))).toEqual([
+      { localNeedId: undefined, ref: needs[0] ?? "" },
+      { localNeedId: "plan-md#b-t0", ref: needs[1] ?? "" },
+      { localNeedId: undefined, ref: needs[2] ?? "" },
+    ]);
+  }
+);
+
 test("a task needed by a pinned and an unpinned pointer is one needs chip", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
@@ -1435,6 +1470,39 @@ test("the issue's own line reads a label after its key, and names nothing in its
     expect(named.result.current.line).toBe(`${KEY} 1. Ship it now.`);
   } finally {
     named.unmount();
+  }
+});
+
+test("a collapsed message headline localizes UTC only for the stored session author", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const filename = `snapshot-${utc}.log`;
+  const body = `Open ${utc} with snapshot-**${utc}**.log`;
+  function Headline({ author }: { author: "session" | "user" }) {
+    return useNodeLine(
+      {
+        id: "m1",
+        source: textSourceOf("message", "m1", KEY, undefined, author),
+        text: body,
+        tree: undefined,
+        type: "message",
+      },
+      { surface: "node-row-first-line" }
+    ).rendered;
+  }
+  const wrapper = publishingNames(new Map());
+  const session = render(createElement(Headline, { author: "session" }), { wrapper });
+  const human = render(createElement(Headline, { author: "user" }), { wrapper });
+  try {
+    await waitFor(() => {
+      expect(session.container.querySelector("time")?.dateTime).toBe(utc);
+      expect(session.container.querySelectorAll("time")).toHaveLength(1);
+      expect(session.container.textContent).toContain(filename);
+      expect(human.container.textContent).toBe(`Open ${utc} with ${filename}`);
+      expect(human.container.querySelector("time")).toBeNull();
+    });
+  } finally {
+    session.unmount();
+    human.unmount();
   }
 });
 
@@ -2737,6 +2805,32 @@ test("a plan task that names no requirement and no declaration draws the gap", (
   expect(nodeOf(root, blockNodeId(VERIFICATION, "c1"))?.gaps).toEqual([]);
 });
 
+test("a plan task that also serves a requirement of the conversation tree keeps its requirement block and draws no gap", () => {
+  const node = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const plan = artifact("artifact-plan", "plan-md", "plan.md");
+  const root = buildIssueTree({
+    coverage: coverage([requirement("r1", "The first.")]),
+    documents: [
+      { artifactId: spec.id, blocks: [block("r1", "requirement")] },
+      {
+        artifactId: plan.id,
+        blocks: [
+          block("t1", "plan_task", { serves: `dispatch://${KEY}/spec#b-r1 ${node}` }),
+          block("t2", "plan_task", { serves: node }),
+        ],
+      },
+    ],
+    issue: issueDetails([spec, plan]),
+  });
+
+  expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.gaps).toEqual([]);
+  expect(placementsOf(root, blockNodeId("plan-md", "t1")).map((one) => one.parent)).toEqual([
+    blockNodeId(SPEC, "r1"),
+  ]);
+  expect(nodeOf(root, blockNodeId("plan-md", "t2"))?.gaps).toEqual([]);
+});
+
 test("a check whose citation names no requirement draws the gap, and keeps its place", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
@@ -3138,11 +3232,11 @@ test("a node holds the server's reading of its text where its read sends one", (
     tree: readingOf("ask"),
   });
   expect(held("c1")).toEqual({
-    source: { document: undefined, id: "c1", issue: KEY, kind: "comment" },
+    source: { authorKind: "user", document: undefined, id: "c1", issue: KEY, kind: "comment" },
     tree: readingOf("comment"),
   });
   expect(held("m1")).toEqual({
-    source: { document: undefined, id: "m1", issue: KEY, kind: "message" },
+    source: { authorKind: "user", document: undefined, id: "m1", issue: KEY, kind: "message" },
     tree: readingOf("message"),
   });
   for (const id of [blockNodeId(SPEC, "r1"), blockNodeId(VERIFICATION, "c1"), "res-1"]) {

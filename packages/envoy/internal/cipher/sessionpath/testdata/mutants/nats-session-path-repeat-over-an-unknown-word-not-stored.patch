@@ -3,7 +3,7 @@
 # must fail: TestARestoreStoresThePathWhateverWasStored/the-newest-change-again
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -84,7 +84,7 @@
+@@ -69,7 +69,7 @@
  		return verdict{}, err
  	}
  	mended := false
@@ -12,7 +12,7 @@
  		if mended, err = s.mendAnUnknownPath(ctx, tx, r, made); err != nil {
  			return verdict{}, err
  		}
-@@ -97,6 +97,9 @@
+@@ -82,6 +82,9 @@
  func (s Store) decide(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest, made *RecordedChange) (verdict, error) {
  	if made != nil {
  		path, err := s.pathNow(ctx, tx, r.Session)
@@ -21,4 +21,4 @@
 +		}
  		return verdict{changed: answer(path, made)}, err
  	}
- 	if r.From == FromAny && rules.Offer != Restoring {
+ 	if r.restores() && rules.Offer != Restoring {

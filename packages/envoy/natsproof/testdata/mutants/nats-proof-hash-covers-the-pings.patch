@@ -1,0 +1,15 @@
+# nats-proof-hash-covers-the-pings: the hash of a file covers ping_max too, so each file that sets it is refused as one with a setting of no accepted form.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreComparedByTheirValues
+# must fail: TestLiveAccountsOfEachRenderedFileAreCompared
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -99,7 +99,7 @@
+ 			return DeclaredGraph{}, StepNone, err
+ 		}
+ 	}
+-	for _, key := range []string{"accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata"} {
++	for _, key := range []string{"accounts", "authorization", "no_auth_user", "ping_interval", "server_tags", "server_metadata"} {
+ 		delete(root, key)
+ 	}
+ 	return DeclaredGraph{Accounts: accounts, Options: root}, step, nil

@@ -1,11 +1,17 @@
 package apicode
 
-// Condition names one condition a request can be refused for. A v2 route but a row of the
-// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook,
-// declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
-// one code on every route that declares it (dispatch://INFRA-4071/spec R7). Like a Code it is a
-// struct with an unexported field, so a string does
-// not convert to one.
+// Condition names one condition a request can be refused for. A v2 route, but a test hook and a row
+// in the plain form, which keeps its /api/v1 answers, declares each refusal it answers as a Refusal,
+// a (condition, code) pair.
+//
+// Some conditions are cases that many routes meet: what the request names is missing, its body is too
+// large, its revision is old. Each such case is one condition, which its declaration (shared) binds to
+// its one code. A route that meets the case declares that condition with that code, and none of its
+// own, so a caller reads one answer for one case whatever route it called, and a code of its own
+// always means another next step. A new kind's missing condition, or any other new case, is declared
+// with shared too.
+//
+// Like a Code it is a struct with an unexported field, so a string does not convert to one.
 type Condition struct {
 	name string
 }
@@ -19,18 +25,21 @@ type Refusal struct {
 	Code      Code
 }
 
-// The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
-// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
-// version a Define body names (POST /api/v2/definitions's version) that its document does not
-// have, which the version routes answer the same way.
+// The things a request names by their kind, in its path, its query or its body, each missing: no row
+// holds it, or the caller may not see it. ThingMissing is one that the request names by no kind.
 var (
-	PushSubscriptionMissing = Condition{"push subscription not held by the caller"}
+	PushSubscriptionMissing = shared("push subscription not held by the caller", PushSubscriptionNotFound)
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
 	// that names no thread's root: no ask, no root comment and no root message.
-	ThreadMissing = Condition{"thread missing"}
-	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
-	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	ThreadMissing = shared("thread missing", ThreadNotFound)
+	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
+	// build stored: a name that no chunk can have, or one whose map no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
+	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
+	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not
+	// UTF-8, answered INVALID_UTF8.
+	SourceMapNameNotUTF8 = Condition{"source map name not utf-8"}
 )
 
 var (
@@ -46,13 +55,21 @@ var (
 	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
 	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
 	RequestKeyMalformed = Condition{"request key malformed"}
+	// InvocationKeyMalformed is an invocation id or queried step_key outside the logical key grammar.
+	InvocationKeyMalformed = Condition{"invocation id or step key malformed"}
+	// InvocationQueryTooLarge is an invocation read naming more step_key values than its query bound.
+	InvocationQueryTooLarge = Condition{"invocation step query past its bound"}
 )
 
-// The conditions of a request's headers.
+// The conditions of the revision a write is made over.
 var (
-	// IfMatchMissing is a write that takes effect only over the state its caller read, sent with
-	// no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
-	IfMatchMissing = Condition{"If-Match missing"}
+	// RevisionMissing is a write that takes effect only over the state its caller read, sent without
+	// the revision of that state: an If-Match left out, empty or `*`, an answer to an ask with no
+	// expected_edited_at, or an upload with no precondition that replaces a document Dispatch can read.
+	RevisionMissing = shared("revision missing", PreconditionRequired)
+	// RevisionMoved is such a write with a revision that what it changes no longer stands at, or a
+	// revision of what does not exist yet.
+	RevisionMoved = shared("revision moved", PreconditionFailed)
 )
 
 // The conditions of the state the object a request's path names stands in.
@@ -65,7 +82,7 @@ var (
 // The conditions of a request body's members.
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
-	ValuePastBound = Condition{"value past its bound"}
+	ValuePastBound = shared("value past its bound", CapExceeded)
 	// SettingValueInvalid is a settings write with a missing or invalid value.
 	SettingValueInvalid = Condition{"setting value invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
@@ -90,7 +107,7 @@ var (
 // The conditions of what a request names that nothing holds, or that names more than one thing.
 var (
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
-	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
+	RefPrefixAmbiguous = shared("reference prefix ambiguous", IDAmbiguous)
 )
 
 // The conditions of a service Dispatch relies on.
@@ -101,22 +118,23 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// SourceMapReadsAtCapacity is a source map read (GET /assets/{chunk}.js.map) that took none
 	// of the slots of the reads one process runs at once within its wait, or whose read of the
 	// store, in a slot, did not end within its bound while its caller still waited.
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
-// The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
+// The conditions of a request's path and query that any v2 route can meet.
 var (
 	// PathUnknown is a path under /api/v2 that no route serves.
-	PathUnknown = Condition{"path unknown"}
+	PathUnknown = shared("path unknown", NoRoute)
+	// RouteEnded is a method and path that /api/v2 served once and serves no longer.
+	RouteEnded = shared("route ended", APIRouteEnded)
 	// QueryKeyUndeclared is a query key the route does not declare.
-	QueryKeyUndeclared = Condition{"query key undeclared"}
-	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
-	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
-	AsOfUnreadable = Condition{"as_of unreadable"}
+	QueryKeyUndeclared = shared("query key undeclared", QueryKeyUnknown)
+	// FormNotServedAtACut is a parameter or a value of one that a read of the present answers and
+	// the row does not answer at a past time (apiform.RefuseFormAtCut).
+	FormNotServedAtACut = shared("form not served at a cut", AsOfNotServed)
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).
 	QueryOwnersConflict = Condition{"query owners conflict"}
@@ -125,7 +143,30 @@ var (
 	// OffsetOutOfBounds is an offset that is no integer within the route's bound.
 	OffsetOutOfBounds = Condition{"offset out of bounds"}
 	// PositionMalformed is a position parameter that is not one of the route's position field.
-	PositionMalformed = Condition{"position malformed"}
+	PositionMalformed = shared("position malformed", PositionInvalid)
+)
+
+// The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
+// /api/v2/projects/{key}/issues).
+var (
+	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
+	// page_token or beside continuation=true.
+	OffsetBesideContinuation = Condition{"offset beside a continuation"}
+	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
+	// server's, that names no continuation, or whose continuation is of another expiry, another
+	// route or another project path, or a place that is not above 0 and below the list's total.
+	PageTokenUnreadable = shared("page token unreadable", PageTokenInvalid)
+	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
+	// or before the database's now(), whose continuation names a project the caller does not see
+	// now, or whose continuation keeps an issue the caller may no longer read.
+	ContinuationExpired = Condition{"continuation expired"}
+	// ContinuationOfAnotherCaller is a page_token whose continuation another key owner made
+	// (requestKeyLogin).
+	ContinuationOfAnotherCaller = Condition{"continuation of another caller"}
+	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
+	// request's: another filter value, another option moved or include, or one key's values in
+	// another order.
+	ContinuationOfOtherFilters = shared("continuation of other filters", PageTokenFilters)
 )
 
 // The conditions of who wrote what a request's path names.

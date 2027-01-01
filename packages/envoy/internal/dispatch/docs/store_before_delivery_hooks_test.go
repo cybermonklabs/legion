@@ -412,81 +412,51 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		requireNoEarlyFrame(t, "no reader receives E before doc_updates holds it", askers)
 	})
 
-	for _, repair := range []struct {
-		name string
-		run  func(rig *storeHoldRig) error
-	}{
-		{
-			name: "a settlement's repair waits for its commit",
-			run: func(rig *storeHoldRig) error {
-				settleNow(rig.service, rig.artifactID)
-				return nil
-			},
-		},
-		{
-			name: "the block-id backfill's repair waits for its commit",
-			run: func(rig *storeHoldRig) error {
-				reports, err := rig.service.BackfillBlockIDs(context.Background())
-				if err != nil {
-					return err
-				}
-				for _, report := range reports {
-					if report.Err != nil {
-						return report.Err
-					}
-					if report.ArtifactID == rig.artifactID && report.Stamped == 0 {
-						return fmt.Errorf("the backfill stamped no block of %s: %+v", rig.artifactID, report)
-					}
-				}
-				return nil
-			},
-		},
-	} {
-		t.Run(repair.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newStoreHoldRig(t)
-			readers := rig.watchedReaders(t, anEdit(heldEdit))
-			editLiveTree(t, rig.service, rig.artifactID, appendUnidentifiedBlocks(t, heldEdit))
-			awaitEveryReader(t, readers, heldEdit)
+	t.Run("a settlement's repair waits for its commit", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRig(t)
+		readers := rig.watchedReaders(t, anEdit(heldEdit))
+		editLiveTree(t, rig.service, rig.artifactID, appendUnidentifiedBlocks(t, heldEdit))
+		awaitEveryReader(t, readers, heldEdit)
 
-			reached := make(chan struct{})
-			var once sync.Once
-			rig.service.beforeSettleCommit = func(room string) {
-				if room == rig.artifactID {
-					once.Do(func() { close(reached) })
-				}
+		reached := make(chan struct{})
+		var once sync.Once
+		rig.service.beforeSettleCommit = func(room string) {
+			if room == rig.artifactID {
+				once.Do(func() { close(reached) })
 			}
-			rig.switches.Set(safedeletehooks.Settings{SettlementCommitPause: rig.artifactID})
-			rig.settling.Store(true)
-			done := make(chan error, 1)
-			go func() { done <- repair.run(rig) }()
-			testwait.Receive(t, "the repair's transaction to reach its commit", reached)
-			stamp := rig.queuedRepair(t)
-			if err := rig.service.srv.BroadcastUpdate(context.Background(), rig.artifactID, stamp); err != nil {
-				t.Fatalf("broadcast the repair's bytes: %v", err)
-			}
-			rig.everySentThrough(t, readers)
+		}
+		rig.switches.Set(safedeletehooks.Settings{SettlementCommitPause: rig.artifactID})
+		rig.settling.Store(true)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			settleNow(rig.service, rig.artifactID)
+		}()
+		testwait.Receive(t, "the repair's transaction to reach its commit", reached)
+		stamp := rig.queuedRepair(t)
+		if err := rig.service.srv.BroadcastUpdate(context.Background(), rig.artifactID, stamp); err != nil {
+			t.Fatalf("broadcast the repair's bytes: %v", err)
+		}
+		rig.everySentThrough(t, readers)
 
-			rig.settling.Store(false)
-			rig.switches.Set(safedeletehooks.Settings{})
-			if err := testwait.Receive(t, "the repair's transaction to end", done); err != nil {
-				t.Fatalf("write and store the repair: %v", err)
-			}
-			for who, frames := range readers {
-				testwait.Until(t, fmt.Sprintf("%s to receive the repair once its transaction committed", who), func() (string, bool) {
-					if ended := frames.end(); ended != nil {
-						t.Fatalf("%s ended before it received the repair: %v", who, ended)
-					}
-					received, _ := frames.carried(stamp)
-					return fmt.Sprintf("received %t", received), received
-				})
-				if _, early := frames.carried(stamp); early {
-					t.Fatalf("the repair waits for its commit: %s received the stamp while the transaction that stores it was still open", who)
+		rig.settling.Store(false)
+		rig.switches.Set(safedeletehooks.Settings{})
+		testwait.Receive(t, "the repair's transaction to end", done)
+		for who, frames := range readers {
+			testwait.Until(t, fmt.Sprintf("%s to receive the repair once its transaction committed", who), func() (string, bool) {
+				if ended := frames.end(); ended != nil {
+					t.Fatalf("%s ended before it received the repair: %v", who, ended)
 				}
+				received, _ := frames.carried(stamp)
+				return fmt.Sprintf("received %t", received), received
+			})
+			if _, early := frames.carried(stamp); early {
+				t.Fatalf("the repair waits for its commit: %s received the stamp while the transaction that stores it was still open", who)
 			}
-			requireNoEarlyFrame(t, "the repair's transaction committed", readers)
-		})
-	}
+		}
+		requireNoEarlyFrame(t, "the repair's transaction committed", readers)
+	})
 
 	t.Run("a close while messages are held", func(t *testing.T) {
 		t.Parallel()
@@ -667,20 +637,23 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		stamp := rig.queuedRepair(t)
 		rig.everySentThrough(t, readers)
 
-		evicting := make(chan error, 1)
-		release := make(chan struct{})
-		rig.service.beforeFailedEviction = func(room string) {
-			if room == rig.artifactID {
-				evicting <- instance.deliveryFailure()
-				<-release
-			}
+		evicting, evict := holdFailedEviction(t, rig.service, rig.artifactID)
+		begin := make(chan struct{})
+		letFail := sync.OnceFunc(func() { close(begin) })
+		testcleanup.Add(t, letFail)
+		failing, failed := startWork(t, func() {
+			<-begin
+			rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
+		})
+		if repairLetGoFirst(t, instance, failing, letFail) {
+			t.Fatal("the room's failure let its open repair go before the instance held the failure: a send that waits for the repair can fail the instance first, as an edit the store dropped")
 		}
-		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
-		if failure := testwait.Receive(t, "the failed room's eviction to start", evicting); !errors.Is(failure, errInjectedRoomFailure) {
-			close(release)
+		testwait.Receive(t, "the room's failure to return", failed)
+		testwait.Receive(t, "the failed room's eviction to start", evicting)
+		if failure := instance.deliveryFailure(); !errors.Is(failure, errInjectedRoomFailure) {
 			t.Fatalf("the room's failure left its instance failed with %v as the eviction started, want the room's failure: the instance holding only a repair was not failed with its room", failure)
 		}
-		close(release)
+		evict()
 		for who, frames := range readers {
 			requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
 		}
@@ -815,8 +788,8 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			_ = connection.Close()
 			t.Fatal("a socket that came to the failed instance joined it: the close of its room would end it with no close frame")
 		}
-		if response == nil || response.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("a socket that came to the failed instance was answered %v (%v), want the refused upgrade's 401", response, err)
+		if response == nil || response.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("a socket that came to the failed instance was answered %v (%v), want 503", response, err)
 		}
 		_ = response.Body.Close()
 	})

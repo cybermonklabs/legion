@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The issue tree's OpenAPI schema describes `view=conversation`: `may_write` and `may_settle` on the page, and `answer`, `revision`, `serves`, `on`, `under`, `rejected_by`, `rejected_at`, `withdrawn_by` and `withdrawn_at` on a node, whose `state` can be `rejected`, `withdrawn` or `deleted`.
+time: 2026-12-28T21:21:06Z
+custom:
+    Issue: INFRA-1253

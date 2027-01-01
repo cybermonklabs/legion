@@ -15,6 +15,7 @@ import {
   withLiveReader,
 } from "../../../../../proof-editor/tests/live-paste.ts";
 import { parseScriptArgs } from "./args.ts";
+import { browserAttributes } from "./browser-attributes.ts";
 import {
   createEngine,
   createMarkdownReader,
@@ -110,6 +111,7 @@ for (const file of readdirSync(taskFormNear)
 const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
 const testdata = join(here, "..", "testdata");
+const browserAttributesOut = join(testdata, "browser-attributes.json");
 const taskFormLiveOut = join(testdata, "task-form-live.json");
 const taskFormPasteOut = join(testdata, "task-form-paste.json");
 const taskForm = taskFormInputs(testdata);
@@ -598,16 +600,6 @@ const nextFences = `[\n${fenceCases
   .map((line) => `  ${line}`)
   .join(",\n")}\n]\n`;
 
-const editorNamesOut = join(here, "..", "schema", "editor-node-names.json");
-const nextEditorNames = `${JSON.stringify(
-  {
-    nodes: Object.keys(engine.schema.nodes).sort(),
-    marks: Object.keys(engine.schema.marks).sort(),
-  },
-  null,
-  2
-)}\n`;
-
 type EngineQuestion = { kind: string; input: string };
 const answersOut = join(here, "..", "testdata", "engine-answers.json");
 let currentAnswers: string | undefined;
@@ -724,7 +716,7 @@ if (check) {
     readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
     readFileSync(taskFormPasteOut, "utf8") !== nextTaskFormPaste ||
     readFileSync(fenceOut, "utf8") !== nextFences ||
-    readFileSync(editorNamesOut, "utf8") !== nextEditorNames
+    readFileSync(browserAttributesOut, "utf8") !== browserAttributes
   ) {
     console.error("generated pmdoc fixtures are stale: run `bun run gen`");
     process.exit(1);
@@ -748,7 +740,7 @@ if (check) {
   writeFileSync(taskFormLiveOut, nextTaskFormLive);
   writeFileSync(taskFormPasteOut, nextTaskFormPaste);
   writeFileSync(fenceOut, nextFences);
-  writeFileSync(editorNamesOut, nextEditorNames);
+  writeFileSync(browserAttributesOut, browserAttributes);
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);

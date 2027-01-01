@@ -15,17 +15,9 @@ const FinalizedEventType = "pull_request.finalized"
 
 var FinalizedEventActor = model.Actor{Kind: "system", ID: "pull-request-finalized"}
 
-type PullRequestFinalizedEventPayload struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Head       string `json:"head"`
-	Merge      string `json:"merge"`
-	State      string `json:"state"`
-	Base       string `json:"base"`
-	Protected  bool   `json:"protected"`
-}
+const creditedFinishedPullRequest = `h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')`
 
-const finalizedRowsQuery = `
+var finalizedRowsQuery = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
 	from pull_request_heads h
@@ -39,20 +31,18 @@ const finalizedRowsQuery = `
 			and e.payload->>'state' = h.state
 		order by e.seq desc limit 1
 	) previous on true
-	where h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')
+	where ` + creditedFinishedPullRequest + `
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
-const finalizedWrittenHeads = finalizedRowsQuery + `
+var finalizedWrittenHeads = finalizedRowsQuery + `
 	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
 
-const finalizedCorrections = `
-	select distinct on (lower(repo), number, issue_key, state) *
-	from (` + finalizedRowsQuery + `
-		and lower(h.repo) = lower($1) and previous.protected is not null) corrections
-	order by lower(repo), number, issue_key, state, repo collate "C"`
+var finalizedCorrections = finalizedRowsQuery + `
+		and lower(h.repo) = lower($1) and h.number > $2 and h.number <= $3 and previous.protected is not null
+	order by h.number`
 
 func finalizedEvents(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) ([]model.Event, error) {
 	return readFinalizedEvents(ctx, tx, finalizedWrittenHeads, repos, numbers)
@@ -64,24 +54,27 @@ func readFinalizedEvents(ctx context.Context, tx pgx.Tx, query string, args ...a
 		return nil, fmt.Errorf("read the finalized pull requests owed an event: %w", err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
-		var payload PullRequestFinalizedEventPayload
+		var payload model.PullRequestFinalizedEventPayload
 		var issue string
 		if err := row.Scan(&payload.Repository, &payload.Number, &issue, &payload.Head, &payload.Merge, &payload.State,
 			&payload.Base, &payload.Protected); err != nil {
 			return model.Event{}, fmt.Errorf("read the finalized pull requests owed an event: %w", err)
 		}
-		return model.Event{IssueKey: &issue, Type: FinalizedEventType, Actor: FinalizedEventActor, Payload: payload}, nil
+		return model.PullRequestFinalized.New(model.Event{IssueKey: &issue}, FinalizedEventActor, payload), nil
 	})
 }
 
 func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]string, error) {
 	type finalizedOccurrence struct {
 		Issue string `json:"issue"`
-		PullRequestFinalizedEventPayload
+		model.PullRequestFinalizedEventPayload
 	}
 	var merges []finalizedOccurrence
 	for _, event := range finalized {
-		pull := event.Payload.(PullRequestFinalizedEventPayload)
+		pull, err := model.PullRequestFinalized.Payload(event)
+		if err != nil {
+			return nil, err
+		}
 		if pull.State == "merged" && pull.Merge != "" {
 			merges = append(merges, finalizedOccurrence{Issue: *event.IssueKey, PullRequestFinalizedEventPayload: pull})
 		}
@@ -112,7 +105,11 @@ func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized [
 	}
 	blockers := append([]string(nil), joined...)
 	for _, event := range finalized {
-		if event.Payload.(PullRequestFinalizedEventPayload).Protected {
+		pull, err := model.PullRequestFinalized.Payload(event)
+		if err != nil {
+			return nil, nil, err
+		}
+		if pull.Protected {
 			blockers = append(blockers, *event.IssueKey)
 		}
 	}

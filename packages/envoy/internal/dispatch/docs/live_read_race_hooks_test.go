@@ -58,10 +58,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			_, _, err := service.heldTree(ctx, artifactID)
 			return err
 		}},
-		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.BlockForQuote(ctx, artifactID, "before")
-			return err
-		}},
 		{"suggestion kind", func(ctx context.Context, service *Service, artifactID, _ string) error {
 			_, err := service.SuggestionKind(ctx, artifactID, "absent")
 			return allowing(err, ErrAnchorMissing)
@@ -84,22 +80,19 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer ledger.Discard()
 			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{})
+			}, &model.EditPrecondition{}, model.Actor{}, notInTransaction)
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}
 			return nil
 		}},
-		{"block id backfill", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			return service.backfillBlockIDs(ctx, artifactID).Err
-		}},
 	}
+	service, artifactID, serverURL := newPeeredService(t, seeded)
+	service.markWait = 10 * time.Millisecond
+	headingID := firstBlockID(t, service, artifactID)
 	for _, test := range reads {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID, serverURL := newPeeredService(t, seeded)
-			service.markWait = 10 * time.Millisecond
-			headingID := firstBlockID(t, service, artifactID)
-			peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+			peer := typeIntoDocument(t, service, serverURL, artifactID)
 			ctx := context.Background()
 			overlapping(t, func() bool {
 				before := peerApplied(service, artifactID, peer)
@@ -120,8 +113,8 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return peerApplied(service, artifactID, client)
 		}
 		service.afterReadWarm = func(string) { held.Store(applied() + 1) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond))
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
+		typeIntoDocument(t, service, serverURL, artifactID)
 		ctx := context.Background()
 		overlapping(t, func() bool {
 			held.Store(0)
@@ -141,8 +134,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
-		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		peer := typeIntoDocument(t, service, serverURL, artifactID)
 		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
 			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil || ended.Err() != nil {
 				t.Fatalf("sweep the live document while the peer types: %v (the test's give-up: %v)", err, ended.Err())
@@ -151,8 +143,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("published edit", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
-		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		peer := typeIntoDocument(t, service, serverURL, artifactID)
 		ctx := context.Background()
 		tx, err := service.store.Pool.Begin(ctx)
 		if err != nil {
@@ -176,7 +167,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		overlapping(t, func() bool {
 			before := peerApplied(service, artifactID, peer)
 			write.lostVerdict = false
-			service.recordPublishedLoss(write)
+			service.recordPublishedLoss(write, nil)
 			if !write.lostVerdict || len(write.lost) != 0 {
 				t.Fatalf("the published write's read-back = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 			}
@@ -194,7 +185,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		}
 		service.afterSettleLock = func(string) { locked.Store(applied()) }
 		service.afterSettleRead = func(string) { read.Store(applied()) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 20*time.Millisecond))
+		peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
 		overlapping(t, func() bool {
 			state := service.room(artifactID)
 			state.mu.Lock()
@@ -215,7 +206,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			":::\n\n" +
 			"after\n"
 		service, artifactID, serverURL := newPeeredService(t, askSeed)
-		peer := toggleAskInDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		peer := toggleAskInDocument(t, service, serverURL, artifactID)
 		ctx := context.Background()
 		overlapping(t, func() bool {
 			before := peerApplied(service, artifactID, peer)
@@ -243,9 +234,8 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("update observer", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
-		first := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		second := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		first := typeIntoDocument(t, service, serverURL, artifactID)
+		second := typeIntoDocument(t, service, serverURL, artifactID)
 		testwait.Until(t, "the room to apply 200 clocks of each peer's typing", func() (uint64, bool) {
 			typed := min(peerApplied(service, artifactID, first), peerApplied(service, artifactID, second))
 			return typed, typed >= 200
@@ -253,9 +243,9 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 }
 
-func toggleAskInDocument(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration) crdt.ClientID {
+func toggleAskInDocument(t *testing.T, service *Service, serverURL, artifactID string) crdt.ClientID {
 	t.Helper()
-	return runPeerRounds(t, service, serverURL, artifactID, gap, "ask update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
+	return runPeerRounds(t, service, serverURL, artifactID, "ask update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
 		var ask *crdt.YXmlElement
 		return []func(*crdt.Transaction){
 			func(txn *crdt.Transaction) {

@@ -114,9 +114,6 @@ var (
 	releaseStoppedScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_release_stopped", Key: []string{"project"}, Rows: rows}
 	}
-	architectScan = func(rows int64) pgplan.Scan {
-		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
-	}
 )
 
 func agentTokens(n int64) pgplan.Bound {
@@ -153,9 +150,8 @@ func recordInventory(t *testing.T) []string {
 }
 
 const (
-	recordToken          = claim.Token("legion-legion-legion-7-implementer")
-	recordTreeClaims     = 20
-	recordTreeArchitects = 4
+	recordToken      = claim.Token("legion-legion-legion-7-implementer")
+	recordTreeClaims = 20
 )
 
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
@@ -196,11 +192,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.ClaimGeneration(ctx, tx, recordToken)
 			return err
 		}),
-		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), architectScan(recordTreeArchitects)),
-			func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
-				return err
-			}),
+		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
+			return err
+		}),
 		recordOne("internal/record Postgres.ArchitectLaunches 1", scansOf(issueAloneScan(10)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-1", "LEGION-5"})
 			return err
@@ -243,6 +238,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			}),
 		recordOne("internal/record Postgres.RoleHolders 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.RoleHolders(ctx, tx, "LEGION-7")
+			return err
+		}),
+		recordOne("internal/record LiveTaskWorkers 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := LiveTaskWorkers(ctx, tx, []string{"LEGION-7"})
 			return err
 		}),
 		recordOne("internal/record agentNow 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
@@ -324,6 +323,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		}),
 		recordOne("internal/record Postgres.TaskActsOf 1", agentTokens(6), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.TaskActsOf(ctx, tx, "legion")
+			return err
+		}),
+		recordOne("internal/record Postgres.TaskActsOfIssue 1", agentTokens(6), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.TaskActsOfIssue(ctx, tx, "LEGION-41")
 			return err
 		}),
 		recordOne("internal/record Postgres.Plan 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
@@ -642,7 +645,20 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project", func(t *testing.T) {
+	t.Run("the root's architect answers while its claim works a task of another role", func(t *testing.T) {
+		inTx(t, st, func(tx pgx.Tx) {
+			insert(tx, "legion-legion-legion-620-architect", "legion", "LEGION-620", "LEGION-620", "", "idle", 5, 0)
+			insert(tx, "legion-legion-legion-620-aimplementer", "legion", "LEGION-620", "LEGION-620", "", "idle", 8, 0)
+			_, err := tx.Exec(ctx, `update claims set role = 'implementer' where issue = 'LEGION-620'`)
+			must(t, err)
+			launches, err := s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-620"})
+			must(t, err)
+			if want := map[string]uint64{"LEGION-620": 5}; !maps.Equal(launches, want) {
+				t.Errorf("ArchitectLaunches = %v, want the launch of the architect's own claim, %v", launches, want)
+			}
+		})
+	})
+	t.Run("StepAgentClaims answers an issue's own architects of every claim project until they are over, and no architect of its tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
@@ -650,18 +666,21 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			must(t, err)
 			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "queued", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
-			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
-			must(t, err)
-			if want := []claim.Token{"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}; !slices.Equal(tokens, want) {
-				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the queued architect and the one the operator spawned under acme, %v", tokens, want)
+			answers := func(when string, wants map[string][]claim.Token) {
+				t.Helper()
+				for issue, want := range wants {
+					tokens, err := s.StepAgentClaims(ctx, tx, issue)
+					must(t, err)
+					if !slices.Equal(tokens, want) {
+						t.Errorf("StepAgentClaims(%s) with the root %s = %v, want the issue's own claims that are not over, %v", issue, when, tokens, want)
+					}
+				}
 			}
+			answers("in progress", map[string][]claim.Token{
+				"LEGION-700": {"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}, "LEGION-701": nil})
 			_, err = tx.Exec(ctx, `update issues set status = 'done' where key = 'LEGION-700'`)
 			must(t, err)
-			tokens, err = s.StepAgentClaims(ctx, tx, "LEGION-701")
-			must(t, err)
-			if want := []claim.Token{"legion-acme-legion-700-architect"}; !slices.Equal(tokens, want) {
-				t.Errorf("StepAgentClaims(LEGION-701) with the root done = %v, want the live architect alone, %v: the queued one is over", tokens, want)
-			}
+			answers("done", map[string][]claim.Token{"LEGION-700": {"legion-acme-legion-700-architect"}, "LEGION-701": nil})
 		})
 	})
 }
@@ -724,7 +743,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project, and no over architect of the tree or live claim of another issue or tree", func(t *testing.T) {
+	t.Run("StepAgentClaims answers an issue's own architects of every claim project, and no over claim of the issue or claim of another issue or tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
@@ -734,10 +753,14 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "queued", 1, 0)
 			insert(tx, "legion-legion-legion-702-architect", "legion", "LEGION-700", "LEGION-702", "", "queued", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
-			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
-			must(t, err)
-			if want := []claim.Token{"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}; !slices.Equal(tokens, want) {
-				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the queued architect and the one the operator spawned under acme, %v", tokens, want)
+			for issue, want := range map[string][]claim.Token{
+				"LEGION-700": {"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}, "LEGION-701": nil, "LEGION-702": nil,
+			} {
+				tokens, err := s.StepAgentClaims(ctx, tx, issue)
+				must(t, err)
+				if !slices.Equal(tokens, want) {
+					t.Errorf("StepAgentClaims(%s) = %v, want the issue's own claims that are not over, %v", issue, tokens, want)
+				}
 			}
 		})
 	})

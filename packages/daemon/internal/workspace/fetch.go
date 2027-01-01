@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -62,6 +63,7 @@ type CacheStream struct {
 	Log         func(string)
 	Clock       Clock
 	Bound       time.Duration
+	Tip         string
 	Steps       Steps
 	Start       procgroup.Starter
 	tlsTimeouts tlstimeout.Recorder
@@ -126,6 +128,7 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	}
 	var report StreamReport
 	if err := report.fromCache(ctx, run, stream, gitDir); err != nil {
+		err = withoutToken{err, stream.Token}
 		if report.Source == "" {
 			return StreamReport{}, err
 		}
@@ -147,7 +150,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if ctx.Err() != nil {
 		return fmt.Errorf("the fill ended as it filled the clone from the repository cache %s's bucket (%s): %w", stream.URL, failure.Error(), ctx.Err())
 	}
-	r.Source, r.TarReason = SourceTar, failure.Error()
+	r.Source, r.TarReason = SourceTar, scrubToken(failure.Error(), stream.Token)
 	stream.Steps.Begin("cache-transfer")
 	if err := held.restore(); err != nil {
 		return fmt.Errorf("remove what the repository cache's bucket filled %s with: %w", gitDir, err)
@@ -158,7 +161,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if err == nil {
 		r.VouchedHistory, r.VouchMissed, err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true, vouched)
 		if r.VouchMissed != "" {
-			r.VouchMissed = vouched + " vouched for, the clone holds " + r.VouchMissed
+			r.VouchMissed = scrubToken(vouched+" vouched for, the clone holds "+r.VouchMissed, stream.Token)
 		}
 	}
 	if err != nil {
@@ -245,6 +248,14 @@ type outsideVolume struct{ err error }
 
 func (e outsideVolume) Error() string   { return e.err.Error() }
 func (e outsideVolume) Unwrap() []error { return []error{e.err, ErrOutsideVolume} }
+
+type withoutToken struct {
+	err   error
+	token string
+}
+
+func (e withoutToken) Error() string { return scrubToken(e.err.Error(), e.token) }
+func (e withoutToken) Unwrap() error { return e.err }
 
 func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	cache, err := CacheRepository(request.Root, request.Repo)
@@ -473,17 +484,8 @@ func (l remoteListing) Format() (string, bool) {
 		}
 		id = ref
 	}
-	return objectFormatOf(id)
-}
-
-func objectFormatOf(id string) (string, bool) {
-	switch len(id) {
-	case 40:
-		return "sha1", true
-	case 64:
-		return "sha256", true
-	}
-	return "", false
+	format := commitid.FormatName(id)
+	return format, format != ""
 }
 
 func (l remoteListing) objectFormatArgs() []string {
@@ -564,21 +566,42 @@ const CacheStartTimeout = 10 * time.Minute
 
 const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 
+// CacheFetchWait bounds how long a fill waits while the repository cache fetches the
+// CacheStream's Tip, the default branch's tip GitHub listed, within CacheWaitTimeout. Past
+// it the fill takes the clone as it is and fetches the rest from GitHub itself, as it does
+// for any tip the cache lacks.
+const CacheFetchWait = 5 * time.Minute
+
 const FetchBudget = CacheWaitTimeout + BucketFetchTimeout + FetchTimeout + FetchTimeout
 
 func waitForCache(ctx context.Context, request CacheStream) error {
 	deadline := request.Clock.Now().Add(CacheWaitTimeout)
 	var logged string
-	var loggedAt time.Time
+	var loggedAt, fetchingSince time.Time
 	for {
-		why, err := cacheNotReady(ctx, request, min(cacheAsk, deadline.Sub(request.Clock.Now())))
+		now := request.Clock.Now()
+		// The wait for the cache's fetch counts from the ask that first found it fetching, and
+		// no ask or pause runs past CacheFetchWait from then.
+		gaveUp := fetchingSince.Add(CacheFetchWait)
+		if request.Tip != "" && !fetchingSince.IsZero() && !now.Before(gaveUp) {
+			request.Log(fmt.Sprintf("the repository cache %s fetched %s for over %s: this pod takes the clone as it is and fetches the rest from GitHub", request.URL, request.Tip, CacheFetchWait))
+			request.Tip = ""
+		}
+		timeout := min(cacheAsk, deadline.Sub(now))
+		if request.Tip != "" && !fetchingSince.IsZero() {
+			timeout = min(timeout, gaveUp.Sub(now))
+		}
+		why, fetching, err := cacheNotReady(ctx, request, timeout)
 		if err != nil {
 			return err
 		}
 		if why == "" {
 			return nil
 		}
-		now := request.Clock.Now()
+		if fetching && fetchingSince.IsZero() {
+			fetchingSince, gaveUp = now, now.Add(CacheFetchWait)
+		}
+		now = request.Clock.Now()
 		if !now.Add(CachePoll).Before(deadline) {
 			return fmt.Errorf("the repository cache %s was not ready within %s: %s", request.URL, CacheWaitTimeout, why)
 		}
@@ -586,7 +609,13 @@ func waitForCache(ctx context.Context, request CacheStream) error {
 			request.Log(fmt.Sprintf("waiting for the repository cache %s to be ready: %s", request.URL, why))
 			logged, loggedAt = why, now
 		}
-		if err := request.Clock.Sleep(ctx, CachePoll); err != nil {
+		pause := CachePoll
+		if request.Tip != "" && !fetchingSince.IsZero() {
+			if pause = min(pause, gaveUp.Sub(now)); pause <= 0 {
+				continue
+			}
+		}
+		if err := request.Clock.Sleep(ctx, pause); err != nil {
 			return fmt.Errorf("the wait for the repository cache %s ended: %w", request.URL, err)
 		}
 	}
@@ -594,35 +623,47 @@ func waitForCache(ctx context.Context, request CacheStream) error {
 
 const cacheAsk = 30 * time.Second
 
-func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (string, error) {
+// cacheNotReady says why the cache cannot serve yet. With a tip, the cache holds the ask
+// while it fetches a tip its default branch lacks, and answers 503 naming the tip: then
+// fetching is true.
+func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (why string, fetching bool, err error) {
 	bounded, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	response, err := askCache(bounded, request, "/healthz", false)
+	path := "/healthz"
+	if request.Tip != "" {
+		path += "?tip=" + url.QueryEscape(request.Tip)
+	}
+	response, err := askCache(bounded, request, path, false)
 	if response == nil {
-		return err.Error(), nil
+		return err.Error(), false, nil
 	}
 	defer response.Body.Close()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	cache := strings.TrimSuffix(request.URL, "/")
-	if response.StatusCode != http.StatusOK {
-		return fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), nil
-	}
 	var health struct {
-		Ready             bool `json:"ready"`
-		DefaultBranchOnly bool `json:"defaultBranchOnly"`
+		Ready             bool   `json:"ready"`
+		DefaultBranchOnly bool   `json:"defaultBranchOnly"`
+		Fetching          string `json:"fetching"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&health); err != nil {
-		return fmt.Sprintf("GET %s/healthz answered a body that is not the cache's health: %v", cache, err), nil
+	decoded := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&health)
+	if response.StatusCode != http.StatusOK {
+		if decoded == nil && health.Ready && request.Tip != "" && health.Fetching == request.Tip {
+			return "it fetches " + request.Tip + ", the tip GitHub named", true, nil
+		}
+		return fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), false, nil
+	}
+	if decoded != nil {
+		return fmt.Sprintf("GET %s/healthz answered a body that is not the cache's health: %v", cache, decoded), false, nil
 	}
 	if !health.Ready {
-		return fmt.Sprintf("GET %s/healthz answered not ready", cache), nil
+		return fmt.Sprintf("GET %s/healthz answered not ready", cache), false, nil
 	}
 	if !health.DefaultBranchOnly {
-		return fmt.Sprintf("GET %s/healthz answered ready without defaultBranchOnly", cache), nil
+		return fmt.Sprintf("GET %s/healthz answered ready without defaultBranchOnly", cache), false, nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 func askCache(ctx context.Context, request CacheStream, path string, withToken bool) (*http.Response, error) {
@@ -988,7 +1029,7 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 			return Result{}, fmt.Errorf("%s attempt %d: %w", transfer.verb, attempt, err)
 		}
 		result, runErr := runCommandTimeout(ctx, run, transfer.argv, held.env, transfer.dir, deadline.Sub(now))
-		result.Stderr = held.scrub(result.Stderr)
+		result.Stdout, result.Stderr = held.scrub(result.Stdout), held.scrub(result.Stderr)
 		_, failed := checkedResult(transfer.argv, result, runErr)
 		if failed == nil {
 			return result, nil
@@ -1025,6 +1066,37 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 	}
 }
 
+type transientRetries struct {
+	verb     string
+	clock    Clock
+	log      func(string)
+	deadline time.Time
+}
+
+func (r transientRetries) run(ctx context.Context, attempt func() (Result, error)) error {
+	for n := 1; ; n++ {
+		result, failed := attempt()
+		if failed == nil || !transientCloneFailure(result) {
+			return failed
+		}
+		if n > len(fetchBackoff) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a %s is retried at most %d times", failed, r.verb, n, r.verb, len(fetchBackoff))
+		}
+		wait := fetchBackoff[n-1]
+		if !r.clock.Now().Add(wait).Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a retry in %s would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
+		}
+		r.log(fmt.Sprintf("%s attempt %d failed; retrying in %s: %s", r.verb, n, wait,
+			strings.ReplaceAll(strings.TrimSpace(result.Stderr), "\n", " | ")))
+		if err := r.clock.Sleep(ctx, wait); err != nil {
+			return fmt.Errorf("%w\nthe wait before %s attempt %d ended: %w", failed, r.verb, n+1, err)
+		}
+		if !r.clock.Now().Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and its retry after the %s wait would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
+		}
+	}
+}
+
 type fetchCredential struct {
 	remote remote
 	env    []string
@@ -1052,7 +1124,7 @@ func (c *fetchCredential) renew() error {
 
 func (c *fetchCredential) scrub(text string) string {
 	for _, token := range c.held {
-		text = strings.ReplaceAll(text, token, "***")
+		text = scrubToken(text, token)
 	}
 	return text
 }
@@ -1067,9 +1139,55 @@ var fetchBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.
 const gitFatalExit = 128
 
 var (
-	causeLine     = regexp.MustCompile(`(?:RPC failed; |unable to access '[^']*': )(.*)`)
+	rpcFailure    = regexp.MustCompile(`^error: RPC failed; (.*)`)
+	httpRefusal   = regexp.MustCompile(`^fatal: (?:repository '.*' not found|Authentication failed for '.*')$`)
+	streamCut     = regexp.MustCompile(`^(?:fatal: (?:early EOF|the remote end hung up unexpectedly|protocol error: bad pack header)|[a-z-]+: unexpected disconnect while reading sideband packet)$`)
 	statusFailure = regexp.MustCompile(`(?:^HTTP |The requested URL returned error: )(\d+)`)
 )
+
+func gitsOwnParts(stderr string) (own []string, fatal string) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		afterServer := false
+		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "remote:") {
+				afterServer = true
+				continue
+			}
+			if own = append(own, part); !afterServer && strings.HasPrefix(part, "fatal: ") {
+				return own, part
+			}
+		}
+	}
+	return own, ""
+}
+
+type gitReport struct {
+	cause                          string
+	caused, accessed, refused, cut bool
+}
+
+func readGitsReport(result Result) gitReport {
+	if result.trace != nil {
+		return result.trace.report(result.Stderr)
+	}
+	report := gitReport{refused: containsAny(result.Stderr, gitHubRefusals)}
+	own, fatal := gitsOwnParts(result.Stderr)
+	if httpRefusal.MatchString(fatal) {
+		return report
+	}
+	report.cut = slices.ContainsFunc(own, streamCut.MatchString)
+	if access := accessReport.FindStringSubmatch(fatal); access != nil {
+		report.cause, report.caused, report.accessed = access[1], true, true
+		return report
+	}
+	for _, part := range own {
+		if rpc := rpcFailure.FindStringSubmatch(part); rpc != nil {
+			report.cause, report.caused = rpc[1], true
+			return report
+		}
+	}
+	return report
+}
 
 var curlNetworkFailures = []string{
 	"Failed to connect to",
@@ -1090,24 +1208,18 @@ var curlNetworkFailures = []string{
 	"Error in the push function",
 }
 
-var streamCuts = []string{
-	"early EOF",
-	"unexpected disconnect while reading sideband packet",
-	"the remote end hung up unexpectedly",
-}
-
 func transientCloneFailure(result Result) bool {
 	if result.TimedOut || result.ExitCode != gitFatalExit {
 		return false
 	}
-	cause := causeLine.FindStringSubmatch(result.Stderr)
-	if cause == nil {
-		return containsAny(result.Stderr, streamCuts)
+	report := readGitsReport(result)
+	if !report.caused {
+		return report.cut
 	}
-	if status := statusFailure.FindStringSubmatch(cause[1]); status != nil {
+	if status := statusFailure.FindStringSubmatch(report.cause); status != nil {
 		return transientStatus(status[1])
 	}
-	return containsAny(cause[1], curlNetworkFailures)
+	return containsAny(report.cause, curlNetworkFailures)
 }
 
 func transientStatus(status string) bool {
@@ -1115,21 +1227,23 @@ func transientStatus(status string) bool {
 	return err == nil && code <= 599 && httpoutage.Is(code)
 }
 
-var gitHubRefusals = []string{"Authentication failed", "Repository not found"}
+const gitHubNotFound = "Repository not found"
+
+var gitHubRefusals = []string{"Authentication failed", gitHubNotFound}
 
 func outsideVolumeFailure(result Result) bool {
-	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result.Stderr)
+	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result)
 }
 
-func gitOriginFailure(stderr string) bool {
-	if containsAny(stderr, gitHubRefusals) {
+func gitOriginFailure(result Result) bool {
+	report := readGitsReport(result)
+	if report.refused {
 		return true
 	}
-	cause := causeLine.FindStringSubmatch(stderr)
-	if cause == nil {
-		return containsAny(stderr, streamCuts)
+	if !report.caused {
+		return report.cut
 	}
-	return statusFailure.MatchString(cause[1]) || containsAny(cause[1], curlNetworkFailures)
+	return statusFailure.MatchString(report.cause) || containsAny(report.cause, curlNetworkFailures)
 }
 
 func containsAny(text string, needles []string) bool {

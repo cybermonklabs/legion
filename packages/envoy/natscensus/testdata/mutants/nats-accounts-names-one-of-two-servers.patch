@@ -1,0 +1,14 @@
+# nats-accounts-names-one-of-two-servers: a refused read gives what one of two servers of one name said in a list.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_answers_twice
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_answers_twice_at_the_end
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -226,7 +226,6 @@
+ 		}
+ 		if _, again := passes[name]; again {
+ 			problems = append(problems, strconv.Quote(name)+" answered twice")
+-			passes[name] = pass{twice: true}
+ 			continue
+ 		}
+ 		accounts, malformed := decodeAccountList(a)
