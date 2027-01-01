@@ -20,7 +20,6 @@ go_library(
         "going_card_coordination.go",
         "going_card_sources.go",
         "going_catalogue.go",
-        "going_catalogue_testhooks.go",
         "going_change_planner.go",
         "going_change_source.go",
         "going_decider.go",

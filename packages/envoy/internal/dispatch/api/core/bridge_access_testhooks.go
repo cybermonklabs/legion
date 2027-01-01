@@ -114,6 +114,8 @@ type ParentStatusConflictIssueForTest = ParentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
+var ReadNoHistoryForTest = ReadNoHistory
+
 type RefusedBatchFieldsForTest struct {
 	Err error
 }
