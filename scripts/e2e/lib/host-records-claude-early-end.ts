@@ -4487,7 +4487,7 @@ const SOON_AFTER_MS = 20_000;
  */
 async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, where: "in-the-running-turn" | "after-the-turn"): Promise<void> {
   const { model, relay } = scenarios;
-  if (!holdsAt(scenarios.rig.plugin, "unknown-line") || !holdsAt(scenarios.rig.plugin, "a-turn"))
+  if (!["unknown-line", "unknown-write", "a-turn"].every((each) => holdsAt(scenarios.rig.plugin, each)))
     throw new Refusal("This build has no hold for the question of a write, or for a message that is handed over");
   const isInTheTurn = where === "in-the-running-turn";
   const host = scenarios.host(join(dir, `its-row-waits-${where}`), true);
@@ -4512,7 +4512,7 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
     await Bun.sleep(SETTLE_MS);
     if (firstRead() !== undefined || linesOf(scenarios, words, 0).length > 0) throw new Refusal("The message did not wait in the queue");
     const handOvers = async (): Promise<Json[]> => (await events("hand-over")).filter(({ identity }) => identity?.person?.id === sent.messageId);
-    const questions = (): Promise<Json[]> => events("unknown-line");
+    const questions = (): Promise<Json[]> => events("unknown-write");
     const older = (await handOvers()).map(({ pid }) => pid);
     if (older.length === 0) throw new Refusal("The first server did not hand the message over");
     await killServers(host);
@@ -4520,23 +4520,21 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
     if (isInTheTurn) for (const each of [call, REPLACED]) model.callsAgain.set(each, later);
     model.release(call);
     await Bun.sleep(SETTLE_MS);
-    steer("hand-over", "hold");
+    // The question of the line passes. The one for the write that follows is held beside the server's copy.
+    steer(["hand-over", "unknown-write"], "hold");
     await host.press("-l", "/mcp reconnect all");
     await Bun.sleep(1_000);
     await host.press("Enter");
-    // The question of the line passes. The next one, for the write that follows half a second later, is held beside the server's copy.
-    for (const end = Date.now() + 90_000; Date.now() < end && (await questions()).length === 0; await Bun.sleep(20));
-    steer(["hand-over", "unknown-line"], "hold");
-    const [ofTheLine] = await questions();
-    if (ofTheLine === undefined) throw new Refusal("The new server was not asked to save the line");
-    await orRefuse("The plugin did not ask for the older write", async () => (await questions()).length > 1);
-    const ofTheWrite = (await questions())[1]!;
+    await orRefuse("The plugin did not ask for the older write", async () => (await questions()).length > 0);
+    const ofTheWrite = (await questions())[0]!;
+    const [ofTheLine] = await events("unknown-line");
+    if (ofTheLine === undefined || ofTheLine.at > ofTheWrite.at) throw new Refusal("The new server was not asked to save the line first");
     await orRefuse("The new server has no copy of the message", async () => (await handOvers()).some(({ pid }) => !older.includes(pid)));
     if (isInTheTurn) await orRefuse("The agent ran no second tool", () => model.ran(later) > 0);
     else await orRefuse("The turn does not end", async () => !(await isBusy(host)));
     const wasReadBefore = firstRead() !== undefined;
     const copyAt = Date.now();
-    steer("unknown-line", "hold");
+    steer("unknown-write", "hold");
     await Bun.sleep(SETTLE_MS);
     const questionsBefore = (await questions()).length;
     const letGoAt = Date.now();
