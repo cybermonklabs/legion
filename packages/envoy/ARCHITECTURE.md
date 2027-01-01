@@ -968,9 +968,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
   Any other row keeps its writer, because a reader can be allowed to see the row and not the event.
   So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
+  The event is then the only record of that writer, so no change may delete or rewrite an event that such a row names.
+  An operator's reset of the event log (`truncate events restart identity`) takes those writers away, because `graph_tuples` outlives it.
   The first write of a block leaves out its first `live` state where it also writes the block's first `part_of` and its `in_document` row under one event.
   It leaves out that `in_document` row too where it has the time and the writer of the `part_of`.
-  The `part_of` row then gives both, and `dispatch_block_live_placement` answers which row that is.
+  The `part_of` row then gives both.
+  `dispatch_block_live_placement` answers which row gives the state.
+  That row gives the join too where no `in_document` row of the block is stored before it, and the first one after it, if there is one, comes after a `gone`.
   A later row is left out only where it repeats such a row under the event of that `part_of`, which the table refuses for a stored row as well.
   Each other `gone`, `live` and `in_document` row is stored.
   For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.

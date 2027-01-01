@@ -50,31 +50,44 @@ const appendRows = 8192
 
 var appendCut = appendRows
 
+const (
+	appendRelation = iota
+	appendBlockState
+	appendValue
+	appendParts
+)
+
+func appendPart(tuple Tuple) int {
+	switch {
+	case tuple.ToKind != KindValue:
+		return appendRelation
+	case tuple.FromKind == blockKind && tuple.Kind == AttributeState:
+		return appendBlockState
+	default:
+		return appendValue
+	}
+}
+
 func appendOrder(tuples int, tuple func(index int) Tuple, baseAt int) (order []int, majors []int64, before int, baseSlot int64) {
-	relations := 0
+	var next [appendParts]int64
 	for index := range tuples {
-		if tuple(index).ToKind != KindValue {
-			relations++
+		for later := appendPart(tuple(index)) + 1; later < appendParts; later++ {
+			next[later]++
 		}
 	}
 	places := make([]int64, tuples)
-	relation, value := int64(0), int64(relations)
-	baseSlot = int64(relations)
+	baseSlot = next[appendValue]
 	for index := range tuples {
 		if index == baseAt {
-			baseSlot = value
-			value++
+			baseSlot = next[appendValue]
+			next[appendValue]++
 		}
-		if tuple(index).ToKind == KindValue {
-			places[index] = value
-			value++
-		} else {
-			places[index] = relation
-			relation++
-		}
+		part := appendPart(tuple(index))
+		places[index] = next[part]
+		next[part]++
 	}
 	if baseAt >= tuples {
-		baseSlot = value
+		baseSlot = next[appendValue]
 	}
 	order = make([]int, tuples)
 	majors = make([]int64, tuples)

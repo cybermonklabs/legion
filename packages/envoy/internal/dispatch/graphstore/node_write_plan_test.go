@@ -24,7 +24,7 @@ const (
 	planBatchRoles = 200
 )
 
-func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
+func TestTheNodeWritesAppendReadsThePreviousCauseOfEachNodeOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool

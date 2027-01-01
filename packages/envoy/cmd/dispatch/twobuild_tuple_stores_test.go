@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -35,13 +36,14 @@ import (
 func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 	t.Parallel()
 	stores := openTupleStores(t)
-	stores.writeDocuments(t, uploadsHistory(t, tupleHolder+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
+	stores.writeDocuments(t, uploadsHistory(t, holdingBlocks()+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
 	stores.settledStep(t, "a block moves into another", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleBack+tupleLeaver+tupleTyped))
 	stores.settledStep(t, "two blocks go", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
 	stores.settledStep(t, "one of them comes back to its place", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleBack+tupleTyped))
 	stores.settledStep(t, "it goes again", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
 	stores.settledStep(t, "it comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
 	stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t)
+	stores[1].requireAHiddenPlacementIsReadForItsBlock(t)
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
 	stores.requireOnePast(t)
 }
@@ -51,7 +53,7 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 	t.Parallel()
 	stores := openTupleStores(t)
-	stores.writeDocuments(t, uploadsHistory(t, tupleHolder+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
+	stores.writeDocuments(t, uploadsHistory(t, holdingBlocks()+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
 	stores.settledStep(t, "a block moves into another and two go", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
 	stores.settledStep(t, "one of them comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
 	stores.settledStep(t, "a comment and a finding point at a block", func(held *tupleStore) {
@@ -117,7 +119,7 @@ func TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike(t *testing.T) {
 }
 
 const (
-	tupleHolder  = ":::callout{#holder kind=\"note\" title=\"\"}\nThe block that later holds others.\n:::\n"
+	tupleInner   = "\n:::callout{#inner kind=\"note\" title=\"\"}\nThe block that stands in another from the first.\n:::\n"
 	tupleSubject = "\n:::callout{#subject kind=\"note\" title=\"\"}\nThe block that moves.\n:::\n"
 	tupleBack    = "\n:::callout{#back kind=\"note\" title=\"\"}\nThe block that goes and comes back.\n:::\n"
 	tupleLeaver  = "\n:::callout{#leaver kind=\"note\" title=\"\"}\nThe block that goes for good.\n:::\n"
@@ -125,7 +127,7 @@ const (
 )
 
 func holdingBlocks(inner ...string) string {
-	return "::::callout{#holder kind=\"note\" title=\"\"}\nThe block that later holds others.\n" + strings.Join(inner, "") + "\n::::\n"
+	return "::::callout{#holder kind=\"note\" title=\"\"}\nThe block that holds others.\n" + tupleInner + strings.Join(inner, "") + "\n::::\n"
 }
 
 func uploadsHistory(t *testing.T, markdown string) func(*tupleStore) {
@@ -239,7 +241,7 @@ type tupleDocument struct{ id, refKey, issue, slug, name string }
 func (d tupleDocument) blocks() []string {
 	switch d.name {
 	case "history.md":
-		return []string{"holder", "subject", "back", "leaver", "r1", "k1"}
+		return []string{"holder", "inner", "subject", "back", "leaver", "r1", "k1"}
 	case "older.md":
 		return []string{"o1"}
 	case "long.md":
@@ -299,12 +301,14 @@ func (s *tupleStore) endStep(t *testing.T) {
 func (s *tupleStore) answers(t *testing.T, earlier int) []string {
 	t.Helper()
 	labels := s.labels(t)
-	tuples := labels.lines(s.tuples(t, s.builds.database.Pool))
-	hidden := labels.lines(s.tuplesApartFromTheirEvents(t))
-	slices.Sort(tuples)
-	slices.Sort(hidden)
-	requireTheSameLines(t, "to a reader of the open project's events alone", [2]*tupleStore{s, s}, [2][]string{tuples, hidden})
-	return slices.Concat(tuples, s.edges(t, labels), s.served(t, labels, -1), s.served(t, labels, earlier))
+	tuples := labels.lines(s.tuples(t, s.builds.database.Pool, storetest.StatedRowsSQL))
+	apart := labels.lines(s.tuplesApartFromTheirEvents(t))
+	requireTheSameLines(t, "to a reader of the open project's events alone", [2]*tupleStore{s, s}, [2][]string{tuples, apart})
+	unheld := labels.lines(s.tuplesApartFromTheHolder(t, storetest.SeenStatedRowsSQL))
+	for index := range unheld {
+		unheld[index] = "to one who may not see the block that holds others: " + unheld[index]
+	}
+	return slices.Concat(tuples, unheld, s.edges(t, labels), s.served(t, labels, -1), s.served(t, labels, earlier))
 }
 
 type heldTuple struct {
@@ -317,10 +321,10 @@ type heldTuple struct {
 	Asserted               bool
 }
 
-func (s *tupleStore) tuples(t *testing.T, q store.Queryer) []heldTuple {
+func (s *tupleStore) tuples(t *testing.T, q store.Queryer, stated string) []heldTuple {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `
-		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted from (`+storetest.StatedRowsSQL+`) stated
+		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted from (`+stated+`) stated
 		where seq > $1
 		order by from_kind, from_id, kind, seq`, s.floor)
 	if err != nil {
@@ -335,27 +339,81 @@ func (s *tupleStore) tuples(t *testing.T, q store.Queryer) []heldTuple {
 
 func (s *tupleStore) tuplesApartFromTheirEvents(t *testing.T) []heldTuple {
 	t.Helper()
-	tx, err := s.builds.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the read of one who reads the open project's events alone: %v", err)
-	}
+	tx := s.beginUnder(t, map[string]string{"events": `subject_project = '` + s.open + `'`})
 	defer tx.Rollback(context.WithoutCancel(t.Context()))
-	for _, statement := range []string{
-		`alter table events enable row level security`,
-		`create policy open_project on events for select to dispatch_app using (subject_project = '` + s.open + `')`,
-		`set local role dispatch_app`,
-	} {
-		if _, err := tx.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("hide the events of the closed project with %s: %v", statement, err)
-		}
-	}
 	var unread int
 	if err := tx.QueryRow(t.Context(), `
 		select count(*) from graph_tuples t
 		where t.seq > $1 and t.source_event <> 0 and not exists (select from events e where e.id = t.source_event)`, s.floor).Scan(&unread); err != nil || unread == 0 {
 		t.Fatalf("%d tuples have an event that the reader may not read (%v), want some", unread, err)
 	}
-	return s.tuples(t, tx)
+	return s.tuples(t, tx, storetest.SeenStatedRowsSQL)
+}
+
+func (s *tupleStore) tuplesApartFromTheHolder(t *testing.T, stated string) []heldTuple {
+	t.Helper()
+	tx := s.beginUnder(t, map[string]string{
+		"graph_nodes":  `not (kind = 'block' and id like '%#holder')`,
+		"graph_tuples": `not (from_kind = 'block' and from_id like '%#holder' or to_kind = 'block' and to_id like '%#holder')`,
+	})
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	return s.tuples(t, tx, stated)
+}
+
+func (s *tupleStore) beginUnder(t *testing.T, policies map[string]string) pgx.Tx {
+	t.Helper()
+	statements := []string{`set local lock_timeout = '300ms'`}
+	for _, table := range slices.Sorted(maps.Keys(policies)) {
+		statements = append(statements,
+			`alter table `+table+` enable row level security`,
+			`create policy of_the_reader on `+table+` for select to dispatch_app using (`+policies[table]+`)`)
+	}
+	begin := func() (pgx.Tx, error) {
+		tx, err := s.builds.database.Pool.Begin(t.Context())
+		if err != nil {
+			return nil, err
+		}
+		err = storetest.LetReadersReadPlacements(t.Context(), tx)
+		for _, statement := range append(statements, `set local role dispatch_app`) {
+			if err == nil {
+				_, err = tx.Exec(t.Context(), statement)
+			}
+		}
+		if err != nil {
+			return nil, errors.Join(err, tx.Rollback(context.WithoutCancel(t.Context())))
+		}
+		return tx, nil
+	}
+	tx, err := begin()
+	for tries := 1; tries < 40 && store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable); tries++ {
+		tx, err = begin()
+	}
+	if err != nil {
+		t.Fatalf("begin the read of the %s under the policies %v: %v", s.name, policies, err)
+	}
+	return tx
+}
+
+func (s *tupleStore) requireAHiddenPlacementIsReadForItsBlock(t *testing.T) {
+	t.Helper()
+	inner := s.document(t, "history.md").refKey + "#inner"
+	for _, read := range []struct {
+		rights, stated string
+		want           []string
+	}{
+		{"the rights of the tables' owner", storetest.SeenStatedRowsSQL, []string{refs.TupleInDocument, graphstore.AttributeState}},
+		{"the reader's own rights", storetest.StatedRowsSQL, nil},
+	} {
+		var got []string
+		for _, tuple := range s.tuplesApartFromTheHolder(t, read.stated) {
+			if tuple.FromID == inner {
+				got = append(got, tuple.Kind)
+			}
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("one who may not see the block that holds %s reads its rows %v where the placement is read with %s, want %v", inner, got, read.rights, read.want)
+		}
+	}
 }
 
 func (s *tupleStore) edges(t *testing.T, labels tupleLabels) []string {

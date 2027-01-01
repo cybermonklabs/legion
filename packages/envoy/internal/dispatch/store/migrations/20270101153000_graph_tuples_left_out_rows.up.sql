@@ -5,9 +5,10 @@
 -- its caller's rights, so the store census can ask it, which a login that holds dispatch_reader alone may run.
 --
 -- dispatch_block_live_placement gives the same answer with the rights of the tables' owner, because whoever sees the
--- block gets its state, also where the reader does not see the block that holds it. The writers of graph_tuples and the
--- reads of a block's state and of its join of its document ask it. It answers for any block, so the statement that calls
--- it must have checked that the reader sees the block. It is closed to PUBLIC and open to the request role alone.
+-- block gets its state, also where the reader does not see the block that holds it. The writers of graph_tuples ask it, and
+-- so must a read that takes a block's state or its join of its document from that row. It answers for any block, so the
+-- statement that calls it must have checked that the reader sees the block. It is closed to PUBLIC and open to the request
+-- role alone.
 --
 -- The file changes no stored row. The release before reads a row without a writer and writes each row with one, so it
 -- serves beside this schema, and a rollback is an image rollback to it. An earlier release fails on such a row.
