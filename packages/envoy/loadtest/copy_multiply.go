@@ -957,6 +957,7 @@ func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table strin
 	if err != nil || done {
 		return false, err
 	}
+	began := time.Now()
 	tx, err := mp.db.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -972,7 +973,19 @@ func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table strin
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	newLogger("copy").Print(stepEnded(step, table, replica, time.Since(began)))
 	return true, nil
+}
+
+func stepEnded(step, table string, replica int, took time.Duration) string {
+	line := "step " + step
+	if table != "" {
+		line += " of " + table
+	}
+	if replica > 0 {
+		line += fmt.Sprintf(", replica %d,", replica)
+	}
+	return line + fmt.Sprintf(" ended in %.3f s", took.Seconds())
 }
 
 const copyIssueHash = `encode(sha256(convert_to(%s, 'UTF8')), 'hex')`

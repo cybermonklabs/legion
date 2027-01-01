@@ -329,6 +329,18 @@ func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 	}
 }
 
+func TestTheLineOfAStepNamesItAndItsSeconds(t *testing.T) {
+	t.Parallel()
+	for want, got := range map[string]string{
+		"step issue hashes ended in 61.250 s":                     stepEnded("issue hashes", "", 0, 61250*time.Millisecond),
+		"step replicate of comments, replica 3, ended in 0.004 s": stepEnded("replicate", "comments", 3, 4*time.Millisecond),
+	} {
+		if got != want {
+			t.Errorf("a step's line is %q, want %q", got, want)
+		}
+	}
+}
+
 // TestACopyStoppedBetweenTwoTupleIndexBuildsBuildsOnlyTheOnesLeft stops a copy once the first of
 // graph_tuples' indexes is built and resumes it: that one keeps its oid and its file, and every
 // other is back with its definition.
