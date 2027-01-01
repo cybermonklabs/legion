@@ -86,6 +86,7 @@ try {
         owner.refuseOnceStopping("starting the stamped Dispatch build");
         return {
           command: [
+            "bash",
             resolve(import.meta.dir, "../../../envoy/scripts/serve-dispatch.sh"),
             join(server, "envoy-dispatch"),
           ],

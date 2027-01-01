@@ -184,7 +184,11 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           settings[name] = value;
         }
         return {
-          command: [path.resolve(import.meta.dir, "../../envoy/scripts/serve-dispatch.sh"), server],
+          command: [
+            "bash",
+            path.resolve(import.meta.dir, "../../envoy/scripts/serve-dispatch.sh"),
+            server,
+          ],
           cwd: module,
           env: settings,
           log,

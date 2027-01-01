@@ -204,6 +204,7 @@ filegroup(
         "lib/nats-host.sh",
         "lib/pg-url.sh",
         "lib/rig-banner.sh",
+        "serve-dispatch.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
