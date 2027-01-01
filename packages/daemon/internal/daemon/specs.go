@@ -346,6 +346,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if attestingProducerRole {
 		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict."
+		if !attestsWithImplementationRole(task.Definition, task.Definition.Type) &&
+			attestsWithImplementationRole(task.Definition, string(resolved.def.Type)) &&
+			task.Definition.Merges != nil && *task.Definition.Merges && !s.runsAgentProgram(c, spec.Backend) {
+			addressing += " " + nativeResultPullInstruction
+		}
 	}
 	if attests {
 		addressing += " Run the applicable manual checks at the assigned revision. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. If you rerun a check solely for cleanup, keep the tested revision. Return behavior changes or uncertain or disputed edits to the implementer."
