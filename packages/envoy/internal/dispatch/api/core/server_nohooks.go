@@ -4,6 +4,8 @@ package core
 
 import (
 	"context"
+	"net/http"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,6 +39,8 @@ func (*serverTestHooks) AfterCloseWorkflowReadForAPI(context.Context, string) {}
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
+
+func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 
 func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
 
