@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"net/http"
 
@@ -332,14 +331,15 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 		return Errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
-			RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
-		return refusal, true
+		return DependencyRefusal(r.Context(), err, refusal, func() {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+				RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
+		}), true
 	}
 	return nil, false
 }
@@ -355,11 +355,12 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
-	return refusal
+	return DependencyRefusal(r.Context(), err, refusal, func() {
+		s.Log().WarnContext(r.Context(), "dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
+	})
 }
 
 const sessionRecordsLimit = 4096
