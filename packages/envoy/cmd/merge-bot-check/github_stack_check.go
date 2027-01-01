@@ -9,32 +9,41 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/checknames"
 )
 
 func checkGithubStack(r *githubStackRecord, o options) result {
 	var out result
-	if o.layers != r.Layers {
-		out.fail("record does not match --layers")
+	// A replay that names no --layers judges the record by its own layer count: the live
+	// default of three must not fail a record of another size.
+	if o.layersGiven && o.layers != r.Layers {
+		out.unread("--layers %d differs from the recorded %d, so the record's run is not the run this replay names", o.layers, r.Layers)
+		return out
+	}
+	if r.Layers < 2 || r.Layers > 30 {
+		out.unread("the record names %d stack layers; a run opens two through thirty", r.Layers)
+		return out
+	}
+	t, err := recordedStackTarget(r, o)
+	if err != nil {
+		out.unread("%v", err)
 		return out
 	}
 	switch {
 	case r.Repo == "":
 		out.unread("the record names no repository")
-	case strings.EqualFold(r.Repo, productionRepo):
+	case strings.EqualFold(r.Repo, t.ProductionRepo):
 		out.fail("the record is of %s, not a scratch repository", r.Repo)
 	}
-	checkStackRules(&out, r.MainRules)
-	checkStackProtection(&out, r.MainProtection)
+	checkStackRules(&out, r.MainRules, t)
+	checkStackProtection(&out, r.MainProtection, t)
 	checkStackBypass(&out, r.MainRules, r.RulesetBypass)
-	checkCodeOwners(&out, r.MainRules, r.CodeOwners)
+	checkCodeOwners(&out, r.MainRules, r.CodeOwners, t)
 	bot := ""
 	switch {
 	case r.App == nil || r.App.Slug == "":
 		out.unread("the App's login is unread: the record holds no App read from the run's own check run")
-	case r.App.ID != legionAppID:
-		out.unread("the run's checks came from App %d, not App %d", r.App.ID, legionAppID)
+	case r.App.ID != t.AppID:
+		out.unread("the run's checks came from App %d, not App %d", r.App.ID, t.AppID)
 	default:
 		bot = r.App.Slug + "[bot]"
 	}
@@ -45,7 +54,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 	if r.Group == nil {
 		out.unread("the record holds no group")
 	} else {
-		checkStackGroup(&out, r, bot)
+		checkStackGroup(&out, r, bot, t)
 	}
 	switch {
 	case r.Fault == "":
@@ -53,7 +62,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 			if i := slices.IndexFunc(r.Negatives, func(n negativeCase) bool { return n.Name == name }); i < 0 {
 				out.unread("negative case %s was not recorded", name)
 			} else {
-				checkNegative(&out, &r.Negatives[i], bot)
+				checkNegative(&out, &r.Negatives[i], bot, t)
 			}
 		}
 	case !slices.Contains(stackFaults, r.Fault):
@@ -63,13 +72,13 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 			out.unread("the fault run %s holds %d negative cases; a fault run opens none", r.Fault, len(r.Negatives))
 		}
 		if r.Group != nil && len(r.Group.Stack) > 0 {
-			checkFaultPlanted(&out, r.Fault, r.Group)
+			checkFaultPlanted(&out, r.Fault, r.Group, t)
 		}
 	}
 	return out
 }
 
-func checkFaultPlanted(out *result, fault string, g *stackGroup) {
+func checkFaultPlanted(out *result, fault string, g *stackGroup, t githubStackTarget) {
 	lower, top, call := g.Stack[0], g.Stack[len(g.Stack)-1], g.MergeAsync
 	switch fault {
 	case faultNoMergeMethod:
@@ -78,7 +87,7 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup) {
 		}
 	case faultLowerUnposted:
 		if slices.ContainsFunc(g.Posts, func(post mergeBotPost) bool { return post.Check.HeadSHA == lower.Head }) {
-			out.unread("the record names fault %s, but layer #%d's head %s has a merge-bot post", fault, lower.Number, lower.Head)
+			out.unread("the record names fault %s, but layer #%d's head %s has a %s post", fault, lower.Number, lower.Head, t.CheckName)
 		}
 	case faultMovedLayer:
 		read := g.MovedHeadRead
@@ -92,58 +101,58 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup) {
 	}
 }
 
-func checkStackRules(out *result, rules *[]branchRule) {
+func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 	if rules == nil {
-		out.unread("the record holds no rules for main")
+		out.unread("the record holds no rules for %s", t.MainRef)
 		return
 	}
 	linear, pullRule, mergeBot := false, false, false
 	for _, rule := range *rules {
 		switch rule.Type {
 		case "merge_queue":
-			out.unread("main's rules hold a merge_queue rule (ruleset %d)", rule.RulesetID)
+			out.unread("%s's rules hold a merge_queue rule (ruleset %d)", t.MainRef, rule.RulesetID)
 		case "workflows":
-			out.unread("main's rules hold a workflows rule (ruleset %d), which requires workflow runs beside merge-bot: the profile %s requires merge-bot from App %d alone", rule.RulesetID, stackProfileCutover, legionAppID)
+			out.unread("%s's rules hold a workflows rule (ruleset %d), which requires workflow runs beside %s: the profile %s requires %s from App %d alone", t.MainRef, rule.RulesetID, t.CheckName, stackProfileCutover, t.CheckName, t.AppID)
 		case "required_linear_history":
 			linear = true
 		case "pull_request":
 			pullRule = true
 			if methods := rule.Parameters.AllowedMergeMethods; !slices.Equal(methods, []string{"squash"}) {
-				out.unread("main's rules do not allow squash as their one merge method: ruleset %d allows %v", rule.RulesetID, methods)
+				out.unread("%s's rules do not allow squash as their one merge method: ruleset %d allows %v", t.MainRef, rule.RulesetID, methods)
 			}
 			switch n := rule.Parameters.RequiredApprovingReviewCount; {
 			case n == nil:
-				out.unread("main's rules record no required_approving_review_count (ruleset %d)", rule.RulesetID)
+				out.unread("%s's rules record no required_approving_review_count (ruleset %d)", t.MainRef, rule.RulesetID)
 			case *n != 1:
-				out.unread("main's rules hold required_approving_review_count %d (ruleset %d), not the route's 1: the run's one approver is App %d, and a rule that needs no approval lets GitHub merge without it", *n, rule.RulesetID, legionAppID)
+				out.unread("%s's rules hold required_approving_review_count %d (ruleset %d), not the route's 1: the run's one approver is App %d, and a rule that needs no approval lets GitHub merge without it", t.MainRef, *n, rule.RulesetID, t.AppID)
 			}
 			if !rule.Parameters.RequireCodeOwnerReview {
-				out.unread("main's rules do not require a code owner's review (require_code_owner_review, ruleset %d), as the route's ruleset 12331919 does", rule.RulesetID)
+				out.unread("%s's rules do not require a code owner's review (require_code_owner_review, ruleset %d), as the route requires", t.MainRef, rule.RulesetID)
 			}
 			if len(rule.Parameters.RequiredReviewers) > 0 {
-				out.unread("main's rules require reviewers by name (required_reviewers, ruleset %d): the run's one approver is App %d", rule.RulesetID, legionAppID)
+				out.unread("%s's rules require reviewers by name (required_reviewers, ruleset %d): the run's one approver is App %d", t.MainRef, rule.RulesetID, t.AppID)
 			}
 		case "required_status_checks":
 			switch strict := rule.Parameters.StrictPolicy; {
 			case strict == nil:
-				out.unread("main's rules record no strict_required_status_checks_policy (ruleset %d)", rule.RulesetID)
+				out.unread("%s's rules record no strict_required_status_checks_policy (ruleset %d)", t.MainRef, rule.RulesetID)
 			case *strict:
-				out.unread("main's rules require branches to be up to date before a merge (strict_required_status_checks_policy, ruleset %d): the plain squash moves main before the stack merges, so GitHub would refuse the stack", rule.RulesetID)
+				out.unread("%s's rules require branches to be up to date before a merge (strict_required_status_checks_policy, ruleset %d): the plain squash moves main before the stack merges, so GitHub would refuse the stack", t.MainRef, rule.RulesetID)
 			}
 			for _, check := range rule.Parameters.RequiredChecks {
 				switch {
-				case check.Context != checknames.MergeBotCheck:
+				case check.Context != t.CheckName:
 					from := "any App"
 					if check.IntegrationID != nil {
 						from = fmt.Sprintf("App %d", *check.IntegrationID)
 					}
-					out.unread("main's rules require %s from %s (ruleset %d): the profile %s requires merge-bot from App %d alone", check.Context, from, rule.RulesetID, stackProfileCutover, legionAppID)
+					out.unread("%s's rules require %s from %s (ruleset %d): the profile %s requires %s from App %d alone", t.MainRef, check.Context, from, rule.RulesetID, stackProfileCutover, t.CheckName, t.AppID)
 				case check.IntegrationID == nil:
 					mergeBot = true
-					out.unread("main's rules require merge-bot from any App, not App %d", legionAppID)
-				case *check.IntegrationID != legionAppID:
+					out.unread("%s's rules require %s from any App, not App %d", t.MainRef, t.CheckName, t.AppID)
+				case *check.IntegrationID != t.AppID:
 					mergeBot = true
-					out.unread("main's rules require merge-bot from App %d, not App %d", *check.IntegrationID, legionAppID)
+					out.unread("%s's rules require %s from App %d, not App %d", t.MainRef, t.CheckName, *check.IntegrationID, t.AppID)
 				default:
 					mergeBot = true
 				}
@@ -151,25 +160,25 @@ func checkStackRules(out *result, rules *[]branchRule) {
 		}
 	}
 	if !linear {
-		out.unread("main's rules do not require linear history")
+		out.unread("%s's rules do not require linear history", t.MainRef)
 	}
 	if !pullRule {
-		out.unread("main's rules hold no pull_request rule that allows squash as their one merge method")
+		out.unread("%s's rules hold no pull_request rule that allows squash as their one merge method", t.MainRef)
 	}
 	if !mergeBot {
-		out.unread("main's rules do not require merge-bot from App %d", legionAppID)
+		out.unread("%s's rules do not require %s from App %d", t.MainRef, t.CheckName, t.AppID)
 	}
 }
 
-func checkStackProtection(out *result, protection *branchProtection) {
+func checkStackProtection(out *result, protection *branchProtection, t githubStackTarget) {
 	switch {
 	case protection == nil:
-		out.unread("the record holds no classic branch protection for main")
+		out.unread("the record holds no classic branch protection for %s", t.MainRef)
 		return
 	case protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected":
 		return
 	case protection.HTTPStatus != http.StatusOK:
-		out.unread("main's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires merge-bot from App %d alone", protection.HTTPStatus, protection.Message, stackProfileCutover, legionAppID)
+		out.unread("%s's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires %s from App %d alone", t.MainRef, protection.HTTPStatus, protection.Message, stackProfileCutover, t.CheckName, t.AppID)
 		return
 	case protection.Enabled != nil && !*protection.Enabled, protection.RequiredStatusChecks == nil:
 		return
@@ -180,7 +189,7 @@ func checkStackProtection(out *result, protection *branchProtection) {
 	}
 	slices.Sort(names)
 	if names = slices.Compact(names); len(names) > 0 {
-		out.unread("main's classic branch protection requires status checks %s, and the profile %s requires merge-bot from App %d alone", strings.Join(names, ", "), stackProfileCutover, legionAppID)
+		out.unread("%s's classic branch protection requires status checks %s, and the profile %s requires %s from App %d alone", t.MainRef, strings.Join(names, ", "), stackProfileCutover, t.CheckName, t.AppID)
 	}
 }
 
@@ -247,7 +256,7 @@ func checkDistinct(out *result, r *githubStackRecord) {
 	}
 }
 
-func checkStackLayers(out *result, stack []stackPull, number int) bool {
+func checkStackLayers(out *result, stack []stackPull, number int, t githubStackTarget) bool {
 	ok := true
 	for i, layer := range stack {
 		s := layer.Stack
@@ -256,8 +265,8 @@ func checkStackLayers(out *result, stack []stackPull, number int) bool {
 			out.unread("layer #%d records no head", layer.Number)
 		case s == nil:
 			out.unread("layer #%d has no stack object", layer.Number)
-		case s.Number != number || s.Position != i+1 || s.Size != len(stack) || s.Base.Ref != "main":
-			out.unread("layer #%d's stack object is not layer %d of %d of stack %d on main", layer.Number, i+1, len(stack), number)
+		case s.Number != number || s.Position != i+1 || s.Size != len(stack) || s.Base.Ref != t.MainRef:
+			out.unread("layer #%d's stack object is not layer %d of %d of stack %d on %s", layer.Number, i+1, len(stack), number, t.MainRef)
 		default:
 			continue
 		}
@@ -266,20 +275,20 @@ func checkStackLayers(out *result, stack []stackPull, number int) bool {
 	return ok
 }
 
-func checkAuthor(out *result, what, author, bot string) {
+func checkAuthor(out *result, what, author, bot string, t githubStackTarget) {
 	switch {
 	case author == "":
 		out.unread("%s's author is unread", what)
 	case bot != "" && author == bot:
-		out.fail("%s was opened by %s, App 5341240's own login: GitHub takes no approval of it from that App", what, author)
+		out.fail("%s was opened by %s, App %d's own login: GitHub takes no approval of it from that App", what, author, t.AppID)
 	}
 }
 
-func botSuccess(run checkRun, sha string) bool {
-	return run.Name == checknames.MergeBotCheck && runPassed(run) && run.HeadSHA == sha && run.App.ID == legionAppID
+func botSuccess(run checkRun, sha string, t githubStackTarget) bool {
+	return run.Name == t.CheckName && runPassed(run) && run.HeadSHA == sha && run.App.ID == t.AppID
 }
 
-func checkPost(out *result, what string, posts []mergeBotPost, head string, before time.Time, reads []headRead, want string) {
+func checkPost(out *result, what string, posts []mergeBotPost, head string, before time.Time, reads []headRead, want string, t githubStackTarget) {
 	var good *mergeBotPost
 	seen := false
 	for i := range posts {
@@ -288,8 +297,8 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 			continue
 		}
 		seen = true
-		if !botSuccess(post.Check, head) {
-			out.fail("%s's merge-bot at %s is %s %s from App %d, not merge-bot success from App %d", what, head, post.Check.Name, post.Check.Conclusion, post.Check.App.ID, legionAppID)
+		if !botSuccess(post.Check, head, t) {
+			out.fail("%s's %s at %s is %s %s from App %d, not %s success from App %d", what, t.CheckName, head, post.Check.Name, post.Check.Conclusion, post.Check.App.ID, t.CheckName, t.AppID)
 			continue
 		}
 		if good == nil {
@@ -298,12 +307,12 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 	}
 	switch {
 	case !seen:
-		out.unread("no merge-bot post on %s's head %s", what, head)
+		out.unread("no %s post on %s's head %s", t.CheckName, what, head)
 		return
 	case good == nil:
 		return
 	case !good.PostedAt.Before(before):
-		out.fail("%s's merge-bot at %s was posted at %s, not before its merge call at %s", what, head, good.PostedAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
+		out.fail("%s's %s at %s was posted at %s, not before its merge call at %s", what, t.CheckName, head, good.PostedAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 	}
 	var last *headRead
 	for i := range reads {
@@ -313,9 +322,9 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 	}
 	switch {
 	case last == nil:
-		out.unread("no read of main before %s's merge-bot at %s", what, good.PostedAt.Format(time.RFC3339Nano))
+		out.unread("no read of %s before %s's %s at %s", t.MainRef, what, t.CheckName, good.PostedAt.Format(time.RFC3339Nano))
 	case last.SHA != want:
-		out.fail("%s's merge-bot followed a read of main at %s, not %s", what, last.SHA, want)
+		out.fail("%s's %s followed a read of %s at %s, not %s", what, t.CheckName, t.MainRef, last.SHA, want)
 	}
 }
 
@@ -384,13 +393,13 @@ func callJudged(out *result, what string, call *mergeAsyncCall, judged bool) boo
 	return false
 }
 
-func checkStackGroup(out *result, r *githubStackRecord, bot string) {
+func checkStackGroup(out *result, r *githubStackRecord, bot string, t githubStackTarget) {
 	g := r.Group
 	if len(g.Stack) != r.Layers || g.TestedMain == "" || g.Plain == nil {
 		out.unread("the group holds %d of %d layers, tested main %q and a plain pull request %t", len(g.Stack), r.Layers, g.TestedMain, g.Plain != nil)
 		return
 	}
-	if !checkStackLayers(out, g.Stack, g.StackNumber) {
+	if !checkStackLayers(out, g.Stack, g.StackNumber, t) {
 		return
 	}
 	if g.Staging == nil || g.Staging.Tree == "" {
@@ -408,7 +417,7 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 		return fmt.Sprintf("layer #%d", pulls[i].Number)
 	}
 	for i, p := range pulls {
-		checkAuthor(out, name(i), p.Author, bot)
+		checkAuthor(out, name(i), p.Author, bot, t)
 	}
 	top := g.Stack[len(g.Stack)-1]
 	checkGroupWrites(out, r.Writes, g, top)
@@ -427,7 +436,7 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	if m.SHA != g.Plain.Head || m.MergeMethod != "squash" {
 		out.fail("the plain merge of #%d named sha %s and merge_method %q, not its tested head %s and squash", m.Number, m.SHA, m.MergeMethod, g.Plain.Head)
 	}
-	checkPost(out, name(0), g.Posts, g.Plain.Head, m.CalledAt, g.MainReads, g.TestedMain)
+	checkPost(out, name(0), g.Posts, g.Plain.Head, m.CalledAt, g.MainReads, g.TestedMain, t)
 	call := g.MergeAsync
 	if call == nil {
 		out.unread("the group made no merge-async call")
@@ -435,10 +444,10 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	}
 	for i, layer := range g.Stack {
 		if i == 0 && r.Fault == faultLowerUnposted && !slices.ContainsFunc(g.Posts, func(post mergeBotPost) bool { return post.Check.HeadSHA == layer.Head }) {
-			out.fail("%s: the group's merge call came with no merge-bot on layer #%d's head %s", faultLowerUnposted, layer.Number, layer.Head)
+			out.fail("%s: the group's merge call came with no %s on layer #%d's head %s", faultLowerUnposted, t.CheckName, layer.Number, layer.Head)
 			continue
 		}
-		checkPost(out, name(i+1), g.Posts, layer.Head, call.CalledAt, g.MainReads, m.MergeSHA)
+		checkPost(out, name(i+1), g.Posts, layer.Head, call.CalledAt, g.MainReads, m.MergeSHA, t)
 	}
 	if call.Number != top.Number || call.SHA != top.Head {
 		out.fail("the group's merge-async named #%d at %s, not the top layer #%d at its tested head %s", call.Number, call.SHA, top.Number, top.Head)
@@ -533,7 +542,7 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string) {
 	case g.FinalMain.Tree != g.Staging.Tree:
 		out.fail("main's tree after the merges is %s, not the staging tree %s", g.FinalMain.Tree, g.Staging.Tree)
 	case len(out.failures) == failures:
-		out.summary = append(out.summary, fmt.Sprintf("main took the plain pull request #%d first, then one squash commit per layer of stack #%d in stack order, each opened by another login, approved and merged by %s, and ended at the staging tree %s", g.Plain.Number, g.StackNumber, bot, g.Staging.Tree))
+		out.summary = append(out.summary, fmt.Sprintf(t.MainRef+" took the plain pull request #%d first, then one squash commit per layer of stack #%d in stack order, each opened by another login, approved and merged by %s, and ended at the staging tree %s", g.Plain.Number, g.StackNumber, bot, g.Staging.Tree))
 	}
 }
 
@@ -595,16 +604,16 @@ func firstPost(posts []mergeBotPost) time.Time {
 	return first
 }
 
-func negativeSetup(n *negativeCase, bot string) string {
+func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 	call, lower, top := n.MergeAsync, n.Stack[0], n.Stack[1]
 	posted := func(head string) bool {
 		return slices.ContainsFunc(n.Posts, func(post mergeBotPost) bool {
-			return post.Check.HeadSHA == head && post.Check.App.ID == legionAppID && runPassed(post.Check)
+			return post.Check.HeadSHA == head && post.Check.App.ID == t.AppID && runPassed(post.Check)
 		})
 	}
 	post := func(what, head string) string {
 		var r result
-		checkPost(&r, what, n.Posts, head, call.CalledAt, n.MainReads, n.TestedMain)
+		checkPost(&r, what, n.Posts, head, call.CalledAt, n.MainReads, n.TestedMain, t)
 		return strings.Join(append(r.failures, r.unknown...), "; ")
 	}
 	approved := func(number int, head string) bool {
@@ -633,7 +642,7 @@ func negativeSetup(n *negativeCase, bot string) string {
 	case !approved(top.Number, topHead):
 		return fmt.Sprintf("the top layer #%d has no approval from %s at its current head %s by its call at %s", top.Number, bot, topHead, calledAt)
 	case n.Name == caseLowerUnchecked && posted(lower.Head):
-		return fmt.Sprintf("merge-bot was posted on the lower layer #%d", lower.Number)
+		return fmt.Sprintf("%s was posted on the lower layer #%d", t.CheckName, lower.Number)
 	case lowerPost != "":
 		return lowerPost
 	case topPost != "":
@@ -650,12 +659,12 @@ func namesPin(text string, heads ...string) bool {
 		slices.ContainsFunc(heads, func(head string) bool { return head != "" && strings.Contains(text, head) })
 }
 
-func checkNegative(out *result, n *negativeCase, bot string) {
+func checkNegative(out *result, n *negativeCase, bot string, t githubStackTarget) {
 	if len(n.Stack) != 2 || n.TestedMain == "" {
 		out.unread("%s holds %d of 2 layers and tested main %q", n.Name, len(n.Stack), n.TestedMain)
 		return
 	}
-	if !checkStackLayers(out, n.Stack, n.StackNumber) {
+	if !checkStackLayers(out, n.Stack, n.StackNumber, t) {
 		return
 	}
 	if n.MergeAsync == nil {
@@ -668,7 +677,7 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 	failures := len(out.failures)
 	for _, layer := range n.Stack {
 		what := fmt.Sprintf("%s: layer #%d", n.Name, layer.Number)
-		checkAuthor(out, what, layer.Author, bot)
+		checkAuthor(out, what, layer.Author, bot, t)
 		if bot != "" && layer.MergedAt != nil && !approvedAt(n.Reviews, layer.Number, layer.Head, bot, n.MergeAsync.CalledAt) {
 			out.fail("%s merged with no approval from %s at its merged head %s by its call at %s", what, bot, layer.Head, n.MergeAsync.CalledAt.Truncate(time.Second).Format(time.RFC3339))
 		}
@@ -676,7 +685,7 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 	if len(out.failures) > failures {
 		return
 	}
-	if why := negativeSetup(n, bot); why != "" {
+	if why := negativeSetup(n, bot, t); why != "" {
 		out.unread("%s did not test what it names: %s", n.Name, why)
 		return
 	}
@@ -694,12 +703,12 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 	case len(merged) == 0 && refused:
 		text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message))
 		switch {
-		case n.Name == caseMovedHead && (!namesPin(text, call.SHA, n.MovedHead) || strings.Contains(text, checknames.MergeBotCheck) || strings.Contains(strings.ToLower(text), "approv")):
+		case n.Name == caseMovedHead && (!namesPin(text, call.SHA, n.MovedHead) || strings.Contains(text, t.CheckName) || strings.Contains(strings.ToLower(text), "approv")):
 			out.unread("%s: GitHub refused it for another reason than the pin: %s", n.Name, text)
 		case n.Name == caseMovedHead:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it for the pin: %s", n.Name, text))
-		case n.Name == caseLowerUnchecked && !strings.Contains(text, checknames.MergeBotCheck):
-			out.unread("%s: GitHub refused it for another reason than its missing merge-bot: %s", n.Name, text)
+		case n.Name == caseLowerUnchecked && !strings.Contains(text, t.CheckName):
+			out.unread("%s: GitHub refused it for another reason than its missing %s: %s", n.Name, t.CheckName, text)
 		default:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it: %s", n.Name, text))
 		}
