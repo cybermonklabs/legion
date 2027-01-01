@@ -503,6 +503,9 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		}
 		logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
 	}
+	if err := emptyRestoredUnwritten(ctx, conn, logger); err != nil {
+		return copySource{}, err
+	}
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}

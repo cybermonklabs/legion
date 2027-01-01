@@ -158,6 +158,9 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 		return copySource{}, fmt.Errorf("load the seed's dump: %w", err)
 	}
 	logger.Printf("loaded the seed's dump in %s", time.Since(started).Round(time.Millisecond))
+	if err := emptyRestoredUnwritten(ctx, conn, logger); err != nil {
+		return copySource{}, err
+	}
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
