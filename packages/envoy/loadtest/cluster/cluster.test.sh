@@ -2857,7 +2857,12 @@ case $verb in
             exit 0
             ;;
         esac
-        # prepare's set of deadlock_timeout changes that flag alone in the instance's last answer.
+        # prepare's sets of deadlock_timeout and max_worker_processes change nothing else of the instance's last answer.
+        if [ "${sq[*]:2}" = "--no-flag max_worker_processes" ]; then
+          rm -f -- "$FAKE_DIR/workers"
+          printf 'instance %s\n' "$(cat "$FAKE_DIR/answer.$inst")"
+          exit 0
+        fi
         if [[ ${sq[0]} = set && ${sq[3]:-} = deadlock_timeout* ]]; then
           side=main
           [[ $inst != *-m1-* ]] || side=m1
@@ -2867,7 +2872,6 @@ case $verb in
             change='.databaseFlags.deadlock_timeout = "10000"'
           else
             rm -f -- "$FAKE_DIR/deadlock.$side"
-            [[ " ${sq[*]} " != *" --no-flag max_worker_processes "* ]] || rm -f -- "$FAKE_DIR/workers"
             change='del(.databaseFlags.deadlock_timeout)'
           fi
           printf 'instance %s\n' "$(jq -c "$change" "$FAKE_DIR/answer.$inst" | tee "$FAKE_DIR/answer.$inst.new")"
@@ -11919,9 +11923,10 @@ runner.yaml 172800
 scratch-sql.yaml 9900" ] ||
   fail "a prepare in a run-job Job did not give its runner, restore and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
-[ "$(scratch_verbs | grep deadlock_timeout)" = "set $inst --flag deadlock_timeout=10000
-set $inst --no-flag deadlock_timeout" ] || fail "prepare did not set deadlock_timeout on the copy alone, once on and once away: $(scratch_verbs)"
-verbs=$(scratch_verbs | grep -v deadlock_timeout)
+[ "$(scratch_verbs | grep '^set ')" = "set $inst --flag deadlock_timeout=10000 --flag max_worker_processes=32
+set $inst --no-flag deadlock_timeout
+set $inst --no-flag max_worker_processes" ] || fail "prepare did not set deadlock_timeout and max_worker_processes on the copy alone, each once on and once away: $(scratch_verbs)"
+verbs=$(scratch_verbs | grep -v '^set ')
 [ "$(sed -n 1p <<<"$verbs")" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000 --flag max_connections=1000 $closed_args" ] &&
   [[ $(sed -n 2p <<<"$verbs") =~ ^clone\ $inst\ prep1-m1\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
   [ "$(sed -n '3,$p' <<<"$verbs")" = "delete $m1inst" ] ||
@@ -11951,6 +11956,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'exec dispatch-5d9c -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read')" \
   "databases=$(kline 'select datname from pg_database order by 1')" "neighbour-seed=$(kline '/work/loadgen neighbour-seed')" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" "checkpoint=$(kline 'CHECKPOINT')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
+  "workers-back=$(awk '/ --no-flag max_worker_processes/ { print $1; exit }' "$fake/scratch-sql-calls")" "workers-8=$(kline '-check-target -max-worker-processes 8' last)" \
   "mark-ready=$(kline '/work/loadgen copy -mark-ready ')" "job-files=$(kline 'sh -c cd /work/copy ')" \
   "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
 grep -qF "the migrate step left the 2 functions of the dump's ended fill as they were" "$tmp/out" || fail "prepare does not say that the fill's functions are as they were"
@@ -12153,7 +12159,7 @@ grep -qF 'index meaning_vectors_p0_hnsw holds 81234567 bytes' "$tmp/out" || fail
 [ ! -f "$fake/lock.json" ] || fail "the refused prepare did not run down"
 grep -qF -- "instance --namespace $ns --instance-prefix $cloudsql_prefix --tool-configmap $tool_configmap --tool-key $tool_key delete $inst" "$tmp/out" ||
   fail "the refused prepare does not name the instance's delete command: $(cat "$tmp/out")"
-[ "$(scratch_verbs | grep -v deadlock_timeout | cut -d' ' -f1 | paste -sd' ')" = "create clone delete" ] && grep -qx "delete $m1inst" <(scratch_verbs) ||
+[ "$(scratch_verbs | grep -v '^set ' | cut -d' ' -f1 | paste -sd' ')" = "create clone delete" ] && grep -qx "delete $m1inst" <(scratch_verbs) ||
   fail "the refused prepare deleted the instance a person reads, or not its 1x clone: $(scratch_verbs)"
 pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refused compare stops prepare before the freeze naming the index, and leaves the instance with its delete command"
 }
@@ -12396,12 +12402,14 @@ part_prepare_index_builds() {
 
 prepare_stop_setup "$tmp/root-prepare-index-builds"
 FAKE_WORKERS_STUCK=8 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first --index-builds 3
-((RC == 1)) && grep -qF 'max_worker_processes is 32 on the server after 5m0s, not 8' "$tmp/out" && [ -n "$(kline '# copy-multiply')" ] &&
-  [ -z "$(kline '# copy-fills')$(kline 'scale deployment dispatch --replicas 1')" ] && [ ! -f "$fake/lock.json" ] ||
-  fail "prepare went on after its multiply on a copy that stayed at 32 worker processes, or did not name them or run down: exit $RC: $(tail -n 5 "$tmp/out")"
+((RC == 1)) && grep -qF 'max_worker_processes is 32 on the server after 5m0s, not 8' "$tmp/out" && [ -n "$(kline "select to_char(now() at time zone 'UTC'")" ] &&
+  [ ! -s "$fake/mark-ready-runs" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare marked a copy ready that stayed at 32 worker processes, or did not name them or run down: exit $RC: $(tail -n 5 "$tmp/out")"
 [ "$(scratch_verbs | grep max_worker_processes)" = "set $inst --flag deadlock_timeout=10000 --flag max_worker_processes=32
-set $inst --no-flag deadlock_timeout --no-flag max_worker_processes" ] ||
-  fail "prepare did not set max_worker_processes with deadlock_timeout, on the copy alone: $(scratch_verbs)"
+set $inst --no-flag max_worker_processes" ] ||
+  fail "prepare did not set max_worker_processes before its multiply and take it back after its freeze, on the copy alone: $(scratch_verbs)"
+in_order "fills=$(kline '# copy-fills')" "seed-finish=$(kline 'copy-seed-finish')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
+  "workers-back=$(awk '/ --no-flag max_worker_processes/ { print $1; exit }' "$fake/scratch-sql-calls")"
 [ "$(grep -cF -- ' -index-builds 3 -instance-tier db-custom-32-212992' "$fake/runner-starts")" = 1 ] &&
   grep -A8 -- '^copy-multiply ' "$fake/runner-starts" | grep -qF -- ' -index-builds 3 -instance-tier db-custom-32-212992' ||
   fail "the copy's multiply alone does not take --index-builds and its instance's tier: $(grep -F -- '-index-builds' "$fake/runner-starts")"
@@ -12410,7 +12418,7 @@ prepare_stop_setup "$tmp/root-prepare-index-builds-held"
 FAKE_SCRATCH_FLAGS='{"max_worker_processes": "32"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --index-builds 3
 ((RC == 1)) && grep -qF "nothing connects to $inst: its flag max_worker_processes is 32" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
   fail "prepare went on with an instance that held max_worker_processes before its multiply, or did not name it: exit $RC: $(cat "$tmp/out")"
-pass "--index-builds reaches the copy's multiply alone, with its instance's tier; the copy has 32 worker processes for that multiply and no server starts before it is back at 8"
+pass "--index-builds reaches the copy's multiply alone, with its instance's tier; the copy has 32 worker processes until its last index stands, and one that does not come back to 8 is not ready"
 }
 
 part_prepare_copy_stops() {
@@ -13885,7 +13893,7 @@ part_shape_instance_checks() {
 
 local k want
 shape_setup
-for k in track flag cache; do
+for k in track flag cache workers; do
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-$k
   if [ "$k" = track ]; then
@@ -13894,13 +13902,16 @@ for k in track flag cache; do
   elif [ "$k" = flag ]; then
     FAKE_SCRATCH_TRACK_IO=stuck run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
     want="the tool answers $inst's track_io_timing flag off after its set of --flag track_io_timing=on, not on"
+  elif [ "$k" = workers ]; then
+    FAKE_WORKERS_STUCK=8 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+    want="the target guard of $inst with max_worker_processes 8 refused it"
   else
     FAKE_SCRATCH_DATA_CACHE=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
     want="has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on"
   fi
   shape_stopped "$k" -F "$want" "clone set $([ "$k" != flag ] || echo 'set ')delete"
 done
-pass "track_io_timing off, a track_io_timing flag the tool's set leaves off and a data cache no --data-cache turned on each stop the run, naming it, before any replay, and the run runs down and deletes the clone"
+pass "track_io_timing off, a track_io_timing flag the tool's set leaves off, a data cache no --data-cache turned on and another number of worker processes than 8 each stop the run, naming it, before any replay, and the run runs down and deletes the clone"
 }
 
 part_shape_production_flags() {
