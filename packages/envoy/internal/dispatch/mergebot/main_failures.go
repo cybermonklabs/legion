@@ -131,7 +131,7 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push
 	candidates := push.Named
 	if len(candidates) == 0 {
 		for _, job := range read.Failures.Jobs {
-			candidates = append(candidates, job.Failed...)
+			candidates = append(candidates, job.failedTests()...)
 		}
 		candidates = slices.Compact(slices.Sorted(slices.Values(candidates)))
 	}
@@ -141,17 +141,16 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push
 		if failedAgain[label] || slices.Contains(again.MissingTestOutputs, label) {
 			continue
 		}
-		at := slices.IndexFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.Failed, label) })
+		at := slices.IndexFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.failedTests(), label) })
 		if at < 0 {
-			if slices.ContainsFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.Blocked, label) }) {
+			if slices.ContainsFunc(read.Failures.Jobs, func(job FailedJob) bool {
+				return slices.Contains(job.Failed, label) || slices.Contains(job.Blocked, label)
+			}) {
 				continue
 			}
 			return nil, fmt.Errorf("the first run has no failed part for %s", label)
 		}
 		job := read.Failures.Jobs[at]
-		if !slices.Contains(job.Tests, label) {
-			continue
-		}
 		link, err := flakyTestLink(ctx, tester, parts[job.Name], job.Evidence.File, label)
 		if err != nil {
 			return nil, err
@@ -159,6 +158,21 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push
 		links[label] = link
 	}
 	return links, nil
+}
+
+func (job FailedJob) failedTests() []string {
+	if len(job.Failed)+len(job.Blocked) > 0 {
+		return slices.DeleteFunc(slices.Clone(job.Failed), func(label string) bool { return !slices.Contains(job.Tests, label) })
+	}
+	var tests []string
+	if file := job.Evidence.File; file != nil {
+		for _, target := range file.Targets {
+			if failedTestAttempt(target.Status) {
+				tests = append(tests, target.Label)
+			}
+		}
+	}
+	return tests
 }
 
 func failedTestAttempt(status string) bool {

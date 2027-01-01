@@ -258,7 +258,7 @@ func TestBuildNamedTargetsFitTheJobCommand(t *testing.T) {
 	}
 	plans := func(settings BuildSettings, labels []string) bool {
 		read := BuildRead{Failures: RunFailures{Jobs: []FailedJob{{Name: "part-1", Failed: labels}}}}
-		return slices.Equal(secondRunPlan(read, Cause{Complete: true}).Named, slices.Sorted(slices.Values(labels)))
+		return slices.Equal(secondRunPlan(read, Cause{Complete: true}, settings.namedListFits).Named, slices.Sorted(slices.Values(labels)))
 	}
 	for _, row := range []struct {
 		name    string

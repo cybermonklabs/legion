@@ -175,7 +175,7 @@ func memberNumbers(members []Member) []int {
 	return numbers
 }
 
-func secondRunPlan(read BuildRead, cause Cause) SecondRunPlan {
+func secondRunPlan(read BuildRead, cause Cause, fits func([]string) bool) SecondRunPlan {
 	if verdict, _ := cause.Verdict(); verdict == CauseRunsAgain {
 		return SecondRunPlan{}
 	}
@@ -191,7 +191,7 @@ func secondRunPlan(read BuildRead, cause Cause) SecondRunPlan {
 	})
 	tests = slices.Compact(slices.Sorted(slices.Values(tests)))
 	if slices.ContainsFunc(read.MissingTestOutputs, func(label string) bool { return !slices.Contains(tests, label) }) ||
-		len(namedTargetsValue(tests)) > maxNamedTargetsBytes {
+		len(tests) > 0 && !fits(tests) {
 		return SecondRunPlan{Full: true}
 	}
 	return SecondRunPlan{Named: tests}

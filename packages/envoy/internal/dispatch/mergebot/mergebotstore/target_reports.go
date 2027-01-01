@@ -18,7 +18,7 @@ const acceptedTargetReports = `with complete as (
 	having count(*)=min(chunk_count) and min(chunk_count)=max(chunk_count)
 )
 select s.id, p.n, s.base_sha, case when c.chunk_index=0 then s.members end,
-       c.digest, c.chunk_index, c.chunk_count, c.data, coalesce(p.named, '{}'::text[])
+       c.digest, c.chunk_index, c.chunk_count, c.data, coalesce(p.named, '{}'::text[]), coalesce(p.named_of, 0)
 from complete b
 join merge_bot_stagings s on s.repo=$1 and s.id=b.staging and s.sha=$2 and s.tester='build'
 join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id and p.n=b.push and p.sent_at is not null
@@ -32,7 +32,8 @@ join merge_bot_target_report_chunks c on c.repo=s.repo and c.commit_sha=s.sha an
 order by s.id, p.n, c.chunk_index`
 
 // TargetReportBatches gives all complete accepted batches for a repository and staging commit. A
-// named-test run's batch covers only its named targets, so it is not one of them.
+// named-test run's batch covers only its named targets, so it is not one of them, nor is a second
+// run's batch whose plan Job's intent does not name its targets and commit.
 func (s *Store) TargetReportBatches(ctx context.Context, repo, commit string) ([]mergebot.BuildTargetReportBatch, error) {
 	return s.targetReportBatches(ctx, repo, commit, nil, nil, false)
 }
@@ -43,7 +44,15 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 		return nil, err
 	}
 	defer rows.Close()
+	type secondRun struct {
+		id       uuid.UUID
+		n        int
+		named    []string
+		namedOf  int64
+		position int
+	}
 	batches := []mergebot.BuildTargetReportBatch{}
+	var secondRuns []secondRun
 	var body, memberJSON []byte
 	for rows.Next() {
 		var id uuid.UUID
@@ -51,7 +60,8 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 		var base, digest string
 		var part, members []byte
 		var named []string
-		if err := rows.Scan(&id, &n, &base, &members, &digest, &idx, &count, &part, &named); err != nil {
+		var namedOf int64
+		if err := rows.Scan(&id, &n, &base, &members, &digest, &idx, &count, &part, &named, &namedOf); err != nil {
 			return nil, err
 		}
 		if idx == 0 {
@@ -78,9 +88,25 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 		case len(named) > 0 && (staging == nil || !namedTargetBatch(batch, base, expected, named)):
 			continue
 		}
+		if namedOf > 0 {
+			secondRuns = append(secondRuns, secondRun{id: id, n: n, named: named, namedOf: namedOf, position: len(batches)})
+		}
 		batches = append(batches, batch)
 	}
-	return batches, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := len(secondRuns) - 1; i >= 0; i-- {
+		run := secondRuns[i]
+		events, err := s.BuildEvents(ctx, repo, run.id, run.n)
+		if err != nil {
+			return nil, err
+		}
+		if mergebot.ForeignBuildPlan(events, mergebot.Staging{SHA: commit}, mergebot.StagingPush{N: run.n, Named: run.named, NamedOf: int(run.namedOf)}) != "" {
+			batches = slices.Delete(batches, run.position, run.position+1)
+		}
+	}
+	return batches, nil
 }
 
 func completeTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expected []mergebot.BuildReportMember) bool {

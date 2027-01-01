@@ -223,9 +223,13 @@ func TestMergeBotPlansTheSecondRun(t *testing.T) {
 		return RunFailures{Jobs: []FailedJob{{Name: "part-1", Failed: failed}, {Name: "part-2", Blocked: blocked}}}
 	}
 	base := Cause{Complete: true, Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}
+	fits := BuildSettings{}.namedListFits
 	var long []string
-	for i := 0; len(namedTargetsValue(long)) <= maxNamedTargetsBytes; i++ {
-		long = append(long, fmt.Sprintf("//p%016x:t_%016x_test", uint64(i)*0x9e3779b97f4a7c15, uint64(i)*0xbf58476d1ce4e5b9))
+	for fits(long) {
+		for range 100 {
+			i := uint64(len(long))
+			long = append(long, fmt.Sprintf("//p%016x:t_%016x_test", i*0x9e3779b97f4a7c15, i*0xbf58476d1ce4e5b9))
+		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -255,7 +259,7 @@ func TestMergeBotPlansTheSecondRun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := secondRunPlan(tc.read, tc.cause); !slices.Equal(got.Named, tc.want.Named) || got.Full != tc.want.Full {
+			if got := secondRunPlan(tc.read, tc.cause, fits); !slices.Equal(got.Named, tc.want.Named) || got.Full != tc.want.Full {
 				t.Fatalf("plan %+v; want %+v", got, tc.want)
 			}
 		})

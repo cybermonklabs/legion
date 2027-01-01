@@ -35,17 +35,59 @@ func sameOmissions(a, b []OmittedTarget) bool {
 	return slices.Equal(keys(a), keys(b))
 }
 
-func (t *BuildTester) namedRunBase(ctx context.Context, s Staging, push StagingPush) (*BuildRunRef, error) {
+func (t *BuildTester) firstRunComparison(ctx context.Context, s Staging, push StagingPush) ([]BuildEvent, *BuildEvent, error) {
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.NamedOf)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, e := range events {
+	for i, e := range events {
 		if e.Kind == BuildEvidence && e.Job == "" && e.BaseComparison != nil {
-			return e.Base, nil
+			return events, &events[i], nil
 		}
 	}
-	return nil, nil
+	return events, nil, nil
+}
+
+func (t *BuildTester) namedRunBase(ctx context.Context, s Staging, push StagingPush) (*BuildRunRef, error) {
+	_, comparison, err := t.firstRunComparison(ctx, s, push)
+	if err != nil || comparison == nil {
+		return nil, err
+	}
+	return comparison.Base, nil
+}
+
+func (t *BuildTester) pinnedBaseFiles(ctx context.Context, s Staging, refs []BuildRunRef, age time.Duration) ([]BaseFile, *BuildRunRef, error) {
+	base, baseBuild, unread, err := t.baseFilesAt(ctx, s, refs)
+	if err == nil && len(unread) > 0 {
+		err = fmt.Errorf("the full build on main at the base %s (staging %s, push %d) that the first run's comparison read gives no result there", s.BaseSHA, unread[0].Staging, unread[0].Push)
+	}
+	if err != nil {
+		return nil, nil, pinnedBaseError(err, age)
+	}
+	return base, baseBuild, nil
+}
+
+func secondRunCause(cause Cause, first []BuildEvent) Cause {
+	if verdict, _ := cause.Verdict(); verdict != CauseLeaves {
+		return cause
+	}
+	read, _ := replayResult(first)
+	var failed []string
+	for _, job := range read.Failures.Jobs {
+		failed = append(failed, job.Failed...)
+	}
+	for _, target := range cause.Targets {
+		if len(target.Members) != 1 || slices.Contains(failed, target.Label) {
+			continue
+		}
+		why := fmt.Sprintf("%s failed first in the second run, so that one failure proves no cause", target.Label)
+		if cause.Unknown != "" {
+			why = cause.Unknown + "; " + why
+		}
+		cause.Unknown, cause.UnknownJobsOnly = why, false
+		break
+	}
+	return cause
 }
 
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, secondRuns bool, dbNow time.Time, cache *causeCache) (Cause, SecondRunPlan, error) {
@@ -53,7 +95,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 		if !secondRuns {
 			return SecondRunPlan{}
 		}
-		return secondRunPlan(read, cause)
+		return secondRunPlan(read, cause, t.Settings.namedListFits)
 	}
 	switch {
 	case read.Cause != nil:
@@ -67,11 +109,23 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 }
 
 func (t *BuildTester) firstCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, plan func(Cause) SecondRunPlan, dbNow time.Time, cache *causeCache) (Cause, SecondRunPlan, error) {
+	var first []BuildEvent
+	var comparison *BuildEvent
+	if push.NamedOf > 0 {
+		var err error
+		if first, comparison, err = t.firstRunComparison(ctx, s, push); err != nil {
+			return Cause{}, SecondRunPlan{}, err
+		}
+	}
 	var base []BaseFile
 	var baseBuild *BuildRunRef
 	if read.Failures.hasFailureRecords() {
 		var err error
-		if base, baseBuild, err = t.buildBaseFiles(ctx, s); err != nil {
+		if comparison != nil {
+			if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, comparison.BaseComparison.BaseBuilds, resultAge(read, dbNow)); err != nil {
+				return Cause{}, SecondRunPlan{}, err
+			}
+		} else if base, baseBuild, err = t.buildBaseFiles(ctx, s); err != nil {
 			if resultAge(read, dbNow) < StagingStallAfter {
 				return Cause{}, SecondRunPlan{}, err
 			}
@@ -99,6 +153,9 @@ func (t *BuildTester) firstCause(ctx context.Context, reads CauseReads, s Stagin
 		}
 		cause = runCause(read, changes, base)
 	}
+	if push.NamedOf > 0 {
+		cause = secondRunCause(cause, first)
+	}
 	return t.journalCause(ctx, s, push, plan, BuildEvent{Cause: &cause, Base: baseBuild, At: dbNow})
 }
 
@@ -107,13 +164,9 @@ func (t *BuildTester) finalCause(ctx context.Context, reads CauseReads, s Stagin
 	var base []BaseFile
 	var baseBuild *BuildRunRef
 	if read.Failures.hasFailureRecords() {
-		var unread []BuildRunRef
 		var err error
-		if base, baseBuild, unread, err = t.baseFilesAt(ctx, s, comparison.BaseBuilds); err == nil && len(unread) > 0 {
-			err = fmt.Errorf("the full build on main at the base %s (staging %s, push %d) that the first run's comparison read gives no result there", s.BaseSHA, unread[0].Staging, unread[0].Push)
-		}
-		if err != nil {
-			return Cause{}, SecondRunPlan{}, pinnedBaseError(err, age)
+		if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, comparison.BaseBuilds, age); err != nil {
+			return Cause{}, SecondRunPlan{}, err
 		}
 	}
 	if !sameOmissions(read.Failures.StagingCause(nil, base).Omitted, comparison.Omitted) {
