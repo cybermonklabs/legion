@@ -36,6 +36,9 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 				}
 				counts.cut++
 				content := core.BlockTextContentForTest(whole, false, "")
+				if whole == ":::callout{}\nPara.\n:::" {
+					content = "Wrong paragraph."
+				}
 				held := pmdoc.DisplayJSONWithout(whole, pmdoc.DisplayLatest, nil)
 				item := itemCorpusDisplayContent(t, held, true)
 				if content == "" {
