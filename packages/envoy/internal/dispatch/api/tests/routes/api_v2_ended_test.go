@@ -32,7 +32,7 @@ var (
 func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 	t.Parallel()
 	served := map[string][]string{}
-	for _, name := range servedRoutes(t, "/api/v2") {
+	for _, name := range slices.Concat(servedRoutes(t, "/api/v2"), servedRoutes(t, "/api/internal")) {
 		served[name] = nil
 	}
 	for _, route := range api.ComposedRoutesForTest(composed(t, apptest.WithoutTestHooks()), nil) {
@@ -49,15 +49,17 @@ func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 // but the last breaks one rule.
 func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 	t.Parallel()
-	served := map[string][]string{"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil}
+	served := map[string][]string{"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil}
 	for _, tc := range []struct{ route, line, fault string }{
 		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served"},
+		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served"},
 		{"GET /api/v1/paint", routes.NoSuccessor, "GET /api/v1/paint is no /api/v2 route"},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/paints?colour={id}", `GET /api/v2/paint names the query key "colour", which GET /api/v2/paints does not take`},
 		{"POST /api/v2/paint", "PATCH /api/v2/widgets/{id} and POST /api/v2/colours", `POST /api/v2/paint names "POST /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/v2/paints", `GET /api/v2/paint names "GET /api/v2/paints" for programs, which is no /api/internal route`},
+		{"GET /api/v2/paint", "for programs: GET /api/internal/paint", `GET /api/v2/paint names "GET /api/internal/paint" for programs, which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paints", ""},
 		{"GET /api/v2/paint", routes.NoSuccessor, ""},
 		{"POST /api/v2/paint", "GET /api/v2/paints?widget={id}&limit=1 and PATCH /api/v2/widgets/{id}", ""},
@@ -97,8 +99,9 @@ func TestARouteThatIsNeitherServedNorEndedIsLost(t *testing.T) {
 	}
 }
 
+func addressOf(route string) string { return routePlaceholder.ReplaceAllString(route, "{}") }
+
 func lostRoutes(listed, served []string, ended map[string]string) []string {
-	addressOf := func(route string) string { return routePlaceholder.ReplaceAllString(route, "{}") }
 	kept := map[string]bool{}
 	for _, route := range served {
 		kept[addressOf(route)] = true
@@ -112,11 +115,15 @@ func lostRoutes(listed, served []string, ended map[string]string) []string {
 func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
+	servedAddresses := map[string]bool{}
+	for route := range served {
+		servedAddresses[addressOf(route)] = true
+	}
 	for _, route := range slices.Sorted(maps.Keys(ended)) {
 		if !endedV2Route.MatchString(route) {
 			fault("%s is no /api/v2 route", route)
 		}
-		if _, still := served[route]; still {
+		if servedAddresses[addressOf(route)] {
 			fault("%s is still served", route)
 		}
 		line := ended[route]
@@ -126,6 +133,8 @@ func endedRouteFaults(ended map[string]string, served map[string][]string) []str
 		if address, forPrograms := strings.CutPrefix(line, routes.ForPrograms); forPrograms {
 			if !programsAddress.MatchString(address) {
 				fault("%s names %q for programs, which is no /api/internal route", route, address)
+			} else if _, serves := served[address]; !serves {
+				fault("%s names %q for programs, which this build does not serve", route, address)
 			}
 			continue
 		}
