@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type RefObject, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
@@ -49,12 +49,14 @@ function showPage({
   corner,
   draws,
   earlier = [],
+  gone = [],
   run,
 }: {
   readonly barOpen?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
   readonly earlier?: readonly ChangeRun[];
+  readonly gone?: readonly string[];
   readonly run: ChangeRun;
 }): Page {
   const sent: { method: string; path: string; body: unknown }[] = [];
@@ -64,6 +66,11 @@ function showPage({
     spyOn(api, "get").mockImplementation(((pattern: string, params?: { readonly id?: string }) => {
       if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
       reads.push(pattern);
+      if (gone.includes(params?.id ?? "")) {
+        return Promise.reject(
+          new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" })
+        );
+      }
       const other = earlier.find((one) => one.id === params?.id);
       return Promise.resolve(structuredClone(other ?? current));
     }) as unknown as typeof api.get),
@@ -229,6 +236,16 @@ test("with more than one conversation, the chip names the most urgent and counts
   );
   await userEvent.setup().click(screen.getByTestId("going-chip-open"));
   expect(openRunAsked("bar")).toBe("run-2");
+});
+
+test("a kept conversation that the server no longer has is dropped by the chip's read, as by the bar's", async () => {
+  open = showPage({
+    earlier: [changeRun({ id: "run-2", state: "done", words: "who owns DEMO-12" })],
+    gone: ["run-2"],
+    run: changeRun({ words: "set DEMO-15 to P1" }),
+  });
+  await chip();
+  await waitFor(() => expect(keptRuns().map((one) => one.id)).toEqual(["run-1"]));
 });
 
 test("the chip ranks Failed over Working, Working over Done, and Done over Stopped", async () => {
