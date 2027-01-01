@@ -57,6 +57,7 @@ var createProofIdleSteps = map[string]bool{
 	"PATCH /me/marks/{kind}/{id}: message dismissed as the page drew it": true,
 	"PATCH /me/marks/{kind}/{id}: thread put back":                       true,
 	"PATCH /me/marks/{kind}/{id}: ask un-snoozed":                        true,
+	"POST /issues/{key}/role-failures: a failure the issue holds":        true,
 }
 
 func createProofArm(t *testing.T, route core.ApiRouteForTest, request testserver.TourRequest) (arm string, union bool) {
