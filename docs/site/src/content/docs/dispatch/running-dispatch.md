@@ -120,14 +120,15 @@ So the hub must hold every store that a running program needs before you turn th
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
 `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
-At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot, slash or backslash in it: the outbox takes such an id, `service` does not.
-Without the id, with one of those characters in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
+Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
 Update the role service and the listeners first: each replica and each listener needs the release of this Dispatch or a later one.
 An earlier role service does not say who holds a role that a listener serves, so the events for it wait and the replies get 503. An earlier listener can hand a kept message to a role's holder twice.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
 A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, at either value, and the agent reads the item in Dispatch.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
+At either value, a mention that an agent was handed goes to the role's next holder if the agent gives the role up before it reads the mention. An agent that also follows the issue then gets no copy of the comment, and finds it in Dispatch alone.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
 Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
 It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
