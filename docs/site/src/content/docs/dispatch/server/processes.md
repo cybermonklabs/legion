@@ -53,7 +53,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conve
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
 Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
-A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`, except on the graph writes, whose key keeps no 4xx ([the keyed-write layer](/legion/dispatch/server/keyed-writes/)), so that the same key runs the request again:
 
 - A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
   A search at the present time, or at a time that the fill has reached, is not refused.
@@ -262,7 +262,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   But an older build ignores a member that it doesn't know, and then the write does something else than its caller asked for.
   So the server takes the member first, and a client sends it only after every replica of production takes it.
   From then on, production can't go back behind that build.
-  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
 - A client may send such a member before that when it requests no other change and a server that ignores the member changes nothing.
@@ -315,6 +315,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
   Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
   An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects only if the frame names a subscription that it holds: make the page keep that subscription and send it again after the reconnect.
+  A build that no longer serves a view kind answers it `UNKNOWN_VIEW` by its name (`subscribeLive`, `internal/dispatch/api/access/live_subscriptions.go`), so that a page of an older build that still asks for it keeps its socket, and with it its events.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
