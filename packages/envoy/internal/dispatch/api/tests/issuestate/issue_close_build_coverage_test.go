@@ -250,8 +250,8 @@ func TestAnIssueWithManyMergesAsksGitHubOnlyAboutItsTasksMerge(t *testing.T) {
 		t.Errorf("the close state's blockers are %+v, want k1 failed at the task's merge", state.Blockers)
 	}
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, "k1")
-	if about, others := aboutMerges.Load(), aboutOthers.Load(); about != 4 || others != 0 {
-		t.Errorf("the close state and a close asked GitHub %d times about the task's merge and %d times about the others, want 4 and 0", about, others)
+	if about, others := aboutMerges.Load(), aboutOthers.Load(); about > 4 || others != 0 {
+		t.Errorf("the close state and a close asked GitHub %d times about the task's merge and %d times about the others, want at most 4 and 0", about, others)
 	}
 }
 

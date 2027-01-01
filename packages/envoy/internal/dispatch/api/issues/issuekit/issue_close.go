@@ -701,8 +701,6 @@ func judgedAtDelivery(check displaymodel.CheckBlock) bool {
 	return check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch
 }
 
-// mergesJudging returns the merges at which a verified close judges check. With none, it judges check by its own
-// standing pass.
 func mergesJudging(check displaymodel.CheckBlock, merges []closeCheckMerge) []closeCheckMerge {
 	if !judgedAtDelivery(check) {
 		return nil
@@ -770,8 +768,6 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	return merges
 }
 
-// closeCheckVerdicts judges the read's checks at the merges that the workflow selects now. A merge that the read
-// did not cover makes the read stale: without its coverage a later failure would not count, and an older pass would.
 func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow) (failed, pending closeCheckList, err error) {
 	add := func(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
 		switch {
