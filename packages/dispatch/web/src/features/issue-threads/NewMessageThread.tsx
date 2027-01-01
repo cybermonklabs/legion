@@ -68,7 +68,6 @@ export function NewMessageThread({
           {MESSAGE_WORDS.agent}
         </span>
         <SearchBox
-          className="w-full"
           combobox={{ controls: listId, expanded: true }}
           label={MESSAGE_WORDS.agent_filter}
           maxLength={null}

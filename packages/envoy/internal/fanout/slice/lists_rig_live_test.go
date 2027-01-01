@@ -35,9 +35,12 @@ const topic = "notifications.team.build"
 type rigStores struct{ r *rig }
 
 func (s rigStores) Row(ctx context.Context, session string) (native.FanoutRow, error) {
-	row, _, err := s.r.states.ReadRow(ctx, topology.FanoutSliceOf(session), session)
-	if errors.Is(err, nats.ErrKeyNotFound) {
+	row, revision, err := s.r.states.ReadRow(ctx, topology.FanoutSliceOf(session), session)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
 		return native.FanoutRow{}, nil
+	case err != nil && revision != 0:
+		err = errors.Join(oldlog.ErrListUnreadable, err)
 	}
 	return row, err
 }
