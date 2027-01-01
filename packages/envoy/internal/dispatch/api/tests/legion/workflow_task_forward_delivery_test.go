@@ -188,7 +188,7 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	review := f.Take(t, "review", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
 	failed := f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "fail")
-	takeReturnedTask(t, f.TaskWorkflowRig, "work", "", produced, []string{failed.ID})
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{failed.ID})
 	if got := apitest.TaskAttemptIn(t, f.Workflow(t), joined); !got.Current || got.PassStands {
 		t.Fatalf("expected a selected but stale report after replacing its failed input: %+v", got)
 	}

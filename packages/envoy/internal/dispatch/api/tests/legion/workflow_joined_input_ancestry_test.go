@@ -333,7 +333,7 @@ func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
 		landed.AttemptDeliveryMerge(landed.Attempt(join)) != merge {
 		t.Fatalf("the approved tree landed, but the joiner's delivery is still held: %+v", landed.Attempt(join))
 	}
-	requireVerifiedCloseOnce(t, testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon})
+	testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon}.RequireVerifiedCloseOnce(t)
 }
 
 type joinedReviewReadinessCase struct {

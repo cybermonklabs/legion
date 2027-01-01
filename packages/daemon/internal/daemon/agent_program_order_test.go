@@ -1430,7 +1430,7 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 		options.launcherID = "spec-order-test"
 	}
 	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: "implementer", Token: key, LauncherID: options.launcherID,
-		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, TaskWorktrees: options.taskWorktrees}
+		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true, DispatchTaskStart: true, TaskWorktrees: options.taskWorktrees}
 	var handler interface {
 		ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 	}

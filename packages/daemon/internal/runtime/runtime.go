@@ -344,6 +344,16 @@ type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
+// IssuePodPrograms names the live pod of the claim's issue whose launcher takes no run of an agent program: it does
+// not run the program, or it gives the reports of its agent to the daemon, which takes none.
+// The pod keeps the launcher that it was made with, so the claim can start that program only in a later pod.
+// A pod whose launcher is not connected is not named, as after each restart of the daemon: its programs are
+// unknown, and a role that runs a program there already would lose its conversation in a start without it.
+// The start waits for that launcher, and then refuses a program that is missing with ErrProgramMissing.
+type IssuePodPrograms interface {
+	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
+}
+
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
@@ -747,6 +757,9 @@ var ErrReportsWait = wait.New("the start waits for the answer to a report of the
 
 // ErrPreparedCheckoutNeedsScopeProof marks a prepared Start whose checkout failed and whose scope may still run.
 var ErrPreparedCheckoutNeedsScopeProof = errors.New("the prepared task start could not open its checkout and needs scope-end proof")
+
+// ErrProgramMissing says that the launcher of the pod takes no run of the agent program of the start.
+var ErrProgramMissing = wait.New("the pod's launcher is too old to run the agent program of this start")
 
 var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
 
