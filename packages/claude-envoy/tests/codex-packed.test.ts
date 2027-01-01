@@ -11,6 +11,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import { codexServerReceived } from "../src/codex/codex-standby"
 import { readerDone } from "./device-login-hooks"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -199,7 +200,7 @@ async function runPackedHook(
   env: Record<string, string>,
   session: string,
 ): Promise<Run> {
-  const child = Bun.spawn(["/bin/sh", "-c", command], {
+  const child = Bun.spawn(["/bin/sh", "-c", event === "PreToolUse" ? `exec ${command}` : command], {
     cwd,
     env,
     stdin: new TextEncoder().encode(
@@ -321,6 +322,12 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
       XDG_CONFIG_HOME: xdgConfigHome,
       DISPATCH_STATE_DIR: join(stopRoot, "state"),
     }
+    const servers = join(pluginData, "codex-servers", String(process.pid))
+    await mkdir(servers, { recursive: true })
+    await writeFile(
+      join(servers, "1.json"),
+      JSON.stringify({ pid: process.pid, started: null, received: codexServerReceived(env) }),
+    )
     const marker = join(stopRoot, "checkout-preloads")
     await writeFile(marker, "")
     await writeFile(join(checkout, "bunfig.toml"), 'preload = ["./preload.js"]\n')

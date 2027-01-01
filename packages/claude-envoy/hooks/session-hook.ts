@@ -52,8 +52,9 @@ import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
-import { codexHome, commandLine } from "../src/codex/codex-session-record"
-import { codexServerEnv } from "../src/codex/codex-standby"
+import { codexServersDirectory, serverDefaults } from "../src/codex/codex-owner"
+import { codexHome, codexProcessId, commandLine } from "../src/codex/codex-session-record"
+import { codexServerEnv, codexServerReceived } from "../src/codex/codex-standby"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
@@ -360,7 +361,14 @@ async function nativeAskDispatch({
   cwd = process.cwd(),
 }: z.infer<typeof NoNativeAskInput>) {
   if (HOST === "codex") {
-    const server = codexServerEnv(process.env)
+    const pluginData = pluginDataDirectory(process.env, HOST)
+    if (pluginData === undefined) return undefined
+    const defaults = await serverDefaults(
+      codexServersDirectory(pluginData, codexProcessId()),
+      codexServerReceived(process.env).settings,
+    ).catch(() => undefined)
+    if (defaults === undefined) return undefined
+    const server = codexServerEnv(process.env, defaults)
     if (!findsCredentialPaths(server)) return undefined
     const pluginDirectory = configuredValue(process.env["PLUGIN_ROOT"])
     if (pluginDirectory === undefined) {

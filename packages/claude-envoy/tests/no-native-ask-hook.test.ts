@@ -7,6 +7,7 @@ import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import hooks from "../hooks/hooks.json" with { type: "json" }
+import { codexServerReceived } from "../src/codex/codex-standby"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -48,11 +49,25 @@ async function runHook(
   env: Record<string, string>,
   input: Record<string, unknown> | string = askCall,
   hostArguments: readonly string[] = [],
+  server?: Record<string, string>,
 ): Promise<Ran> {
   const home = makeDirectory()
+  const hookEnv = { HOME: home, PLUGIN_ROOT: packageRoot, PLUGIN_DATA: home, ...env }
+  if (server !== undefined) {
+    const servers = join(home, "codex-servers", String(process.pid))
+    await mkdir(servers, { recursive: true })
+    await writeFile(
+      join(servers, "1.json"),
+      JSON.stringify({
+        pid: process.pid,
+        started: null,
+        received: codexServerReceived({ HOME: hookEnv.HOME, ...server }),
+      }),
+    )
+  }
   return await run(
     [process.execPath, hookEntry, "no-native-ask", ...hostArguments],
-    { HOME: home, PLUGIN_ROOT: packageRoot, ...env },
+    hookEnv,
     home,
     typeof input === "string" ? input : JSON.stringify({ cwd: home, ...input }),
   )
@@ -257,13 +272,16 @@ const CODEX_TOOLS = [
 ] as const
 
 test.each(CODEX_TOOLS)(
-  "Codex's %s is denied while Dispatch is on, and left to Codex while it is off",
+  "Codex's %s is denied while Dispatch is on for the plugin's server, and left to Codex while it is off there or no server says what it received",
   async (tool_name, advice) => {
     const call = { session_id: "s-1", hook_event_name: "PreToolUse", tool_name, tool_input: {} }
-    const [on, off, inClaudeCode] = await Promise.all([
-      runHook(withDispatch, call, ["--host", "codex"]),
-      runHook({}, call, ["--host", "codex"]),
+    const codex = ["--host", "codex"]
+    const [on, off, inClaudeCode, offForServer, noServer] = await Promise.all([
+      runHook(withDispatch, call, codex, withDispatch),
+      runHook({}, call, codex, {}),
       runHook(withDispatch, call),
+      runHook(withDispatch, call, codex, {}),
+      runHook(withDispatch, call, codex),
     ])
 
     expect(on.exitCode).toBe(0)
@@ -278,6 +296,8 @@ test.each(CODEX_TOOLS)(
     expect(reason).toContain(advice)
     expect(off).toMatchObject({ exitCode: 0, stdout: "" })
     expect(inClaudeCode).toMatchObject({ exitCode: 0, stdout: "" })
+    expect(offForServer).toMatchObject({ exitCode: 0, stdout: "" })
+    expect(noServer).toMatchObject({ exitCode: 0, stdout: "" })
   },
 )
 
@@ -289,7 +309,7 @@ test("Codex's question tool is denied where broker token files beside DISPATCH_U
     DISPATCH_BROKER_DPOP_KEY_FILE: join(files, "dpop-key"),
   }
   const ask = () =>
-    runHook(env, { ...askCall, tool_name: "request_user_input_async" }, ["--host", "codex"])
+    runHook(env, { ...askCall, tool_name: "request_user_input_async" }, ["--host", "codex"], env)
   await writeFile(env.DISPATCH_BROKER_TOKEN_FILE, "token")
   await writeFile(
     env.DISPATCH_BROKER_DPOP_KEY_FILE,

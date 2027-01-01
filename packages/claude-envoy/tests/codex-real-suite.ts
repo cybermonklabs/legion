@@ -461,7 +461,7 @@ function codexTests(group: "exec" | "terminal"): void {
   )
 
   execTest?.(
-    "Codex's own question tools are turned down before they run while Dispatch is on, and run while it is off",
+    "Codex's own question tools are turned down before they run while Dispatch is on, and run while it is off, also where only the hook's login shell sets Dispatch up",
     async () => {
       const dispatch = Bun.serve({
         port: 0,
@@ -550,12 +550,24 @@ function codexTests(group: "exec" | "terminal"): void {
         )
       }
 
+      const shellSetup = join(root, "native-ask-bash-env")
+      writeFileSync(
+        shellSetup,
+        `export DISPATCH_URL=${dispatch.url.origin}\nexport DISPATCH_TOKEN=${fixtureSecret("dsp")}\n`,
+      )
       const on = await outputs({ ...environment(), XDG_CONFIG_HOME: configHome })
       const off = await outputs(environment())
+      const shellOnly = await outputs({
+        ...environment(),
+        SHELL: "/bin/bash",
+        BASH_ENV: shellSetup,
+      })
       for (const { name } of calls) {
         expect(on[name]).toContain(`${name} is off because Dispatch is on in this directory`)
         expect(off[name]).toContain("accepted")
         expect(off[name]).not.toContain("Dispatch")
+        expect(shellOnly[name]).toContain("accepted")
+        expect(shellOnly[name]).not.toContain("Dispatch")
       }
     },
     WAIT_MS * 2,

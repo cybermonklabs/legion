@@ -1230,34 +1230,40 @@ describe("the dispatch child's configuration is the server's, never its checkout
   })
 
   async function hookAndTool(tokenFile: string) {
-    const tool = await dispatchAnswer(server?.client, ["whoami"])
-    const hook = Bun.spawn(
-      [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
-      {
-        cwd: home,
-        env: {
-          ...environment,
-          DISPATCH_TOKEN_FILE: tokenFile,
-          PLUGIN_ROOT: pluginRoot,
-          ...NO_TRANSPILER_CACHE,
+    const received = { ...environment, DISPATCH_TOKEN_FILE: tokenFile }
+    const sameServer = await startedCodexServer({
+      name: "codex-dispatch-config-hook-test",
+      args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
+      cwd: pluginRoot,
+      env: received,
+    })
+    try {
+      const tool = await dispatchAnswer(sameServer.client, ["whoami"])
+      const hook = Bun.spawn(
+        [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
+        {
+          cwd: home,
+          env: { ...received, PLUGIN_ROOT: pluginRoot, ...NO_TRANSPILER_CACHE },
+          stderr: "inherit",
+          stdin: new TextEncoder().encode(
+            JSON.stringify({
+              cwd: home,
+              hook_event_name: "PreToolUse",
+              session_id: CALLING_THREAD,
+              tool_name: "request_user_input_async",
+            }),
+          ),
+          stdout: "pipe",
         },
-        stderr: "inherit",
-        stdin: new TextEncoder().encode(
-          JSON.stringify({
-            cwd: home,
-            hook_event_name: "PreToolUse",
-            session_id: CALLING_THREAD,
-            tool_name: "request_user_input_async",
-          }),
-        ),
-        stdout: "pipe",
-      },
-    )
-    const decision = await new Response(hook.stdout).text()
-    expect(await hook.exited).toBe(0)
-    return {
-      hookDenies: decision.includes('"permissionDecision":"deny"'),
-      toolWorks: tool.text.includes("[exit 0]"),
+      )
+      const decision = await new Response(hook.stdout).text()
+      expect(await hook.exited).toBe(0)
+      return {
+        hookDenies: decision.includes('"permissionDecision":"deny"'),
+        toolWorks: tool.text.includes("[exit 0]"),
+      }
+    } finally {
+      await sameServer.close()
     }
   }
 
@@ -1394,6 +1400,11 @@ describe("the hook turns Codex's question tool down only where the tool's creden
     brokerServer?.stop(true)
   })
 
+  const tokenCommand = async () => {
+    await mkdir(at("bin"))
+    await writeFile(at("bin/dispatch-token"), `#!/bin/sh\nprintf %s '${bearer}'\n`, { mode: 0o755 })
+  }
+  const withBin = () => `${at("bin")}:${process.env["PATH"] ?? ""}`
   const keyPem = () =>
     generateKeyPairSync("ec", { namedCurve: "P-256" })
       .privateKey.export({ format: "pem", type: "pkcs8" })
@@ -1418,6 +1429,7 @@ describe("the hook turns Codex's question tool down only where the tool's creden
     readonly env: () => Record<string, string>
     readonly config: () => unknown
     readonly files?: () => Promise<unknown>
+    readonly shell?: () => Record<string, string>
   }
 
   const setups: [string, boolean, Setup][] = [
@@ -1523,6 +1535,48 @@ describe("the hook turns Codex's question tool down only where the tool's creden
         config: onServer('!printf %s "$TOKEN_IN_SHELL"'),
       },
     ],
+    [
+      "Dispatch settings that only the hook's login shell exports",
+      false,
+      {
+        env: () => ({}),
+        shell: () => ({ DISPATCH_URL: dispatchUrl, DISPATCH_TOKEN: bearer }),
+        config: noDispatch,
+      },
+    ],
+    [
+      "a login shell that sets the server's Dispatch settings again and rewrites PATH",
+      true,
+      {
+        env: () => ({ DISPATCH_URL: dispatchUrl, DISPATCH_TOKEN: bearer }),
+        shell: () => ({
+          DISPATCH_URL: dispatchUrl,
+          DISPATCH_TOKEN: bearer,
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+        }),
+        config: noDispatch,
+      },
+    ],
+    [
+      "a token command that only the hook's login-shell PATH finds",
+      false,
+      {
+        env: () => ({}),
+        shell: () => ({ PATH: withBin() }),
+        config: onServer("!dispatch-token"),
+        files: tokenCommand,
+      },
+    ],
+    [
+      "a token command that the server's PATH finds and the hook's login-shell PATH does not",
+      true,
+      {
+        env: () => ({ PATH: withBin() }),
+        shell: () => ({ PATH: "/usr/local/bin:/usr/bin:/bin" }),
+        config: onServer("!dispatch-token"),
+        files: tokenCommand,
+      },
+    ],
   ]
 
   test.each(setups)(
@@ -1551,32 +1605,44 @@ describe("the hook turns Codex's question tool down only where the tool's creden
           PLUGIN_DATA: join(root, "plugin-data"),
         },
       })
-      const tool = await dispatchAnswer(server.client, ["whoami"]).finally(() => server.close())
-      const hook = Bun.spawn(
-        [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
-        {
-          cwd: work,
-          env: { ...session, PLUGIN_ROOT: pluginRoot, ...NO_TRANSPILER_CACHE },
-          stderr: "ignore",
-          stdin: new TextEncoder().encode(
-            JSON.stringify({
-              cwd: work,
-              hook_event_name: "PreToolUse",
-              session_id: CALLING_THREAD,
-              tool_name: "request_user_input_async",
-            }),
-          ),
-          stdout: "pipe",
-        },
-      )
-      const [decision, exitCode] = await Promise.all([
-        new Response(hook.stdout).text(),
-        hook.exited,
-      ])
+      let answers: [string, string, number]
+      try {
+        const tool = await dispatchAnswer(server.client, ["whoami"])
+        const hook = Bun.spawn(
+          [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
+          {
+            cwd: work,
+            env: {
+              ...session,
+              ...setup.shell?.(),
+              PLUGIN_DATA: join(root, "plugin-data"),
+              PLUGIN_ROOT: pluginRoot,
+              ...NO_TRANSPILER_CACHE,
+            },
+            stderr: "ignore",
+            stdin: new TextEncoder().encode(
+              JSON.stringify({
+                cwd: work,
+                hook_event_name: "PreToolUse",
+                session_id: CALLING_THREAD,
+                tool_name: "request_user_input_async",
+              }),
+            ),
+            stdout: "pipe",
+          },
+        )
+        answers = [
+          tool.text,
+          ...(await Promise.all([new Response(hook.stdout).text(), hook.exited])),
+        ]
+      } finally {
+        await server.close()
+      }
+      const [toolText, decision, exitCode] = answers
       expect(exitCode).toBe(0)
       expect({
         hookDenies: decision.includes('"permissionDecision":"deny"'),
-        toolWorks: tool.text.includes("[exit 0]"),
+        toolWorks: toolText.includes("[exit 0]"),
       }).toEqual({ hookDenies: works, toolWorks: works })
     },
     60_000,

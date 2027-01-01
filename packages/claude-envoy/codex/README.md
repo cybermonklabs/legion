@@ -81,7 +81,10 @@ While the `dispatch` tool has a Dispatch server and a credential that it can rea
 So the model asks the person in Dispatch and not in the Codex terminal, and asks in its reply only when `dispatch ask` cannot post the question.
 Where the `dispatch` tool says that Dispatch is off, Codex keeps the three tools.
 It also keeps them where the `dispatch` tool cannot read its credential or trade it at the secrets broker, and where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
-The hook reads the variables that Codex gives the plugin's server from its own environment, so a Dispatch setting that only the hook's login shell sets can turn the tools down while the `dispatch` tool says that Dispatch is off.
+The hook turns the tools down only while a plugin server of the same Codex process has recorded that it received the same `HOME`, and the same values of the variables in the plugin's `env_vars` list, as the hook.
+So Codex keeps the tools where the hook's login shell sets or changes one of those variables.
+It keeps them also where no plugin server of that Codex process has recorded this: before the server starts, and in a registered pod for a Codex other than the one in `CODEX_ENVOY_POD_REGISTRATION_PID`, whose server does not register.
+For `PATH`, `USER`, `TMPDIR`, `TEMP`, `TMP`, `LANG` and `LC_ALL` the hook uses the values that the server recorded, so a `!command` token finds the same programs as in the `dispatch` tool, whatever `PATH` the login shell sets.
 Until a person approves the hook, and while Codex runs with its hooks off, the tools still work beside Dispatch.
 
 ```bash

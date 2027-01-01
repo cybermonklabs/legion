@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import {
   closeSync,
   fchmodSync,
@@ -125,25 +126,42 @@ export function codexStandbyInstallRoot(
   return configuredValue(env["PLUGIN_ROOT"])
 }
 
-export function codexServerEnv(
+const CODEX_SERVER_SETTINGS = ["HOME", ...mcpServers.envoy.env_vars]
+
+const CODEX_SERVER_DEFAULTS = ["PATH", "USER", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL"]
+
+function picked(
   env: Readonly<Record<string, string | undefined>>,
+  names: readonly string[],
 ): Record<string, string> {
   const passed: Record<string, string> = {}
-  for (const name of [
-    "HOME",
-    "PATH",
-    "USER",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "LANG",
-    "LC_ALL",
-    ...mcpServers.envoy.env_vars,
-  ]) {
+  for (const name of names) {
     const value = env[name]
     if (value !== undefined) passed[name] = value
   }
   return passed
+}
+
+export function codexServerEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  defaults: Readonly<Record<string, string | undefined>> = env,
+): Record<string, string> {
+  return { ...picked(env, CODEX_SERVER_SETTINGS), ...picked(defaults, CODEX_SERVER_DEFAULTS) }
+}
+
+export interface CodexServerReceived {
+  readonly settings: string
+  readonly defaults: Readonly<Record<string, string>>
+}
+
+export function codexServerReceived(
+  env: Readonly<Record<string, string | undefined>>,
+): CodexServerReceived {
+  const settings = JSON.stringify(CODEX_SERVER_SETTINGS.map((name) => env[name] ?? null))
+  return {
+    settings: createHash("sha256").update(settings).digest("hex"),
+    defaults: picked(env, CODEX_SERVER_DEFAULTS),
+  }
 }
 
 export function spawnCodexEnvoyStandby(
