@@ -31,7 +31,7 @@ func Lost(ctx context.Context, k *Keep, change func()) ([]Difference, error) {
 
 // AgainstGraph gives the rows of a kind whose columns say something else than the graph.
 func AgainstGraph(ctx context.Context, k *Keep, db *pgx.Conn, kind Word) ([]Difference, error) {
-	differ, _, err := k.againstGraph(ctx, db, kind)
+	differ, _, err := k.againstGraph(ctx, db, kind, "public."+tableOf[kind], nil, nil)
 	return differ, err
 }
 
@@ -93,6 +93,6 @@ func MarksOf(m *Marks, raw string) []mark {
 
 // SharesIn gives the share of each pass in an hour, and the numbers that a limit judges beside it.
 func SharesIn(b *Beside, uses map[string]Use, long time.Duration) (map[string]float64, []Number) {
-	numbers, _, shares := b.numbers(nil, uses, long)
+	numbers, _, _, shares := b.numbers(nil, uses, long)
 	return shares, numbers
 }

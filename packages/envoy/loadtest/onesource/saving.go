@@ -3,6 +3,7 @@ package onesource
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -27,8 +28,11 @@ type Saving struct {
 	Rows    Rows
 	Read    int
 	Refused map[string]int
+	Failed  []Difference
 	Differ  []Difference
 }
+
+var hides = []Status{http.StatusForbidden, http.StatusNotFound, http.StatusGone}
 
 type row struct{ id, login, token string }
 
@@ -76,6 +80,7 @@ type saved struct {
 	facts facts
 	held  map[string]any
 	code  string
+	fault bool
 }
 
 // Save reads each row of the kind. It keeps the marks of those that keep names, or of all where it
@@ -105,6 +110,9 @@ func (s *Saver) Save(ctx context.Context, kind Word, keep Rows) (_ *Saving, err 
 				out.Read++
 			} else {
 				out.Refused[one.code]++
+			}
+			if one.fault {
+				out.Failed = append(out.Failed, Difference{kind, batch[i].id, []string{refusedField}})
 			}
 			if _, wanted := keep[batch[i].id]; keep == nil || wanted {
 				out.Rows[batch[i].id] = one.marks
@@ -154,7 +162,7 @@ func (s *Saver) one(ctx context.Context, kind Word, one row) (out saved, err err
 	answer, err := s.Client.Again(ctx, one.call(kind))
 	var no refused
 	if errors.As(err, &no) {
-		out.code = no.Error()
+		out.code, out.fault = no.Error(), !slices.Contains(hides, no.Status)
 		one, err := s.Marks.of(refusedField, out.code)
 		out.marks = []mark{one}
 		return out, err

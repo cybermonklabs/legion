@@ -43,18 +43,21 @@ type Loaded struct {
 }
 
 func minutesOf(clone string, files map[string][]byte) (minutes []Minute, others int, err error) {
+	var all Minutes
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		mine, unread := ReadMinutes(files[name])
 		switch {
 		case unread != nil:
 			err = unread
-		case mine.Clone != clone || clone == "":
+		case mine.Clone != clone:
 			others++
 		default:
-			minutes = append(minutes, mine.All...)
+			if all, unread = all.and(mine); unread != nil {
+				return nil, others, unread
+			}
 		}
 	}
-	return minutes, others, err
+	return all.All, others, err
 }
 
 // Minutes reads the minutes that a clone has up to now from the files *.json of the directory, and counts the files of other clones.

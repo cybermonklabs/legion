@@ -456,7 +456,7 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 			original = append(original, hour)
 		}
 		for _, n := range originalFirst.Numbers {
-			n.Value, _ = medianOf(original, n.Name, true)
+			n.Value = middleOf(original, n.Name, false).value
 			half.Original = append(half.Original, n)
 		}
 		return nil

@@ -89,6 +89,7 @@ type shownRows struct {
 	*onesource.Saver
 	conn           *pgx.Conn
 	answers, asked map[string]string
+	status         map[string]int
 }
 
 func withRows(t *testing.T) *shownRows {
@@ -107,6 +108,9 @@ func withRows(t *testing.T) *shownRows {
 		if by, only := s.asked[r.URL.Path]; !there || only && r.Header.Get("Authorization") != by {
 			w.WriteHeader(http.StatusNotFound)
 			answer = `{"code": "COMMENT_NOT_FOUND", "error": "a-planted-word"}`
+		} else if status := s.status[r.URL.Path]; status != 0 {
+			w.WriteHeader(status)
+			answer = `{"code": "A_CODE"}`
 		}
 		_, _ = w.Write([]byte(answer))
 	}))
@@ -226,6 +230,21 @@ func TestTheSecondSetNamesEachRowThatChanged(t *testing.T) {
 	}
 }
 
+func TestOnlyAnAnswerThatHidesARowIsNoFailureOfTheServer(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	for status, failed := range map[int]int{http.StatusForbidden: 0, http.StatusNotFound: 0, http.StatusGone: 0, http.StatusBadRequest: 1, http.StatusConflict: 1, http.StatusUnprocessableEntity: 1} {
+		s.status = map[string]int{"/api/v1/comments/" + keptComment: status}
+		first, second := s.save(t, "comment", nil), s.save(t, "comment", nil)
+		if differ := s.Marks.Compare("comment", first.Rows, second.Rows); len(differ) != 0 || first.Read != 1 || first.Refused[fmt.Sprintf("HTTP %d A_CODE", status)] != 1 {
+			t.Errorf("HTTP %d: %d rows read, refused %v, differ %v", status, first.Read, first.Refused, differ)
+		}
+		if len(first.Failed) != failed || failed > 0 && first.Failed[0].ID != keptComment {
+			t.Errorf("HTTP %d: the server failed to show %+v; want %d rows", status, first.Failed, failed)
+		}
+	}
+}
+
 func TestARowWhoseAnswerCannotBeReadEndsTheSave(t *testing.T) {
 	t.Parallel()
 	s := withRows(t)
@@ -277,6 +296,19 @@ func TestTwoRowsOfFactsDifferInEachFactThatOneOfThemLacks(t *testing.T) {
 	a, b := map[string]string{"both": "1", "other": "1", "first": "1", "later": "1"}, map[string]string{"both": "1", "other": "2", "second": "1", "another": "1"}
 	if got, want := onesource.Apart(a, b, "later", "another"), []string{"first", "other", "second"}; !slices.Equal(got, want) {
 		t.Errorf("they differ in %q; want %q", got, want)
+	}
+}
+
+func TestAKeyOfAnAnswerThatNobodyKnowsIsLost(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: s.Log}, Saver: *s.Saver, Builds: []onesource.Build{"older", "head"}}
+	for more, want := range map[string]int{`{"more": "a-planted-word"}`: 1, `{"user": 4}`: 1, `{"more": null}`: 0, `{"more": []}`: 0} {
+		mustExec(t, s.conn, noRows+keptRows+`update asks set answer = answer || '`+more+`' where id = '`+keptAsk+`'`)
+		lost, err := onesource.Lost(context.Background(), k, func() {})
+		if err != nil || len(lost) != want || want > 0 && (lost[0].ID != keptAsk || !slices.Equal(lost[0].Fields, []string{"answer.(a key that this program does not know)"})) {
+			t.Errorf("an answer with %s: %+v, %v; want %d lost", more, lost, err, want)
+		}
 	}
 }
 

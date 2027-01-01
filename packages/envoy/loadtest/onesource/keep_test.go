@@ -16,6 +16,7 @@ func TestARunJudgesTheTwoSetsAndTheirControl(t *testing.T) {
 		another = "a row is another one after the migration"
 		none    = "the server showed no row of a kind"
 		apart   = "a fact by the server is another one than by the graph"
+		broken  = "the server failed to show a row, so nobody compared what it shows"
 	)
 	for _, c := range []struct {
 		name  string
@@ -39,6 +40,12 @@ func TestARunJudgesTheTwoSetsAndTheirControl(t *testing.T) {
 		{"a fact that the graph has otherwise", func(_ *onesource.Marks, _, second map[onesource.Word]*onesource.Saving) {
 			second["question"].Differ = []onesource.Difference{{Kind: "question", ID: keptAsk, Fields: []string{"state"}}}
 		}, []string{apart}, ""},
+		{"a row that the server of the older build failed to show", func(_ *onesource.Marks, first, _ map[onesource.Word]*onesource.Saving) {
+			first["comment"].Failed = []onesource.Difference{{Kind: "comment", ID: keptComment}}
+		}, []string{broken}, ""},
+		{"a row that the server of the head failed to show", func(_ *onesource.Marks, _, second map[onesource.Word]*onesource.Saving) {
+			second["comment"].Failed = []onesource.Difference{{Kind: "comment", ID: keptComment}}
+		}, []string{broken}, ""},
 	} {
 		m := onesource.NewMarks()
 		m.Names = map[string]bool{"comment": true, "ask": true, "author": true, "id": true, "state": true}

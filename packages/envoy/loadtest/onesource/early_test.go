@@ -107,10 +107,21 @@ func TestTheMinutesOfOneCloneAreReadFromItsFileAlone(t *testing.T) {
 	}
 	write("a.json", `{"instance": "clone-1", "points": [{"at": "2027-01-13T17:01:00Z", "utilization": 0.4, "cores": 12.8}]}`)
 	write("b.json", `{"instance": "clone-2", "points": [{"at": "2027-01-13T17:01:00Z", "utilization": 0.9}]}`)
-	write("c.json", `{"points": [{"at": "2027-01-13T17:01:00Z", "utilization": 0.9}]}`)
 	minutes, others, err := read("clone-1")
-	if len(minutes) != 1 || *minutes[0].Utilization != 0.4 || others != 2 || err != nil {
-		t.Errorf("the first clone has %d minutes beside %d other files, %v; want 1 beside 2", len(minutes), others, err)
+	if len(minutes) != 1 || *minutes[0].Utilization != 0.4 || others != 1 || err != nil {
+		t.Errorf("the first clone has %d minutes beside %d other files, %v; want 1 beside 1", len(minutes), others, err)
+	}
+	write("c.json", `{"points": [{"at": "2027-01-13T17:01:00Z", "utilization": 0.9}]}`)
+	if minutes, others, err = read("clone-1"); len(minutes) != 1 || others != 1 || err == nil || !strings.Contains(err.Error(), "does not name the clone") {
+		t.Errorf("a file that names no clone: %d minutes beside %d other files, %v; want it refused, and the minutes of the clone all the same", len(minutes), others, err)
+	}
+	write("c.json", `{"instance": "clone-1", "points": [{"at": "2027-01-13T17:01:00Z", "utilization": 0.9}]}`)
+	if minutes, _, err = read("clone-1"); len(minutes) != 0 || err == nil || !strings.Contains(err.Error(), "two shares") {
+		t.Errorf("two files with another share for one minute give %d minutes, %v; want none of them", len(minutes), err)
+	}
+	write("c.json", `{"instance": "clone-1", "points": [{"at": "2027-01-13T17:01:00Z", "utilization": 0.4001}]}`)
+	if minutes, _, err = read("clone-1"); len(minutes) != 1 || err != nil {
+		t.Errorf("two files with the same minute give %d minutes, %v; want it once", len(minutes), err)
 	}
 	write("d.json", "a-planted-word")
 	if minutes, _, err = read("clone-1"); len(minutes) != 1 || err == nil || strings.Contains(err.Error(), "planted") {

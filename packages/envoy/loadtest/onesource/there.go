@@ -65,6 +65,7 @@ const (
 	troubleFor    = 5 * time.Minute
 	troubleEvery  = 5 * time.Second
 	looksAtOnce   = 100
+	sharedLock    = "dispatch-loadtest-lock"
 )
 
 var neverCarried = []string{"DATABASE_URL", "DISPATCH_PPROF_PORT", "KUBERNETES_"}
@@ -83,6 +84,7 @@ type There struct {
 	Deferred     time.Duration
 	StillPublic  func(ctx context.Context, address, list string, until time.Time) error
 	LookEvery    time.Duration
+	Issue, UID   string
 
 	clone   clone
 	config  *pgx.ConnConfig
@@ -113,6 +115,9 @@ func (c Cluster) complete(needed []Build) error {
 		if !one.there {
 			return Refuse("-cluster-file lacks " + one.name)
 		}
+	}
+	if c.Lock == sharedLock {
+		return Refuse("-cluster-file names the lock that the runs of every issue share, so the program could not tell its own")
 	}
 	for _, build := range needed {
 		if image := c.Images[build]; image.Commit == "" || image.Image == "" {
@@ -399,43 +404,92 @@ func (t *There) serve(ctx context.Context, build Build) error {
 }
 
 func (t *There) up(ctx context.Context, build Build) error {
-	lost, err := t.locked(ctx)
-	if err != nil {
+	if err := t.clear(ctx); err != nil {
 		return err
-	}
-	if lost != "" {
-		t.Log.Say("taking down what an earlier pod left")
-		if err := t.call(ctx, "lost", t.filled(t.Lost, build, "{run}", lost)); err != nil {
-			return Fail("taking down what an earlier pod left", err)
-		}
 	}
 	t.started = true
 	if err := t.call(ctx, "up", t.filled(t.Up, build)); err != nil {
 		return Fail("starting the run's pods", err)
 	}
-	if t.run, err = t.locked(ctx); err == nil && t.run == "" {
+	held, err := t.locked(ctx)
+	if t.run = held.Run; err == nil && t.run == "" {
 		err = Refuse("the run has no lock, so nobody knows its name")
 	}
 	return err
 }
 
-func (t *There) locked(ctx context.Context) (string, error) {
+type lock struct {
+	Run   string `json:"run"`
+	Issue string `json:"issue"`
+	Pod   string `json:"holder-pod"`
+	UID   string `json:"holder-uid"`
+}
+
+func (t *There) locked(ctx context.Context) (lock, error) {
 	raw, err := t.got(ctx, "get", "configmap", t.Lock, "-o", "json")
 	if notThere(err) {
-		return "", nil
+		return lock{}, nil
 	}
-	var lock struct {
-		Data struct {
-			Run string `json:"run"`
-		} `json:"data"`
+	var object struct {
+		Data lock `json:"data"`
 	}
 	if err == nil {
-		err = json.Unmarshal(raw, &lock)
+		err = json.Unmarshal(raw, &object)
 	}
 	if err != nil {
-		return "", Fail("the lock of the run", err)
+		return lock{}, Fail("the lock of the run", err)
 	}
-	return lock.Data.Run, nil
+	return object.Data, nil
+}
+
+func (t *There) runs(ctx context.Context, held lock) (bool, error) {
+	raw, err := t.got(ctx, "get", "pod", held.Pod, "-o", "json")
+	if notThere(err) {
+		return false, nil
+	}
+	var pod struct {
+		Metadata struct {
+			UID     string     `json:"uid"`
+			Deleted *time.Time `json:"deletionTimestamp"`
+		} `json:"metadata"`
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &pod)
+	}
+	if err != nil {
+		return false, Fail("the pod that holds the lock of the run", err)
+	}
+	return pod.Metadata.UID == held.UID && pod.Metadata.Deleted == nil && pod.Status.Phase != "Succeeded" && pod.Status.Phase != "Failed", nil
+}
+
+func (t *There) clear(ctx context.Context) error {
+	held, err := t.locked(ctx)
+	if err != nil || held == (lock{}) {
+		return err
+	}
+	holder := []Field{ID("issue", held.Issue), Name("run", nameOf(held.Run)), Name("pod", nameOf(held.Pod))}
+	if t.Issue == "" || held.Issue != t.Issue {
+		t.Log.Say("the lock names a run of another issue", holder...)
+		return Refuse("the lock names a run of another issue, which stays as it is")
+	}
+	if t.UID == "" || held.UID != t.UID {
+		running, err := t.runs(ctx, held)
+		if err != nil {
+			return err
+		}
+		if running {
+			t.Log.Say("the pod that holds the lock still runs", holder...)
+			return Refuse("the pod that holds the lock still runs, so its run stays as it is")
+		}
+	}
+	t.Log.Say("taking down what an earlier pod left", holder...)
+	if err := t.call(context.WithoutCancel(ctx), "lost", t.filled(t.Lost, "", "{run}", held.Run)); err != nil {
+		return Fail("taking down what an earlier pod left", err)
+	}
+	return nil
 }
 
 func (t *There) pods(ctx context.Context, which string) ([]string, error) {
@@ -847,11 +901,7 @@ func (t *There) Down(ctx context.Context) error {
 		if t.run != "" {
 			return nil
 		}
-		lost, err := t.locked(ctx)
-		if err != nil || lost == "" {
-			return err
-		}
-		return t.call(context.WithoutCancel(ctx), "lost", t.filled(t.Lost, "", "{run}", lost))
+		return t.clear(ctx)
 	}
 	t.started, t.serving = false, false
 	return t.call(context.WithoutCancel(ctx), "down", t.filled(t.Cluster.Down, ""))

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -16,6 +17,7 @@ const (
 	processorsP95           = "p95 of the minutes of " + theProcessors
 	processorsP95Limit      = 0.65
 	processorsMaxLimit      = 0.85
+	sameShare               = 0.005
 	processorsMax           = "the highest minute of " + theProcessors
 	byRepeats          Word = "the original build misses this limit too, and only the longer course repeats its hours"
 )
@@ -26,7 +28,7 @@ type Minute struct {
 	Utilization *float64  `json:"utilization"`
 }
 
-// Minutes are those of one clone, which has no name where its file gives none.
+// Minutes are those of one clone.
 type Minutes struct {
 	Clone string
 	All   []Minute
@@ -49,8 +51,10 @@ func ReadMinutes(raw []byte) (Minutes, error) {
 	if len(file.Points) == 0 {
 		return Minutes{}, Refuse("the file with the minutes of a clone holds none")
 	}
-	slices.SortFunc(file.Points, func(a, b Minute) int { return a.At.Compare(b.At) })
-	return Minutes{file.Instance, file.Points}, nil
+	if file.Instance == "" {
+		return Minutes{}, Refuse("the file with the minutes of a clone does not name the clone")
+	}
+	return Minutes{Clone: file.Instance}.and(Minutes{file.Instance, file.Points})
 }
 
 // Gap is a time in an hour for which no minute of the processors is known.
@@ -206,15 +210,17 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 }
 
 func (m Minutes) and(more Minutes) (Minutes, error) {
-	if len(m.All) == 0 {
-		return more, nil
-	}
-	if m.Clone != more.Clone {
+	if m.Clone != "" && m.Clone != more.Clone {
 		return Minutes{}, Refuse("two files with the minutes of one half name another clone")
 	}
 	all := slices.Concat(m.All, more.All)
 	slices.SortStableFunc(all, func(a, b Minute) int { return a.At.Compare(b.At) })
-	return Minutes{m.Clone, all}, nil
+	for i := 1; i < len(all); i++ {
+		if all[i].At.Equal(all[i-1].At) && math.Abs(*all[i].Utilization-*all[i-1].Utilization) > sameShare {
+			return Minutes{}, Refuse("one minute of a clone has two shares of the processors")
+		}
+	}
+	return Minutes{more.Clone, slices.CompactFunc(all, func(a, b Minute) bool { return a.At.Equal(b.At) })}, nil
 }
 
 func placeOf(half Word, build Build, place int) string {
@@ -237,7 +243,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			if !known {
 				return nil, Refuse("the logs lack an hour that counts")
 			}
-			if minutes.Clone != "" && minutes.Clone != hour.clone {
+			if len(minutes.All) > 0 && (minutes.Clone == "" || minutes.Clone != hour.clone) {
 				return nil, Refuse("the minutes are those of another clone than the hours of the log")
 			}
 			log.gaps(half, Word(build), place, hour.use(minutes.All))
@@ -276,7 +282,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		var known bool
 		v.Original, known = original[0].value(v.Number)
 		switch {
-		case !known && v.Pass:
+		case v.Pass && (!known || original[0].holes):
 			v.Pass, v.By = false, byNothing
 		case !v.Pass && v.By != byNothing && v.Original > v.Limit:
 			v.By = byRepeats

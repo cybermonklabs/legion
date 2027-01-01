@@ -298,7 +298,7 @@ func share(times []float64, of float64) float64 {
 	return times[min(len(times), int(math.Ceil(of*float64(len(times)))))-1]
 }
 
-func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) (numbers []Number, middle, shares map[string]float64) {
+func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) (numbers []Number, unread []string, middle, shares map[string]float64) {
 	times := map[string][]float64{}
 	for _, one := range all {
 		if !one.out {
@@ -310,18 +310,20 @@ func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) 
 		name := string(pace.Name)
 		mine := times[name]
 		slices.Sort(mine)
+		if len(mine) > 0 {
+			middle[name] = share(mine, 0.5)
+		}
 		for _, n := range []struct {
 			word  string
 			of    float64
 			limit float64
 		}{{"p95 of ", 0.95, pace.Limits.P95}, {"p99 of ", 0.99, pace.Limits.P99}} {
-			value := share(mine, n.of)
 			if len(mine) == 0 {
-				value = milliseconds(requestWithin)
+				unread = append(unread, n.word+name)
+				continue
 			}
-			numbers = append(numbers, Number{Name: n.word + name, Subject: name, Limit: n.limit, Value: value, Requests: int64(len(mine))})
+			numbers = append(numbers, Number{Name: n.word + name, Subject: name, Limit: n.limit, Value: share(mine, n.of), Requests: int64(len(mine))})
 		}
-		middle[name] = share(mine, 0.5)
 	}
 	for _, pass := range b.Passes {
 		var used Use
@@ -330,7 +332,7 @@ func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) 
 		}
 		shares[pass] = used.ExecMs / milliseconds(long) / b.Processors
 	}
-	return numbers, middle, shares
+	return numbers, unread, middle, shares
 }
 
 func (b *Beside) sum(hour *Hour, fives []Five, seen *samples) {
@@ -352,7 +354,7 @@ func (b *Beside) sum(hour *Hour, fives []Five, seen *samples) {
 				}
 			}
 		}
-		five.Numbers, _, _ = b.numbers(mine, five.Uses, five.To.Sub(five.From))
+		five.Numbers, _, _, _ = b.numbers(mine, five.Uses, five.To.Sub(five.From))
 		for _, n := range five.Numbers {
 			hour.Fives[n.Name] = append(hour.Fives[n.Name], n.Value)
 		}
@@ -386,7 +388,7 @@ func (b *Beside) sum(hour *Hour, fives []Five, seen *samples) {
 			counted = append(counted, one)
 		}
 	}
-	hour.Numbers, hour.Middle, hour.Shares = b.numbers(counted, uses, hour.To.Sub(hour.From))
+	hour.Numbers, hour.Unread, hour.Middle, hour.Shares = b.numbers(counted, uses, hour.To.Sub(hour.From))
 	for _, all := range plans {
 		slices.Sort(all)
 	}

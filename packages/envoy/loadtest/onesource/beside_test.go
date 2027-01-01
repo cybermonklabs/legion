@@ -68,6 +68,9 @@ func TestAnHourGivesTheTimesOfEachRequestThatFellDueInIt(t *testing.T) {
 			}
 			return time.Millisecond, nil
 		}))
+	b.Paces = append(b.Paces, onesource.Pace{Name: "never", Every: 2 * time.Second, Limits: onesource.Limits{P95: 300, P99: 1000}, Ready: func(context.Context) (onesource.Timed, error) {
+		return nil, onesource.ErrLeftOut
+	}})
 	b.Journal = &journal
 	marks := 0
 	b.Mark = func(context.Context) error { marks++; return nil }
@@ -87,6 +90,9 @@ func TestAnHourGivesTheTimesOfEachRequestThatFellDueInIt(t *testing.T) {
 		}
 		if n := numberOf(t, hour.Numbers, "p95 of breaks"); !n.Missed() || n.Requests != 50 {
 			t.Errorf("a request in three failed, and the p95 is %+v; want a missed limit over 50 requests, without the 16 that were left out", n)
+		}
+		if slices.ContainsFunc(hour.Numbers, func(n onesource.Number) bool { return n.Subject == "never" }) || !slices.Equal(hour.Unread, []string{"p95 of never", "p99 of never"}) {
+			t.Errorf("a list that no request of the hour read has to stand among those without a number, and there are %q", hour.Unread)
 		}
 		if marks != 2 || len(hour.Fives["p95 of even"]) != 2 {
 			t.Errorf("%d marks and %d records; want 2 of each, the last one with the minute that is left", marks, len(hour.Fives["p95 of even"]))

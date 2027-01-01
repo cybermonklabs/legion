@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var tables = []string{"comments", "asks", "ask_followers", runsTable, queueTable, "graph_nodes", "graph_tuples"}
+var tables = []string{"comments", "asks", "ask_followers", runsTable, "going_events", queueTable, "graph_nodes", "graph_tuples"}
 
 func connect(ctx context.Context, config *pgx.ConnConfig) (*pgx.Conn, error) {
 	db, err := pgx.ConnectConfig(ctx, config)

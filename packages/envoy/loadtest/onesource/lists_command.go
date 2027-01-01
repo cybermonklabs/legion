@@ -280,7 +280,7 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 	}
 	there := &There{
 		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Warm: in.warm, Hourly: in.hour,
-		LoadWithin: in.ready, Deferred: in.deferred, StillPublic: also.StillPublic,
+		LoadWithin: in.ready, Deferred: in.deferred, StillPublic: also.StillPublic, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 	}
 	if there.Unknown, err = in.known(); err != nil {
 		return nil, err
@@ -293,7 +293,13 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 	if in.masked && (there.MachineKey == "" || in.expected.Machine == "" || in.expected.SharedBuffers == 0 || in.expected.CacheSize == 0) {
 		return nil, Refuse("masked clones need -expect-machine, -expect-shared-buffers, -expect-effective-cache-size and machine_key in -cluster-file")
 	}
-	return there, there.complete(in.needed())
+	if err := there.complete(in.needed()); err != nil {
+		return nil, err
+	}
+	if there.Issue == "" || there.UID == "" {
+		return nil, Refuse("-cluster-file needs LEGION_ISSUE and POD_UID, by which the program knows its own runs")
+	}
+	return there, nil
 }
 
 func stepHours(all []string) (map[Word]float64, error) {

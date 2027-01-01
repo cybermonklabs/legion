@@ -27,6 +27,10 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 	const (
 		moved   = "a column of a row is another one after the migration"
 		against = "a column of a row says something else than the graph"
+		unseen  = "the migration deletes values that nobody compares"
+		lost    = "a value of a deleted column is not in the graph"
+		made    = "alter table asks rename column created_at to gone"
+		again   = "alter table asks rename column gone to created_at"
 	)
 	s := withRows(t)
 	for _, c := range []struct {
@@ -34,7 +38,14 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 		want         []string
 		named        []string
 	}{
-		{"alter table comments add column more text default 'a-planted-word'; alter table asks drop column urgency", "alter table comments drop column more; alter table asks add column urgency text not null default 'planted'", nil, nil},
+		{"alter table comments add column more text default 'a-planted-word'", "alter table comments drop column more", nil, nil},
+		{"alter table asks drop column urgency", "alter table asks add column urgency text not null default 'planted'", []string{unseen}, []string{`"column":"urgency","compared":"nothing","rows_with_a_value":2`}},
+		{"alter table asks drop column urgency, add column another text", "alter table asks drop column another, add column urgency text", []string{unseen}, nil},
+		{"alter table asks drop column urgency", "alter table asks add column urgency text not null default 'planted'", nil, []string{`"column":"urgency","compared":"nothing","rows_with_a_value":0`}},
+		{"alter table going_request_posts rename to other_posts", "alter table other_posts rename to going_request_posts", []string{unseen}, []string{`"table":"going_request_posts"`}},
+		{made, again, nil, []string{`"column":"created_at","compared":"its values from before the migration, with the graph"`}},
+		{made + `; update graph_nodes set made_at = made_at + interval '1 microsecond' where id = '` + keptAsk + `'`, again, []string{lost}, []string{keptAsk, `"field":"created_at"`}},
+		{made + `; update graph_nodes set made_at = made_at + interval '1 microsecond' where id = '` + openAsk + `'`, again, nil, nil},
 		{"delete from graph_tuples where kind = 'answer_act'", "", nil, nil},
 		{`update comments set body = 'planted' where id = '` + otherComment + `'`, "", []string{moved}, []string{otherComment, `"body"`}},
 		{`update asks set state = 'open', answer = null where id = '` + keptAsk + `'`, "", []string{moved, against}, []string{keptAsk, `"state"`}},
@@ -82,6 +93,20 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 		if strings.Contains(log.String(), "planted") {
 			t.Errorf("%s: the log holds a text of a row: %s", c.change, log.String())
 		}
+	}
+}
+
+func TestARunWithoutShortAnswersSaysThatAnotherRunComparesTheirColumns(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	mustExec(t, s.conn, shortRows)
+	var log bytes.Buffer
+	k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: onesource.NewLog(&log, time.Now)}, Saver: *s.Saver, Builds: []onesource.Build{"older", "head"}}
+	wrong, err := onesource.TablesOf(context.Background(), k, nil, func() {
+		mustExec(t, s.conn, "alter table going_requests rename column words to other; alter table going_requests rename column author to another; alter table going_events rename to other_events")
+	})
+	if err != nil || len(wrong) != 0 || strings.Count(log.String(), `"compared":"nothing in this run: a run with -short-answers compares it"`) != 7 {
+		t.Errorf("%q, %v; want no fault, and a word for each of the 7 columns:\n%s", wrong, err, log.String())
 	}
 }
 

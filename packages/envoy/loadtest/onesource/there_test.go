@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,6 +80,7 @@ down) rm -f "$F/up" "$F/configmap/lock" ;;
 esac
 `
 	publicList = `{"data": {"public-projects.json": "{}"}}`
+	lostLock   = `{"data": {"run": "a-lost-run", "issue": "TEST-1", "holder-pod": "a-pod", "holder-uid": "a-uid"}}`
 )
 
 type cluster struct {
@@ -133,7 +136,7 @@ func inCluster(t *testing.T) *cluster {
 	log := onesource.NewLog(c.out, time.Now)
 	c.There = &onesource.There{
 		Log: log, Out: c.out, Dir: filepath.Join(dir, "logs"), Deferred: 50 * time.Millisecond, Expected: onesource.Expected{Bare: true}, LookEvery: time.Millisecond,
-		StillPublic: func(context.Context, string, string, time.Time) error { return nil },
+		StillPublic: func(context.Context, string, string, time.Time) error { return nil }, Issue: "TEST-1", UID: "this-pod",
 		Cluster: onesource.Cluster{
 			Script: []string{filepath.Join(dir, "cluster.sh")}, Kubectl: []string{filepath.Join(dir, "kubectl")}, Namespace: "somewhere", Lock: "lock",
 			Secrets: [2]string{"first-clone", "second-clone"}, Database: config.Database, SSLMode: "disable", Public: "public", Result: "result",
@@ -147,7 +150,7 @@ func inCluster(t *testing.T) *cluster {
 		},
 	}
 	for name, content := range map[string]string{
-		"kubectl": fakeKubectl, "cluster.sh": fakeCluster, "logs/none": "", "configmap/public": publicList, "configmap/lock": `{"data": {"run": "a-lost-run"}}`,
+		"kubectl": fakeKubectl, "cluster.sh": fakeCluster, "logs/none": "", "configmap/public": publicList, "configmap/lock": lostLock,
 		"secret/first-clone": secretOf(t, config, ""), "secret/second-clone": secretOf(t, config, "user"), "root/log": "", "verbs": "", "report": judgeReport,
 		"root/usr/local/bin/envoy-dispatch": "#!/bin/sh\necho \"versions: schema_migrations records 3 versions: 3 record what this build records of their file, 0 refuse\"\n", "root/var/run/secrets/chat/token": "a-planted-word",
 		"root/environ":                "A=1\x00EMBEDDER_KEY=k\x00KUBERNETES_PORT=1\x00CERTS=/var/run/certs:/var/run/none\x00KEY=/var/run/secrets/chat/token\x00",
@@ -374,6 +377,88 @@ func TestTheServersOfALostPodAreTakenDownBeforeTheNextCloneIsThere(t *testing.T)
 	}
 	if err := c.Down(ctx); err != nil || strings.Count(c.read(t, "verbs"), "\n") != 1 {
 		t.Errorf("without a lock there is nothing to end: %v, %q", err, c.read(t, "verbs"))
+	}
+}
+
+func TestOnlyARunOfThisIssueWhosePodHasEndedIsTakenDown(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer stop()
+	c := inCluster(t)
+	if _, err := c.Clone(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	pod := func(uid, more, phase string) string {
+		return fmt.Sprintf(`{"metadata": {"uid": %q%s}, "status": {"phase": %q}}`, uid, more, phase)
+	}
+	running := pod("a-uid", "", "Running")
+	for _, one := range []struct{ name, lock, pod, says string }{
+		{"another issue's run", strings.Replace(lostLock, "TEST-1", "TEST-2", 1), pod("another", "", "Running"), "a run of another issue"},
+		{"a run of nobody", `{"data": {"run": "a-lost-run"}}`, pod("another", "", "Running"), "a run of another issue"},
+		{"a run whose pod runs", lostLock, running, "still runs"},
+		{"a run whose pod waits for a machine", lostLock, pod("a-uid", "", "Pending"), "still runs"},
+		{"a pod that nobody can read", lostLock, "Forbidden\n", "the pod that holds the lock"},
+		{"this pod's own run", strings.Replace(lostLock, "a-uid", "this-pod", 1), pod("this-pod", "", "Running"), ""},
+		{"a pod that ended", lostLock, pod("a-uid", "", "Failed"), ""},
+		{"a pod that came to its end", lostLock, pod("a-uid", "", "Succeeded"), ""},
+		{"a pod that somebody deletes", lostLock, pod("a-uid", `, "deletionTimestamp": "2027-01-01T00:00:00Z"`, "Running"), ""},
+		{"a pod that has another one's name", lostLock, pod("another", "", "Running"), ""},
+	} {
+		c.write(t, "verbs", "")
+		c.write(t, "configmap/lock", one.lock)
+		c.write(t, "pod/a-pod", one.pod)
+		ended := c.Down(ctx)
+		if one.says == "" {
+			if got := c.read(t, "verbs"); ended != nil || got != "down --run a-lost-run\n" {
+				t.Errorf("%s: %v, and the commands are %q; want its end", one.name, ended, got)
+			}
+			continue
+		}
+		for which, err := range map[string]error{"the end": ended, "the start": c.Serve(ctx)} {
+			if err == nil || !strings.Contains(err.Error(), one.says) {
+				t.Errorf("%s, %s: %v; want %q", one.name, which, err, one.says)
+			}
+		}
+		if got := c.read(t, "verbs"); got != "" {
+			t.Errorf("%s: the program ran %q; want nothing", one.name, got)
+		}
+	}
+	if out := c.out.String(); !strings.Contains(out, `"issue":"TEST-2","run":"a-lost-run","pod":"a-pod"`) {
+		t.Errorf("the log does not name the holder of the lock:\n%s", out)
+	}
+}
+
+// Not parallel: it sets the environment.
+func TestARunInTheClusterNeedsALockAndAnIssueOfItsOwn(t *testing.T) {
+	dir := t.TempDir()
+	of := func(lock string) string {
+		one, images := []string{"one"}, map[onesource.Build]struct{ Commit, Image string }{}
+		for _, build := range []onesource.Build{onesource.Original, onesource.BeforeThem, onesource.Fill, onesource.Graph} {
+			images[build] = struct{ Commit, Image string }{"aaa", "image"}
+		}
+		raw, err := json.Marshal(onesource.Cluster{
+			Script: one, Kubectl: one, Namespace: "a", Lock: lock, Lost: one, Secrets: [2]string{"a", "b"}, Database: "a", SSLMode: "a", Public: "a", Result: "a", Up: one, Start: one,
+			Load: one, Roll: one, Down: one, API: "a", Worker: "a", Server: "a", Window: "a", Judge: one, Report: "a", Attend: one, Work: "/work", Images: images,
+		})
+		path := filepath.Join(dir, lock)
+		if err := errors.Join(err, os.WriteFile(path, raw, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, one := range []struct{ issue, uid, lock, says string }{
+		{"TEST-1", "a-uid", "dispatch-loadtest-lock", "the lock that the runs of every issue share"},
+		{"", "a-uid", "own-dispatch-loadtest-lock", "needs LEGION_ISSUE and POD_UID"},
+		{"TEST-1", "", "own-dispatch-loadtest-lock", "needs LEGION_ISSUE and POD_UID"},
+	} {
+		t.Setenv("LEGION_ISSUE", one.issue)
+		t.Setenv("POD_UID", one.uid)
+		fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
+		err := onesource.RunLists(context.Background(), fs, func(fs *flag.FlagSet, args []string) error { return fs.Parse(args) }, onesource.Also{},
+			[]string{"-dir", dir, "-skip-deletion", "-cluster-file", of(one.lock)}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), one.says) {
+			t.Errorf("issue %q, pod %q, lock %q: %v; want %q", one.issue, one.uid, one.lock, err, one.says)
+		}
 	}
 }
 

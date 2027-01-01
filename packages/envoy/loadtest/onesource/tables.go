@@ -84,12 +84,123 @@ func (k *Keep) each(ctx context.Context, what Word, statements []string) error {
 	})
 }
 
+const thereNow = `from pg_class c join pg_attribute a on a.attrelid = c.oid
+	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition and a.attnum > 0 and not a.attisdropped`
+
+func (k *Keep) countColumns(ctx context.Context, db *pgx.Conn) error {
+	tables := map[string]bool{}
+	for _, one := range copies() {
+		tables[one.table] = true
+	}
+	for _, table := range tableOf {
+		tables[table] = true
+	}
+	for table := range tables {
+		columns, err := columnsOf(ctx, db, "public."+table)
+		if err != nil {
+			return err
+		}
+		if len(columns) == 0 {
+			continue
+		}
+		var counts []string
+		for _, column := range columns {
+			counts = append(counts, "count("+pgx.Identifier{column}.Sanitize()+")")
+		}
+		if _, err := db.Exec(ctx, `update `+keptIn+`.columns k set filled = n.filled
+			from (select unnest($2::text[]) as name, unnest((select array[`+strings.Join(counts, ", ")+`] from public.`+table+`)) as filled) n
+			where k.table_name = $1 and k.column_name = n.name`, table, columns); err != nil {
+			return Fail("the number of the values in each column", err)
+		}
+	}
+	return nil
+}
+
 func (k *Keep) copyTables(ctx context.Context) error {
-	statements := []string{"drop schema if exists " + keptIn + " cascade", "create schema " + keptIn}
+	statements := []string{
+		"drop schema if exists " + keptIn + " cascade", "create schema " + keptIn,
+		"create table " + keptIn + ".columns as select c.relname::text as table_name, a.attname::text as column_name, null::bigint as filled " + thereNow,
+	}
 	for _, kind := range k.kinds() {
 		statements = append(statements, "create table "+keptIn+"."+tableOf[kind]+" as table public."+tableOf[kind])
 	}
-	return k.each(ctx, "a copy of the tables before the migration", statements)
+	if err := k.each(ctx, "a copy of the tables before the migration", statements); err != nil {
+		return err
+	}
+	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error { return k.countColumns(ctx, db) })
+}
+
+type goneColumn struct {
+	table, column string
+	filled        *int64
+}
+
+const (
+	goneCompared Word = "its values from before the migration, with the graph"
+	goneShort    Word = "nothing in this run: a run with -short-answers compares it"
+	goneUnseen   Word = "nothing"
+)
+
+func (k *Keep) goneWith(one goneColumn) (Word, Word) {
+	for _, copied := range copies() {
+		switch {
+		case !copied.covers(one.table, one.column):
+		case slices.Contains(k.kinds(), copied.kind):
+			return goneCompared, ""
+		default:
+			return goneShort, ""
+		}
+	}
+	for kind, table := range tableOf {
+		switch {
+		case table != one.table || len(factsIn[kind][one.column]) == 0:
+		case slices.Contains(k.kinds(), kind):
+			return goneCompared, kind
+		default:
+			return goneShort, ""
+		}
+	}
+	return goneUnseen, ""
+}
+
+func (k *Keep) gone(ctx context.Context, db *pgx.Conn, v *verdict, changed []string) error {
+	rows, err := db.Query(ctx, `select table_name, column_name, filled from `+keptIn+`.columns
+		where (table_name, column_name) not in (select c.relname::text, a.attname::text `+thereNow+`) order by 1, 2`)
+	if err != nil {
+		return Fail("the columns that the migration deletes", err)
+	}
+	all, err := pgx.CollectRows(rows, func(from pgx.CollectableRow) (one goneColumn, err error) {
+		return one, from.Scan(&one.table, &one.column, &one.filled)
+	})
+	if err != nil {
+		return Fail("the columns that the migration deletes", err)
+	}
+	facts, unseen := map[Word][]string{}, false
+	for _, one := range all {
+		with, kind := k.goneWith(one)
+		if kind != "" {
+			facts[kind] = append(facts[kind], factsIn[kind][one.column]...)
+		}
+		fields := []Field{Name("table", Word(one.table)), Name("column", Word(one.column)), Name("compared", with)}
+		if one.filled != nil {
+			fields = append(fields, Count("rows_with_a_value", *one.filled))
+		}
+		k.Log.Say("the migration deletes a column", fields...)
+		unseen = unseen || with == goneUnseen && (one.filled == nil || *one.filled > 0)
+	}
+	v.want(!unseen, "the migration deletes values that nobody compares")
+	for _, kind := range k.kinds() {
+		if len(facts[kind]) == 0 {
+			continue
+		}
+		faults, read, err := k.againstGraph(ctx, db, kind, keptIn+"."+tableOf[kind], lacking(comparedFacts, facts[kind]), changed)
+		if err != nil {
+			return err
+		}
+		k.differences("deleted columns as they were before the migration, against the graph", kind, k.Builds[len(k.Builds)-1], read, faults)
+		v.want(len(faults) == 0, "a value of a deleted column is not in the graph")
+	}
+	return nil
 }
 
 func columnsOf(ctx context.Context, db *pgx.Conn, table string) ([]string, error) {
@@ -133,9 +244,7 @@ func (k *Keep) moved(ctx context.Context, db *pgx.Conn, kind Word, changed []str
 	return differ, nil
 }
 
-const heldByRow = `select r.id::text, (%s)::text from public.%s r where r.id = any($1::uuid[])`
-
-func rowAs(kind Word, followers bool) string {
+func rowAs(kind Word, from string, followers bool) string {
 	list := `'[]'::jsonb`
 	if followers {
 		list = `(select coalesce(jsonb_agg(f), '[]') from public.` + followersOf + ` f where f.ask_id = r.id)`
@@ -147,7 +256,7 @@ func rowAs(kind Word, followers bool) string {
 		aQueuedRun:   `to_jsonb(r) || jsonb_build_object('conversation_id', coalesce(r.conversation_id, r.id))`,
 		aShortAnswer: `to_jsonb(r)`,
 	}[kind]
-	return strings.NewReplacer("%s)::text", object+")::text", "public.%s", "public."+tableOf[kind]).Replace(heldByRow)
+	return `select r.id::text, (` + object + `)::text from ` + from + ` r where r.id = any($1::uuid[])`
 }
 
 func inRow(kind Word, held map[string]any, documents map[string]string) facts {
@@ -186,12 +295,12 @@ func (g *graphItem) columns(kind Word) facts {
 	return g.stated(kind)
 }
 
-func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word) (differ []Difference, read int, err error) {
-	there, err := columnsOf(ctx, db, "public."+tableOf[kind])
+func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word, from string, apartFrom, leftOut []string) (differ []Difference, read int, err error) {
+	there, err := columnsOf(ctx, db, from)
 	if err != nil {
 		return nil, 0, err
 	}
-	without := slices.Clone(k.Saver.Later)
+	without := slices.Concat(k.Saver.Later, apartFrom)
 	for name, all := range factsIn[kind] {
 		if !slices.Contains(there, name) {
 			without = append(without, all...)
@@ -204,11 +313,11 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word) (diffe
 	if len(follows) == 0 {
 		without = append(without, factFollowers)
 	}
-	ids, err := column(ctx, db, `select id::text from public.`+tableOf[kind]+` order by id`)
+	ids, err := column(ctx, db, `select id::text from `+from+` where id::text <> all($1::text[]) order by id`, append(slices.Clone(leftOut), ""))
 	if err != nil {
 		return nil, 0, Fail("the ids of each "+kind, err)
 	}
-	statement := rowAs(kind, len(follows) > 0)
+	statement := rowAs(kind, from, len(follows) > 0)
 	for batch := range slices.Chunk(ids, k.Saver.Batch) {
 		rows, err := db.Query(ctx, statement, batch)
 		if err != nil {
@@ -264,14 +373,14 @@ func (k *Keep) tables(ctx context.Context, v *verdict, changed []string) error {
 			if err := k.tableControl(ctx, db, v, kind, changed, differ); err != nil {
 				return err
 			}
-			faults, read, err := k.againstGraph(ctx, db, kind)
+			faults, read, err := k.againstGraph(ctx, db, kind, "public."+tableOf[kind], nil, nil)
 			if err != nil {
 				return err
 			}
 			k.differences("rows of the table against the graph", kind, head, read, faults)
 			v.want(len(faults) == 0, "a column of a row says something else than the graph")
 		}
-		return nil
+		return k.gone(ctx, db, v, changed)
 	})
 }
 

@@ -15,6 +15,11 @@ type copied struct {
 	table, column string
 	statement     string
 	values        func(text string) []value
+	columns       []string
+}
+
+func (c copied) covers(table, column string) bool {
+	return c.table == table && (c.column == column || slices.Contains(c.columns, column))
 }
 
 type value struct{ fact, text string }
@@ -31,41 +36,44 @@ func copies() []copied {
 		return func(text string) []value { return []value{{fact, timeText(text)}} }
 	}
 	return []copied{
-		{aQuestion, "asks", "answer", `select id::text, answer::text from public.asks where answer is not null and answer <> 'null'`, answerValues},
+		{aQuestion, "asks", "answer", `select id::text, answer::text from public.asks where answer is not null and answer <> 'null'`, answerValues, nil},
 		{aQuestion, "asks", "resolution", `select id::text, resolution::text from public.asks where resolution is not null and resolution <> 'null'`, func(text string) []value {
 			return []value{{factResolution, resolutionText(object([]byte(text)))}}
-		}},
+		}, nil},
 		{aQuestion, "ask_followers", "", `select ask_id::text, ` + utc("since") + ` || ' ' || session_id from public.ask_followers`, func(text string) []value {
 			since, session, _ := strings.Cut(text, " ")
 			return []value{{factFollower, timeText(since) + " " + session}}
-		}},
-		{aShortAnswer, "going_requests", "words", `select id::text, words from public.going_requests where words is not null`, plain(factWords)},
-		{aShortAnswer, "going_requests", "created_at", `select id::text, ` + utc("created_at") + ` from public.going_requests where created_at is not null`, moment(factMade)},
-		{aShortAnswer, "going_requests", "ends_at", `select id::text, ` + utc("ends_at") + ` from public.going_requests where ends_at is not null`, moment(factEnds)},
-		{aShortAnswer, "going_requests", "card_person", `select id::text, card_person from public.going_requests where card_person is not null`, plain(factCard)},
+		}, []string{"ask_id", "session_id", "since"}},
+		{aShortAnswer, "going_requests", "words", `select id::text, words from public.going_requests where words is not null`, plain(factWords), nil},
+		{aShortAnswer, "going_requests", "created_at", `select id::text, ` + utc("created_at") + ` from public.going_requests where created_at is not null`, moment(factMade), nil},
+		{aShortAnswer, "going_requests", "ends_at", `select id::text, ` + utc("ends_at") + ` from public.going_requests where ends_at is not null`, moment(factEnds), nil},
+		{aShortAnswer, "going_requests", "card_person", `select id::text, card_person from public.going_requests where card_person is not null`, plain(factCard), nil},
 		{aShortAnswer, "going_events", "", `select request_id::text, sequence || ' ' || name || ' ' || data from public.going_events`, func(text string) []value {
 			parts := strings.SplitN(text, " ", 3)
 			return []value{{factPart, parts[0] + " " + parts[1] + " " + canonicalJSON([]byte(parts[2]))}}
-		}},
+		}, []string{"request_id", "sequence", "name", "data", "created_at"}},
 	}
 }
 
 func answerValues(text string) (out []value) {
-	answer := object([]byte(text))
-	if user, is := answer["user"].(string); is {
-		out = append(out, value{factAnswerer, lowered(user)})
-	}
-	if at, is := answer["at"].(string); is {
-		out = append(out, value{factAnswered, timeText(at)})
-	}
-	if said, is := answer["text"].(string); is {
-		out = append(out, value{factText, said})
-	}
-	if selected, is := answer["selected"].([]any); is && len(selected) > 0 {
-		out = append(out, value{factSelected, canonical(selected)})
-	}
-	if act, is := answer["act"].(map[string]any); is {
-		out = append(out, value{factAct, canonical(act)})
+	for key, held := range object([]byte(text)) {
+		said, is := held.(string)
+		all, several := held.([]any)
+		switch {
+		case held == nil || several && len(all) == 0:
+		case key == "user" && is:
+			out = append(out, value{factAnswerer, lowered(said)})
+		case key == "at" && is:
+			out = append(out, value{factAnswered, timeText(said)})
+		case key == "text" && is:
+			out = append(out, value{factText, said})
+		case key == "selected" && several:
+			out = append(out, value{factSelected, canonical(held)})
+		case key == "act":
+			out = append(out, value{factAct, canonical(held)})
+		default:
+			out = append(out, value{"answer." + unknownKey, canonical(held)})
+		}
 	}
 	return out
 }

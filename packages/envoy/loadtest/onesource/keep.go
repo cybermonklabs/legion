@@ -261,6 +261,7 @@ func (k *Keep) save(ctx context.Context, build Build, serving *Serving, acts *Ac
 		for _, code := range slices.Sorted(maps.Keys(saving.Refused)) {
 			k.Log.Say("the server shows some rows to nobody", Name("kind", kind), Name("answer", Word(code)), Count("rows", saving.Refused[code]))
 		}
+		k.differences("rows that the server failed to show", kind, build, len(saving.Rows), saving.Failed)
 		k.differences("rows against the graph", kind, build, saving.Read, saving.Differ)
 	}
 	return out, nil
@@ -378,6 +379,7 @@ func (k *Keep) judge(v *verdict, first, second map[Word]*Saving) {
 		v.want(first[kind].Read > 0, "the server showed no row of a kind")
 		v.want(len(differ) == 0, "a row is another one after the migration")
 		v.want(len(second[kind].Differ) == 0, "a fact by the server is another one than by the graph")
+		v.want(len(first[kind].Failed)+len(second[kind].Failed) == 0, "the server failed to show a row, so nobody compared what it shows")
 	}
 }
 

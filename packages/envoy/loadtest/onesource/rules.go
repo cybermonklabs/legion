@@ -110,19 +110,19 @@ type Verdict struct {
 }
 
 const (
-	byOneHour      Word = "one hour, within its limit"
-	byLaterHours   Word = "the median of the later hours against its limit"
-	byLastThree    Word = "a plan changed between the hours, so the median of the last three alone"
-	byOriginal     Word = "the original build misses this limit, so the medians of the first and the last three hours against the original build's"
-	byNothing      Word = "an hour gives no value for it"
-	byNobody       Word = "no hour measured it"
-	firstCold      Word = "the first hour was too long and only the reads from disk and the waits for locks differ"
-	firstPlan      Word = "the first hour was too long and ran another plan than a later one"
-	firstPages     Word = "the first hour was too long and read over a tenth more pages for each call"
-	firstWork      Word = "the first hour was too long and worked over a tenth longer for each call"
-	firstUnproven  Word = "the first hour was too long and no statement is known for it"
-	fiveMinutes         = 5
-	countedPerHalf      = 3
+	byOneHour     Word = "one hour, within its limit"
+	byLaterHours  Word = "the median of the later hours against its limit"
+	byLastThree   Word = "a plan changed between the hours, so the median of the last three alone"
+	byOriginal    Word = "the original build misses this limit, so the median of the later hours against the original build's"
+	byNothing     Word = "an hour gives no value for it"
+	byNobody      Word = "no hour measured it"
+	firstCold     Word = "the first hour was too long and only the reads from disk and the waits for locks differ"
+	firstPlan     Word = "the first hour was too long and ran another plan than a later one"
+	firstPages    Word = "the first hour was too long and read over a tenth more pages for each call"
+	firstWork     Word = "the first hour was too long and worked over a tenth longer for each call"
+	firstUnproven Word = "the first hour was too long and no statement is known for it"
+	fiveMinutes        = 5
+	lastHours          = 3
 )
 
 // JudgeShort judges the head on the short course, on which the original build kept every limit: by
@@ -142,11 +142,7 @@ func JudgeShort(original []Number, hours []Hour) []Verdict {
 		}
 		v := Verdict{Number: n.Name, Limit: n.Limit, Head: n.Value, By: byOneHour, Pass: !n.Missed()}
 		if len(later) > 0 {
-			value, whole := medianOf(later, n.Name, false)
-			v.Head, v.By, v.Pass = value, byLaterHours, whole && value <= n.Limit
-			if !whole {
-				v.By = byNothing
-			}
+			v = v.withMiddle(byLaterHours, middleOf(later, n.Name, true), func(value float64) bool { return value > n.Limit })
 			v = v.withFirst(n, n.Missed(), first, later)
 		}
 		out = append(out, v)
@@ -174,40 +170,24 @@ func JudgeLonger(originalFirst Hour, original, head []Hour) []Verdict {
 	all := slices.Concat(head, original, []Hour{originalFirst})
 	out := unmeasured(all, nil)
 	for _, n := range everyNumber(all, nil) {
-		before, wholeBefore := medianOf(original, n.Name, true)
-		all, whole := medianOf(counted, n.Name, false)
-		v := Verdict{Number: n.Name, Limit: n.Limit, Head: all, Original: before, Spread: spreadOf(original, n.Name)}
-		early, wholeEarly := medianOf(counted[:min(countedPerHalf, len(counted))], n.Name, false)
-		late, wholeLate := medianOf(counted[max(0, len(counted)-countedPerHalf):], n.Name, false)
-		changed := planChanged(counted, n.Subject)
-		missed := before > n.Limit
+		before, by, deciding := middleOf(original, n.Name, false), byLaterHours, counted
+		missed := before.value > n.Limit
+		switch {
+		case planChanged(counted, n.Subject):
+			by, deciding = byLastThree, counted[max(0, len(counted)-lastHours):]
+		case missed:
+			by = byOriginal
+		}
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before.value, Spread: spreadOf(original, n.Name)}
 		tooLong := func(value float64) bool {
 			if !missed {
 				return value > n.Limit
 			}
-			return value-before > v.Spread || value-before > tenth*before
+			return value-before.value > v.Spread || value-before.value > tenth*before.value
 		}
-		switch {
-		case !wholeBefore || changed && !wholeLate || !changed && !whole:
-			v.By = byNothing
-		case changed:
-			v.By, v.Head, v.Pass = byLastThree, late, !tooLong(late)
-		case missed:
-			if !wholeEarly {
-				early = late
-			}
-			if !wholeLate {
-				late = early
-			}
-			v.By, v.Head, v.Pass = byOriginal, min(early, late), !tooLong(early) || !tooLong(late)
-			if !v.Pass && !(wholeEarly && wholeLate) {
-				v.By = byNothing
-			}
-		default:
-			v.By, v.Pass = byLaterHours, !tooLong(all)
-		}
+		v = v.withMiddle(by, middleOf(deciding, n.Name, true), tooLong)
 		value, known := first.nearly(n.Name)
-		if !known {
+		if !before.whole || !known {
 			v.By, v.Pass = byNothing, false
 		}
 		v = v.withFirst(n, known && tooLong(value), first, counted)
@@ -221,6 +201,14 @@ func JudgeLonger(originalFirst Hour, original, head []Hour) []Verdict {
 		out = append(out, v)
 	}
 	return out
+}
+
+func (v Verdict) withMiddle(by Word, head middle, tooLong func(float64) bool) Verdict {
+	v.By, v.Head, v.Pass = by, head.value, head.whole && !tooLong(head.value)
+	if !head.whole && !tooLong(head.least) {
+		v.By = byNothing
+	}
+	return v
 }
 
 func (v Verdict) withFirst(n Number, tooLong bool, first Hour, later []Hour) Verdict {
@@ -300,31 +288,48 @@ func everyNumber(hours []Hour, others []Number) []Number {
 	return all
 }
 
-func medianOf(hours []Hour, name string, lower bool) (float64, bool) {
+type middle struct {
+	value, least float64
+	whole        bool
+}
+
+func middleOf(hours []Hour, name string, ours bool) middle {
 	var values []float64
+	complete := 0
 	for _, hour := range hours {
 		value, known := hour.value(name)
 		switch {
-		case hour.Broken != "":
-			return 0, false
-		case known:
-			values = append(values, value)
+		case hour.Broken != "" || !known && !hour.holes:
+			return middle{}
 		case !hour.holes:
-			return 0, false
+			complete++
+		case !known || !ours:
+			continue
+		}
+		values = append(values, value)
+	}
+	between := Median
+	if name == processorsP95 || name == processorsMax {
+		between = lowerMiddle
+		if ours {
+			between = upperMiddle
 		}
 	}
-	switch count := len(values); {
-	case count == 0 || 3*count < 2*len(hours):
-		return 0, false
-	case count == len(hours) || count%2 == 1:
-		return Median(values), true
-	default:
-		slices.Sort(values)
-		if lower {
-			return values[count/2-1], true
-		}
-		return values[count/2], true
+	return middle{
+		value: between(values), whole: complete > 0 && 3*complete >= 2*len(hours),
+		least: between(append(make([]float64, len(hours)-len(values)), values...)),
 	}
+}
+
+func upperMiddle(values []float64) float64 { return middleAt(values, len(values)/2) }
+
+func lowerMiddle(values []float64) float64 { return middleAt(values, (len(values)-1)/2) }
+
+func middleAt(values []float64, place int) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	return slices.Sorted(slices.Values(values))[place]
 }
 
 func (h Hour) nearly(name string) (float64, bool) {
@@ -338,7 +343,7 @@ func (h Hour) nearly(name string) (float64, bool) {
 func spreadOf(hours []Hour, name string) float64 {
 	var values []float64
 	for _, hour := range hours {
-		if value, known := hour.value(name); known {
+		if value, known := hour.value(name); known && !hour.holes {
 			values = append(values, value)
 		}
 	}

@@ -96,18 +96,27 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		{name: "the longer course, with a minute of the uncounted first hour missing", longer: true, shares: kept, gaps: []string{"graph-1"}, p95: true, max: true, by: "later hours"},
 		{name: "a minute is missing in one of three hours, and the higher of the two others counts", retry: true, max: true, by: "later hours",
 			shares: map[string]float64{"graph-2": 0.6, "graph-4": 0.7}, gaps: []string{"graph-3"}},
+		{name: "a minute is missing in two of three hours, one of which misses the p95 already", retry: true, by: "no value", shares: map[string]float64{"graph-2": 0.7}, gaps: []string{"graph-2", "graph-3"}},
+		{name: "a minute is missing in two of three hours, which miss the p95 already", retry: true, max: false, by: "later hours", shares: map[string]float64{"graph-2": 0.7, "graph-3": 0.7}, gaps: []string{"graph-2", "graph-3"}},
+		{name: "the longer course, over it in both builds, with a minute missing in each hour of the original build", longer: true, by: "no value",
+			shares: map[string]float64{"original-2": 0.7, "original-3": 0.7, "original-4": 0.7, "graph-2": 0.7, "graph-3": 0.7, "graph-4": 0.7, "graph-5": 0.7, "graph-6": 0.7, "graph-7": 0.7}, gaps: []string{"original-2", "original-3", "original-4"}},
+		{name: "the longer course, over it in both builds, with the highest hour of the original build incomplete", longer: true, max: true, by: "misses this limit",
+			shares: map[string]float64{"original-2": 0.68, "original-3": 0.7, "original-4": 0.84, "graph-2": 0.74, "graph-3": 0.74, "graph-4": 0.74, "graph-5": 0.74, "graph-6": 0.74, "graph-7": 0.74}, gaps: []string{"original-4"}},
+		{name: "a minute is missing in the only hour of the original build, which misses the p95 already", shares: map[string]float64{"original-1": 0.7}, gaps: []string{"original-1"}, by: "no value"},
 		{name: "a minute is missing in two of three hours", retry: true, shares: kept, gaps: []string{"graph-2", "graph-3"}, by: "no value"},
 		{name: "the longer course, with a minute missing in two of the head's six hours", longer: true, shares: kept, gaps: []string{"graph-2", "graph-3"}, p95: true, max: true, by: "later hours"},
 		{name: "the longer course, with a minute missing in three of the head's six hours", longer: true, shares: kept, gaps: []string{"graph-2", "graph-3", "graph-7"}, by: "no value"},
 		{name: "the longer course, over it in both builds, where the lower of two hours of the original build counts", longer: true, max: true, by: "misses this limit",
 			shares: map[string]float64{"original-2": 0.66, "original-3": 0.4, "original-4": 0.72, "graph-2": 0.725, "graph-3": 0.725, "graph-4": 0.725, "graph-5": 0.725, "graph-6": 0.725, "graph-7": 0.725}, gaps: []string{"original-3"}},
-		{name: "the longer course, over it in both builds, where the head's first three hours have no median", longer: true, max: true, by: "no value",
+		{name: "the longer course, over it in both builds, where two of the head's first three hours lack a minute", longer: true, max: true, by: "misses this limit",
 			shares: map[string]float64{"original-2": 0.68, "original-3": 0.7, "original-4": 0.72, "graph-4": 0.75, "graph-5": 0.75, "graph-6": 0.75, "graph-7": 0.75}, gaps: []string{"graph-2", "graph-3"}},
 		{name: "three more hours and a first one that was only cold", retry: true, shares: map[string]float64{"graph-1": 0.7}, p95: true, max: true, by: "later hours"},
 		{name: "three more hours and a first one with another plan", retry: true, shares: map[string]float64{"graph-1": 0.7}, plans: map[string]string{"head-1": "Seq Scan asks"}, max: true, by: "later hours"},
 		{name: "the longer course with a plan that changed, over it in the last three hours", longer: true, max: true, by: "the last three alone",
 			shares: map[string]float64{"graph-5": 0.7, "graph-6": 0.7, "graph-7": 0.7}, plans: map[string]string{"head-6": "Seq Scan asks"}},
-		{name: "the longer course with the same plan, over it in the last three hours", longer: true, p95: true, max: true, by: "later hours",
+		{name: "the longer course with the same plan, over it in two of the six hours", longer: true, p95: true, max: true, by: "later hours",
+			shares: map[string]float64{"graph-5": 0.7, "graph-7": 0.7}},
+		{name: "the longer course with the same plan, over it in three of the six hours, where the higher of the two in the middle counts", longer: true, max: true, by: "later hours",
 			shares: map[string]float64{"graph-5": 0.7, "graph-6": 0.7, "graph-7": 0.7}},
 		{name: "three more hours with a high median", retry: true, shares: map[string]float64{"graph-2": 0.7, "graph-3": 0.7}, max: true, by: "later hours"},
 		{name: "the longer course under both limits", longer: true, shares: kept, p95: true, max: true, by: "later hours"},
@@ -272,7 +281,20 @@ func TestTheProcessorsAreNotJudgedWithoutALogThatComesToTheEndOfPartTwo(t *testi
 	if err := judge("second="+half(0, middle), "second="+half(middle-3, end)); err != nil {
 		t.Errorf("with the missing minutes from a second file: %v", err)
 	}
-	for _, broken := range []string{`a-planted-word`, `{"points": []}`, `{"points": [{"at": "2027-01-13T17:00:00Z"}]}`, `{"points": [{"utilization": 0.4}]}`} {
+	high := 0.5
+	minutes.All[middle-2].Utilization = &high
+	if err := judge("second="+half(0, middle), "second="+half(middle-2, end)); err != nil {
+		t.Errorf("a minute that both files give alike: %v", err)
+	}
+	spoilt := half(0, end)
+	low := 0.1
+	minutes.All[middle-2].Utilization = &low
+	if err := judge("second="+spoilt, "second="+half(0, end)); err == nil || !strings.Contains(err.Error(), "two shares") {
+		t.Errorf("two files that give another share for one minute: %v; want a refusal", err)
+	}
+	for _, broken := range []string{`a-planted-word`, `{"points": []}`, `{"points": [{"at": "2027-01-13T17:00:00Z"}]}`, `{"points": [{"utilization": 0.4}]}`,
+		`{"points": [{"at": "2027-01-13T17:00:00Z", "utilization": 0.4}]}`,
+		`{"instance": "a", "points": [{"at": "2027-01-13T17:00:00Z", "utilization": 0.4}, {"at": "2027-01-13T17:00:00Z", "utilization": 0.7}]}`} {
 		if _, err := onesource.ReadMinutes([]byte(broken)); err == nil || strings.Contains(err.Error(), "planted") {
 			t.Errorf("%s: %v; want a refusal without a word of it", broken, err)
 		}
