@@ -114,7 +114,7 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 			w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
 			w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
 			w.pullState[taskPullID{repo, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-				carriedReceipts: []string{base.Report.ID}}
+				carriedReceipts: []string{base.Report.ID}, provedReceipts: []string{base.Report.ID}}
 
 			review := PlanTask{ID: "review", Role: "reviewer", Attests: []string{"top"}}
 			w.Plan.Tasks = append(w.Plan.Tasks, review)
@@ -211,6 +211,11 @@ func TestPlannerWaitsForAnOlderJoinsProtectedDelivery(t *testing.T) {
 	planner := PlanTask{ID: "plan-next", Role: "planner", Needs: &[]string{"top"}}
 	w.Plan.Tasks = append(w.Plan.Tasks, planner)
 
+	key := taskPullID{repo, pull.Number}
+	facts := w.pullState[key]
+	facts.carriedReceipts = []string{base.Report.ID}
+	w.pullState[key] = facts
+
 	w.holdJoinedDeliveries()
 	if join.Delivered || !join.PassStands || !w.sourceSeparatelyMerges(w.Plan.Tasks[1]) {
 		t.Fatalf("the older join must have a standing report and owe delivery: %+v", join)
@@ -225,8 +230,8 @@ func TestPlannerWaitsForAnOlderJoinsProtectedDelivery(t *testing.T) {
 	}
 	join.Report.PullRequest = reportedPull
 
-	w.pullState[taskPullID{repo, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-		carriedReceipts: []string{base.Report.ID}}
+	facts.provedReceipts = []string{base.Report.ID}
+	w.pullState[key] = facts
 	join.Delivered = true
 	w.holdJoinedDeliveries()
 	if inputs, ready := w.CurrentInputs(planner); !join.Delivered || !ready || !slices.Equal(inputs, []AttemptInput{{Attempt: join.ID}}) {
