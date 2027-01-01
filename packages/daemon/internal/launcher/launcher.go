@@ -1042,15 +1042,19 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if m.namespaced {
 			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
 		}
-		cleanupErr := m.endScope(command.Generation)
+		unended := m.endScope(command.Generation)
 		login.Close()
 		keeper.close()
-		cleanupErr = errors.Join(cleanupErr, endSession(proxy, dir))
-		if cleanupErr != nil {
+		if proxy != nil {
+			unended = errors.Join(unended, proxy.Close())
+		}
+		if unended != nil {
 			m.mu.Lock()
 			m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
 			m.mu.Unlock()
-			cause = errors.Join(cause, cleanupErr)
+		}
+		if left := errors.Join(unended, rolefile.RemoveTree(dir)); left != nil {
+			cause = errors.Join(cause, left)
 		}
 		return refuse(cause)
 	}
