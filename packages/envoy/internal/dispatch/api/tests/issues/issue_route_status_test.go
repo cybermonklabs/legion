@@ -370,6 +370,50 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 	}
 }
 
+func TestARouteReadsUnknownUnlessItsHolderIsLiveWhileTheReadServiceIsAway(t *testing.T) {
+	t.Parallel()
+	sessions := &apitest.NativeSessions{}
+	sessions.Stand(apitest.ReadServiceAway(), map[string]time.Time{"ses-live": time.Now(), "ses-old": time.Now().Add(-30 * time.Minute)})
+	handler := testserver.NativeServer(t, sessions)
+	var live, unknown []string
+	for _, row := range []struct{ route, status, holder, reason string }{
+		{"session:ses-live", "live", "ses-live", ""},
+		{"session:ses-old", "unknown", "", "absence_unknown"},
+		{"session:ses-missing", "unknown", "", "absence_unknown"},
+		{"role:legion-nobody", "unknown", "", "absence_unknown"},
+	} {
+		key := apitest.RoutedIssueKey(t, handler, row.route)
+		requireReach(t, handler, key, row.status, row.holder, row.reason)
+		if row.status == "live" {
+			live = append(live, key)
+		} else {
+			unknown = append(unknown, key)
+		}
+	}
+	for status, want := range map[string][]string{"live": live, "unknown": unknown, "holder_unresponsive": nil, "no_holder": nil} {
+		for _, list := range []string{"/api/v1/issues?project=TEST&route_status=", "/api/v2/issues?project=TEST&limit=100&route_status="} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, list+status, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s%s: status=%d body=%s", list, status, response.Code, response.Body.String())
+			}
+			var rows []apitest.RoutedIssue
+			if strings.HasPrefix(list, "/api/v2") {
+				rows = apitest.DecodeBody[core.PageForTest[apitest.RoutedIssue]](t, response).Items
+			} else {
+				rows = apitest.DecodeBody[[]apitest.RoutedIssue](t, response)
+			}
+			var got []string
+			for _, row := range rows {
+				got = append(got, row.Key)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("GET %s%s lists %v, want %v", list, status, got, want)
+			}
+		}
+	}
+}
+
 // The route_status filter takes the new state by name, so a reader can list exactly the issues
 // whose holder has stopped answering - and no_holder, which is the filter an audit uses to find
 // unworked issues, keeps excluding them.

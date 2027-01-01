@@ -19,6 +19,8 @@ import (
 type EnvoySessions struct {
 	Following func(subject string) []listenerwire.InterestRow
 	Recorded  func(sessionID string) []presence.PresenceEntry
+	// EveryRecorded is each session that has a presence record.
+	EveryRecorded func() []presence.SessionPresence
 	// Served is the read service's record of itself.
 	Served func() (presence.ServiceRecord, error)
 	Found  func(sessionID string) (listenerwire.ResolvedSession, error)
@@ -111,7 +113,10 @@ func (s *EnvoySessions) Present(_ context.Context, ids []string) (map[string]pre
 
 func (s *EnvoySessions) EverySession(context.Context) ([]presence.SessionPresence, error) {
 	s.ask("every session")
-	return nil, nil
+	if s.EveryRecorded == nil {
+		return nil, nil
+	}
+	return s.EveryRecorded(), nil
 }
 
 func (s *EnvoySessions) ReadServiceRecord(context.Context) (presence.ServiceRecord, error) {

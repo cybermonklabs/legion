@@ -215,6 +215,15 @@ type agentStateRow struct {
 	HeldMessages *core.HeldMessages `json:"held_messages,omitempty"`
 }
 
+type agentStatePage struct {
+	core.Page[agentStateRow] `dispatch:"private"`
+	AbsenceUnknown           bool `json:"absence_unknown,omitempty"`
+}
+
+const absenceUnknownText = "absence_unknown stands beside items, as true, while Dispatch cannot tell that a session " +
+	"stopped, and is left out otherwise: Envoy's read service, which writes the presence of native sessions, is away " +
+	"or came back less than five minutes ago. A session that is then listed as unresponsive, or not at all, can be at work."
+
 func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[core.AgentStatesQuery](r)
 	if err := core.CheckAgentStatesQuery(query); err != nil {
@@ -289,7 +298,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 			page.Items[index].HeldMessages = held[row.SessionID]
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, page)
+	core.WriteJSON(w, http.StatusOK, agentStatePage{Page: page, AbsenceUnknown: roster.AbsenceUnknown()})
 }
 
 const sessionsHeldStatement = `

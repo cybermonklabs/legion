@@ -12,6 +12,11 @@ type agentsV2Query struct {
 	core.SessionListQuery `dispatch:"private"`
 }
 
+type agentPageV2 struct {
+	core.Page[core.AgentResponse] `dispatch:"private"`
+	AbsenceUnknown                bool `json:"absence_unknown,omitempty"`
+}
+
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentsV2Query](r)
 	position, err := query.Position()
@@ -29,7 +34,9 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, page.Total, query.PageQuery))
+	core.WriteJSON(w, http.StatusOK, agentPageV2{
+		Page: core.NewPage(rows, page.Total, query.PageQuery), AbsenceUnknown: roster.AbsenceUnknown(),
+	})
 }
 
 type usersV2Query struct {
