@@ -190,6 +190,7 @@ type reportBackground struct {
 	CompactionSweep  *compactionSweepReading `json:"compaction_sweep,omitempty"`
 	UpkeepRecount    *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
+	LateJobs         *lateJobsHour           `json:"late_jobs,omitempty"`
 }
 
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {

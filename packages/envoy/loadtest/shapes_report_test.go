@@ -1584,6 +1584,21 @@ func TestShapesReportPostsTheColdGraphsAndPassLinesOfEachVoidOrLateRun(t *testin
 	}
 }
 
+func TestShapesReportNamesTheWorkThatWasLeftInARunsHourAndCountsTheRun(t *testing.T) {
+	left := on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1)
+	left.files = map[string]any{reportFile: report{Schema: reportSchema, Measures: withJudgeTimes(t, left), Background: reportBackground{LateJobs: &lateJobsHour{
+		Start: &lateJobsCount{Jobs: []lateJob{{"delivery_changes", 12, 401093}}}, End: &lateJobsCount{Jobs: []lateJob{{"delivery_changes", 0, 0}}}}}}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, left)
+	if r := shapeNamed(t, sum, "a").Runs[0]; !r.Counted || !r.Passes {
+		t.Errorf("a run whose servers still had old work at its hour's start is counted %t and passes %t, want both", r.Counted, r.Passes)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil || !strings.Contains(string(md), " | not counted | delivery_changes 12 | none |") {
+		t.Errorf("SHAPES.md (%v) does not name the work that was left at the hour's start:\n%s", err, md)
+	}
+}
+
 func TestShapesReportKeepsEveryColdGraphKindAndBound(t *testing.T) {
 	dir := t.TempDir()
 	err := writeIndentedJSON(filepath.Join(dir, shapeGraphsWarmFile), map[string]any{

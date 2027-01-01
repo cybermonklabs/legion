@@ -817,6 +817,41 @@ func TestJudgeHoldsTheMeaningGraphsUnmeasuredWithTheReplaysReason(t *testing.T) 
 	}
 }
 
+func TestTheReportNamesTheOverdueWorkOfTheHourAndKeepsTheRunsVerdict(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	verdicts := func() []measure {
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runJudgeMeasures(in)
+	}
+	without := verdicts()
+	count := func(at time.Time, due int64) lateJobsCount {
+		return lateJobsCount{At: at, Jobs: []lateJob{{"delivery_changes", due, 401093}, {"kept_delivery_expiries", 204, 204}, {"request_keys", 0, 0}},
+			LeftOut: map[string]string{"ci_receipt_debts": "relation does not exist"}}
+	}
+	writeJudgeStepJSON(t, dir, lateJobsBeforeFile, count(winStart.Add(-time.Hour), 401093))
+	writeJudgeStepJSON(t, dir, lateJobsStartFile, count(winStart, 12))
+	writeJudgeStepJSON(t, dir, lateJobsEndFile, count(winStart.Add(time.Hour), 0))
+	if with := verdicts(); !reflect.DeepEqual(with, without) {
+		t.Errorf("the counts of overdue work changed the judge's lines from %+v to %+v", without, with)
+	}
+	md := reportOfStep(t, dir)
+	kept := "kept_delivery_expiries 204 (no work left: the job keeps some old rows, which the query counts); ci_receipt_debts left out (relation does not exist)"
+	for _, want := range []string{
+		"- before the servers started, " + clockTime(winStart.Add(-time.Hour)) + ": delivery_changes 401093; " + kept,
+		"- at the hour's start, " + clockTime(winStart) + ": delivery_changes 12; " + kept,
+		"- at the hour's end, " + clockTime(winStart.Add(time.Hour)) + ": " + kept,
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("the report does not hold %q", want)
+		}
+	}
+}
+
 func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 	dir := judgeInputFixture(t)
 	writeJudgeStepJSON(t, dir, pgStatementsFileName, pgStatementsOut{

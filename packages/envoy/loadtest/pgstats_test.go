@@ -207,6 +207,10 @@ func (f *fakePGStats) databaseSize(context.Context) (int64, error) {
 	return f.sizes[i], nil
 }
 
+func (f *fakePGStats) lateJobs(context.Context) (lateJobsCount, error) {
+	return lateJobsCount{At: time.Now().UTC(), Jobs: []lateJob{}}, nil
+}
+
 func (f *fakePGStats) close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -411,9 +415,12 @@ func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { pgStatementsWindowStart = was })
-	_, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
+	out, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
+	}
+	if h := readStepLateJobs(filepath.Dir(out)); h == nil || h.Start == nil || h.End == nil || !h.Start.At.Before(windowStart) || h.End.At.Before(f.EndedAt) {
+		t.Errorf("the overdue background work was counted as %+v, want once before the window's start at %s and once after its end at %s", h, windowStart, f.EndedAt)
 	}
 	if windowStart.IsZero() {
 		t.Fatal("the watcher read its start edge without finding the run's meta.json missing first")
@@ -812,8 +819,8 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 		q.Seconds[0].At.Before(f.StartedAt) || q.Seconds[0].At.After(f.EndedAt) {
 		t.Fatalf("queue_count is %+v, want one count of 4 at the 60 ms window's start", q)
 	}
-	if db.closes != 3 {
-		t.Errorf("pg-statements closed %d connections, want 3: the watcher's, the count's own and the active backends' own", db.closes)
+	if db.closes != 5 {
+		t.Errorf("pg-statements closed %d connections, want 5: the watcher's, the count's own, the active backends' own and the overdue work's at each edge", db.closes)
 	}
 	if s := f.QueueCountStatements; len(s) != 1 || s[0].QueryID != 3 || s[0].CallsIncrease != 60 || s[0].TotalExecTimeIncrease != 35 {
 		t.Errorf("queue_count_statements are %+v, want the count's 60 calls in 35 ms of the window", s)

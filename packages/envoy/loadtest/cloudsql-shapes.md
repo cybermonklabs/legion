@@ -133,6 +133,10 @@ It also times 1,000 calls of `SELECT 1`, one after another on one open connectio
 Both readings leave the opening of the connection out and go the way that the servers' connections go, through the Auth Proxy where the run has one, from the driving pod while it sends no load.
 The campaign's result posts each reading's median, p95 and number of calls, and says of a median above 1 ms that it must be looked at before the run's response times count, since every statement of a server waits for that round trip.
 It voids nothing, and a reading that fails is named and ends nothing.
+A server deletes, folds or compacts old rows because time has passed, and on a copy much of that can be due at once.
+So `shape` counts what is due for each such job on the clone before its servers start (*late-jobs-before.json*, `loadgen late-jobs`, and one line in the Job's log), and `pg-statements` counts it again at the start of the measured hour and at its end (*late-jobs-start.json*, *late-jobs-end.json*).
+The judge's report and SHAPES.md name each job that had work left, with its number, near the CPU lines; it voids and fails nothing.
+kept-lines.jsonl.gz holds the minutes of the three jobs that find old work on a copy: each `dispatch duty: leased pass ran` line has its `lease`, `due` (the pass's start) and `time` (its end).
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
 `loadgen run` and `neighbour-drive` end that warm-up at the file that the campaign, or a person for a run without one, touches (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.

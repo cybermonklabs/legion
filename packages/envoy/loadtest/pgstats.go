@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -213,6 +214,7 @@ type pgStatsDB interface {
 	queueCount(ctx context.Context) (int64, error)
 	writes(ctx context.Context) (pgWritesReading, error)
 	searchRecords(ctx context.Context, from, to time.Time, row func([]string) error) error
+	lateJobs(ctx context.Context) (lateJobsCount, error)
 	close()
 }
 
@@ -229,6 +231,10 @@ var pgStatementsWindowStart = metaWindowStart
 type pgxStatsDB struct{ conn *pgx.Conn }
 
 func (d *pgxStatsDB) close() { d.conn.Close(context.Background()) }
+
+func (d *pgxStatsDB) lateJobs(ctx context.Context) (lateJobsCount, error) {
+	return countLateJobs(ctx, d.conn)
+}
 
 func (d *pgxStatsDB) database(ctx context.Context) (string, error) {
 	var name string
@@ -942,6 +948,10 @@ pg-statements.json fields:
   each step as its name, its microseconds and its outcome, with no words, filters or caller, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that
   got a connection.
+  `+lateJobsStartFile+` and `+lateJobsEndFile+`, beside this file, are loadgen late-jobs' counts of the
+  overdue background work, each on a connection of its own: the first as soon as -meta names the
+  window's start, so that it costs the window little, and the second once this file is written. A
+  count that failed holds unread, its error.
   With -queue-count-out, the count goes on after the window's end, on the same connection and
   at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
   over the whole count, window_end (the window's ended_at) and ended_at (the count's end);
@@ -1052,8 +1062,21 @@ pg-statements.json fields:
 	if *meta != "" {
 		windowStart = pgStatementsWindowStart(*meta)
 	}
+	lateAtStart := make(chan struct{})
+	countAtStart := sync.OnceFunc(func() {
+		go func() {
+			defer close(lateAtStart)
+			recordLateJobs(filepath.Join(*step, lateJobsStartFile), pg, lg)
+		}()
+	})
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
-		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
+		windowStart: func() (time.Time, bool) {
+			ws, known := windowStart()
+			if known {
+				countAtStart()
+			}
+			return ws, known
+		}, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
 	if *meaningGraphs {
 		opt.meaningGraphs = meaningKinds
 	}
@@ -1070,6 +1093,8 @@ pg-statements.json fields:
 	n, err := writeSearchRecords(records, db, *step, f.StartedAt, f.EndedAt)
 	recordsCancel()
 	lg.Printf("search records of the window in %s: %d (error: %v)", searchRecordsFile, n, err)
+	<-lateAtStart
+	recordLateJobs(filepath.Join(*step, lateJobsEndFile), pg, lg)
 	if counting == nil {
 		return nil
 	}
