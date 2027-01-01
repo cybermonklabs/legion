@@ -79,6 +79,10 @@ var entries = map[string]entry{
 		sends: []string{"split_part(name, ':', 1)"}, form: `[a-z-]+`,
 		why: "a hold's name up to its first colon, which duty.TryHold's rule keeps fixed: whom a hold is for stands after it",
 	},
+	"dispatch_event_commits": {
+		sends: []string{"stamps"}, form: `\[\[[0-9]+,[0-9]+,[0-9]+\](?:,\[[0-9]+,[0-9]+,[0-9]+\])*\]`,
+		why: "a list of stamps, each an event's number and two times: no project and no person",
+	},
 	"dispatch_github_read_attempts": {
 		sends: []string{"new.read"}, form: `webhook_redelivery|architecture_import|delivery_reconcile|ci_reconcile`,
 		why: "one of four fixed words",
