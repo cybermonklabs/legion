@@ -1,6 +1,16 @@
 {
   "additionalProperties": false,
   "properties": {
+    "cache": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExperimentCacheRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "experiment": {
       "type": [
         "null",
@@ -13,25 +23,35 @@
     "label": {
       "type": "string"
     },
-    "sessions": {
+    "numbers": {
+      "$ref": "#/components/schemas/ExperimentActivityRead"
+    },
+    "session_count": {
       "type": [
         "null",
         "integer"
       ]
     },
-    "sessions_unknown": {
+    "session_count_unknown": {
       "type": [
         "null",
         "string"
       ]
+    },
+    "sessions": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentSessionRead"
+      },
+      "type": "array"
     }
   },
   "required": [
     "label",
     "experiment",
     "issues",
-    "sessions",
-    "sessions_unknown"
+    "session_count",
+    "session_count_unknown",
+    "cache"
   ],
   "type": "object"
 }

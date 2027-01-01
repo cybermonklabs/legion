@@ -94,7 +94,7 @@ const experimentTieOverlapFields = ", COLUMNS('^unattributed_overlap$'), COLUMNS
 const experimentTieOrder = "\nORDER BY session_id, host"
 const experimentTiesStatement = experimentTieFields + ", COLUMNS('^scope_binding$')" + experimentTieOverlapFields +
 	"\nFROM " + experimentScopedTies + experimentTieOrder
-const experimentExactTiesStatement = experimentTieFields + ", scope_binding" + experimentTieOverlapFields +
+const experimentExactTiesStatement = experimentTieFields + ", scope_binding, COLUMNS('^periods_unknown$')" + experimentTieOverlapFields +
 	"\nFROM " + experimentScopedExactTies + experimentTieOrder
 const experimentExactTieBindingsStatement = "SELECT issue_key, host, session_id, scope_binding, version" +
 	experimentTieOverlapFields + "\nFROM " + experimentScopedExactTies
@@ -203,7 +203,10 @@ type ExperimentToolTime struct {
 // issue of the request, the role it worked as, how the tie was found, and the periods of the
 // window the tie covers. A nil EndedAt is a session the store has seen no end of. A nil overlap
 // marker means the Store did not supply it. FullyUnattributed set to 1 certifies zero credited
-// work even when the Store has published no hour for the tie.
+// work even when the Store has published no hour for the tie. A PeriodsUnknown that is not empty
+// is the exact view's reason that it cannot give the tie's periods, such as no_covering_build for
+// an open session that started before the window with no published build that covers the window's
+// start; the tie then has no periods and no hours, and its hours are unknown, not zero.
 type ExperimentSessionTie struct {
 	IssueKey            string             `json:"issue_key"`
 	Host                string             `json:"host"`
@@ -215,6 +218,7 @@ type ExperimentSessionTie struct {
 	Version             uint64             `json:"version"`
 	Periods             []ExperimentPeriod `json:"periods"`
 	ScopeBinding        string             `json:"scope_binding"`
+	PeriodsUnknown      string             `json:"periods_unknown,omitempty"`
 	UnattributedOverlap *uint8             `json:"unattributed_overlap,omitempty"`
 	FullyUnattributed   *uint8             `json:"fully_unattributed,omitempty"`
 }

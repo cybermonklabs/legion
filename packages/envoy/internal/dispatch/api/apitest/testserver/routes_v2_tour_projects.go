@@ -337,24 +337,14 @@ func projectsTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project, _ := tour.experiment(t)
-				return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{
-					"from": {"2026-12-20T00:00:00Z"}, "to": {"2026-12-27T00:00:00Z"}, "limit": {"5"},
-				}, As: alice}
-			},
-			Missing: projectMissing,
-		},
-		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments/{label}", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/activity", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				project, label := tour.experiment(t)
-				return TourRequest{Path: map[string]string{"key": project, "label": label}, Query: url.Values{
-					"from": {"2026-12-26T00:00:00Z"}, "to": {"2026-12-27T00:00:00Z"}, "include": {"sessions"},
+				return TourRequest{Query: url.Values{
+					"project": {project}, "by": {"experiment"}, "label": {label}, "include": {"numbers,sessions"},
+					"from": {"2026-12-26T00:00:00Z"}, "to": {"2026-12-27T00:00:00Z"}, "limit": {"5"},
 				}, As: alice}
 			},
-			Missing: projectMissing,
 		},
 	}
 }

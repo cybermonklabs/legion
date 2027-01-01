@@ -225,10 +225,6 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 		return "1"
 	case "phase":
 		return apitest.SightHandoffPhase
-	case "label":
-		if strings.HasSuffix(route.Pattern, "/activity/experiments/{label}") {
-			return SightExperimentLabel
-		}
 	case "login":
 		return "alice"
 	}

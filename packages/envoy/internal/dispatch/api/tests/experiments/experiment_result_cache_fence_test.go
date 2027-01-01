@@ -150,8 +150,8 @@ func TestExperimentResultCacheIgnoresSupersededProofReplies(t *testing.T) {
 
 			response := apitest.AwaitResponse(t, old)
 			apitest.WantStatus(t, "refuse the superseded request", response, http.StatusOK)
-			figures := apitest.DecodeBody[cacheFigures](t, response)
-			if got := response.Header().Get("Dispatch-Experiment-Cache"); got != "withheld" || len(figures.Sessions) != 0 {
+			figures := experimentItemAs[cacheFigures](t, response)
+			if got := cacheMarkerOf(t, response).state; got != "withheld" || len(figures.Sessions) != 0 {
 				t.Fatalf("superseded reply = %q, sessions %+v, want withheld and empty", got, figures.Sessions)
 			}
 			if !provider.replied.Load() {
@@ -249,8 +249,8 @@ func TestExperimentResultCacheChecksStoreAfterFinalDispatchSelection(t *testing.
 				finish = func() {
 					res := apitest.AwaitResponse(t, result)
 					apitest.WantStatus(t, "read the project after Store withdrew proof", res, http.StatusOK)
-					figures := apitest.DecodeBody[cacheFigures](t, res)
-					if got := res.Header().Get("Dispatch-Experiment-Cache"); got != "withheld" || len(figures.Sessions) != 0 {
+					figures := experimentItemAs[cacheFigures](t, res)
+					if got := cacheMarkerOf(t, res).state; got != "withheld" || len(figures.Sessions) != 0 {
 						t.Fatalf("response after Store withdrew proof = %q, sessions %+v, want withheld and empty", got, figures.Sessions)
 					}
 				}
@@ -306,8 +306,8 @@ func TestExperimentResultCacheChecksPrivacyAfterFinalDispatchSelection(t *testin
 
 	response := apitest.AwaitResponse(t, result)
 	apitest.WantStatus(t, "read the public project during privacy preparation", response, http.StatusOK)
-	figures := apitest.DecodeBody[cacheFigures](t, response)
-	if got := response.Header().Get("Dispatch-Experiment-Cache"); got != "withheld" || len(figures.Sessions) != 0 {
+	figures := experimentItemAs[cacheFigures](t, response)
+	if got := cacheMarkerOf(t, response).state; got != "withheld" || len(figures.Sessions) != 0 {
 		t.Fatalf("response during privacy preparation = %q, sessions %+v, want withheld and empty", got, figures.Sessions)
 	}
 	m.refresh(t, false)
@@ -436,8 +436,8 @@ func TestExperimentResultCacheWithholdsWhenTheAdmittedLabelLosesItsLastIssue(t *
 
 			response := apitest.AwaitResponse(t, result)
 			apitest.WantStatus(t, "retain the admitted item while withholding affected figures", response, http.StatusOK)
-			figures := apitest.DecodeBody[cacheFigures](t, response)
-			if got := response.Header().Get("Dispatch-Experiment-Cache"); got != "withheld" || len(figures.Issues.Keys) != 0 {
+			figures := experimentItemAs[cacheFigures](t, response)
+			if got := cacheMarkerOf(t, response).state; got != "withheld" || len(figures.Issues.Keys) != 0 {
 				t.Fatalf("reply after removing the last label = %q with keys %v, want withheld and no keys", got, figures.Issues.Keys)
 			}
 			wantCacheWithheldFigures(t, figures)
@@ -446,7 +446,10 @@ func TestExperimentResultCacheWithholdsWhenTheAdmittedLabelLosesItsLastIssue(t *
 			}
 			m.refresh(t, false)
 			fresh := apitest.DispatchRequest(t, m.handler, http.MethodGet, cacheExperimentTarget(cacheStart), nil, "")
-			wantCacheRefusal(t, fresh, http.StatusNotFound, "NOT_FOUND")
+			apitest.WantStatus(t, "read the label after its last issue lost it", fresh, http.StatusOK)
+			if listed := apitest.DecodeBody[api.ExperimentLabelsReadForTest](t, fresh); len(listed.Items) != 0 || listed.Total == nil || *listed.Total != 0 {
+				t.Fatalf("the label no issue carries answers %s, want no row and a total of 0", fresh.Body.String())
+			}
 		})
 	}
 }

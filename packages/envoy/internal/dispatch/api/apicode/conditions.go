@@ -35,9 +35,6 @@ var (
 	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
 	// build stored: a name that no chunk can have, or one whose map no build stored.
 	SourceMapMissing = Condition{"source map missing"}
-	// ExperimentLabelMissing is the {label} of GET /api/v2/projects/{key}/activity/experiments/{label}
-	// that the project carries on no issue the caller may read.
-	ExperimentLabelMissing = Condition{"experiment label missing"}
 	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
 	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
 	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not

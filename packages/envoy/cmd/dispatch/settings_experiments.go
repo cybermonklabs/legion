@@ -19,7 +19,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 111,
+	Order: 114,
 	Settings: []setting{
 		{Name: mlflowURLSetting, Default: "none: Dispatch reads no experiment's MLflow run", Required: "when `DISPATCH_MLFLOW_AUDIENCE` or `DISPATCH_MLFLOW_ACCOUNT` is set",
 			Description: "The HTTPS base URL of the MLflow server, such as `https://mlflow.example`. " +
@@ -32,7 +32,7 @@ var _ = declareSettingGroup(settingGroup{
 				"which needs `roles/iam.serviceAccountOpenIdTokenCreator` on the account; the account needs access through MLflow's proxy. A value that is not a service account's email refuses startup."},
 		{Name: mlflowExperimentNameSetting, Default: "none: Dispatch reads no experiment's MLflow run", Required: "no",
 			Description: "The exact name of the experiment in MLflow that holds the runs, such as `Fixture Larkspur + Counters`. " +
-				"With the three MLflow access settings and this name set, `GET /api/v2/projects/{key}/activity/experiments/{label}` reads the one active run whose `experiment.id` tag matches the label's ID. " +
+				"With the three MLflow access settings and this name set, `GET /api/v2/activity?by=experiment&label=<label>&include=numbers` reads the one active run whose `experiment.id` tag matches the label's ID. " +
 				"With the name unset or blank, Dispatch starts and the route returns a null `record` with a reason."},
 		{Name: experimentCachePublicSetting, Default: "off", Required: "no",
 			Description: "`on` lets a Dispatch API process refresh and reuse its experiment item Store reads while all projects are public. " +

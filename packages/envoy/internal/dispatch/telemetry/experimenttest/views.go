@@ -230,6 +230,20 @@ func UseUnattributedOverlap(t testing.TB, store *telemetrytest.Store, partial, f
 	exec(t, store, viewStatement(HoursView, hours, false, source))
 }
 
+// UseExactPeriodsUnknown gives the exact ties view of UseExactViews, with no credited sessions,
+// the Store's periods_unknown column: no_covering_build for each session named and empty for every
+// other.
+func UseExactPeriodsUnknown(t testing.TB, store *telemetrytest.Store, sessions ...string) {
+	t.Helper()
+	quoted := make([]string, len(sessions))
+	for i, session := range sessions {
+		quoted[i] = quote(session)
+	}
+	unknown := viewColumn{"periods_unknown", "String", "if(session_id IN (" + strings.Join(quoted, ", ") + "), 'no_covering_build', '')"}
+	exec(t, store, viewStatement("events.experiment_session_ties_exact_public", append(slices.Clone(tieColumns), tieScopeBinding, unknown),
+		false, tiesSource(hostFilterPredicate)))
+}
+
 // CreditedHourFixture identifies the synthetic hours to exclude and to mark as imprecise.
 type CreditedHourFixture struct {
 	Unattributed, Imprecise time.Time

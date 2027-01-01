@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -284,7 +283,7 @@ func (s *server) startExperimentResultCache() {
 	}
 	cache := &experimentResultCache{provider: settings.ResultCacheAccess, epoch: s.SocketAccess.Epoch()}
 	s.experimentResults = cache
-	s.ExperimentActivityHandler = s.getProjectExperimentActivity
+	s.ExperimentActivityHandler = s.listActivity
 	s.Detached.Go(func() {
 		for {
 			if s.Clock().Sleep(s.Lifetime, experimentCacheRefreshEvery) != nil {
@@ -625,7 +624,7 @@ func experimentCacheReadingSize(read experimentReading) int {
 		32*cap(read.pageStarts) + 128*(len(read.calledBefore)+len(read.measurementErrors))
 	for _, tie := range read.ties {
 		size += len(tie.IssueKey) + len(tie.Host) + len(tie.SessionID) + len(tie.WorkerRole) + len(tie.FoundBy) +
-			len(tie.ScopeBinding) + 16*cap(tie.Periods)
+			len(tie.ScopeBinding) + len(tie.PeriodsUnknown) + 16*cap(tie.Periods)
 	}
 	for _, sum := range read.sums {
 		size += len(sum.Host) + len(sum.SessionID) + len(sum.IssueKey) + len(sum.ScopeBinding) +
@@ -840,13 +839,12 @@ func (s *server) checkExperimentCaller(r *http.Request, req experimentCacheReque
 	return nil
 }
 
-func (window experimentItemWindow) writeCacheHeaders(w http.ResponseWriter) {
-	w.Header().Set("Dispatch-Experiment-Cache", window.status)
-	w.Header().Set("Cache-Control", "no-store")
+func (window experimentItemWindow) cacheRead() experimentCacheRead {
+	read := experimentCacheRead{State: window.status}
 	if generation := window.generation; generation != nil {
-		w.Header().Set("Dispatch-Experiment-Generation", strconv.FormatUint(generation.id, 10))
-		w.Header().Set("Dispatch-Experiment-Cutoff", generation.cutoff.Format(time.RFC3339Nano))
+		read.Generation, read.Cutoff = new(generation.id), new(generation.cutoff.UTC())
 	}
+	return read
 }
 
 func (window experimentItemWindow) telemetryStatus(reader *telemetry.Reader, err error) core.TelemetryStatus {

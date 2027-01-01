@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -21,24 +22,20 @@ import (
 )
 
 const (
-	experimentSightRow    = "from projects p where p.key = btrim($1"
-	experimentProjectLoad = "proven_sessions, created_at from projects where key = $1"
-	experimentViewerRead  = access.Marker + "VisibleProjectsSQL */ "
+	experimentViewerRead    = access.Marker + "VisibleProjectsSQL */ "
+	experimentHandlerViewer = "/api.(*server).experimentViewer"
 )
 
 type experimentGapStep int
 
 const (
 	experimentGapOff experimentGapStep = iota
-	experimentGapAwaitsSight
-	experimentGapAwaitsLoad
 	experimentGapAwaitsViewer
 	experimentGapDone
 )
 
 func (step experimentGapStep) String() string {
-	return [...]string{"no armed step", "the sight check's project row", "the handler's project load",
-		"the handler's first viewer read", "every step"}[step]
+	return [...]string{"no armed step", "the handler's first viewer read", "every step"}[step]
 }
 
 type experimentGapStatement struct{}
@@ -53,25 +50,22 @@ type experimentViewerGap struct {
 func (g *experimentViewerGap) arm() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.step, g.err = experimentGapAwaitsSight, nil
+	g.step, g.err = experimentGapAwaitsViewer, nil
 }
 
 func (g *experimentViewerGap) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(core.RequestViewerKey{}) == nil {
+	if ctx.Value(core.RequestViewerKey{}) == nil || !strings.HasPrefix(data.SQL, experimentViewerRead) || !calledFrom(experimentHandlerViewer) {
 		return ctx
 	}
-	var step experimentGapStep
-	switch {
-	case strings.Contains(data.SQL, experimentSightRow):
-		step = experimentGapAwaitsSight
-	case strings.Contains(data.SQL, experimentProjectLoad) && len(data.Args) == 1 && data.Args[0] == "SBX":
-		step = experimentGapAwaitsLoad
-	case strings.HasPrefix(data.SQL, experimentViewerRead):
-		step = experimentGapAwaitsViewer
-	default:
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err != nil || g.step != experimentGapAwaitsViewer {
 		return ctx
 	}
-	return context.WithValue(ctx, experimentGapStatement{}, step)
+	if g.err = g.revoke(); g.err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, experimentGapStatement{}, g.step)
 }
 
 func (g *experimentViewerGap) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -84,18 +78,24 @@ func (g *experimentViewerGap) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, da
 	if g.err != nil || ended != g.step {
 		return
 	}
-	var err error
-	switch g.step {
-	case experimentGapAwaitsLoad:
-		err = g.revoke()
-	case experimentGapAwaitsViewer:
-		err = g.regrant()
+	if g.err = g.regrant(); g.err == nil {
+		g.step = experimentGapDone
 	}
-	if err != nil {
-		g.err = err
-		return
+}
+
+// calledFrom is whether a function whose name ends in suffix is on the calling goroutine's stack.
+func calledFrom(suffix string) bool {
+	pcs := make([]uintptr, 128)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, suffix) {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
-	g.step++
 }
 
 func (g *experimentViewerGap) requireMade(t *testing.T) {
@@ -103,11 +103,11 @@ func (g *experimentViewerGap) requireMade(t *testing.T) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.err != nil {
-		t.Fatalf("change Bob's grant after %s: %v", g.step, g.err)
+		t.Fatalf("change Bob's grant at %s: %v", g.step, g.err)
 	}
 	if g.step != experimentGapDone {
-		t.Fatalf("UNKNOWN: the request never finished %s, so the grant was not removed after the project load "+
-			"and restored after the first viewer read", g.step)
+		t.Fatalf("UNKNOWN: the request never finished %s, so the grant was not removed as that read started "+
+			"and restored as it ended", g.step)
 	}
 }
 
@@ -133,11 +133,12 @@ func wantExperimentProjectHidden(t *testing.T, what string, response *httptest.R
 	}
 }
 
-// Bob, a restricted member listed on SBX, loses the grant after the experiment handler loads the
-// project, and the grant comes back as soon as the handler's first viewer read ends. The sight
-// check before the handler and every selection after that viewer read see the grant. Both routes
-// answer the ordinary 404 PROJECT_NOT_FOUND, byte for byte the refusal Bob gets with no grant, and
-// send nothing to the Store. Bob's reads before and after are served.
+// Bob, a restricted member listed on SBX, loses the grant as the experiment handler's own first
+// viewer read starts, and the grant comes back as soon as that read ends. The request's viewer
+// reads before the handler and every selection after that read see the grant. A read with a label
+// and include and a read of the collection each answer the ordinary 404 PROJECT_NOT_FOUND, byte for
+// byte the refusal Bob gets with no grant, and send nothing to the Store. Bob's reads before and
+// after are served.
 func TestExperimentReadsRefuseAProjectLostBeforeTheFirstViewerRead(t *testing.T) {
 	t.Parallel()
 	gap := new(experimentViewerGap)
@@ -165,8 +166,7 @@ func TestExperimentReadsRefuseAProjectLostBeforeTheFirstViewerRead(t *testing.T)
 		return apitest.DispatchRequest(t, m.handler, http.MethodGet, target, nil, "")
 	}
 
-	collection := "/api/v2/projects/SBX/activity/experiments?" +
-		url.Values{"from": {cacheStart}, "to": {"2026-12-27T00:00:00.000000009Z"}}.Encode()
+	collection := experimentTarget("SBX", "", url.Values{"from": {cacheStart}, "to": {"2026-12-27T00:00:00.000000009Z"}})
 	routes := []struct {
 		name, target string
 		served       func(*testing.T)

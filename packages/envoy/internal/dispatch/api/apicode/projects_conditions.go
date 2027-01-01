@@ -20,7 +20,8 @@ var (
 
 var (
 	// QueryProjectMalformed is a project a request's query names that is no project key: the
-	// project filter of GET /api/v2/nodes, /search-results and /related-check-stats.
+	// project filter of GET /api/v2/nodes, /search-results and /related-check-stats, and the project of
+	// GET /api/v2/activity.
 	QueryProjectMalformed = Condition{"query project malformed"}
 )
 

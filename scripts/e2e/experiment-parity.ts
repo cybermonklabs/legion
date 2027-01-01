@@ -344,21 +344,38 @@ function options(argv: readonly string[]): Options {
   };
 }
 
-/** A path segment, with the colon of an experiment label left as a reader writes it. */
-function segment(value: string): string {
-  return encodeURIComponent(value).replace(/%3A/g, ":");
-}
-
 function path(options: Options): string {
-  const query = new URLSearchParams({ from: options.from, to: options.to });
-  const base = `/api/v2/projects/${segment(options.project)}/activity/experiments`;
+  const query = new URLSearchParams({
+    project: options.project,
+    by: "experiment",
+    from: options.from,
+    to: options.to,
+  });
   if (options.route === "collection") {
     if (options.limit !== undefined) query.set("limit", String(options.limit));
     if (options.offset !== undefined) query.set("offset", String(options.offset));
-    return `${base}?${query}`;
+  } else {
+    query.set("label", options.label);
+    const include = ["numbers", ...options.include.filter((member) => member !== "numbers")];
+    query.set("include", include.join(","));
   }
-  if (options.include.length > 0) query.set("include", options.include.join(","));
-  return `${base}/${segment(options.label)}?${query}`;
+  return `/api/v2/activity?${query}`;
+}
+
+/**
+ * The item in an answer to the read of one label: its one row's `numbers`, with the row's
+ * `sessions` beside them when the read includes them, or why the answer holds no such row.
+ */
+function labelItem(body: unknown, label: string): { item: unknown } | { reason: string } {
+  const rows = member(body, "items");
+  if (!Array.isArray(rows)) return { reason: "/items is no array" };
+  if (rows.length !== 1 || member(rows[0], "label") !== label)
+    return { reason: `/items holds ${rows.length} rows, not one row for ${label}` };
+  const numbers = member(rows[0], "numbers");
+  if (numbers === null || typeof numbers !== "object" || Array.isArray(numbers))
+    return { reason: "/items/0/numbers is no object" };
+  const sessions = member(rows[0], "sessions");
+  return { item: sessions === undefined ? numbers : { ...numbers, sessions } };
 }
 
 async function read(base: string, target: string, headers: Record<string, string>): Promise<Reply> {
@@ -984,7 +1001,7 @@ function collectionFaults(side: Side, answer: unknown, options: CollectionOption
   const unproved =
     options.membership === "unproved" ||
     reason === membershipNotProved ||
-    rows.some((row) => isMembershipReason(member(row, "sessions_unknown")));
+    rows.some((row) => isMembershipReason(member(row, "session_count_unknown")));
   if (unproved && total !== null && total > 0n)
     fault("/total", "must be null while membership is unproved");
   const labels = new Set<string>();
@@ -994,10 +1011,14 @@ function collectionFaults(side: Side, answer: unknown, options: CollectionOption
     checkKeys(row, at, [
       "label",
       "experiment",
-      "sessions",
-      "sessions_unknown",
+      "session_count",
+      "session_count_unknown",
+      "cache",
       ...(side === "Dispatch" ? ["issues"] : []),
     ]);
+    const cache = member(row, "cache");
+    if (cache !== undefined && cache !== null)
+      fault(`${at}/cache`, "must be null in a list that reads no label");
     const label = member(row, "label");
     const experiment = member(row, "experiment");
     if (typeof label !== "string" || !/^experiment:[a-z][a-z0-9-]{1,29}$/.test(label)) {
@@ -1011,21 +1032,21 @@ function collectionFaults(side: Side, answer: unknown, options: CollectionOption
       labels.add(label);
       previousLabel = label;
     }
-    const rawCount = member(row, "sessions");
+    const rawCount = member(row, "session_count");
     const count = collectionCount(rawCount);
-    const countReason = member(row, "sessions_unknown");
+    const countReason = member(row, "session_count_unknown");
     if (rawCount === null) {
       if (!isReason(countReason) || (unproved && noTieReasons.includes(countReason)))
-        fault(`${at}/sessions_unknown`, "must explain the withheld session count");
+        fault(`${at}/session_count_unknown`, "must explain the withheld session count");
     } else {
       const unverifiedZero = side === "Dispatch" && count === 0n;
       if (unproved || reason === "membership_refused" || count === null || unverifiedZero)
         fault(
-          `${at}/sessions`,
+          `${at}/session_count`,
           `must be a proved ${side === "Dispatch" ? "positive " : ""}count or null`
         );
       if (countReason !== null)
-        fault(`${at}/sessions_unknown`, "must be null beside a known session count");
+        fault(`${at}/session_count_unknown`, "must be null beside a known session count");
     }
     const issues = member(row, "issues");
     if (side === "Dispatch" && issues !== undefined && (collectionCount(issues) ?? 0n) === 0n)
@@ -1090,7 +1111,8 @@ function collectionWithProvedZeroOmissions(dispatch: unknown, prototype: unknown
   const dispatchLabels = new Set(dispatchRows.map((row) => member(row, "label")));
   const items = prototypeRows.filter(
     (row) =>
-      collectionCount(member(row, "sessions")) !== 0n || dispatchLabels.has(member(row, "label"))
+      collectionCount(member(row, "session_count")) !== 0n ||
+      dispatchLabels.has(member(row, "label"))
   );
   const omitted = prototypeRows.length - items.length;
   if (omitted === 0) return null;
@@ -1884,6 +1906,26 @@ for (const [side, reply] of [
   if (reply !== null && !reply.parsed) {
     console.error(
       `UNKNOWN experiment-parity: ${side}'s answer is no JSON: ${String(reply.body).slice(0, 2000)}`
+    );
+    process.exit(2);
+  }
+}
+
+if (chosen.route === "item") {
+  const missing: string[] = [];
+  for (const [side, reply] of [
+    ["Dispatch", dispatchReply],
+    ["the prototype", prototypeReply],
+  ] as const) {
+    if (reply === null) continue;
+    const found = labelItem(reply.body, chosen.label);
+    if ("reason" in found) missing.push(`${side}'s ${found.reason}`);
+    else reply.body = found.item;
+  }
+  if (missing.length > 0) {
+    console.log(`== ${missing.join("; ")}`);
+    console.error(
+      "UNKNOWN experiment-parity: an answer holds no row for the label, so no item was compared"
     );
     process.exit(2);
   }

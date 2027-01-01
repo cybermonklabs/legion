@@ -15,6 +15,8 @@ import (
 
 type ExperimentActivityReadForTest = experimentActivityRead
 
+type ExperimentCacheReadForTest = experimentCacheRead
+
 type ExperimentChangedPathReadForTest = experimentChangedPathRead
 
 const ExperimentCoverageCompleteForTest = experimentCoverageComplete

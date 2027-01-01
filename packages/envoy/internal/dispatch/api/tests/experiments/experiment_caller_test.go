@@ -78,9 +78,9 @@ func mountCallerReads(t *testing.T) *callerRig {
 		Key string `json:"key"`
 	}](t, created).Key
 	window := url.Values{"from": {cacheStart}, "to": {"2026-12-27T00:00:00.000000009Z"}}
-	rig.list = "/api/v2/projects/" + project + "/activity/experiments?" + window.Encode()
+	rig.list = experimentTarget(project, "", window)
 	window.Set("include", "sessions")
-	rig.item = "/api/v2/projects/" + project + "/activity/experiments/" + url.PathEscape(cacheExperimentLabel) + "?" + window.Encode()
+	rig.item = experimentTarget(project, cacheExperimentLabel, window)
 	return rig
 }
 
@@ -130,15 +130,15 @@ func (rig *callerRig) wantCallerServed(t *testing.T, name string, credential cal
 	t.Helper()
 	item := rig.broker.Serve(credential.request(t, rig.item))
 	apitest.WantStatus(t, name+" reads the item", item, http.StatusOK)
-	if got := item.Header().Get("Dispatch-Experiment-Cache"); got != "live" {
+	if got := cacheMarkerOf(t, item).state; got != "live" {
 		t.Errorf("%s item cache status = %q, want live", name, got)
 	}
-	compareCacheSession(t, apitest.DecodeBody[cacheFigures](t, item), rig.issue, rig.issue+"-s0")
+	compareCacheSession(t, experimentItemAs[cacheFigures](t, item), rig.issue, rig.issue+"-s0")
 	list := rig.broker.Serve(credential.request(t, rig.list))
 	apitest.WantStatus(t, name+" reads the collection", list, http.StatusOK)
 	read := apitest.DecodeBody[api.ExperimentLabelsReadForTest](t, list)
-	if len(read.Items) != 1 || read.Items[0].Label != cacheExperimentLabel || read.Items[0].Sessions == nil ||
-		*read.Items[0].Sessions != 1 || read.Items[0].Issues != 1 {
+	if len(read.Items) != 1 || read.Items[0].Label != cacheExperimentLabel || read.Items[0].SessionCount == nil ||
+		*read.Items[0].SessionCount != 1 || read.Items[0].Issues != 1 {
 		t.Errorf("%s collection = %s, want %s with one issue and one session", name, list.Body.String(), cacheExperimentLabel)
 	}
 }

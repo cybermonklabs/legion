@@ -28,7 +28,7 @@ func cacheExperimentTarget(from string) string {
 	query := url.Values{
 		"from": {from}, "to": {"2026-12-27T00:00:00.000000009Z"}, "include": {"sessions"},
 	}
-	return "/api/v2/projects/SBX/activity/experiments/" + url.PathEscape(cacheExperimentLabel) + "?" + query.Encode()
+	return experimentTarget("SBX", cacheExperimentLabel, query)
 }
 
 func TestExperimentResultCacheLiveMarker(t *testing.T) {
@@ -38,12 +38,13 @@ func TestExperimentResultCacheLiveMarker(t *testing.T) {
 	createCacheExperimentIssue(t, handler, "Experiment result cache live marker", cacheExperimentLabel)
 	res := apitest.DispatchRequest(t, handler, http.MethodGet, cacheExperimentTarget("2026-12-26T00:00:00.000000001Z"), nil, "alice")
 	apitest.WantStatus(t, "read an experiment without a cached result", res, http.StatusOK)
-	if got := res.Header().Get("Dispatch-Experiment-Cache"); got != "live" {
+	if got := cacheMarkerOf(t, res).state; got != "live" {
 		t.Fatalf("experiment cache status = %q, want live", got)
 	}
-	for _, name := range []string{"Dispatch-Experiment-Generation", "Dispatch-Experiment-Cutoff"} {
-		if got := res.Header().Get(name); got != "" {
-			t.Errorf("live response %s = %q, want no published cache value", name, got)
+	marker := cacheMarkerOf(t, res)
+	for name, got := range map[string]string{"generation": marker.generation, "cutoff": marker.cutoff} {
+		if got != "" {
+			t.Errorf("live response has the cache %s %q, want no published cache value", name, got)
 		}
 	}
 	answer := apitest.DecodeBody[struct {

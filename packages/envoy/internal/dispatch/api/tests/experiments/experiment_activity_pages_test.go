@@ -320,7 +320,7 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 		usd                    string
 		reviewerTools          []api.ExperimentToolReadForTest
 	}
-	carriedBy := func(answer api.ExperimentActivityReadForTest) carried {
+	carriedBy := func(answer experimentAnswer) carried {
 		got := carried{sessions: experimentN(answer.Total.Sessions), hours: experimentN(answer.Total.Hours), calls: experimentN(answer.Cost.ModelCalls),
 			usd: usdText(answer.Cost.USD), reviewerTools: []api.ExperimentToolReadForTest{}}
 		got.work = experimentN(answer.Total.Parts.Work)
@@ -447,13 +447,13 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		}
 		checkExperimentPageIDs(t, answer.Pages, slices.Concat(prefix, finalPages))
 		a, b := answer.Items[0], answer.Items[1]
-		got := [2]int64{experimentN(a.Sessions), experimentN(b.Sessions)}
+		got := [2]int64{experimentN(a.SessionCount), experimentN(b.SessionCount)}
 		t.Logf("page starts %v, sessions %v, issues [%d %d]", answer.Pages.SessionIDs, got, a.Issues, b.Issues)
 		if got != sessions || a.Issues != alphaIssues || b.Issues != 1 {
 			t.Errorf("sessions %v and issues [%d %d], want sessions %v and issues [%d 1]",
 				got, a.Issues, b.Issues, sessions, alphaIssues)
 		}
-		if a.SessionsUnknown != nil || b.SessionsUnknown != nil {
+		if a.SessionCountUnknown != nil || b.SessionCountUnknown != nil {
 			t.Error("the authorized collection gave known counts an unavailability reason")
 		}
 	}
@@ -530,8 +530,8 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 			t.Errorf("pages = %+v, want five pages read with the authorized prefix and only t-survivor eligible as the last start", answer.Pages)
 		}
 		a, b := answer.Items[0], answer.Items[1]
-		if got := [2]int64{experimentN(a.Sessions), experimentN(b.Sessions)}; got != [2]int64{48001, 1} ||
-			a.SessionsUnknown != nil || b.SessionsUnknown != nil || a.Issues != 3 || b.Issues != 1 {
+		if got := [2]int64{experimentN(a.SessionCount), experimentN(b.SessionCount)}; got != [2]int64{48001, 1} ||
+			a.SessionCountUnknown != nil || b.SessionCountUnknown != nil || a.Issues != 3 || b.Issues != 1 {
 			t.Errorf("relabelled collection = %s, want session counts [48001 1] and initial issue counts [3 1]", experimentJSON(t, answer.Items))
 		}
 		sent := rig.proxy.statements()[before:]
@@ -735,7 +735,7 @@ func checkExperimentUnknown(t *testing.T, field string, value json.RawMessage, r
 	}
 }
 
-func checkExperimentItemUnknowns(t *testing.T, body []byte, answer api.ExperimentActivityReadForTest) {
+func checkExperimentItemUnknowns(t *testing.T, body []byte, answer experimentAnswer) {
 	t.Helper()
 	var wire struct {
 		Total    map[string]json.RawMessage `json:"total"`
@@ -850,7 +850,7 @@ func TestAnExperimentPageTheStoreRefusesSplitsInTwo(t *testing.T) {
 	rig := newExperimentRig(t, "SBX", "BLK")
 	query := experimentDayWindow()
 	query.Set("include", api.ExperimentIncludeSessionsForTest)
-	numbers := func(answer api.ExperimentActivityReadForTest) string {
+	numbers := func(answer experimentAnswer) string {
 		return experimentJSON(t, []any{answer.Total, answer.Roles, answer.Cost, answer.Others, answer.Sessions, answer.Delivered, answer.Notes})
 	}
 	bulk := "experiment:bulk"
@@ -862,7 +862,7 @@ func TestAnExperimentPageTheStoreRefusesSplitsInTwo(t *testing.T) {
 			usd: new(0.25), calls: 2,
 		}),
 	}
-	control := func() api.ExperimentActivityReadForTest {
+	control := func() experimentAnswer {
 		admin := rig.events.Client(telemetrytest.Admin)
 		for _, table := range []string{experimenttest.TiesTable, experimenttest.HoursTable} {
 			if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES "+table); err != nil {
@@ -996,7 +996,7 @@ func TestAnExperimentPageTheStoreRefusesSplitsInTwo(t *testing.T) {
 	}
 
 	label, keys := storeSplitFixture(t, rig)
-	checkFailed := func(t *testing.T, failed api.ExperimentActivityReadForTest, body []byte) {
+	checkFailed := func(t *testing.T, failed experimentAnswer, body []byte) {
 		t.Helper()
 		if failed.Telemetry.State != core.TelemetryFailed || strings.TrimSpace(core.Deref(failed.Telemetry.Note)) == "" {
 			t.Errorf("telemetry = %s, want failed with a reason", experimentJSON(t, failed.Telemetry))
@@ -1554,7 +1554,7 @@ func TestTheExperimentRouteTimesADayAndAWeek(t *testing.T) {
 				response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
 				took := time.Since(started)
 				apitest.WantStatus(t, window.name, response, http.StatusOK)
-				answer := apitest.DecodeBody[api.ExperimentActivityReadForTest](t, response)
+				answer := experimentItemAs[experimentAnswer](t, response)
 				requireConfigured(t, window.name, answer.Telemetry)
 				if experimentN(answer.Total.Sessions) != window.sessions || experimentN(answer.Total.Hours) != window.hours || answer.Pages.Read < window.read {
 					t.Fatalf("read %d sessions and %d hours over %d pages, want %d and %d over %d or more", experimentN(answer.Total.Sessions), experimentN(answer.Total.Hours),

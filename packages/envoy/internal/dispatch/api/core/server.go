@@ -423,7 +423,7 @@ type Server struct {
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
 	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
 	Telemetry *telemetry.Reader `json:"-" dispatch:"private"`
-	// ExperimentActivityHandler is the item handler bound to the registered process's cache.
+	// ExperimentActivityHandler is the GET /api/v2/activity handler bound to the registered process's cache.
 	ExperimentActivityHandler http.HandlerFunc `json:"-" dispatch:"private"`
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket

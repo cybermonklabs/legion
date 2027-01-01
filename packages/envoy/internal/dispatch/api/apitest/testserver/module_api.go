@@ -24,12 +24,8 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	},
 	"GET /api/v1/_test/read-check/{kind}/{id}": {Target: "/api/v1/_test/read-check/message/$message",
 		Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+where\s+m\.id\s*=\s*\$1\b`)},
-	"GET /api/v2/projects/{key}/activity/experiments": {
-		Target:    "/api/v2/projects/$project/activity/experiments" + driveExperimentWindow,
-		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)\s+as\s+item\(label\)`),
-	},
-	"GET /api/v2/projects/{key}/activity/experiments/{label}": {
-		Target:    "/api/v2/projects/$project/activity/experiments/" + driveExperimentLabel + driveExperimentWindow,
+	"GET /api/v2/activity": {
+		Target:    "/api/v2/activity" + driveExperimentWindow + "&project=$project&by=experiment&label=" + driveExperimentLabel + "&include=numbers,sessions",
 		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+where\s+i\.project_key\s*=\s*\$1\s+and\s+\$2\s*=\s*any\(i\.labels\)`),
 	},
 })

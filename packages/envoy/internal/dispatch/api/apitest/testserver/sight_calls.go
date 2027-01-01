@@ -234,8 +234,9 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/projects/{key}/related"):
 		return []string{url.Values{"title": {sightProjectNames[of.Key] + " work"}, "text": {"A passage."}}.Encode()}
-	case strings.HasSuffix(pattern, "/activity/experiments"), strings.HasSuffix(pattern, "/activity/experiments/{label}"):
-		return []string{window}
+	case pattern == "/api/v2/activity":
+		activity := "project=" + of.Key + "&by=experiment&" + window
+		return []string{activity, activity + "&" + url.Values{"label": {SightExperimentLabel}, "include": {"numbers,sessions"}}.Encode()}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"), strings.HasSuffix(pattern, "/search/coverage"):

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/poolguard"
@@ -302,31 +302,39 @@ type experimentSourcesRead struct {
 }
 
 type experimentActivityRead struct {
-	Experiment *string                  `json:"experiment"`
-	Label      string                   `json:"label"`
-	Window     experimentWindowRead     `json:"window"`
-	Issues     experimentIssuesRead     `json:"issues"`
-	Telemetry  core.TelemetryStatus     `json:"telemetry"`
-	Pages      experimentPagesRead      `json:"pages"`
-	Delivered  experimentDeliveredRead  `json:"delivered"`
-	Grades     experimentGradesRead     `json:"grades"`
-	Record     *experimentRecordRead    `json:"record"`
-	Total      experimentTotalRead      `json:"total"`
-	Roles      []experimentRoleRead     `json:"roles" nullable:"false"`
-	Cost       experimentCostRead       `json:"cost"`
-	PerProof   experimentPerProofRead   `json:"per_proof"`
-	Others     experimentOthersRead     `json:"others"`
-	Sessions   *[]experimentSessionRead `json:"sessions,omitempty"`
-	Sources    experimentSourcesRead    `json:"sources"`
-	Notes      []string                 `json:"notes" nullable:"false"`
+	Experiment *string                 `json:"experiment"`
+	Label      string                  `json:"label"`
+	Window     experimentWindowRead    `json:"window"`
+	Issues     experimentIssuesRead    `json:"issues"`
+	Telemetry  core.TelemetryStatus    `json:"telemetry"`
+	Pages      experimentPagesRead     `json:"pages"`
+	Delivered  experimentDeliveredRead `json:"delivered"`
+	Grades     experimentGradesRead    `json:"grades"`
+	Record     *experimentRecordRead   `json:"record"`
+	Total      experimentTotalRead     `json:"total"`
+	Roles      []experimentRoleRead    `json:"roles" nullable:"false"`
+	Cost       experimentCostRead      `json:"cost"`
+	PerProof   experimentPerProofRead  `json:"per_proof"`
+	Others     experimentOthersRead    `json:"others"`
+	Sources    experimentSourcesRead   `json:"sources"`
+	Notes      []string                `json:"notes" nullable:"false"`
+}
+
+type experimentCacheRead struct {
+	State      string     `json:"state" enum:"live,hit,withheld"`
+	Generation *uint64    `json:"generation"`
+	Cutoff     *time.Time `json:"cutoff"`
 }
 
 type experimentLabelRead struct {
-	Label           string  `json:"label"`
-	Experiment      *string `json:"experiment"`
-	Issues          int     `json:"issues"`
-	Sessions        *int    `json:"sessions"`
-	SessionsUnknown *string `json:"sessions_unknown"`
+	Label               string                   `json:"label"`
+	Experiment          *string                  `json:"experiment"`
+	Issues              int                      `json:"issues"`
+	SessionCount        *int                     `json:"session_count"`
+	SessionCountUnknown *string                  `json:"session_count_unknown"`
+	Cache               *experimentCacheRead     `json:"cache"`
+	Numbers             *experimentActivityRead  `json:"numbers,omitempty"`
+	Sessions            *[]experimentSessionRead `json:"sessions,omitempty"`
 }
 
 type experimentLabelsRead struct {
@@ -337,16 +345,14 @@ type experimentLabelsRead struct {
 	Pages        experimentPagesRead            `json:"pages"`
 }
 
-type experimentsV2Query struct {
+type activityV2Query struct {
 	core.PageQuery
-	From *time.Time `query:"from" required:"true" exact_time:"true"`
-	To   *time.Time `query:"to" required:"true" exact_time:"true"`
-}
-
-type experimentActivityV2Query struct {
+	Project string     `query:"project" required:"true"`
 	From    *time.Time `query:"from" required:"true" exact_time:"true"`
 	To      *time.Time `query:"to" required:"true" exact_time:"true"`
-	Include []string   `query:"include,comma" enum:"sessions"`
+	By      string     `query:"by" required:"true" enum:"experiment"`
+	Label   []string   `query:"label"`
+	Include []string   `query:"include,comma" enum:"numbers,sessions"`
 }
 
 func experimentMember(of any, fields ...string) string {
@@ -429,28 +435,49 @@ func experimentPicoSum(held, more *big.Int) *big.Int {
 	return sum
 }
 
-var experimentIncludeSessions = func() string {
-	field, _ := reflect.TypeFor[experimentActivityV2Query]().FieldByName("Include")
-	return field.Tag.Get("enum")
-}()
+const (
+	experimentIncludeNumbers  = "numbers"
+	experimentIncludeSessions = "sessions"
+	experimentLabelsMax       = 2
+)
 
 func experimentWindowOf(w http.ResponseWriter, r *http.Request, from, to *time.Time) (time.Time, time.Time, bool) {
 	switch {
 	case from == nil:
-		core.WriteError(w, r, apicode.InvalidQuery, "from is required: the window's start, an RFC3339 time, included")
+		core.WriteError(w, r, apicode.InvalidInput, "from is required: the window's start, an RFC3339 time, included")
 		return time.Time{}, time.Time{}, false
 	case to == nil:
-		core.WriteError(w, r, apicode.InvalidQuery, "to is required: the window's end, an RFC3339 time, excluded")
+		core.WriteError(w, r, apicode.InvalidInput, "to is required: the window's end, an RFC3339 time, excluded")
 		return time.Time{}, time.Time{}, false
 	case !from.Before(*to):
-		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
+		core.WriteError(w, r, apicode.InvalidInput, "to must be after from")
 		return time.Time{}, time.Time{}, false
 	case to.Sub(*from) > experimentWindowMax:
-		core.WriteError(w, r, apicode.InvalidQuery, "the window is at most "+experimentWindowDaysText+
-			", and this one is "+to.Sub(*from).String())
+		core.WriteError(w, r, apicode.InvalidInput, "to must be at most "+experimentWindowDaysText+
+			" after from, and this window is "+to.Sub(*from).String())
 		return time.Time{}, time.Time{}, false
 	}
 	return from.UTC(), to.UTC(), true
+}
+
+// experimentLabelsOf checks the labels a request names: at most experimentLabelsMax, each once, each
+// experiment:<id> with an ID of the rule.
+func experimentLabelsOf(w http.ResponseWriter, r *http.Request, labels []string) ([]string, bool) {
+	if len(labels) > experimentLabelsMax {
+		core.WriteError(w, r, apicode.CapExceeded, fmt.Sprintf("label is given %d times; its cap is %d labels", len(labels), experimentLabelsMax))
+		return nil, false
+	}
+	for index, label := range labels {
+		if _, named := experimentOfLabel(label); !named {
+			core.WriteError(w, r, apicode.InvalidInput, "label "+strconv.Quote(label)+": "+experimentNoID)
+			return nil, false
+		}
+		if slices.Contains(labels[:index], label) {
+			core.WriteError(w, r, apicode.InvalidInput, "label "+strconv.Quote(label)+" is given twice")
+			return nil, false
+		}
+	}
+	return slices.Sorted(slices.Values(labels)), true
 }
 
 // experimentPieceMax is the most whole hours one request of the store's scoped merge facts read or
@@ -1685,6 +1712,13 @@ func experimentSumsOf(read experimentReading) *experimentSums {
 		}
 		sums.order = append(sums.order, key)
 	}
+	for _, tie := range read.ties {
+		if reason := experimentPeriodsUnknownReason(tie.PeriodsUnknown); reason != nil {
+			session := sums.sessions[experimentSessionKey{host: tie.Host, id: tie.SessionID}]
+			session.measurementError.hours = cmp.Or(session.measurementError.hours, reason)
+			session.measurementError.exactHours = cmp.Or(session.measurementError.exactHours, reason)
+		}
+	}
 	for _, hour := range read.exactHours {
 		if session := sums.sessions[experimentSessionKey{host: hour.Host, id: hour.SessionID}]; session != nil {
 			session.exactHours = hour.Hours
@@ -1723,6 +1757,22 @@ func experimentSumsOf(read experimentReading) *experimentSums {
 	}
 	return sums
 }
+
+// experimentNoCoveringBuild is the reason for the hours of a tie that the exact view marks
+// no_covering_build.
+const experimentNoCoveringBuild = "the session was open before the window started and the store has no published build " +
+	"that covers the window's start, so its hours in the window are unknown"
+
+func experimentPeriodsUnknownReason(unknown string) *string {
+	switch unknown {
+	case "":
+		return nil
+	case "no_covering_build":
+		return new(experimentNoCoveringBuild)
+	}
+	return new("the store cannot give the session's periods in the window (" + unknown + "), so its hours in the window are unknown")
+}
+
 func (split *experimentSplit) checkPrecision(from, to time.Time, foundBy string) {
 	if split.attribution.credited || !from.Before(to) {
 		return
@@ -2019,65 +2069,58 @@ func (sums *experimentSums) publicationLag(to, now time.Time) (hourLag, callLag 
 	return hourLag, callLag
 }
 
-func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Request) {
-	project, ok := (&apilegion.Server{Server: s.Server}).LegionProject(w, r)
-	if !ok {
-		return
-	}
-	label := r.PathValue("label")
-	query := core.V2Query[experimentActivityV2Query](r)
-	from, to, ok := experimentWindowOf(w, r, query.From, query.To)
-	if !ok {
-		return
-	}
-	id, named := experimentOfLabel(label)
-	if !named {
-		core.WriteError(w, r, apicode.InvalidQuery, experimentNoID)
-		return
-	}
+// experimentItem is what the read of one experiment answers: its numbers, its sessions and how its
+// primary session window was read.
+type experimentItem struct {
+	numbers  experimentActivityRead
+	sessions []experimentSessionRead
+	cache    experimentCacheRead
+}
+
+// errExperimentLabelGone says that no issue the caller may read carries the label any longer, so the
+// list has no row for it.
+var errExperimentLabelGone = errors.New("no readable issue carries the label")
+
+// experimentAuthFailure is a refusal of the caller's access found during a read: the whole answer is
+// refused with it, never one row.
+type experimentAuthFailure struct{ err error }
+
+func (failure experimentAuthFailure) Error() string { return failure.err.Error() }
+func (failure experimentAuthFailure) Unwrap() error { return failure.err }
+
+func (s *server) experimentItemRead(r *http.Request, viewer model.Viewer, project, label string, from, to time.Time,
+	includeSessions bool,
+) (experimentItem, error) {
+	id, _ := experimentOfLabel(label)
 	ctx := r.Context()
-	viewer, err := s.experimentViewer(ctx, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !viewer.Reads(project) {
-		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
-		return
-	}
 	keys, err := s.experimentLabelKeys(ctx, viewer, project, label)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return experimentItem{}, err
 	}
 	if len(keys) == 0 {
 		if err := s.checkExperimentProjectPublication(r, project, false); err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
+			return experimentItem{}, experimentAuthFailure{err: err}
 		}
 		if cache := s.experimentResults; cache != nil {
 			cache.mu.Lock()
 			cache.forgetOtherRosters(project, label, experimentCacheScope{})
 			cache.mu.Unlock()
 		}
-		s.WriteHandlerError(w, r, experimentLabelNotFound(project, label))
-		return
+		return experimentItem{}, errExperimentLabelGone
 	}
 	cacheKey := experimentCacheKey{project: project, label: label, from: from, to: to}
 	request := experimentCacheRequest{key: cacheKey}
 	if s.experimentResults != nil {
 		request, err = s.experimentItemRequest(r, cacheKey)
 		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
+			return experimentItem{}, experimentAuthFailure{err: err}
 		}
 	}
 	var window experimentItemWindow
 	if s.experimentResults != nil {
 		window = s.experimentPrimaryWindow(r, request, keys, false)
 		if window.authorizationErr != nil {
-			s.WriteAuthenticationError(w, r, window.authorizationErr)
-			return
+			return experimentItem{}, experimentAuthFailure{err: window.authorizationErr}
 		}
 	}
 	authorizeSource := func() error {
@@ -2085,13 +2128,11 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 	}
 	delivered, merges, err := s.experimentMergesRead(ctx, project, id, from, to, authorizeSource)
 	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
+		return experimentItem{}, experimentAuthFailure{err: err}
 	}
 	graded, grades, err := s.experimentGradesRead(ctx, project, id, from, to, authorizeSource)
 	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
+		return experimentItem{}, experimentAuthFailure{err: err}
 	}
 	record, recordAt, recordVersion, recordReason := s.experimentRecord(ctx, id, from, to)
 	recordSource := experimentSourceRead{ObservedAt: recordAt, Reason: recordReason}
@@ -2106,36 +2147,29 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		Delivered: delivered, Grades: graded, Record: record,
 		Sources: experimentSourcesRead{Merges: merges, Grades: grades, Record: recordSource},
 	}
-	includeSessions := slices.Contains(query.Include, experimentIncludeSessions)
 	for {
 		if window.authorizationErr != nil {
-			s.WriteAuthenticationError(w, r, window.authorizationErr)
-			return
+			return experimentItem{}, experimentAuthFailure{err: window.authorizationErr}
 		}
 		if window.read.projectRevoked() {
-			s.WriteAuthenticationError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
-			return
+			return experimentItem{}, experimentAuthFailure{err: core.Errorf(apicode.ProjectNotFound, "project not found")}
 		}
-		answer, revoked := s.experimentActivityAnswer(r, cacheKey, &window, base, includeSessions)
+		answer, sessions, revoked := s.experimentActivityAnswer(r, cacheKey, &window, base, includeSessions)
 		if revoked || s.experimentResults == nil {
 			if err := s.checkExperimentProjectPublication(r, project, revoked); err != nil {
-				s.WriteAuthenticationError(w, r, err)
-				return
+				return experimentItem{}, experimentAuthFailure{err: err}
 			}
 		}
 		status, keys, othersCurrent, err := s.checkExperimentWindow(r, window)
 		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
+			return experimentItem{}, experimentAuthFailure{err: err}
 		}
 		switch {
 		case status == window.status && !othersCurrent && window.otherScope != nil:
 			window.skipOthers, window.otherScope = true, nil
 		case status == window.status:
 			answer.Issues = experimentIssuesRead{Count: len(keys), Keys: checkkit.NonNilStrings(keys)}
-			window.writeCacheHeaders(w)
-			core.WriteJSON(w, http.StatusOK, answer)
-			return
+			return experimentItem{numbers: answer, sessions: sessions, cache: window.cacheRead()}, nil
 		case status == experimentCacheLive:
 			window = s.experimentPrimaryWindow(r, request, keys, true)
 		default:
@@ -2146,7 +2180,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 
 func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKey, window *experimentItemWindow,
 	answer experimentActivityRead, includeSessions bool,
-) (experimentActivityRead, bool) {
+) (experimentActivityRead, []experimentSessionRead, bool) {
 	read, readErr := window.read, window.err
 	readStatus, incomplete := window.telemetryStatus(s.Telemetry, nil), read.incompleteReason()
 	sums := experimentSumsOf(read)
@@ -2232,11 +2266,11 @@ func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKe
 	answer.Total, answer.Roles = total, sums.roleReads(incomplete, membershipUnknown)
 	answer.Cost, answer.PerProof, answer.Others = cost, perProof, othersRead
 	answer.Sources, answer.Notes = sources, notes
+	var sessions []experimentSessionRead
 	if includeSessions {
-		sessions := sums.sessionReads(sums.order)
-		answer.Sessions = &sessions
+		sessions = sums.sessionReads(sums.order)
 	}
-	return answer, others.projectRevoked()
+	return answer, sessions, others.projectRevoked()
 }
 
 func (s *server) experimentActivityOthers(r *http.Request, key experimentCacheKey, window *experimentItemWindow, hosts []string) (experimentReading, error, bool) {
@@ -2448,16 +2482,37 @@ func experimentPerProofOf(
 	return read
 }
 
-func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) {
-	project, ok := (&apilegion.Server{Server: s.Server}).LegionProject(w, r)
-	if !ok {
+func (s *server) listActivity(w http.ResponseWriter, r *http.Request) {
+	query := core.V2Query[activityV2Query](r)
+	project := query.Project
+	if project == "" {
+		core.WriteError(w, r, apicode.InvalidInput, "project is required: the key of the project whose activity is read")
 		return
 	}
-	query := core.V2Query[experimentsV2Query](r)
+	if !core.ProjectKeyPattern.MatchString(project) {
+		core.WriteError(w, r, apicode.InvalidInput, core.ProjectKeyProblem("project", project))
+		return
+	}
+	if query.By == "" {
+		core.WriteError(w, r, apicode.InvalidInput, "by is required; it takes experiment")
+		return
+	}
 	from, to, ok := experimentWindowOf(w, r, query.From, query.To)
 	if !ok {
 		return
 	}
+	named, ok := experimentLabelsOf(w, r, query.Label)
+	if !ok {
+		return
+	}
+	includeNumbers := slices.Contains(query.Include, experimentIncludeNumbers)
+	includeSessions := slices.Contains(query.Include, experimentIncludeSessions)
+	if (includeNumbers || includeSessions) && len(named) == 0 {
+		core.WriteError(w, r, apicode.InvalidInput, "include takes "+experimentIncludeNumbers+" or "+experimentIncludeSessions+
+			" only beside label=<label>, one or two of them")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
 	viewer, err := s.experimentViewer(ctx, r)
 	if err != nil {
@@ -2473,6 +2528,13 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if len(named) > 0 {
+		labels = slices.DeleteFunc(labels, func(label string) bool { return !slices.Contains(named, label) })
+	}
+	if includeNumbers || includeSessions {
+		s.listActivityItems(w, r, query, viewer, project, labels, from, to, includeNumbers, includeSessions)
+		return
+	}
 	var read experimentReading
 	var readErr error
 	if s.Telemetry != nil && len(labels) > 0 {
@@ -2484,6 +2546,9 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 				}
 				labelsOfIssue := map[string][]string{}
 				for label, keys := range keysByLabel {
+					if len(named) > 0 && !slices.Contains(named, label) {
+						continue
+					}
 					for _, key := range keys {
 						labelsOfIssue[key] = append(labelsOfIssue[key], label)
 					}
@@ -2512,7 +2577,7 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 	rows := make([]experimentLabelRead, 0, len(labels))
 	for _, label := range labels {
 		count := len(sessionsOfLabel[label])
-		if count == 0 {
+		if count == 0 && len(named) == 0 {
 			continue
 		}
 		row := experimentLabelRead{Label: label, Issues: len(keysOfLabel[label])}
@@ -2520,14 +2585,15 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 			row.Experiment = new(id)
 		}
 		if unavailable != nil {
-			row.SessionsUnknown = unavailable
+			row.SessionCountUnknown = unavailable
 		} else {
-			row.Sessions = new(count)
+			row.SessionCount = new(count)
 		}
 		rows = append(rows, row)
 	}
 	var totalUnknown *experimentSessionCountUnknown
 	switch {
+	case len(named) > 0:
 	case incomplete != nil:
 		totalUnknown = &experimentSessionCountUnknown{Reason: "membership_refused", Detail: *incomplete}
 	case readErr != nil:
@@ -2560,4 +2626,59 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 		LogPage: result, TotalUnknown: totalUnknown,
 		Window: experimentWindowRead{From: from, To: to}, Telemetry: status, Pages: read.pageSummary(),
 	})
+}
+
+// listActivityItems answers a request with include: one read of each named label that a readable
+// issue carries, whose row holds the read's session count and cache state beside what include names.
+func (s *server) listActivityItems(w http.ResponseWriter, r *http.Request, query activityV2Query, viewer model.Viewer,
+	project string, labels []string, from, to time.Time, includeNumbers, includeSessions bool,
+) {
+	rows := make([]experimentLabelRead, 0, len(labels))
+	var status core.TelemetryStatus
+	var pages experimentPagesRead
+	for _, label := range labels {
+		item, err := s.experimentItemRead(r, viewer, project, label, from, to, includeSessions)
+		var refused experimentAuthFailure
+		switch {
+		case errors.Is(err, errExperimentLabelGone):
+			continue
+		case errors.As(err, &refused):
+			s.WriteAuthenticationError(w, r, refused.err)
+			return
+		case err != nil:
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		row := experimentLabelRead{Label: label, Experiment: item.numbers.Experiment, Issues: item.numbers.Issues.Count,
+			SessionCount: item.numbers.Total.Sessions, SessionCountUnknown: item.numbers.Total.SessionsUnknown, Cache: &item.cache}
+		if includeNumbers {
+			row.Numbers = &item.numbers
+		}
+		if includeSessions {
+			row.Sessions = new(nonNilSessions(item.sessions))
+		}
+		if len(rows) == 0 || status.State == core.TelemetryConfigured && status.Note == nil {
+			status = item.numbers.Telemetry
+		}
+		pages.Read += item.numbers.Pages.Read
+		pages.SessionIDs = append(pages.SessionIDs, item.numbers.Pages.SessionIDs...)
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		status = core.TelemetryStatusOf(s.Telemetry, nil)
+	}
+	slices.Sort(pages.SessionIDs)
+	pages.SessionIDs = checkkit.NonNilStrings(slices.Compact(pages.SessionIDs))
+	paged := core.PageOf(rows, query.PageQuery)
+	core.WriteJSON(w, http.StatusOK, experimentLabelsRead{
+		LogPage: core.LogPage[experimentLabelRead]{Items: paged.Items, Limit: paged.Limit, Offset: paged.Offset, Total: new(paged.Total)},
+		Window:  experimentWindowRead{From: from, To: to}, Telemetry: status, Pages: pages,
+	})
+}
+
+func nonNilSessions(sessions []experimentSessionRead) []experimentSessionRead {
+	if sessions == nil {
+		return []experimentSessionRead{}
+	}
+	return sessions
 }

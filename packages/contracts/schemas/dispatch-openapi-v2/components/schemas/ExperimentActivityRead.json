@@ -53,12 +53,6 @@
       },
       "type": "array"
     },
-    "sessions": {
-      "items": {
-        "$ref": "#/components/schemas/ExperimentSessionRead"
-      },
-      "type": "array"
-    },
     "sources": {
       "$ref": "#/components/schemas/ExperimentSourcesRead"
     },

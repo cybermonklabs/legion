@@ -1,20 +1,24 @@
 kind: Added
 body: |-
-  Two read routes give an experiment's activity: `GET /api/v2/projects/{key}/activity/experiments`
-  lists the project's experiments confirmed by a session tie, with their issue and session counts.
-  Its total is null with a reason when a candidate is unverified or a membership read is incomplete.
-  `GET /api/v2/projects/{key}/activity/experiments/{label}` gives one label's merges, its agents'
-  work, waiting and tool time by role and in total, and its model cost, over a window of exact
-  RFC 3339 bounds, half-open, of at most seven days (`include=sessions` adds each session); a label
+  `GET /api/v2/activity?project=<key>&by=experiment` gives a project's experiment activity over a
+  window of exact RFC 3339 bounds, half-open, of at most seven days. Without `label` it lists the
+  project's experiments confirmed by a session tie, with their issue and session counts. Its total
+  is null with a reason when a candidate is unverified or a membership read is incomplete.
+  `label=<label>`, given once or twice, names the experiments to read, one row for each that a
+  readable issue carries. `include=numbers` adds each named label's merges, its agents' work,
+  waiting and tool time by role and in total, and its model cost, `include=sessions` adds each
+  session, and each such row says in `cache` how its primary session window was read. A label
   that is not `experiment:<id>` with an ID matching `^[a-z][a-z0-9-]{1,29}$` is refused
-  with `400 INVALID_QUERY`. Dispatch selects the label's issue keys the
+  with `400 INVALID_INPUT`, and a third label with `400 CAP_EXCEEDED`. Dispatch selects the label's issue keys the
   caller may read and reads the store's `events.experiment_session_ties_public` and
   `events.experiment_session_hours_public` views with them, page by page, selecting the keys and
   the caller's projects again before each page. Withheld pages expose no session boundary.
   Earlier authorized rows stay visible, and affected whole-window figures are null with the
   number of withheld pages. Dispatch retries a refused page in two halves when the midpoint is
   inside its range. `DISPATCH_EXPERIMENT_EXACT_HOURS=on` reads exact tie bindings and published
-  hour identities after the Store views and reader grants are qualified. The legacy hours view
+  hour identities after the Store views and reader grants are qualified. A tie the exact view marks
+  with `periods_unknown`, such as an open session with no build that covers the window's start,
+  keeps its session count and leaves its hours, time, calls and cost unknown, never zero. The legacy hours view
   supplies measured durations, tools and cost. For a covered aligned slice, it clips measurements
   to the slice and the publication cutoff. A committed hour without observations in the slice still
   counts as a published hour. Measurements the source precision cannot establish are null with a
@@ -63,7 +67,7 @@ body: |-
   publication read as its `version` and that publication's instant as its `published_at`, from
   which a page ages the source; for the merges, the newest version and the oldest run time that the
   answers name. The
-  collection refuses a limit out of range with `400 INVALID_LIMIT` and an offset out of range with
+  route refuses a limit out of range with `400 INVALID_LIMIT` and an offset out of range with
   `400 INVALID_OFFSET`.
 time: 2026-12-27T13:57:42Z
 custom:

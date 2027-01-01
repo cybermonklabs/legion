@@ -131,7 +131,7 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 	want = append(want, experimentUnder("sessions", experimentSessionRowPaths)...)
 	want = append(want, experimentUnder("sessions", parts)...)
 	slices.Sort(want)
-	got := experimentPaths(reflect.TypeFor[api.ExperimentActivityReadForTest](), "", leaves)
+	got := experimentPaths(reflect.TypeFor[experimentAnswer](), "", leaves)
 	slices.Sort(got)
 	if len(got) == 0 {
 		t.Fatal("UNKNOWN: the item answer's type gave no member path")
@@ -139,10 +139,12 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 	if missing, extra := experimentDifference(want, got), experimentDifference(got, want); len(missing)+len(extra) > 0 {
 		t.Errorf("the item answer lacks %q and has members the contract does not list: %q", missing, extra)
 	}
-	list := experimentPaths(reflect.TypeFor[api.ExperimentLabelsReadForTest](), "", map[string]bool{"pages": true, "telemetry": true})
+	list := experimentPaths(reflect.TypeFor[api.ExperimentLabelsReadForTest](), "",
+		map[string]bool{"pages": true, "telemetry": true, "items.numbers": true, "items.sessions": true})
 	slices.Sort(list)
 	wantList := []string{
-		"items.experiment", "items.issues", "items.label", "items.sessions", "items.sessions_unknown", "limit", "offset",
+		"items.cache.cutoff", "items.cache.generation", "items.cache.state", "items.experiment", "items.issues", "items.label",
+		"items.numbers", "items.session_count", "items.session_count_unknown", "items.sessions", "limit", "offset",
 		"pages", "telemetry", "total", "total_unknown.detail", "total_unknown.reason", "window.from", "window.to",
 	}
 	if missing, extra := experimentDifference(wantList, list), experimentDifference(list, wantList); len(missing)+len(extra) > 0 {

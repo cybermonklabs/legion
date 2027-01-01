@@ -226,8 +226,7 @@ const (
 	latchRevoke = `delete from project_access where project_key = 'SBX' and principal_kind = 'person' and principal = 'bob'`
 )
 
-var latchCollection = "/api/v2/projects/SBX/activity/experiments?" +
-	url.Values{"from": {cacheStart}, "to": {"2026-12-27T00:00:00.000000009Z"}}.Encode()
+var latchCollection = experimentTarget("SBX", "", url.Values{"from": {cacheStart}, "to": {"2026-12-27T00:00:00.000000009Z"}})
 
 // mountLatchReads serves the experiment routes with no result cache over store, with Bob a
 // restricted member granted SBX. It keeps Bob's refusals without the grant, for each route, to
@@ -401,7 +400,7 @@ func TestExperimentOtherIssuesRefuseAProjectLostAndRegrantedMidRead(t *testing.T
 	target := cacheExperimentTarget(cacheStart)
 	control := apitest.DispatchRequest(t, rig.m.handler, http.MethodGet, target, nil, "bob")
 	apitest.WantStatus(t, "Bob's read with the grant", control, http.StatusOK)
-	if others := apitest.DecodeBody[cacheFigures](t, control).Others; strings.Join(others.Hosts, ",") != "h1,h2" ||
+	if others := experimentItemAs[cacheFigures](t, control).Others; strings.Join(others.Hosts, ",") != "h1,h2" ||
 		others.Sessions == nil || *others.Sessions != 2 {
 		t.Fatalf("Bob's other issues with the grant = %+v, want one session on each of h1 and h2", others)
 	}

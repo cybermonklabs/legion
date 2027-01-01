@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cutoff": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "state": {
+      "enum": [
+        "live",
+        "hit",
+        "withheld"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "generation",
+    "cutoff"
+  ],
+  "type": "object"
+}

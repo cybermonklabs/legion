@@ -3,6 +3,7 @@
 package experiments_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,22 +149,93 @@ func experimentDayWindow() url.Values {
 	return experimentWindow(experimentDay, experimentDay.Add(24*time.Hour))
 }
 
+// experimentTarget is GET /api/v2/activity of project by experiment. With a label it reads that
+// experiment's one row with its numbers, and with whatever else query includes.
 func experimentTarget(project, label string, query url.Values) string {
-	target := "/api/v2/projects/" + project + "/activity/experiments"
+	values := url.Values{"project": {project}, "by": {"experiment"}}
+	for key, held := range query {
+		values[key] = slices.Clone(held)
+	}
 	if label != "" {
-		target += "/" + url.PathEscape(label)
+		values["label"] = []string{label}
+		values["include"] = append([]string{"numbers"}, query["include"]...)
 	}
-	if len(query) > 0 {
-		target += "?" + query.Encode()
-	}
-	return target
+	return "/api/v2/activity?" + values.Encode()
 }
 
-func experimentRead(t *testing.T, handler http.Handler, login, project, label string, query url.Values) (api.ExperimentActivityReadForTest, []byte) {
+// experimentAnswer is the one row of a read of one label, as its numbers with its sessions beside
+// them.
+type experimentAnswer struct {
+	api.ExperimentActivityReadForTest
+	Sessions *[]api.ExperimentSessionReadForTest `json:"sessions,omitempty"`
+}
+
+type experimentRow struct {
+	Numbers  json.RawMessage                 `json:"numbers"`
+	Sessions json.RawMessage                 `json:"sessions"`
+	Cache    *api.ExperimentCacheReadForTest `json:"cache"`
+}
+
+func experimentOneRow(t *testing.T, response *httptest.ResponseRecorder) experimentRow {
+	t.Helper()
+	var list struct {
+		Items []experimentRow `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode the rows: %v: %s", err, response.Body.String())
+	}
+	if len(list.Items) != 1 || list.Items[0].Numbers == nil {
+		t.Fatalf("got %d rows in %s, want one row with its numbers", len(list.Items), response.Body.String())
+	}
+	return list.Items[0]
+}
+
+// experimentItemBody is the numbers of the one row, with its sessions as a member when it has them.
+func experimentItemBody(t *testing.T, response *httptest.ResponseRecorder) []byte {
+	t.Helper()
+	row := experimentOneRow(t, response)
+	body := bytes.TrimSpace(row.Numbers)
+	if row.Sessions == nil {
+		return body
+	}
+	body = append(bytes.Clone(bytes.TrimSuffix(body, []byte("}"))), `,"sessions":`...)
+	return append(append(body, row.Sessions...), '}')
+}
+
+func experimentItemAs[T any](t *testing.T, response *httptest.ResponseRecorder) T {
+	t.Helper()
+	var item T
+	if err := json.Unmarshal(experimentItemBody(t, response), &item); err != nil {
+		t.Fatalf("decode the row's numbers: %v", err)
+	}
+	return item
+}
+
+type experimentCacheMarker struct{ state, generation, cutoff string }
+
+// cacheMarkerOf is how the one row's primary session window was read, each member as text and ""
+// where it is null.
+func cacheMarkerOf(t *testing.T, response *httptest.ResponseRecorder) experimentCacheMarker {
+	t.Helper()
+	cache := experimentOneRow(t, response).Cache
+	if cache == nil {
+		t.Fatalf("the row has no cache member: %s", response.Body.String())
+	}
+	marker := experimentCacheMarker{state: cache.State}
+	if cache.Generation != nil {
+		marker.generation = strconv.FormatUint(*cache.Generation, 10)
+	}
+	if cache.Cutoff != nil {
+		marker.cutoff = cache.Cutoff.Format(time.RFC3339Nano)
+	}
+	return marker
+}
+
+func experimentRead(t *testing.T, handler http.Handler, login, project, label string, query url.Values) (experimentAnswer, []byte) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, experimentTarget(project, label, query), nil, login)
 	apitest.WantStatus(t, login+"'s read of "+project+"'s "+label, response, http.StatusOK)
-	return apitest.DecodeBody[api.ExperimentActivityReadForTest](t, response), response.Body.Bytes()
+	return experimentItemAs[experimentAnswer](t, response), experimentItemBody(t, response)
 }
 
 func experimentList(t *testing.T, handler http.Handler, login, project string, query url.Values) api.ExperimentLabelsReadForTest {
@@ -362,7 +434,7 @@ func TestExperimentReadsWithholdTotalsUntilMembershipIsProved(t *testing.T) {
 				t.Fatalf("collection items = %s, want just the two observed labels in label order", wire["items"])
 			}
 			for _, row := range rows {
-				requireExperimentFields(t, "collection row", row, map[string]string{"sessions": "null", "sessions_unknown": quotedReason})
+				requireExperimentFields(t, "collection row", row, map[string]string{"session_count": "null", "session_count_unknown": quotedReason})
 			}
 			requireExperimentFields(t, "collection", wire, map[string]string{"total": "null"})
 			requireExperimentFields(t, "collection.total_unknown", experimentWireAs[experimentWire](t, wire["total_unknown"]),
@@ -375,7 +447,7 @@ func TestExperimentReadsWithholdTotalsUntilMembershipIsProved(t *testing.T) {
 				t.Fatalf("collection items = %s, want just the confirmed label", wire["items"])
 			}
 			requireExperimentFields(t, "collection row", rows[0], map[string]string{
-				"label": `"experiment:confirmed"`, "sessions": "null", "sessions_unknown": quotedReason,
+				"label": `"experiment:confirmed"`, "session_count": "null", "session_count_unknown": quotedReason,
 			})
 			requireExperimentFields(t, "collection", wire, map[string]string{"total": "null"})
 			requireExperimentFields(t, "collection.total_unknown", experimentWireAs[experimentWire](t, wire["total_unknown"]),
@@ -935,7 +1007,7 @@ func requireUnknownParts(t *testing.T, what string, got api.ExperimentPartsReadF
 	requireExperimentFields(t, what+".parts", parts, want)
 }
 
-func experimentRoleOf(t *testing.T, answer api.ExperimentActivityReadForTest, role string) api.ExperimentRoleReadForTest {
+func experimentRoleOf(t *testing.T, answer experimentAnswer, role string) api.ExperimentRoleReadForTest {
 	t.Helper()
 	for _, read := range answer.Roles {
 		if read.Role == role {
@@ -1147,7 +1219,7 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	}
 }
 
-func requireUnknownMerges(t *testing.T, what string, answer api.ExperimentActivityReadForTest, repositories []string, reason string) {
+func requireUnknownMerges(t *testing.T, what string, answer experimentAnswer, repositories []string, reason string) {
 	t.Helper()
 	delivered, perProof := answer.Delivered, answer.PerProof
 	if !slices.Equal(delivered.Repositories, repositories) || delivered.Merges != nil || delivered.Proofs != nil ||
@@ -1300,7 +1372,7 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 		t.Errorf("a covered window with no merge: the merges' source = %s, want a read time, version v-e and no reason",
 			experimentJSON(t, answer.Sources.Merges))
 	}
-	checkActivity := func(t *testing.T, what string, answer api.ExperimentActivityReadForTest) {
+	checkActivity := func(t *testing.T, what string, answer experimentAnswer) {
 		t.Helper()
 		if answer.Issues.Count != 1 || experimentN(answer.Total.Sessions) != 1 ||
 			experimentN(answer.Total.Hours) != 1 || experimentN(answer.Cost.ModelCalls) != 1 || answer.Cost.CallsUnknown != nil {
@@ -1649,18 +1721,18 @@ func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *t
 	millis := func(at time.Time) string { return strconv.FormatInt(at.UnixMilli(), 10) }
 	for _, tc := range []struct {
 		what, view, since, until string
-		unknown                  func(api.ExperimentActivityReadForTest) bool
+		unknown                  func(experimentAnswer) bool
 	}{
 		{"the merge facts' second piece", experimenttest.MergeFactsView, millis(to.Truncate(time.Hour)), "",
-			func(refused api.ExperimentActivityReadForTest) bool {
+			func(refused experimentAnswer) bool {
 				return refused.Delivered.Merges == nil && strings.Contains(core.Deref(refused.Delivered.Reason), "307")
 			}},
 		{"the window's second grade piece", experimenttest.GradeFactsView, millis(to.Truncate(time.Hour)), "",
-			func(refused api.ExperimentActivityReadForTest) bool {
+			func(refused experimentAnswer) bool {
 				return len(refused.Grades.Measures) == 0 && strings.Contains(core.Deref(refused.Grades.Reason), "307")
 			}},
 		{"the second grade piece of the seven days before", experimenttest.GradeFactsView, millis(from.Truncate(time.Hour)),
-			millis(from.Truncate(time.Hour).Add(time.Hour)), func(refused api.ExperimentActivityReadForTest) bool {
+			millis(from.Truncate(time.Hour).Add(time.Hour)), func(refused experimentAnswer) bool {
 				measures := refused.Grades.Measures
 				return len(measures) == 1 && measures[0].Before == nil && len(measures[0].Runs) == 2 &&
 					strings.Contains(core.Deref(measures[0].Reason), "before is unknown") && strings.Contains(core.Deref(measures[0].Reason), "307")
@@ -1718,7 +1790,7 @@ func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
 		row(host, "other", 20, 13, 0.5, hour),
 		row("h-off-host", "other", 20, 80, 64, hour),
 	)
-	read := func(t *testing.T, label string, from, to time.Time) (api.ExperimentActivityReadForTest, experimentWire) {
+	read := func(t *testing.T, label string, from, to time.Time) (experimentAnswer, experimentWire) {
 		t.Helper()
 		q := experimentWindow(from, to)
 		q.Set("include", "sessions")
@@ -1885,7 +1957,7 @@ func storeOffHourCalls(t *testing.T, rig *experimentRig, issue string, from, to 
 	)
 }
 
-func requireOffHourCalls(t *testing.T, what string, answer api.ExperimentActivityReadForTest, usd float64, calls int64, toolMS, starts uint64) {
+func requireOffHourCalls(t *testing.T, what string, answer experimentAnswer, usd float64, calls int64, toolMS, starts uint64) {
 	t.Helper()
 	if answer.Cost.USD == nil || *answer.Cost.USD != usd || answer.Cost.USDUnknown != nil || experimentN(answer.Cost.ModelCalls) != calls {
 		t.Errorf("%s cost and model calls = %s, want $%g for %d calls", what, experimentJSON(t, answer.Cost), usd, calls)
@@ -2305,7 +2377,7 @@ func experimentSourceHasPublication(source api.ExperimentSourceReadForTest, publ
 	return err == nil && at.Equal(published) && source.PublishedAt != nil && source.PublishedAt.Equal(published)
 }
 
-func requireSources(t *testing.T, answer api.ExperimentActivityReadForTest, published time.Time, behind bool) {
+func requireSources(t *testing.T, answer experimentAnswer, published time.Time, behind bool) {
 	t.Helper()
 	sources := answer.Sources
 	for _, source := range []api.ExperimentSourceReadForTest{sources.Sessions, sources.Calls} {
@@ -2548,7 +2620,10 @@ func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
 		before := len(rig.proxy.statements())
 		response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, experimentTarget(project, label, query), nil, "alice")
 		apitest.WantStatus(t, "read "+label, response, http.StatusOK)
-		return apitest.DecodeBody[experimentWire](t, response), rig.proxy.statements()[before:]
+		if label == "" {
+			return apitest.DecodeBody[experimentWire](t, response), rig.proxy.statements()[before:]
+		}
+		return experimentItemAs[experimentWire](t, response), rig.proxy.statements()[before:]
 	}
 	unknownCalls := map[string]string{"model_calls": "null", "unpriced": "null"}
 	unknownCost := map[string]string{"model_calls": "null", "unpriced": "null", "uncosted": "null", "usd": "null"}
@@ -2911,6 +2986,36 @@ func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
 		}
 	})
 
+	t.Run("an open session with no covering build", func(t *testing.T) {
+		const label, session = "experiment:fresh-zero", "fresh-zero"
+		const reason = `"the session was open before the window started and the store has no published build that covers the window's start, so its hours in the window are unknown"`
+		handler, _, _ := ExperimentTestServer.Mount(t, ExperimentTestServerOptions{
+			Store: rig.database, Membership: provedExperimentMembership,
+			Telemetry: telemetry.NewReader(telemetry.Config{
+				URL: rig.proxy.server.URL, Read: telemetrytest.DispatchReader, ExactExperimentHours: true,
+			}),
+		})
+		query := experimentDayWindow()
+		query.Set("include", "sessions")
+		read := func(t *testing.T) (experimentWire, experimentWire) {
+			t.Helper()
+			_, body := experimentRead(t, handler, "alice", project, label, query)
+			wire := experimentWireAs[experimentWire](t, body)
+			return experimentWireAs[experimentWire](t, wire["total"]),
+				experimentWireRow(t, experimentWireAs[[]experimentWire](t, wire["sessions"]), "session_id", session)
+		}
+		total, row := read(t)
+		requireExperimentFields(t, "total with no periods_unknown", total, map[string]string{"sessions": "1", "hours": "1", "hours_unknown": "null"})
+		requireExperimentFields(t, "session with no periods_unknown", row, map[string]string{"hours": "1", "hours_unknown": "null"})
+		experimenttest.UseExactPeriodsUnknown(t, rig.events, session)
+		defer experimenttest.UseExactViews(t, rig.events, "", "", nil)
+		total, row = read(t)
+		requireExperimentFields(t, "total", total, map[string]string{
+			"sessions": "1", "sessions_unknown": "null", "hours": "null", "hours_unknown": reason,
+		})
+		requireExperimentFields(t, "session", row, map[string]string{"hours": "null", "hours_unknown": reason})
+	})
+
 	t.Run("one of two ties has no host", func(t *testing.T) {
 		wire, sent := read(t, "experiment:missing-host")
 		requireExperimentFields(t, "total", experimentWireAs[experimentWire](t, wire["total"]), map[string]string{"sessions": "2", "hours": "2"})
@@ -2940,7 +3045,7 @@ func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
 			{"unbuilt", "1"}, {"mixed-hours", "3"}, {"fresh-zero", "1"}, {"missing-host", "2"},
 		} {
 			requireExperimentFields(t, check.id, experimentWireRow(t, rows, "label", "experiment:"+check.id),
-				map[string]string{"experiment": strconv.Quote(check.id), "issues": "1", "sessions": check.sessions, "sessions_unknown": "null"})
+				map[string]string{"experiment": strconv.Quote(check.id), "issues": "1", "session_count": check.sessions, "session_count_unknown": "null"})
 		}
 		requireExperimentFields(t, "telemetry", experimentWireAs[experimentWire](t, wire["telemetry"]), map[string]string{"state": `"configured"`})
 		checkExperimentHostScope(t, sent, []string{empty, unbuilt, mixed, zero, missingHost}, nil, "", false)
@@ -3074,7 +3179,7 @@ func checkExperimentHostScope(t *testing.T, sent []experimentSent, experimentKey
 func TestIncludeSessionsAddsTheExperimentsSessions(t *testing.T) {
 	rig := newExperimentRig(t, "SBX")
 	storeUnknownsFixture(t, rig)
-	sessions := api.ExperimentMemberForTest(api.ExperimentActivityReadForTest{}, "Sessions")
+	sessions := api.ExperimentMemberForTest(experimentAnswer{}, "Sessions")
 	_, plain := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unknowns", experimentDayWindow())
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(plain, &members); err != nil {
@@ -3129,10 +3234,10 @@ func TestTheExperimentsCollectionListsTheProjectsLabels(t *testing.T) {
 	if len(listed.Items) == 0 {
 		t.Fatal("UNKNOWN: the list holds no label, so it enumerated nothing")
 	}
-	want := []api.ExperimentLabelReadForTest{{Label: "experiment:a", Issues: 2, Sessions: new(3)}, {Label: "experiment:b", Issues: 1, Sessions: new(1)}}
+	want := []api.ExperimentLabelReadForTest{{Label: "experiment:a", Issues: 2, SessionCount: new(3)}, {Label: "experiment:b", Issues: 1, SessionCount: new(1)}}
 	same := func(left, right api.ExperimentLabelReadForTest) bool {
-		return left.Label == right.Label && left.Issues == right.Issues && left.Sessions != nil && right.Sessions != nil &&
-			*left.Sessions == *right.Sessions && left.SessionsUnknown == nil
+		return left.Label == right.Label && left.Issues == right.Issues && left.SessionCount != nil && right.SessionCount != nil &&
+			*left.SessionCount == *right.SessionCount && left.SessionCountUnknown == nil
 	}
 	if !slices.EqualFunc(listed.Items, want, same) || experimentN(listed.Total) != 2 || listed.TotalUnknown != nil || listed.Limit != 50 || listed.Offset != 0 {
 		t.Errorf("list = %s, want items %+v, total 2, limit 50, offset 0", experimentJSON(t, listed), want)
@@ -3179,7 +3284,7 @@ func TestALimitedMemberReadsNoExperimentSessionOfAProjectTheyDoNotSee(t *testing
 	seen := experimentIssue(t, rig.handler, "SBX", label)
 	hidden := experimentIssue(t, rig.handler, "PRIV", label)
 	experimenttest.WriteTies(t, rig.events, experimentTie(seen, "h1", "v1", "implementer"), experimentTie(hidden, "h1", "p1", "implementer"))
-	sessionsOf := func(answer api.ExperimentActivityReadForTest) []string {
+	sessionsOf := func(answer experimentAnswer) []string {
 		var ids []string
 		for _, session := range *answer.Sessions {
 			ids = append(ids, session.IssueKey+"/"+session.SessionID)
@@ -3242,13 +3347,14 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 	milliTo := url.Values{"from": {experimentDay.Format(time.RFC3339)}, "to": {"2026-12-27T00:00:00.001Z"}}
 	insideMilli := url.Values{"from": {"2026-12-26T19:09:00.0005Z"}, "to": {"2027-01-02T19:09:00.0005Z"}}
 	halfOffset := url.Values{"from": {"2026-12-26T05:00:00+05:30"}, "to": {"2026-12-27T00:00:00Z"}}
+	activityDeclared := []string{"by", "from", "include", "label", "limit", "offset", "project", "session", "to"}
 	for _, route := range []struct {
 		name, label string
 		declared    []string
 		unknownKeys []string
 	}{
-		{"the item route", "experiment:vx", []string{"from", "include", "session", "to"}, []string{"zz_undeclared", "limit"}},
-		{"the collection", "", []string{"from", "limit", "offset", "session", "to"}, []string{"zz_undeclared"}},
+		{"a read of one label", "experiment:vx", activityDeclared, []string{"zz_undeclared"}},
+		{"the list", "", activityDeclared, []string{"zz_undeclared"}},
 	} {
 		for _, key := range route.unknownKeys {
 			query := experimentDayWindow()
@@ -3294,12 +3400,13 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 			status  int
 			code    string
 		}{
-			{"a key that is no project key", "sbx", experimentDayWindow(), http.StatusBadRequest, "INVALID_PROJECT"},
+			{"a key that is no project key", "sbx", experimentDayWindow(), http.StatusBadRequest, "INVALID_INPUT"},
 			{"a project that does not exist", "NOPE", experimentDayWindow(), http.StatusNotFound, "PROJECT_NOT_FOUND"},
-			{"a reversed window", "SBX", reversed, http.StatusBadRequest, "INVALID_QUERY"},
-			{"a window with no to", "SBX", onlyFrom, http.StatusBadRequest, "INVALID_QUERY"},
-			{"a window with no from", "SBX", onlyTo, http.StatusBadRequest, "INVALID_QUERY"},
-			{"a window past seven days", "SBX", longer, http.StatusBadRequest, "INVALID_QUERY"},
+			{"no project", "", experimentDayWindow(), http.StatusBadRequest, "INVALID_INPUT"},
+			{"a reversed window", "SBX", reversed, http.StatusBadRequest, "INVALID_INPUT"},
+			{"a window with no to", "SBX", onlyFrom, http.StatusBadRequest, "INVALID_INPUT"},
+			{"a window with no from", "SBX", onlyTo, http.StatusBadRequest, "INVALID_INPUT"},
+			{"a window past seven days", "SBX", longer, http.StatusBadRequest, "INVALID_INPUT"},
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, experimentTarget(refused.project, route.label, refused.query), nil, "alice")
 			if code, _ := ExperimentTestServer.RefusalOf(t, response); response.Code != refused.status || code != refused.code {
@@ -3311,7 +3418,28 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 	included.Set("include", "other")
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", "experiment:vx", included), nil, "alice")
 	if code, _ := ExperimentTestServer.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-		t.Errorf("the item route with include=other answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
+		t.Errorf("a read with include=other answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
+	}
+	for _, refused := range []struct {
+		what, target, code, names string
+	}{
+		{"no by", strings.Replace(experimentTarget("SBX", "", experimentDayWindow()), "by=experiment&", "", 1), "INVALID_INPUT", "by"},
+		{"by=issue", strings.Replace(experimentTarget("SBX", "", experimentDayWindow()), "by=experiment", "by=issue", 1), "INVALID_QUERY", "by"},
+		{"include without label", experimentTarget("SBX", "", url.Values{"from": included["from"], "to": included["to"], "include": {"sessions"}}),
+			"INVALID_INPUT", "include"},
+		{"one label twice", experimentTarget("SBX", "", url.Values{"from": included["from"], "to": included["to"],
+			"label": {"experiment:vx", "experiment:vx"}}), "INVALID_INPUT", "label"},
+		{"three labels", experimentTarget("SBX", "", url.Values{"from": included["from"], "to": included["to"],
+			"label": {"experiment:vx", "experiment:vy", "experiment:vz"}}), "CAP_EXCEEDED", "label"},
+	} {
+		if !strings.Contains(refused.target, "/api/v2/activity?") {
+			t.Fatalf("%s: the target %s is not of the activity route", refused.what, refused.target)
+		}
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, refused.target, nil, "alice")
+		if code, text := ExperimentTestServer.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code ||
+			!strings.Contains(text, refused.names) {
+			t.Errorf("%s answered %d %s, want 400 %s naming %s", refused.what, response.Code, response.Body.String(), refused.code, refused.names)
+		}
 	}
 	for _, refused := range []struct {
 		key, value, code string
@@ -3329,16 +3457,22 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 	}
 	for _, label := range []string{"experiment:9lives", "experiment:exp_x", "experiment:a", "exp-xb", "experiment:EXP-xb"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", label, experimentDayWindow()), nil, "alice")
-		if code, text := ExperimentTestServer.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" ||
-			!strings.Contains(text, "^[a-z][a-z0-9-]{1,29}$") {
-			t.Errorf("the label %s, whose ID breaks the rule, answered %d %s, want 400 INVALID_QUERY naming the rule",
+		if code, text := ExperimentTestServer.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_INPUT" ||
+			!strings.Contains(text, "^[a-z][a-z0-9-]{1,29}$") || !strings.Contains(text, "label") {
+			t.Errorf("the label %s, whose ID breaks the rule, answered %d %s, want 400 INVALID_INPUT naming label and the rule",
 				label, response.Code, response.Body.String())
 		}
 	}
-	for _, label := range []string{"experiment:none", "experiment:vy"} {
+	for _, label := range []string{"experiment:none", "experiment:vy", "experiment:vx"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", label, experimentDayWindow()), nil, "alice")
-		if code, _ := ExperimentTestServer.RefusalOf(t, response); response.Code != http.StatusNotFound || code != "NOT_FOUND" {
-			t.Errorf("the label %s on no issue of SBX answered %d %s, want 404 NOT_FOUND", label, response.Code, response.Body.String())
+		apitest.WantStatus(t, "a read of "+label, response, http.StatusOK)
+		listed := apitest.DecodeBody[api.ExperimentLabelsReadForTest](t, response)
+		want := 0
+		if label == "experiment:vx" {
+			want = 1
+		}
+		if len(listed.Items) != want || experimentN(listed.Total) != int64(want) {
+			t.Errorf("a read of %s, which %d issue of SBX carries, answered %s, want %d rows", label, want, response.Body.String(), want)
 		}
 	}
 

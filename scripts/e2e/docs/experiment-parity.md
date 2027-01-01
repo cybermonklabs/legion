@@ -15,14 +15,16 @@ bun scripts/e2e/experiment-parity.ts \
 Use the Bun release pinned in `.bun-version` on a host that reaches both bases over HTTP.
 It starts nothing: both servers are already running, and the script only reads them.
 
-The read is `GET /api/v2/projects/{project}/activity/experiments/{label}`, with `from` and `to` as a half-open UTC window and `include` as given.
+The read is `GET /api/v2/activity?project={project}&by=experiment&label={label}`, with `from` and `to` as a half-open UTC window and `include` as `numbers` followed by the members given.
 The script sends no other query key, so it sends no `session`.
-It sends the label unchanged.
+It sends the label unchanged, encoded as a query value.
+The item it compares is the answer's one row for the label: the row's `numbers`, with the row's `sessions` beside them.
+An answer that holds no such row is compared no further, and the run ends `UNKNOWN`.
 Neither answer carries a run key, so a launch whose run key differs from its experiment ID compares like any other.
 Each base gets its own credential through `--dispatch-header` and `--prototype-header`, which may be repeated.
 
 For the collection, pass `--collection` in place of `--label`.
-The script reads `GET /api/v2/projects/{project}/activity/experiments` with `from` and `to`.
+The script reads `GET /api/v2/activity?project={project}&by=experiment` with `from` and `to`.
 Pass `--limit` or `--offset` to compare a selected page.
 They default to 50 and 0.
 The collection does not take `--include`, `--cutoff` or grade and record expectations.
@@ -43,7 +45,7 @@ Each item below names an input and its default, then what it means.
 - `--project` is required on both routes.
   `--label` is required for the item.
 
-  Each is passed to the path unchanged.
+  Each is passed in the query unchanged.
 
 - `--from`, `--to` — required
 
@@ -67,7 +69,7 @@ Each item below names an input and its default, then what it means.
 
 - `--include` — unset
 
-  the `include` members, comma separated, such as `sessions`
+  the `include` members beside `numbers`, which the script always sends, comma separated, such as `sessions`
 
 - `--dispatch-header`, `--prototype-header` — unset
 
@@ -245,7 +247,7 @@ A run's other fields, such as `decision_url`, `release_slug`, `loaded_at` and `t
   The last line names each `DIFFERENT` and each `UNKNOWN` verdict.
 
 - `UNKNOWN`, exit 2 — no verdict is `DIFFERENT`, and at least one is `UNKNOWN`;
-  or the script compared nothing: no `--prototype` base, an answer that holds no number, such as `{}`, an answer that is no JSON, or a read that failed or was refused.
+  or the script compared nothing: no `--prototype` base, an answer that holds no number, such as `{}`, an answer that is no JSON, an answer with no row for the label, or a read that failed or was refused.
   An answer with no number is not a pass.
 
 - A usage error, such as a bound that is no RFC 3339 time or a missing `--expect`, exits 2 and prints the usage.

@@ -85,7 +85,7 @@ func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
 		listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
 		requireConfigured(t, "collection", listed.Telemetry)
 		if len(listed.Items) != 1 || listed.Items[0].Label != "experiment:exp-xb" || listed.Items[0].Issues != 3 ||
-			experimentN(listed.Items[0].Sessions) != 3 || listed.Items[0].SessionsUnknown != nil {
+			experimentN(listed.Items[0].SessionCount) != 3 || listed.Items[0].SessionCountUnknown != nil {
 			t.Fatalf("collection = %s, want experiment:exp-xb with three issues and three authorized sessions", experimentJSON(t, listed))
 		}
 	}

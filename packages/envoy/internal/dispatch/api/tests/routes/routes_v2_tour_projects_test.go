@@ -218,7 +218,7 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 	}
 }
 
-func TestExperimentProjectPathRefusalsFollowVisibility(t *testing.T) {
+func TestTheActivityProjectRefusalsFollowVisibility(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedLegionProjects(t, handler, "SBX", "WIRHIDE")
@@ -227,11 +227,11 @@ func TestExperimentProjectPathRefusalsFollowVisibility(t *testing.T) {
 			"project": key, "title": "An experiment route witness", "labels": []string{"experiment:vx"}, "force": true,
 		})
 	}
-	const window = "?from=2026-12-26T00:00:00Z&to=2026-12-27T00:00:00Z"
+	const window = "&by=experiment&from=2026-12-26T00:00:00Z&to=2026-12-27T00:00:00Z"
 	check := func(t *testing.T, key string, status int, code string) {
 		t.Helper()
-		for _, suffix := range []string{"/activity/experiments", "/activity/experiments/experiment:vx"} {
-			target := "/api/v2/projects/" + key + suffix + window
+		for _, suffix := range []string{"", "&label=experiment:vx&include=numbers"} {
+			target := "/api/v2/activity?project=" + key + window + suffix
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
 			if response.Code != status {
 				t.Errorf("GET %s = %d %s, want %d %s", target, response.Code, response.Body.String(), status, code)
@@ -248,13 +248,13 @@ func TestExperimentProjectPathRefusalsFollowVisibility(t *testing.T) {
 	t.Run("all projects are public", func(t *testing.T) {
 		check(t, "SBX", http.StatusOK, "")
 		check(t, "WIRHIDE", http.StatusOK, "")
-		check(t, "sbx", http.StatusBadRequest, "INVALID_PROJECT")
+		check(t, "sbx", http.StatusBadRequest, "INVALID_INPUT")
 		check(t, "NOPE", http.StatusNotFound, "PROJECT_NOT_FOUND")
 	})
 	testserver.MakeProjectPrivate(t, database, deps, "WIRHIDE")
 	t.Run("an unrelated project is private", func(t *testing.T) {
 		check(t, "SBX", http.StatusOK, "")
-		check(t, "sbx", http.StatusNotFound, "PROJECT_NOT_FOUND")
+		check(t, "sbx", http.StatusBadRequest, "INVALID_INPUT")
 		check(t, "NOPE", http.StatusNotFound, "PROJECT_NOT_FOUND")
 		check(t, "WIRHIDE", http.StatusNotFound, "PROJECT_NOT_FOUND")
 	})

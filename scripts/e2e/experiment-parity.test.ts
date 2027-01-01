@@ -76,9 +76,10 @@ function compare(
   membership: "proved" | null = "proved",
   gradeState: "known" | "unavailable" = "unavailable"
 ) {
-  const path = "/api/v2/projects/SBX/activity/experiments/experiment:week-one";
+  const label = "experiment:week-one";
   const include = "sessions" in dispatch || "sessions" in prototype ? "sessions" : null;
-  return replay(dispatch, prototype, path, include === null ? {} : { include }, [
+  const query = { label, include: include === null ? "numbers" : `numbers,${include}` };
+  return replay(labelAnswer(label, dispatch), labelAnswer(label, prototype), query, [
     "--label",
     "experiment:week-one",
     ...(cutoff === undefined ? [] : ["--cutoff", cutoff]),
@@ -91,14 +92,38 @@ function compare(
   ]);
 }
 
+/** The answer to the read of one label, whose one row holds an item's numbers and its sessions. */
+function labelAnswer(label: string, item: object) {
+  const { sessions, ...numbers } = item as Record<string, unknown>;
+  return {
+    items: [
+      {
+        label,
+        experiment: label.slice("experiment:".length),
+        issues: 1,
+        session_count: 0,
+        session_count_unknown: null,
+        cache: { state: "live", generation: null, cutoff: null },
+        numbers,
+        ...(sessions === undefined ? {} : { sessions }),
+      },
+    ],
+    total: 1,
+    limit: 50,
+    offset: 0,
+    window,
+  };
+}
+
+const path = "/api/v2/activity";
+
 async function replay(
   dispatch: object,
   prototype: object,
-  path: string,
   query: Record<string, string>,
   flags: string[]
 ) {
-  const expected = new URLSearchParams({ ...window, ...query });
+  const expected = new URLSearchParams({ project: "SBX", by: "experiment", ...window, ...query });
   expected.sort();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -162,6 +187,30 @@ test("parity reads offset timestamps as the requested instants", async () => {
   const result = await compare(dispatch, prototype);
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toBe("");
+});
+
+test("parity compares no item when an answer holds no row for the label", async () => {
+  const label = "experiment:week-one";
+  const query = { label, include: "numbers" };
+  const flags = [
+    "--label",
+    label,
+    ...["grades=unavailable", "record=known", "membership=proved"].flatMap((state) => [
+      "--expect",
+      state,
+    ]),
+  ];
+  const listed = labelAnswer(label, answer(window));
+  const matched = await replay(listed, listed, query, flags);
+  expect(matched.exitCode).toBe(0);
+
+  const otherLabel = labelAnswer("experiment:week-two", answer(window));
+  for (const dispatch of [{ ...listed, items: [], total: 0 }, otherLabel]) {
+    const result = await replay(dispatch, listed, query, flags);
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toContain(`Dispatch's /items holds ${dispatch.items.length} rows`);
+    expect(result.stderr).toContain("an answer holds no row for the label");
+  }
 });
 
 test("parity compares payload under independently published session and call versions", async () => {
@@ -1222,7 +1271,13 @@ test.each([
 });
 
 function collectionItem(experiment: string, sessions = 4) {
-  return { label: `experiment:${experiment}`, experiment, sessions, sessions_unknown: null };
+  return {
+    label: `experiment:${experiment}`,
+    experiment,
+    session_count: sessions,
+    session_count_unknown: null,
+    cache: null,
+  };
 }
 
 function collection(items = [collectionItem("alpha"), collectionItem("beta")]) {
@@ -1230,7 +1285,7 @@ function collection(items = [collectionItem("alpha"), collectionItem("beta")]) {
 }
 
 function compareCollection(dispatch: object, prototype: object, page: Record<string, string> = {}) {
-  return replay(dispatch, prototype, "/api/v2/projects/SBX/activity/experiments", page, [
+  return replay(dispatch, prototype, page, [
     "--collection",
     ...Object.entries(page).flatMap(([name, value]) => [`--${name}`, value]),
   ]);
@@ -1295,7 +1350,11 @@ test("parity allows only a prototype proved zero for a label Dispatch cannot con
     ...proved,
     items: [
       collectionItem("alpha"),
-      { ...collectionItem("beta", 0), sessions: null, sessions_unknown: "the source may be short" },
+      {
+        ...collectionItem("beta", 0),
+        session_count: null,
+        session_count_unknown: "the source may be short",
+      },
       collectionItem("gamma"),
     ],
   };
@@ -1412,8 +1471,11 @@ test("parity compares the order of collection labels", async () => {
 });
 
 test("parity compares collection session counts without rounding", async () => {
-  const left = { ...collectionItem("alpha"), sessions: numberJSON.rawJSON("9007199254740993") };
-  const right = { ...left, sessions: numberJSON.rawJSON("9007199254740992") };
+  const left = {
+    ...collectionItem("alpha"),
+    session_count: numberJSON.rawJSON("9007199254740993"),
+  };
+  const right = { ...left, session_count: numberJSON.rawJSON("9007199254740992") };
   const result = await compareCollection(
     { ...collection(), items: [left, collectionItem("beta")] },
     {
@@ -1423,14 +1485,14 @@ test("parity compares collection session counts without rounding", async () => {
   );
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toContain(
-    "/items/0/sessions: Dispatch 9007199254740993, prototype 9007199254740992"
+    "/items/0/session_count: Dispatch 9007199254740993, prototype 9007199254740992"
   );
 });
 
 test.each([
   ["page size", { ...collection([]), total: 1 }, "/items"],
   ["window bounds", { ...collection(), window: { ...window, to: clockText } }, "/window/to"],
-  ["a zero session count", collection([collectionItem("alpha", 0)]), "/items/0/sessions"],
+  ["a zero session count", collection([collectionItem("alpha", 0)]), "/items/0/session_count"],
   [
     "a duplicate label",
     collection([collectionItem("alpha"), collectionItem("alpha")]),
@@ -1476,8 +1538,8 @@ test("parity checks unproved membership even behind an earlier collection reason
   };
   const withheld = {
     ...collectionItem("alpha"),
-    sessions: null,
-    sessions_unknown: membershipReason,
+    session_count: null,
+    session_count_unknown: membershipReason,
   };
   const answer = { ...collection(), items: [withheld], total: null, total_unknown: earlier };
   expect((await compareCollection(answer, answer)).exitCode).toBe(0);
@@ -1485,14 +1547,14 @@ test("parity checks unproved membership even behind an earlier collection reason
   const leaked = { ...answer, items: [withheld, collectionItem("beta")] };
   const result = await compareCollection(leaked, leaked);
   expect(result.exitCode).toBe(1);
-  expect(result.stdout).toContain("Dispatch's /items/1/sessions");
+  expect(result.stdout).toContain("Dispatch's /items/1/session_count");
 });
 
 test("parity rejects a shared collection reorder while membership is unproved", async () => {
   const withheld = ["beta", "alpha"].map((id) => ({
     ...collectionItem(id),
-    sessions: null,
-    sessions_unknown: membershipReason,
+    session_count: null,
+    session_count_unknown: membershipReason,
   }));
   const answer = {
     ...collection(),

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -28,8 +29,9 @@ import (
 
 const cacheStart = "2026-12-26T00:00:00.000000001Z"
 const cacheRefusal = "Not ready. Current access could not be verified."
-const cacheMeasuredTarget = "/api/v2/projects/SBX/activity/experiments/" + cacheExperimentLabel +
-	"?from=2026-12-26T00:00:00Z&to=2026-12-27T00:00:00Z&include=sessions"
+
+var cacheMeasuredTarget = experimentTarget("SBX", cacheExperimentLabel,
+	url.Values{"from": {"2026-12-26T00:00:00Z"}, "to": {"2026-12-27T00:00:00Z"}, "include": {"sessions"}})
 
 type cacheStore struct {
 	version                                   atomic.Int32
@@ -220,18 +222,19 @@ func cacheItemAt(t *testing.T, handler http.Handler, login, target, status strin
 	t.Helper()
 	res := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 	apitest.WantStatus(t, "read the experiment item", res, http.StatusOK)
-	if got := res.Header().Get("Dispatch-Experiment-Cache"); got != status {
+	if got := cacheMarkerOf(t, res).state; got != status {
 		t.Fatalf("cache status = %q, want %q", got, status)
 	}
 	if got := res.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("cache control = %q, want no-store", got)
 	}
-	for _, name := range []string{"Dispatch-Experiment-Generation", "Dispatch-Experiment-Cutoff"} {
-		if got := res.Header().Get(name); (got != "") != (status == "hit") {
-			t.Fatalf("response status %s has %s = %q", status, name, got)
+	marker := cacheMarkerOf(t, res)
+	for name, got := range map[string]string{"generation": marker.generation, "cutoff": marker.cutoff} {
+		if (got != "") != (status == "hit") {
+			t.Fatalf("response status %s has the cache %s %q", status, name, got)
 		}
 	}
-	return res, apitest.DecodeBody[cacheFigures](t, res)
+	return res, experimentItemAs[cacheFigures](t, res)
 }
 
 func compareCacheSession(t *testing.T, figures cacheFigures, issue, session string) {
@@ -290,10 +293,10 @@ func TestExperimentResultCachePublishesThePrimaryWindowOnly(t *testing.T) {
 	m.store.version.Store(2)
 	hitResponse, hit := cacheItem(t, m.handler, "2026-12-25T19:00:00.000000001-05:00", "hit")
 	compareCacheSession(t, hit, m.issue, m.issue+"-session-1")
-	if got := hitResponse.Header().Get("Dispatch-Experiment-Generation"); got != "1" {
+	if got := cacheMarkerOf(t, hitResponse).generation; got != "1" {
 		t.Errorf("first cache generation = %q, want 1", got)
 	}
-	if got := hitResponse.Header().Get("Dispatch-Experiment-Cutoff"); got != "2026-12-27T01:00:00.123456789Z" {
+	if got := cacheMarkerOf(t, hitResponse).cutoff; got != "2026-12-27T01:00:00.123456789Z" {
 		t.Errorf("cache cutoff = %q, want the exact Dispatch clock reading", got)
 	}
 	if m.store.bounds.Load() != bounds || m.store.merges.Load() <= merges || m.store.grades.Load() <= grades {
@@ -304,10 +307,10 @@ func TestExperimentResultCachePublishesThePrimaryWindowOnly(t *testing.T) {
 	compareCacheSession(t, adjacent, m.issue, m.issue+"-session-2")
 	bob := apitest.DispatchRequest(t, m.handler, http.MethodGet, cacheExperimentTarget(cacheStart), nil, "bob")
 	apitest.WantStatus(t, "Bob reads the same project and window under his own identity", bob, http.StatusOK)
-	if got := bob.Header().Get("Dispatch-Experiment-Cache"); got != "live" {
+	if got := cacheMarkerOf(t, bob).state; got != "live" {
 		t.Fatalf("a separate admitted caller got cache status %q, want live", got)
 	}
-	compareCacheSession(t, apitest.DecodeBody[cacheFigures](t, bob), m.issue, m.issue+"-session-2")
+	compareCacheSession(t, experimentItemAs[cacheFigures](t, bob), m.issue, m.issue+"-session-2")
 }
 
 func TestExperimentResultCacheRelabelDoesNotReuseTheOldRoster(t *testing.T) {
@@ -364,7 +367,7 @@ func TestExperimentResultCacheDiscardedGenerationCannotRepublish(t *testing.T) {
 	cacheItem(t, m.handler, cacheStart, "live")
 	m.refresh(t, true)
 	res, _ := cacheItem(t, m.handler, cacheStart, "hit")
-	if got := res.Header().Get("Dispatch-Experiment-Generation"); got != "2" {
+	if got := cacheMarkerOf(t, res).generation; got != "2" {
 		t.Errorf("generation after discarding an in-flight refresh = %q, want 2", got)
 	}
 }
@@ -529,7 +532,7 @@ func TestExperimentResultCacheConfiguredFillNeedsTheCurrentCopyAndEpoch(t *testi
 	apitest.SeedLegionProjects(t, m.handler, "HID")
 	grant, _ := restrictedCacheReader(t, m)
 	grant()
-	hidden := apitest.DispatchRequest(t, m.handler, http.MethodGet, "/api/v2/projects/HID/activity/experiments", nil, "bob")
+	hidden := apitest.DispatchRequest(t, m.handler, http.MethodGet, experimentTarget("HID", "", experimentDayWindow()), nil, "bob")
 	wantCacheRefusal(t, hidden, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	_, withheld := cacheItemFor(t, m.handler, "bob", cacheStart, "withheld")
 	wantCacheWithheldFigures(t, withheld)
@@ -638,7 +641,7 @@ func TestExperimentResultCacheChecksProjectAccessAfterIndependentReads(t *testin
 			apitest.WantStatus(t, "the owner can still read the project", owner, http.StatusOK)
 			// Alice's own key holds no published read, so she reads live, or withheld while the Store
 			// proves nothing.
-			ownerFigures, ownerCache := apitest.DecodeBody[cacheFigures](t, owner), owner.Header().Get("Dispatch-Experiment-Cache")
+			ownerFigures, ownerCache := experimentItemAs[cacheFigures](t, owner), cacheMarkerOf(t, owner).state
 			if caseName == "withheld" {
 				if ownerCache != "withheld" || !slices.Equal(ownerFigures.Issues.Keys, []string{m.issue}) {
 					t.Fatalf("the owner's read = %q with issues %v, want withheld with %s", ownerCache, ownerFigures.Issues.Keys, m.issue)
@@ -735,10 +738,10 @@ func TestExperimentResultCacheChecksRosterAfterStoreCurrent(t *testing.T) {
 	release()
 	fresh := apitest.AwaitResponse(t, result)
 	apitest.WantStatus(t, "read the current authorized roster", fresh, http.StatusOK)
-	if got := fresh.Header().Get("Dispatch-Experiment-Cache"); got != "live" {
+	if got := cacheMarkerOf(t, fresh).state; got != "live" {
 		t.Fatalf("reply after Store Current = %q, want live", got)
 	}
-	compareCacheSession(t, apitest.DecodeBody[cacheFigures](t, fresh), newIssue, newIssue+"-session-2")
+	compareCacheSession(t, experimentItemAs[cacheFigures](t, fresh), newIssue, newIssue+"-session-2")
 	if got := m.store.bounds.Load() - bounds; got != 1 {
 		t.Fatalf("read %d fresh windows, want one", got)
 	}
@@ -757,8 +760,8 @@ func TestExperimentResultCacheWithholdsChangedRosterOnALiveMiss(t *testing.T) {
 	release()
 	response := apitest.AwaitResponse(t, result)
 	apitest.WantStatus(t, "withhold old sessions while the current label remains readable", response, http.StatusOK)
-	figures := apitest.DecodeBody[cacheFigures](t, response)
-	if got := response.Header().Get("Dispatch-Experiment-Cache"); got != "withheld" || !slices.Equal(figures.Issues.Keys, []string{newIssue}) ||
+	figures := experimentItemAs[cacheFigures](t, response)
+	if got := cacheMarkerOf(t, response).state; got != "withheld" || !slices.Equal(figures.Issues.Keys, []string{newIssue}) ||
 		len(figures.Sessions) != 0 || figures.Total.SessionsUnknown == nil || *figures.Total.SessionsUnknown != cacheRefusal {
 		t.Fatalf("reply to changed live roster = %q %+v, want current issue keys and withheld figures", got, figures)
 	}
@@ -784,10 +787,10 @@ func TestExperimentResultCachePersonalTokensStayLiveAndRequireCurrentValidity(t 
 			}
 			first := read()
 			apitest.WantStatus(t, "personal token reads synchronously", first, http.StatusOK)
-			if got := first.Header().Get("Dispatch-Experiment-Cache"); got != "live" {
+			if got := cacheMarkerOf(t, first).state; got != "live" {
 				t.Fatalf("personal token cache status = %q, want live", got)
 			}
-			compareCacheSession(t, apitest.DecodeBody[cacheFigures](t, first), m.issue, m.issue+"-session-1")
+			compareCacheSession(t, experimentItemAs[cacheFigures](t, first), m.issue, m.issue+"-session-1")
 			if api.ServerRefreshExperimentResultsForTest(m.served, t.Context()) {
 				t.Error("personal token queued work for background refresh")
 			}
@@ -848,9 +851,9 @@ func TestExperimentResultCacheWithholdsOtherIssuesWhenTheirRosterChanges(t *test
 	release()
 	response := apitest.AwaitResponse(t, result)
 	apitest.WantStatus(t, "the primary hit survives the changed other-issue roster", response, http.StatusOK)
-	figures := apitest.DecodeBody[cacheFigures](t, response)
+	figures := experimentItemAs[cacheFigures](t, response)
 	compareCacheSession(t, figures, m.issue, m.issue+"-session-1")
-	if got := response.Header().Get("Dispatch-Experiment-Cache"); got != "hit" ||
+	if got := cacheMarkerOf(t, response).state; got != "hit" ||
 		!slices.Equal(figures.Others.Hosts, []string{"fixture-host"}) || figures.Others.Sessions != nil ||
 		figures.Others.SessionsUnknown == nil || *figures.Others.SessionsUnknown != cacheRefusal {
 		t.Fatalf("reply with an outdated other-issue roster = %q %+v, want the known host and the generic reason", got, figures.Others)

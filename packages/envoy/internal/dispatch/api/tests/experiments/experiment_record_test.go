@@ -1004,7 +1004,7 @@ func TestTheItemAnswerCarriesTheRecordAndItsSource(t *testing.T) {
 		t.Fatalf("UNKNOWN: the stand-in gives record %s, version %s and reason %s, want one reading and no reason",
 			recordJSON(t, want.record), recordInstant(want.version), recordText(want.reason))
 	}
-	read := func(settings api.ExperimentSettings) api.ExperimentActivityReadForTest {
+	read := func(settings api.ExperimentSettings) experimentAnswer {
 		handler, _, _ := ExperimentTestServer.Mount(t, ExperimentTestServerOptions{Experiments: settings})
 		apitest.SeedLegionProjects(t, handler, "SBX")
 		experimentIssue(t, handler, "SBX", "experiment:larkspur-sweep")

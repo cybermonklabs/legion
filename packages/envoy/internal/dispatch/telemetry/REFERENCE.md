@@ -4756,6 +4756,9 @@ Both views take `issues Array(String)`, `since DateTime64(9, 'UTC')`, `until Dat
 The time and session ID intervals include their start and exclude their end.
 An empty session ID bound or host filter leaves that side or filter open.
 The exact ties view exposes the same columns as the held ties view and adds `scope_binding String`.
+It may also carry `periods_unknown String`, and Dispatch reads that column only where the view has it.
+A value other than empty, such as `no_covering_build` for a session open before `since` that no published build covers, means the view gives no periods for the tie.
+Dispatch then keeps the session in the counts and leaves its hours, durations, calls and cost null beside a reason, never zero.
 The hour read uses `issue_key String`, `host String`, `session_id String`, `scope_binding String`, `hour_utc DateTime('UTC')`, `coverage String` and `published_at DateTime64(6, 'UTC')`.
 The Store groups by issue, host, session and binding, and returns the distinct hour count, the observed hour count and the newest publication.
 A row with `coverage = 'none'` still establishes a committed hour and its publication.
