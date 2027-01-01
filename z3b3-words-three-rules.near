@@ -1,0 +1,11 @@
+file words-unfilled.sql 6bd6ad7203109617b8954c2fdb5c53948b020f9f8282178c090bf338a78f7032
+file words.py a9930ee8538bd672d78198b1117d2ce0b24405bc9e8954025ccbbe47c76fad0b
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file words-rule.sql ad09ac0e4f9993558730cf3f5fa2ccd48b52e9b8635ec93257fab32129f5a6b8
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+step sql words-unfilled.sql z_fill_a
+step script words.py answersb db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFG forms=AV lists=ACD skip=lanes big=2 made=2 behind=2000
+step sql words-rule.sql z_fill_a
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_copied
+step script words.py memoryb db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFHG forms=AWVFHG skip=lists,made aims=29000 five=3

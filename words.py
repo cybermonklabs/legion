@@ -94,6 +94,8 @@ if FINAL:
     # a: words_no has an index, and so has the question which documents are behind. b: no index, so the last step of a write can stay in its page; the table is read whole.
     # V is the statement by itself; F and H are the function that gives one row for each document (it says 1,000 and 30,000 rows); G is the function that gives one row for each word (100,000).
     RULE = """((d.project_key is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or d.project_key in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or (d.project_key is null and (((select public.dispatch_viewer_open())) or (d.owner is not null and d.parties && ((select public.dispatch_viewer_parties()))::text[]))))"""
+    # The table has three policies, and a row is shown if one of them allows it: the rule above for the role of a request, every row for each other role, every row for dispatch_open. The function runs with its owner's rights, so it carries them all; dispatch_request_role() also looks at the role that the session has set, and it is false for dispatch_open.
+    if opt.get('rule') == 'three': RULE = f"((not (select public.dispatch_request_role())) or {RULE})"
     JOINED_ = f"string_agg({WORD('w.word')} || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector"; FRESH = 'd.words_version = d.number'; BEHIND = 'd.words_version is distinct from d.number'
     OFWORDS = f"select w.no, {JOINED_} as search from z_places.document_words w where w.word = any(@ASK@) group by w.no"; ROWSOF = 'select w.no, w.word, w.places from z_places.document_words w where w.word = any(@ASK@)'
     if FINAL == 'b':
@@ -126,7 +128,7 @@ def args(r): ask = dict(U.parse_qsl(U.urlsplit(r['target']).query)); return ask.
 COUNTED = 'select count(*), sum(r)'
 def prepared(f, r, select):
     if f in 'WKYVFHGZ' and r.get('T'): f = 'C'
-    sees = '' if not FINAL else 'set local dispatch.viewer_open = false;\nset local dispatch.viewer_sees = ' + q(','.join(json.loads(r.get('viewer', viewer))['sees'])) + ';\n'
+    sees = '' if not FINAL or opt.get('rule') == 'three' else 'set local dispatch.viewer_open = false;\nset local dispatch.viewer_sees = ' + q(','.join(json.loads(r.get('viewer', viewer))['sees'])) + ';\n'
     if f[0] in 'WKYVFHGZ' and select == COUNTED: return sees + f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect max(b.n), max(b.s), count(a.name) from (select m.*, count(*) over () as n, sum(m.r) over () as s from ({FORM[f].replace('@CUT@', r['as_of'])}) m order by m.r desc, m.created_at desc, m.id limit 100) b join artifacts a on a.id = b.id;\n"
     return sees + f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\n{select} from ({(BROKEN if f == 'X' else FORM[f]).replace('@CUT@', r['as_of'])}) m;\n"
 def nodes(n):
@@ -145,6 +147,7 @@ print('PACKED', psql(f"select 'packed as', (select string_agg(k || ' ' || n, ', 
 print('THEIR SIZES', psql("select count(*), 'sum', sum(s), 'middle', percentile_cont(0.5) within group (order by s), 'p95', percentile_cont(0.95) within group (order by s), 'largest', max(s), 'outside', count(*) filter (where s > 2000) from (select pg_column_size(search) s from " + TABLE + ") x").strip().replace('\t', ' '))
 want = [r for r in rows if r.get('as_of') and (r['kinds'] == 'all' or 'document' in str(r['kinds']))][:int(opt.get('most', 400))]
 if not want: stop('no recorded search may find documents')
+if opt.get('early'): exec(compile(open(os.path.join(HERE, opt['early'])).read(), opt['early'], 'exec'))
 LISTS = 'lists' not in opt.get('skip', '').split(',')
 made, bad, t0 = [], 0, time.time(); byn = {}
 BEHIND_N = int(opt.get('behind', 0)) if FINAL else 0; BACK = 'update z_places.documents d set words_no = -b.was_no from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.was_no, words_version = b.was_version from z_places.behind b where b.artifact_id = d.artifact_id; drop table z_places.behind;\nvacuum (analyze) z_places.documents;'
@@ -289,8 +292,8 @@ for f in 'AC' if 'forms' not in opt else '':
     print(f"ONE EXCLUSION ALONE, {f}: {w[0]}, estimate {w[1]}, cost {w[2]:.0f} | {ms(got[1][0])} ms, blocks {((planned(f, r, 'analyze, buffers, timing off, ') or {}).get('Plan') or {}).get('Shared Hit Blocks')}, helpers {got[1][2]}", flush=True)
 GROUPS = {}
 def rares():
-    share = psql("select least(100, 100.0 * 300 / greatest(1, pg_relation_size('z_places.document_words') / 8192))").strip()
-    few = psql(f"select word from (select word, count(distinct no) c from z_places.document_words where word in (select word from (select distinct word from z_places.document_words tablesample system ({share}) repeatable (7377) where word ~ '^[a-z]{{4,20}}$') x where plainto_tsquery('english', word)::text = quote_literal(word) order by md5(word) limit 3000) group by word) y where c between 1 and 10 order by md5(word) limit 12").split()
+    share = psql("select least(100, 100.0 * 3000 / greatest(1, pg_relation_size('z_places.document_words') / 8192))").strip()
+    few = psql(f"select x.word from (select distinct word from z_places.document_words tablesample system ({share}) repeatable (7377) where word ~ '^[a-z0-9]{{4,20}}$') x cross join lateral (select count(distinct y.no) as c from (select no from z_places.document_words w where w.word = x.word limit 11) y) z where z.c between 1 and 10 and plainto_tsquery('english', x.word)::text = quote_literal(x.word) order by md5(x.word) limit 30").split()
     return [x for x in map(sized, few) if 1 <= x[0] <= 10]
 def shape(f, r):
     plan = planned(f, r, 'analyze, buffers, timing off, ')

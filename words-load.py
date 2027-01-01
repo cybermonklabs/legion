@@ -93,11 +93,13 @@ while not halt.wait(2):
     if why: break
 searching = time.time() - T0
 if why:  # the same answers while the versions go on being replaced: both forms in one transaction, so they see the same moment
-    halt.set(); [t.join() for t in T]; halt.clear(); same = []
-    for sort, n, r in asked:
-        both = lambda f: prepared(f, r, 'select md5(string_agg(x.id::text || x.created_at::text || x.r::text, \',\' order by x.r desc, x.created_at desc, x.id)), count(*) from (select m.id, m.created_at, m.r').replace(') m;', ') m) x;').replace('z_d(', 'z_d_' + f + '(') + f"execute z_d_{f}({args(r)[1]});\n"
-        got = psql(BEGIN + both('A') + both(LOAD) + 'rollback;\n', may=True); got = got.strip().split('\n') if got else []; same.append((len(got) == 2, len(got) == 2 and got[0] == got[1], len(got) == 2 and not got[0].endswith('\t0')))
-    print('WHILE VERSIONS ARE REPLACED, rows, ranks and order as today in one moment:', sum(x[1] for x in same), 'of', len(same), '| answered by both', sum(x[0] for x in same), '| of the same ones with a row', sum(x[1] and x[2] for x in same), flush=True); bad += sum(x[1] for x in same) != len(same) or not any(x[1] and x[2] for x in same)
+    halt.set(); [t.join() for t in T]; halt.clear(); same, states = [], []
+    for _ in range(3):
+        for sort, n, r in asked:
+            both = lambda f: prepared(f, r, 'select coalesce(md5(string_agg(x.id::text || x.created_at::text || x.r::text, \',\' order by x.r desc, x.created_at desc, x.id)), \'none\'), count(*) from (select m.id, m.created_at, m.r').replace(') m;', ') m) x;').replace('z_d(', 'z_d_' + f + '(') + f"execute z_d_{f}({args(r)[1]});\n"
+            got = psql(BEGIN + both('A') + both(LOAD) + "select count(*) filter (where words_version is distinct from number), sum(number) from z_places.documents;\nrollback;\n", may=True); got = [l.split('\t') for l in got.strip('\n').split('\n')] if got else []; ok = len(got) == 3
+            same.append((ok, ok and got[0] == got[1], ok and int(got[0][1]) > 0)); states.append((ok and int(got[2][0]) > 0, got[2][1] if ok else None))
+    print('WHILE VERSIONS ARE REPLACED, rows, ranks and order as today in one moment:', sum(x[1] for x in same), 'of', len(same), '| answered by both', sum(x[0] for x in same), '| of the same ones with a row', sum(x[1] and x[2] for x in same), '| different moments', len({x[1] for x in states}), '| with a document behind', sum(x[0] for x in states), flush=True); bad += sum(x[1] for x in same) != len(same) or not any(x[1] and x[2] for x in same)
 psql('insert into z_places.ended values (now());'); ending.set(); [t.join() for t in W_]; halt.set()
 if failed: print('FAILED PARTS', failed)
 with open(os.path.join(sys.argv[2], 'near.jsonl'), 'a') as f: [f.write(json.dumps(dict(kind=k, **x)) + '\n') for k, v in (('search', searches), ('fetches', fetches), ('mark', marks), ('vacuum', vac)) for x in v]
