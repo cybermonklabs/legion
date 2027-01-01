@@ -10,12 +10,13 @@
  * nothing; later requests get the rows. Rows older than `maxAgeMs` are answered at once with
  * `refresh`: when a newer read started, or null when none could start. A failed read with no rows
  * answers 502 once; a failed refresh keeps the older rows, says so in `refresh`, and starts the
- * next read 60 s after it failed. A failure's answer names its cause only for the deadline, the
- * unset commands and a cache directory Activity refuses; other causes can name records Activity
- * does not show, so the answer says a read failed and the service log says why. At most 2 trees
- * are read at once: a tree that needs a read while 2 run answers 503 `busy`, or its older rows. At
- * `readDeadlineMs` after a read started, the read fails with an error that names the deadline and
- * its signal aborts, which stops its commands; it keeps its place among the 2 until it has ended.
+ * next read 60 s after it failed. A failure's answer names its cause only for the deadline, an
+ * unset setting (the commands, or the cache directory's) and a cache directory Activity refuses;
+ * other causes can name records Activity does not show, so the answer says a read failed and the
+ * service log says why. At most 2 trees are read at once: a tree that needs a read while 2 run
+ * answers 503 `busy`, or its older rows. At `readDeadlineMs` after a read started, the read fails
+ * with an error that names the deadline and its signal aborts, which stops its commands; it keeps
+ * its place among the 2 until it has ended.
  * The route keeps at most 50 trees, and drops the one asked for least recently that has no read
  * running.
  */
@@ -196,7 +197,7 @@ export function issueRowsRoutes({
       schema: issueRowsSchema,
       failures: {
         404: "Activity has no records of the issue that it shows.",
-        502: "The read failed: the answer names the deadline, the unset commands or a cache directory that Activity refuses, and says only that a read failed for any other cause.",
+        502: "The read failed: the answer names the deadline, an unset setting or a cache directory that Activity refuses, and says only that a read failed for any other cause.",
         503: `The tree is being read (code warming), or the reads of ${maxReads} other trees have not ended (code busy): Retry-After says when to ask again.`,
       },
       handle: async ({ url, signal }) => {

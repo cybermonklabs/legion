@@ -778,8 +778,9 @@ describe("readTree: event logs", () => {
   });
 
   // Fails if a cache directory that another account owns or can use is used: records put there
-  // would be served, and records there could be read. The control: the same directory, private
-  // and this account's own, is used, and its record is read.
+  // would be served, and records there could be read. A link is refused however it is named,
+  // with a trailing `/` or `/.` too. The control: the same directory, private and this account's
+  // own, is used, and its record is read.
   test("a cache directory that another account owns or can use is refused, in words that name no path", async () => {
     const session = "22222222-3333-4444-8555-666666666666";
     const planted = comments(1, 1).map((event) => ({
@@ -813,6 +814,8 @@ describe("readTree: event logs", () => {
     }
     chmodSync(cache, 0o700);
     await refused(link);
+    await refused(`${link}/`);
+    await refused(`${link}/.`);
     const uid = process.getuid?.() ?? 0;
     const getuid = spyOn(process, "getuid").mockReturnValue(uid + 1);
     try {

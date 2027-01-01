@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type IssueRecord,
@@ -105,8 +105,9 @@ export type ReadOptions = {
 const pageSize = 200;
 
 /**
- * A read failure whose words name no record: the deadline, the unset commands or a cache directory
- * Activity refuses. The route's answer says them; any other failure's words stay in the service log.
+ * A read failure whose words name no record: the deadline, an unset setting or a cache directory
+ * Activity refuses. The route's answer says them; any other failure's words stay in the service
+ * log.
  */
 export class PlainReadError extends Error {}
 
@@ -137,11 +138,12 @@ async function writeJson(path: string, value: unknown) {
 /**
  * Makes the cache directory, readable only by this account, and refuses one that is not this
  * account's own directory or that other accounts can use: they could put records there that the
- * rows serve, or read the records of projects a reader may not see.
+ * rows serve, or read the records of projects a reader may not see. The path is resolved first,
+ * so that a link named `link/` or `link/.` is refused as `link` is.
  */
 async function ownCacheDir(path: string) {
   await mkdir(path, { recursive: true, mode: 0o700 });
-  const info = await lstat(path);
+  const info = await lstat(resolve(path));
   const uid = process.getuid?.();
   if (!info.isDirectory() || (uid !== undefined && info.uid !== uid) || (info.mode & 0o077) !== 0)
     throw new PlainReadError(
