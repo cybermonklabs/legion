@@ -257,6 +257,70 @@ func TestTheNextEditOfAClosedDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestTheVersionOfAPersonsTypingStoresItsReading(t *testing.T) {
+	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(20)+"Last.\n")
+	document := closedDocument{service: service, id: artifactID}
+	types := func(text string) {
+		t.Helper()
+		peer.sync()
+		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[3].Children[0].Text = text
+			return tree
+		})
+		settleCurrentGeneration(t, service, artifactID)
+		if version := latestVersionMarkdown(t, service, artifactID); !strings.Contains(version, text) {
+			t.Fatalf("the version after the typing of %q holds %q", text, version)
+		}
+	}
+	types("https://a.example/typed")
+	if stored, held := document.reading(t); held {
+		t.Errorf("a text that reads back otherwise has the stored reading %+v, want none", stored)
+	}
+	types("A browser wrote this.")
+	document.requireWholeReading(t, "after the typing")
+	read := countWholeReads(t)
+	if outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, changed."}}, editingSession, nil); err != nil || !outcome.Changed {
+		t.Fatalf("the edit of the open document answered %+v, %v", outcome, err)
+	}
+	if len(*read) != 0 {
+		t.Errorf("the edit of the open document read whole texts of %v bytes back, want none", *read)
+	}
+	types("A browser wrote this too.")
+	closeDocumentRoom(t, service, artifactID)
+	*read = nil
+	document.replace(t, "Last.", "Last, changed.")
+	if len(*read) != 0 {
+		t.Errorf("the edit of the closed document read whole texts of %v bytes back, want none", *read)
+	}
+}
+
+//nolint:paralleltest // it runs beside no test that counts read-backs (pmdoc.CountReadBacksForTest), which its settlement adds to.
+func TestTheReadingOfASettledVersionLeavesANewerOne(t *testing.T) {
+	for _, test := range []struct{ name, newer string }{
+		{name: "of a later update", newer: `doc_update_version = doc_update_version + 1000`},
+		{name: "of a later history", newer: `history_generation = history_generation + 1, doc_update_version = 1`},
+	} {
+		service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(20)+"Last.\n")
+		document := closedDocument{service: service, id: artifactID}
+		document.exec(t, `insert into document_version_totals values ($1, 1, 0, 'sum', 'digest', 1, 1, 1, 1)`)
+		document.exec(t, `update document_version_totals set `+test.newer+` where artifact_id = $1`)
+		peer.sync()
+		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[3].Children[0].Text = "A browser wrote this."
+			return tree
+		})
+		settleCurrentGeneration(t, service, artifactID)
+		var digest string
+		if err := service.store.Pool.QueryRow(context.Background(), `select schema_digest from document_version_totals where artifact_id = $1`, artifactID).Scan(&digest); err != nil {
+			t.Fatal(err)
+		}
+		if digest != "digest" {
+			t.Errorf("the settlement replaced the reading %s by its own", test.name)
+		}
+	}
+}
+
 func bothWays(t *testing.T, drive func(t *testing.T, forgets bool) []closedAnswer) {
 	t.Helper()
 	held, forgotten := drive(t, false), drive(t, true)

@@ -101,6 +101,9 @@ func (s *Service) copyOpen(edit *preloadedEdit, live *crdt.Doc) {
 	edit.read = read
 	if laid.madeUnder(read.schema) {
 		edit.rendered = laid.of(read.tree.Node())
+		if settled := rendering.settled.Load(); settled != nil && settled.seq == seq {
+			edit.rendered.Layout = laid.layout.WithReading(settled.reading)
+		}
 	}
 }
 
