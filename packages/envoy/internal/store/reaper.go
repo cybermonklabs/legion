@@ -345,6 +345,10 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	if err != nil {
 		return RoleClaimSweep{}, err
 	}
+	var record func(ctx context.Context, role, holder string) error
+	if reap := r.freeing().Reap; reap != nil {
+		record = reap()
+	}
 	var sweep RoleClaimSweep
 	for _, scanned := range claims {
 		role := scanned.Role
@@ -384,7 +388,7 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 		if !claim.HandedBack && isAlive(claim.HolderSessionID) {
 			continue
 		}
-		release, err := r.releaseReadExpiredRoleClaim(ctx, role, claim, sessionTTL)
+		release, err := r.releaseReadExpiredRoleClaim(ctx, role, claim, sessionTTL, record)
 		if err != nil {
 			if ended := ctx.Err(); ended != nil {
 				return sweep, ended

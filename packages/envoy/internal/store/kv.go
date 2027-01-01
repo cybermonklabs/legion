@@ -210,6 +210,12 @@ func (r *Registry) BeforeRolesAreFreed(freeing RoleFreeing) {
 	r.roleFreeing = freeing
 }
 
+func (r *Registry) freeing() RoleFreeing {
+	r.kvMu.RLock()
+	defer r.kvMu.RUnlock()
+	return r.roleFreeing
+}
+
 func WithReplicas(n int) OpenOption {
 	return func(o *openOpts) { o.replicas = n }
 }
