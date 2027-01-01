@@ -853,9 +853,11 @@ each unit not merged yet it:
    merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer,
    squashed and pinned the same way, with no `merge_action`; a chain made by hand reaches it only
    as a GitHub stack (step 3). Right before that call the bot reads the stack again as in step 5.
-   Where GitHub no longer holds a stack whose open layers start with the unit's, or the read
-   fails, it makes no call and resets the unit's `merge-bot` success; a later step starts the
-   unit again. The shared commit message
+   A lower layer of the unit that merged after its success, as auto-merge can do, counts as merged.
+   Where the stack is gone, is on another trunk, or its open layers do not start with the unit's
+   layers that have not merged, or where the read fails, the bot makes no call and resets the
+   `merge-bot` success of the layers that did not merge; a later step takes the unit up again.
+   The shared commit message
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
    `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
    urgent release lane. GitHub lands one squash

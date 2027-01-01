@@ -414,7 +414,13 @@ func (g *landingGitHub) StackOf(_ context.Context, _ string, number int) (mergeb
 		return mergebot.GitHubStack{}, nil
 	}
 	id := stackNumber(layers)
-	return mergebot.GitHubStack{Number: id, Trunk: g.stackTrunk(id), Open: g.through(layers[len(layers)-1])}, nil
+	var merged []int
+	for _, layer := range layers {
+		if g.pulls[layer].merged {
+			merged = append(merged, layer)
+		}
+	}
+	return mergebot.GitHubStack{Number: id, Trunk: g.stackTrunk(id), Open: g.through(layers[len(layers)-1]), Merged: merged}, nil
 }
 
 func (g *landingGitHub) stackTrunk(id int) string {

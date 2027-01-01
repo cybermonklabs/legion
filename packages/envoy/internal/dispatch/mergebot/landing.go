@@ -1057,8 +1057,12 @@ func stackOutsideUnit(stack GitHubStack, trunk string, unit []Member) string {
 	if stack.Trunk != trunk {
 		return fmt.Sprintf("the GitHub stack %d of #%d targets %q instead of %q", stack.Number, numbers[0], stack.Trunk, trunk)
 	}
-	if !startsWith(stack.Open, numbers) {
-		return fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the unit %v from its bottom, so the bot merges none of it", stack.Number, numbers[0], stack.Open, numbers)
+	merged := 0
+	for merged < len(numbers) && slices.Contains(stack.Merged, numbers[merged]) {
+		merged++
+	}
+	if merged == len(numbers) || !startsWith(stack.Open, numbers[merged:]) {
+		return fmt.Sprintf("the GitHub stack %d of #%d holds %v open, not the unit %v from its bottom, so the bot merges none of it", stack.Number, numbers[0], stack.Open, numbers[merged:])
 	}
 	return ""
 }

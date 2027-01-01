@@ -359,7 +359,7 @@ func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
 		{"no stack", `[]`, mergebot.GitHubStack{}},
 		{"an open stack whose lowest layer merged", `[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` +
 			layer(7, "closed", `"2027-01-01T00:00:00Z"`) + "," + layer(8, "open", "null") + "," + layer(9, "open", "null") + `]}]`,
-			mergebot.GitHubStack{Number: 12, Trunk: "main", Open: []int{8, 9}}},
+			mergebot.GitHubStack{Number: 12, Trunk: "main", Open: []int{8, 9}, Merged: []int{7}}},
 		{"a closed stack", `[{"number":12,"base":{"ref":"main"},"open":false,"pull_requests":[` + layer(8, "open", "null") + `]}]`,
 			mergebot.GitHubStack{}},
 	} {

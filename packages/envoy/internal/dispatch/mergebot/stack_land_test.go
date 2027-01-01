@@ -436,4 +436,18 @@ func TestMergeBotStackLandsOnlyAGitHubStackThatStillHoldsTheUnit(t *testing.T) {
 				landed(t, r), landingFailure(t, r), g.calls)
 		}
 	})
+	t.Run("a lower layer closes unmerged after the successes", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		g.onPost = func(post githubapp.CheckRunPost) {
+			if post.HeadSHA == "head-3" && post.Conclusion == "success" {
+				g.pulls[2].closed = true
+			}
+		}
+		g.pending = 1
+		r.landSteps(t, g, 4)
+		if landed(t, r) || callIndex(g, "merge-async #3 head-3") >= 0 || g.check("head-3") == "success" {
+			t.Fatalf("a lower layer closed before the merge call: landed=%t failure=%q head-3=%q; want no merge call and head-3's success reset; calls=%v",
+				landed(t, r), landingFailure(t, r), g.check("head-3"), g.calls)
+		}
+	})
 }
