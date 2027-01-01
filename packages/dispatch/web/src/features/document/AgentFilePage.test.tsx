@@ -11,9 +11,9 @@ import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactVersionContent, ArtifactWithTrees } from "../../api/types";
 import { DocumentPage } from "../document/DocumentPage";
-import { AgentArtifactPage } from "./AgentArtifactPage";
-import { ArtifactRoutePanel } from "./ArtifactRoutePanel";
-import { FileView } from "./FileView";
+import { AgentFilePage } from "./AgentFilePage";
+import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
+import { FileView } from "../artifacts/FileView";
 
 const artifact: ArtifactWithTrees = {
   created_at: "2026-12-01T00:00:00Z",
@@ -42,7 +42,7 @@ test("a refused read takes the artifact, and its name off the tab, until a read 
   const view = render(
     <MemoryRouter initialEntries={["/agents/ses-1/artifacts/shot-png"]}>
       <QueryClientProvider client={queryClient}>
-        <AgentArtifactPage />
+        <AgentFilePage />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -108,7 +108,7 @@ test("a text file whose read is asked again shows its text, also where the list 
   const view = render(
     <MemoryRouter initialEntries={["/agents/ses-1/artifacts/shot-png"]}>
       <QueryClientProvider client={queryClient}>
-        <AgentArtifactPage />
+        <AgentFilePage />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -233,7 +233,7 @@ test.each(
       >
         <QueryClientProvider client={queryClient}>
           {surface === "agent page" ? (
-            <AgentArtifactPage />
+            <AgentFilePage />
           ) : surface === "project page" ? (
             <DocumentPage />
           ) : surface === "issue page" ? (

@@ -902,17 +902,20 @@ class DroppedRequiredTest(RequiredFixture):
                 if package != census:
                     self.assertNotIn(f'//{census}:other_small_test', labels)
 
-    def test_a_change_below_the_stores_migrations_selects_the_test_of_the_previous_release_on_the_schema(self):
+    def test_a_change_below_the_stores_migrations_selects_the_tests_that_read_them(self):
         store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
-        schema = f'//{server}:dispatch_previous_schema_test'
+        issues = 'packages/envoy/internal/dispatch/api/tests/issues'
+        readers = [f'//{server}:dispatch_previous_schema_test', f'//{issues}:source_guards_test']
         rules = {store: [['go_test', 'own_test', []]],
-                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]]}
+                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]],
+                 issues: [['go_test', 'own_test', []], ['go_test', 'issue_key_census_test', []],
+                          ['go_test', 'source_guards_test', []]]}
         merged = f'{store}/migrations/0001_first.up.sql'
         cases = (
-            ('A', f'{store}/migrations/0002_second.up.sql', [schema]),
-            ('A', f'{store}/migrations/0002_second.down.sql', [schema]),
-            ('M', merged, [schema]),
-            ('D', merged, [schema]),
+            ('A', f'{store}/migrations/0002_second.up.sql', readers),
+            ('A', f'{store}/migrations/0002_second.down.sql', readers),
+            ('M', merged, readers),
+            ('D', merged, readers),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
             ('M', f'{store}/testdata/older_migrations.txt', []),
@@ -936,7 +939,7 @@ class DroppedRequiredTest(RequiredFixture):
             with self.subTest(status=status, path=path):
                 self.git('checkout', '-q', '--detach', head)
                 labels = self.select(head).stdout.splitlines()
-                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{server}:')])
+                self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
@@ -951,6 +954,52 @@ class DroppedRequiredTest(RequiredFixture):
         self.comparison('')
         self.assertIn('Removed or renamed a required test that the selector names: '
                       f'//{server}:dispatch_previous_schema_test\n', self.select(head, fails=True).stderr)
+
+    def test_a_change_of_the_api_selects_each_part_of_the_sight_walk(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        access = api + '/tests/access'
+        names = [f'sight_walk_{part}_test' for part in range(1, 13)]
+        parts = sorted(f'//{access}:{name}' for name in names)
+        probes = {
+            f'{api}/graph/route_api_v2_references+get.go': parts,
+            f'{api}/graph/reference_graph_reads.go': parts,
+            f'{api}/events.go': parts,
+            f'{api}/tests/graph/references_test.go': [],
+            'packages/envoy/internal/dispatch/processes/run.go': [],
+        }
+        packages = {path: path.rpartition('/')[0] for path in probes}
+        rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
+        listed = [['go_test', name, []] for name in ('own_test', *names)]
+        issues = api + '/tests/issues'
+        for path in (*probes, *(f'{package}/BUILD.bazel' for package in (*rules, access, issues))):
+            self.write(path)
+        census = {issues: [['go_test', 'issue_key_census_test', []]]}
+        self.query_bazel(rules | census | {access: listed})
+        self.base = self.commit()
+        heads = {}
+        for path in probes:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.query_bazel(rules | census | {access: [rule for rule in listed if rule[1] != names[6]]})
+        lacks = self.commit()
+        self.write(f'{api}/events.go', 'changed')
+        lost = self.commit()
+        workspace = self.comparison('')
+        for path, expected in probes.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                labels = self.select(heads[path]).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{access}:')])
+                self.assertIn(f'//{packages[path]}:own_test', labels)
+        self.git('checkout', '-q', '--detach', lost)
+        for base, message in ((self.base, 'Removed or renamed a required test that the selector names: '),
+                              (lacks, 'Bazel lists no small nonmanual test at ')):
+            with self.subTest(part_missing=message):
+                self.git('-C', str(workspace), 'checkout', '-q', '--detach', base)
+                self.base = base
+                self.assertIn(f'{message}//{access}:{names[6]}\n', self.select(lost, fails=True).stderr)
 
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'

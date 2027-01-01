@@ -416,7 +416,7 @@ type ApprovalChipLook =
   | { variant: "header"; read: QueryKey };
 
 export type ApprovalChipProps = ApprovalChipLook & {
-  pageVersion?: number | undefined;
+  pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
   alsoReads?: readonly QueryKey[] | undefined;
   approve?: boolean;
@@ -633,7 +633,11 @@ export function ApprovalChip({
   const oldVersion =
     pageVersion === undefined || pageVersion === shownVersion
       ? null
-      : `This page shows version ${pageVersion}. Open the current version to review it.`;
+      : pageVersion === "loading"
+        ? "Wait for the text of this version to load, then review it."
+        : pageVersion === "failed"
+          ? "The text of this version did not load. Load the page again to review it."
+          : `This page shows version ${pageVersion}. Open the current version to review it.`;
   const refusal = readsRefusal ?? oldVersion;
   const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
   const approveLabel =

@@ -2,7 +2,11 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 
 import { api } from "./client";
 import { type PageRead, usePageRead } from "./page-error";
-import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
+import type { ArtifactVersionContent, ArtifactVersionText, Version } from "./types";
+
+export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
+  return [...(versions ?? [])].sort((left, right) => right.number - left.number);
+}
 
 export function isText(
   content: ArtifactVersionContent | undefined
@@ -37,9 +41,14 @@ export function useVersionText(
   return { ...usePageRead(options.queryKey, query), data: query.data };
 }
 
+type ComparedText = {
+  readonly data: Pick<ArtifactVersionText, "markdown"> | undefined;
+  readonly replaced: boolean;
+};
+
 export function comparedTexts(
-  before: Pick<VersionTextRead, "data" | "replaced">,
-  after: Pick<VersionTextRead, "data" | "replaced">
+  before: ComparedText,
+  after: ComparedText
 ): { before: string; after: string } | "failed" | "loading" {
   if (before.replaced || after.replaced) return "failed";
   if (before.data === undefined || after.data === undefined) return "loading";

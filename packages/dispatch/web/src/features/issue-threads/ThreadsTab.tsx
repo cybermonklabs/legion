@@ -1,4 +1,5 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -1280,7 +1281,7 @@ export default function ThreadsTab({
       />
     );
   const rows = (
-    <ul aria-label="Threads" className="flex flex-col gap-3" ref={listRef} tabIndex={-1}>
+    <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
       <HeldHeightOf value={heightOf}>
         {shown.map((row, index) => {
           const id = threadsRowId(row);

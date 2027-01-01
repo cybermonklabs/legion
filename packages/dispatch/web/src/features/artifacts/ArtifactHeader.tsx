@@ -1,13 +1,17 @@
-import { Button } from "@legion/design/ui";
+import { Button, COMPACT_SECONDARY } from "@legion/design/ui";
 import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { currentTextKey } from "../../api/artifact-version";
+import { currentTextKey, versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
+import type { BarActionProps } from "../../components/BarAction";
+import { CopyButton } from "../../components/CopyButton";
+import { CONTROL, controlIn } from "../../components/control-names";
 import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { MoreMenu } from "../../components/MoreMenu";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -18,6 +22,7 @@ import {
   linkHoverText,
   linkText,
   pressClearance,
+  textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -28,6 +33,7 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_NAME_VERSION_REFUSAL,
@@ -40,19 +46,62 @@ import {
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
 import { useVersionPages } from "./useVersionPages";
+import type { Comparison } from "./VersionComparison";
+import { VersionMenu, versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
 
-export function versionLabel(version: Version): string {
-  return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
+function versionShown(
+  versions: readonly Version[],
+  version: number | undefined
+): Version | undefined {
+  return version === undefined ? versions[0] : versions.find(({ number }) => number === version);
 }
 
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
-  return [...(versions ?? [])].sort((left, right) => right.number - left.number);
+function download(href: string): void {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = "";
+  link.click();
+}
+
+function VersionFacts({
+  artifact,
+  version,
+}: {
+  readonly artifact: Artifact;
+  readonly version: Version;
+}): ReactNode {
+  const { created_at: savedAt, number, sha256, size } = version;
+  const fileHash = artifact.kind === "doc" ? undefined : sha256;
+  return (
+    <p
+      className={`${fileHash === undefined ? "mt-2 md:mt-1" : "mt-4 md:mt-2"} flex min-w-0 flex-wrap items-center gap-x-1 text-sm ${textMutedOnSurface}`}
+    >
+      {size === undefined ? null : <span>{formatArtifactBytes(size)} · </span>}
+      <span>
+        Version {number} {artifact.kind === "doc" ? "saved" : "uploaded"} <Timestamp at={savedAt} />
+        {fileHash === undefined ? null : " · "}
+      </span>
+      {fileHash === undefined ? null : (
+        <span className="flex items-center" title={fileHash}>
+          SHA-256 {fileHash.slice(0, 8)}…
+          <CopyButton
+            // biome-ignore lint/plugin/literal-style: the copy button's press area may not make this line taller
+            className="-my-2 md:-my-1"
+            label="Copy the whole SHA-256"
+            value={fileHash}
+            what="SHA-256"
+          />
+        </span>
+      )}
+    </p>
+  );
 }
 
 export function ArtifactHeader({
   artifact,
   children,
+  comparison,
   highlight,
   nameTiming,
   isClosed = false,
@@ -65,6 +114,7 @@ export function ArtifactHeader({
 }: {
   artifact: Artifact;
   children: ReactNode;
+  comparison?: Comparison;
   highlight: boolean;
   nameTiming?: string | undefined;
   isClosed?: boolean;
@@ -90,14 +140,35 @@ export function ArtifactHeader({
   );
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   const shown = version === undefined ? "" : String(version);
+  const shownVersion = versionShown(versions, version);
+  const downloadUrl =
+    shownVersion === undefined
+      ? undefined
+      : artifactVersionUrl(artifact.id, shownVersion.number, { download: true });
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
   const drawn = useRef<string | undefined>(undefined);
+  const inMenu = useMediaQuery(PHONE_VIEWPORT_QUERY) && comparison !== undefined && !isClosed;
+  const [correction, setCorrection] = useState<{
+    readonly artifactId: string;
+    readonly title: string;
+  }>();
+  const titleDraft = correction?.artifactId === artifact.id ? correction.title : undefined;
+  const correctTitleTo = (title: string | undefined) =>
+    setCorrection((latest) =>
+      title !== undefined
+        ? { artifactId: artifact.id, title }
+        : latest?.artifactId === artifact.id
+          ? undefined
+          : latest
+    );
+  const controls = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     drawn.current = artifact.id;
     return () => {
       drawn.current = undefined;
+      setCorrection(undefined);
     };
   }, [artifact.id]);
 
@@ -122,6 +193,146 @@ export function ArtifactHeader({
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </Button>
     );
+
+  const diffToggle =
+    comparison !== undefined || version === undefined ? null : (
+      <Button onClick={() => onShowDiffChange?.(!showDiff)} variant="secondary-compact">
+        {showDiff ? "Show version" : "Diff vs current"}
+      </Button>
+    );
+
+  const openVersion = (picked: number | undefined) => {
+    if (picked === version) {
+      if (comparison?.pair !== undefined) comparison.toggle();
+      return;
+    }
+    navigate(
+      agentSession === undefined && artifact.issue_key !== null
+        ? buildIssuePath({
+            key: artifact.issue_key,
+            kind: "artifact",
+            slug: artifact.slug,
+            version: picked,
+          })
+        : buildReferencePath(documentRoute(artifact, picked)),
+      { replace: false }
+    );
+  };
+
+  const versionPicker = showVersionPicker ? (
+    <div
+      className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
+    >
+      <span aria-hidden="true">Version</span>
+      {comparison === undefined ? (
+        <MultiSelect
+          afterOptions={afterOptions}
+          emptyMessage="No version matches that."
+          label="Version"
+          mode="single"
+          onOpenChange={setVersionsOpen}
+          onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
+          onScrollEnd={onScrollEnd}
+          open={versionsOpen}
+          optionDetail={(value) =>
+            toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+              ? "Approved"
+              : undefined
+          }
+          optionLabel={(value) =>
+            value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
+          }
+          options={["", ...versions.map((item) => String(item.number))]}
+          searchLabel="Search versions"
+          triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
+          value={shown}
+        />
+      ) : (
+        <VersionMenu
+          approvedVersion={toolbar?.approvedVersion}
+          hasCurrent
+          label="Version"
+          onOpenChange={setVersionsOpen}
+          onPick={openVersion}
+          open={versionsOpen}
+          triggerClassName="max-w-48"
+          value={version}
+          versions={versions}
+        />
+      )}
+    </div>
+  ) : null;
+
+  const connectionDot =
+    toolbar === undefined ? null : (
+      <ConnectionDot
+        artifactId={artifact.id}
+        connection={toolbar.connection}
+        pending={toolbar.pending}
+      />
+    );
+
+  const correctTitle =
+    toolbar === undefined || !correctionIsOffered(artifact) ? null : (
+      <CorrectTitle
+        artifact={artifact}
+        draft={titleDraft}
+        key={`correction:${artifact.id}`}
+        menuOpener={
+          inMenu
+            ? () =>
+                controls.current === null ? null : controlIn(controls.current, CONTROL.moreMenu)
+            : undefined
+        }
+        onDraftChange={correctTitleTo}
+        refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
+      />
+    );
+
+  const removeDocument =
+    toolbar === undefined || !removalIsOffered(artifact) ? null : (
+      <RemoveDocument
+        artifact={artifact}
+        key={artifact.id}
+        onRemoved={(removed) => {
+          if (drawn.current === removed.id) {
+            navigate(buildReferencePath(documentRoute(removed)), { replace: false });
+          }
+        }}
+        refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+      />
+    );
+
+  const besideCurrent =
+    comparison === undefined
+      ? showDiff && version !== undefined
+      : artifact.kind === "doc" &&
+        comparison.pair !== undefined &&
+        comparison.pair.to === undefined;
+  const comparisonAction =
+    comparison === undefined || versions.length < 2
+      ? undefined
+      : {
+          label: comparison.pair === undefined ? "Compare" : "Close comparison",
+          onPress: comparison.toggle,
+        };
+  const menuActions: BarActionProps[] = [
+    ...(downloadUrl === undefined
+      ? []
+      : [{ label: "Download", onPress: () => download(downloadUrl) }]),
+    ...(comparisonAction === undefined ? [] : [comparisonAction]),
+    ...(correctTitle === null || titleDraft !== undefined
+      ? []
+      : [{ label: "Correct title", onPress: () => correctTitleTo(artifact.name) }]),
+    ...(toolbar === undefined
+      ? []
+      : [
+          {
+            label: toolbar.isNamingVersion ? "Naming…" : "Name version",
+            onPress: () => toolbar.requestNamedVersion(),
+          },
+        ]),
+  ];
 
   return (
     <section className="space-y-4">
@@ -167,16 +378,17 @@ export function ArtifactHeader({
               route={documentRoute(artifact, version)}
             />
           </div>
+          {comparison === undefined || shownVersion === undefined ? null : (
+            <VersionFacts artifact={artifact} version={shownVersion} />
+          )}
           {artifact.approval === undefined ? null : (
             <div className="mt-1 any-pointer-coarse:mt-2 xl:any-pointer-coarse:mt-4">
               {}
               <ApprovalChip
-                alsoReads={
-                  showDiff && version !== undefined ? [currentTextKey(artifact.id)] : undefined
-                }
+                alsoReads={besideCurrent ? [currentTextKey(artifact.id)] : undefined}
                 artifact={artifact}
                 key={artifact.id}
-                pageVersion={version}
+                pageVersion={comparison?.toVersion ?? version}
                 read={read}
                 variant="header"
               />
@@ -184,97 +396,53 @@ export function ArtifactHeader({
           )}
         </div>
         {showVersionPicker || toolbar !== undefined ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            {showVersionPicker ? (
-              <div
-                className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
-              >
-                <span aria-hidden="true">Version</span>
-                <MultiSelect
-                  afterOptions={afterOptions}
-                  emptyMessage="No version matches that."
-                  label="Version"
-                  mode="single"
-                  onOpenChange={setVersionsOpen}
-                  onPick={(value) => {
-                    if (value === shown) return;
-                    const picked = value === "" ? undefined : Number(value);
-                    navigate(
-                      agentSession !== undefined
-                        ? buildReferencePath(documentRoute(artifact, picked))
-                        : artifact.issue_key === null
-                          ? buildProjectPath({
-                              kind: "document",
-                              project: artifact.project,
-                              slug: artifact.slug,
-                              version: picked,
-                            })
-                          : buildIssuePath({
-                              key: artifact.issue_key,
-                              kind: "artifact",
-                              slug: artifact.slug,
-                              version: picked,
-                            }),
-                      { replace: false }
-                    );
-                  }}
-                  onScrollEnd={onScrollEnd}
-                  open={versionsOpen}
-                  optionDetail={(value) =>
-                    toolbar?.approvedVersion !== undefined &&
-                    value === String(toolbar.approvedVersion)
-                      ? "Approved"
-                      : undefined
-                  }
-                  optionLabel={(value) =>
-                    value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
-                  }
-                  options={["", ...versions.map((item) => String(item.number))]}
-                  searchLabel="Search versions"
-                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
-                  value={shown}
-                />
+          <div
+            className={`flex min-w-0 flex-wrap items-center gap-3 ${inMenu ? "w-full" : ""}`}
+            ref={controls}
+          >
+            {inMenu ? (
+              <div className="flex w-full min-w-0 items-center gap-3">
+                {versionPicker}
+                {menuActions.length === 0 ? null : <MoreMenu actions={menuActions} />}
+                {connectionDot}
               </div>
-            ) : null}
-            {toolbar === undefined ? null : (
+            ) : (
+              versionPicker
+            )}
+            {inMenu || comparison === undefined ? null : (
               <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
-                {!correctionIsOffered(artifact) ? null : (
-                  <CorrectTitle
-                    artifact={artifact}
-                    key={`correction:${artifact.id}`}
-                    refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
-                  />
+                {downloadUrl === undefined ? null : (
+                  <a
+                    className={COMPACT_SECONDARY}
+                    download=""
+                    href={downloadUrl}
+                    title={`Download version ${shownVersion?.number}`}
+                  >
+                    Download
+                  </a>
                 )}
-                {!removalIsOffered(artifact) ? null : (
-                  <RemoveDocument
-                    artifact={artifact}
-                    key={artifact.id}
-                    onRemoved={(removed) => {
-                      if (drawn.current === removed.id) {
-                        navigate(buildReferencePath(documentRoute(removed)), { replace: false });
-                      }
-                    }}
-                    refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
-                  />
+                {comparisonAction === undefined ? null : (
+                  <Button onClick={comparisonAction.onPress} variant="secondary-compact">
+                    {comparisonAction.label}
+                  </Button>
                 )}
-                {version === undefined ? null : nameVersion}
-                <div className="flex items-center gap-3">
-                  {version === undefined ? (
-                    nameVersion
-                  ) : (
-                    <Button
-                      onClick={() => onShowDiffChange?.(!showDiff)}
-                      variant="secondary-compact"
-                    >
-                      {showDiff ? "Show version" : "Diff vs current"}
-                    </Button>
-                  )}
-                  <ConnectionDot
-                    artifactId={artifact.id}
-                    connection={toolbar.connection}
-                    pending={toolbar.pending}
-                  />
-                </div>
+              </div>
+            )}
+            {toolbar === undefined ? null : (
+              <div
+                className={
+                  inMenu ? "contents" : `flex flex-wrap items-center gap-3 ${pressClearance}`
+                }
+              >
+                {correctTitle}
+                {removeDocument}
+                {inMenu || diffToggle === null ? null : nameVersion}
+                {inMenu ? null : (
+                  <div className="flex items-center gap-3">
+                    {diffToggle ?? nameVersion}
+                    {connectionDot}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -288,18 +456,16 @@ export function ArtifactHeader({
 export function ArtifactBlobView({
   artifact,
   elementTiming,
+  factsInHeader = false,
   version,
 }: {
   artifact: Artifact;
   elementTiming?: string;
+  factsInHeader?: boolean;
   version: number | undefined;
 }): ReactNode {
   const timing = { elementtiming: elementTiming };
-  const latest = versionsNewestFirst(artifact.versions)[0];
-  const selected =
-    version === undefined
-      ? latest
-      : (artifact.versions ?? []).find((item) => item.number === version);
+  const selected = versionShown(versionsNewestFirst(artifact.versions), version);
 
   if (selected === undefined) {
     return version === undefined ? (
@@ -316,29 +482,33 @@ export function ArtifactBlobView({
   return (
     <section aria-label={`${artifact.name} version ${selected.number}`} className="space-y-3">
       <FileView artifact={artifact} elementTiming={elementTiming} version={selected} />
-      <dl className="grid grid-cols-2 gap-3 text-sm">
-        <div>
-          <dt className={textMutedOnCanvas}>Version</dt>
-          <dd className={`font-medium ${textPrimaryOnCanvas}`}>{selected.number}</dd>
-        </div>
-        <div>
-          <dt className={textMutedOnCanvas}>Size</dt>
-          <dd className={`font-medium ${textPrimaryOnCanvas}`}>
-            {formatArtifactBytes(selected.size)}
-          </dd>
-        </div>
-      </dl>
-      <p className={`text-sm ${textMutedOnCanvas}`}>
-        Uploaded <Timestamp at={selected.created_at} />
-      </p>
-      <a
-        className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-        download=""
-        href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
-        {...(artifact.kind === "image" ? {} : timing)}
-      >
-        Download version {selected.number}
-      </a>
+      {factsInHeader ? null : (
+        <>
+          <dl className="grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <dt className={textMutedOnCanvas}>Version</dt>
+              <dd className={`font-medium ${textPrimaryOnCanvas}`}>{selected.number}</dd>
+            </div>
+            <div>
+              <dt className={textMutedOnCanvas}>Size</dt>
+              <dd className={`font-medium ${textPrimaryOnCanvas}`}>
+                {formatArtifactBytes(selected.size)}
+              </dd>
+            </div>
+          </dl>
+          <p className={`text-sm ${textMutedOnCanvas}`}>
+            Uploaded <Timestamp at={selected.created_at} />
+          </p>
+          <a
+            className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
+            download=""
+            href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+            {...(artifact.kind === "image" ? {} : timing)}
+          >
+            Download version {selected.number}
+          </a>
+        </>
+      )}
     </section>
   );
 }
