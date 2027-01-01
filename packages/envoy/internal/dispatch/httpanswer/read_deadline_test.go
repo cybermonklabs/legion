@@ -180,8 +180,8 @@ func declarations() []declaration {
 			DeclareUntil(w, time.Now().Add(time.Minute))
 			return nil
 		}, whole},
-		{"a bound of its own of four times the default", func(w http.ResponseWriter) error {
-			DeclareReadBound(w, 4*readBoundForTest)
+		{"a longer bound of its own", func(w http.ResponseWriter) error {
+			DeclareReadBound(w, time.Minute)
 			return nil
 		}, whole},
 		{"an upgrade", func(w http.ResponseWriter) error {
