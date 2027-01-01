@@ -412,6 +412,8 @@ case $program in
     mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
     echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
   release-smoke-envoy-infra.sh) event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
+  worker-image-check.sh)
+    [[ $# == 1 && $1 == "$RUNNER_TEMP/worker.oci.tar" && -s $1 ]] ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
     root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -669,7 +671,7 @@ class ReleaseFixtures:
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
             "check-daemon-rollback", "rollback-target",
-        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
+        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", scripts / "worker-image-check.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
             path.write_text(FIXTURE_PROGRAM)

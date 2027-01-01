@@ -192,7 +192,7 @@ type fileState struct {
 
 func openRegular(t target, flags int, singleLink bool) (*os.File, fileState, error) {
 	var state fileState
-	handle, err := os.OpenFile(t.path(), unix.O_PATH|unix.O_NOFOLLOW, 0)
+	handle, err := os.OpenFile(t.path(), inspectFlags|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, state, fmt.Errorf("inspect %q without following its final entry: %w", t.name, pathCause(err))
 	}
