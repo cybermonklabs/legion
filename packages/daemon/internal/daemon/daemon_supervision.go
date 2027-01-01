@@ -326,7 +326,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if runs := p.agentRuns; runs != nil {
 		sup.deps.Registered = func(ctx context.Context, c supervise.Claim) {
 			recorder.Registered(ctx, c)
-			runs.sessionRegistered(c.Token)
+			_ = runs
 		}
 	}
 	if pauses != nil {
