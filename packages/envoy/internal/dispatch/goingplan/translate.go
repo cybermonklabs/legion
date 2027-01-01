@@ -12,12 +12,15 @@ import (
 // Read resolves references with that person's visibility and returns the canonical issue or
 // project record. Catalogue is the server's catalogue of the operations a dispatch call may name,
 // and Get reads one path of it as the person, through the server's own router, and answers the
-// status, the body and the ETag.
+// status, the body and the ETag. Was, where set, reads as the person what a call row shows as
+// Observation.Was, once the call's target was read; it answers nil where it has nothing to show.
+// Sights never ask it, so an approval reads no more than the target's record.
 type Lookups struct {
 	Person    Holder
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Catalogue *goingapi.Catalogue
 	Get       func(ctx context.Context, target string) (int, json.RawMessage, string, error)
+	Was       func(ctx context.Context, call goingapi.Call) json.RawMessage
 	Sights    Sights
 }
 
