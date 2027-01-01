@@ -1199,14 +1199,27 @@ func writeRestored(path string, row, rest []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		if err = unix.Renameat(dirfd, temporary, dirfd, name); err != nil {
-			err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
+		if err = unix.Renameat(dirfd, temporary, dirfd, name); err == nil {
+			return syncDirectory(dirfd, filepath.Dir(path))
 		}
+		err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
 	}
-	if err != nil {
-		_ = rolefile.Unlinkat(dirfd, temporary, 0)
-	}
+	_ = rolefile.Unlinkat(dirfd, temporary, 0)
 	return err
+}
+
+var fsyncDirectory = unix.Fsync
+
+func syncDirectory(dirfd int, path string) error {
+	fd, err := rolefile.OpenDirectory(dirfd, ".", path)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(fd)
+	if err := fsyncDirectory(fd); err != nil {
+		return &os.PathError{Op: "fsync", Path: path, Err: err}
+	}
+	return nil
 }
 
 func readHead(path string, limit int64) (head []byte, written time.Time, err error) {

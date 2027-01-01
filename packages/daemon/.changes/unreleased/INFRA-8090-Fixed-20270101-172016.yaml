@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  When the launcher restores a file of a Claude Code session from the session database, it now
+  syncs the directory after the rename that puts the restored file in place. Before, a power loss
+  right after the restore could bring back the older file. Only a launch without a claim can lose
+  a record this way: there the session confirms its host records on local disk. No production
+  spawn path starts such a launch today, since every spawn needs a claim, and a launch with a claim
+  confirms each record against the session database.
+time: 2027-01-01T17:20:16Z
+custom:
+  Issue: INFRA-8090

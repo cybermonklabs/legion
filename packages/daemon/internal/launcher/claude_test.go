@@ -2022,3 +2022,36 @@ func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
 		t.Errorf("the journal of the run holds %+v, want one note that begins with %q and is whole", kept.Held, want)
 	}
 }
+
+func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
+	if err := os.WriteFile(path, []byte("{\"older\":1}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var want syscall.Stat_t
+	if err := syscall.Stat(dir, &want); err != nil {
+		t.Fatal(err)
+	}
+	var synced []string
+	fsync := fsyncDirectory
+	t.Cleanup(func() { fsyncDirectory = fsync })
+	fsyncDirectory = func(fd int) error {
+		var got syscall.Stat_t
+		if err := syscall.Fstat(fd, &got); err != nil {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		synced = append(synced, fmt.Sprintf("the directory %t, with %q", got.Dev == want.Dev && got.Ino == want.Ino, body))
+		return fsync(fd)
+	}
+	if err := writeRestored(path, []byte("{\"row\":1}\n"), []byte("{\"rest\":1}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`the directory true, with "{\"row\":1}\n{\"rest\":1}\n"`}; !slices.Equal(synced, want) {
+		t.Errorf("the restore synced %q, want %q", synced, want)
+	}
+}
