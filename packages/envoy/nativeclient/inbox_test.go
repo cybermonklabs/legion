@@ -2379,7 +2379,7 @@ func (w *mailWorld) key() string {
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.known)) {
 		k := b.known[id]
-		fmt.Fprint(&s, ";", id, k.end, k.isHad)
+		fmt.Fprint(&s, ";", id, k.end, k.isHad, k.awaitsOwn)
 		for _, c := range k.copies {
 			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.isShown, c.isDoubted, c.isOthers, c.heardWith < b.read.number, c.heardWith < b.began)
 		}
@@ -2449,13 +2449,13 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox others unpaged words isReplaced ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff links kept full wantsRoom readForRoom isSignedIn settled finished sentFinished"},
-		{boxItem{}, "key copy gap fault state old given link page slept recordOnly store"},
+		{inbox{}, "mailbox others unpaged words isReplaced isGone ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff links kept regiven lookup asks full wantsRoom readForRoom isSignedIn removals removing withheld settled finished sentFinished"},
+		{boxItem{}, "key copy gap fault state old given link page slept recordOnly store givenAt event"},
 		{boxCall{}, "number tries at beat until stale"},
 		{boxRefusal{}, "boxCall store session left leftAs seq went reason"},
 		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost came nothingMissing"},
 		{messages{}, "store log known places began handled hostHad"},
-		{message{}, "end isHad isHandedOver copies"},
+		{message{}, "end isHad isHandedOver awaitsOwn copies"},
 		{messageCopy{}, "spot store heardWith isPassed isShown isDoubted isOthers"},
 	} {
 		var has []string
@@ -2498,7 +2498,9 @@ func (w *mailWorld) clone() *mailWorld {
 			b.handing = &item
 		}
 	}
+	b.regiven, b.lookup = w.box.regiven.clone(), w.box.lookup.clone()
 	b.full.gaps = slices.Clone(b.full.gaps)
+	b.removals, b.removing, b.withheld = slices.Clone(b.removals), maps.Clone(b.removing), maps.Clone(b.withheld)
 	b.kept = make([]*boxItem, len(w.box.kept))
 	for at, old := range w.box.kept {
 		item := *old
@@ -3056,7 +3058,7 @@ func boxState(b *inbox) string {
 	var s strings.Builder
 	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.waitsUntil, b.pauses, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
-		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith, b.words, b.readWords, b.receiptWords, len(b.others), len(b.othersAfter), b.unpaged, b.full, b.wantsRoom, b.readForRoom, b.isSignedIn)
+		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith, b.regiven.text(), b.words, b.readWords, b.receiptWords, len(b.others), len(b.othersAfter), b.unpaged, b.lookup, b.removing, b.withheld, b.full, b.wantsRoom, b.readForRoom, b.isSignedIn)
 	for _, i := range b.kept {
 		fmt.Fprint(&s, "kept", i.key, i.copy, i.given, i.link)
 	}

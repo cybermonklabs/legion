@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The related-item check and the near-copy check no longer let a status comment's line about an issue
+  that the reader may not see change that reader's word counts. For that reader the line counts as if
+  it were missing, and the words that stand in for its hidden parts count nowhere, on the kept counts
+  and on the live count of a project whose counts are being filled. The server, and a reader who sees
+  every row, get the same counts from the same statements as before.
+time: 2027-01-01T13:14:11Z
+custom:
+  Issue: INFRA-8556
