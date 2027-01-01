@@ -748,7 +748,10 @@ const SAVED_THEN_REFUSED: Record<string, (page: Page) => Promise<SavedPlace>> = 
       error: page.getByRole("alert").filter({ hasText: "Couldn't load this comment." }),
       read: `/api/v1/comments/${id}`,
       readAgain: () => editComment(id, { body: "Which gate, and when?" }),
-      save: () => pressPriorityKey(page),
+      save: async () => {
+        await expect(page.getByRole("textbox", { exact: true, name: "Reply" })).toBeFocused();
+        await pressPriorityKey(page);
+      },
     };
   },
   "Done in the Inbox, after Save answer of Change answer": async (page) => {
@@ -797,7 +800,7 @@ for (const [place, seed] of Object.entries(SAVED_THEN_REFUSED)) {
     );
     await page.goto(at);
     const saved = page.waitForResponse(
-      (answer) => answer.request().method() !== "GET" && /\/(issues|asks)\//.test(answer.url())
+      (answer) => answer.request().method() !== "GET" && /\/v\d\/(issues|asks)\//.test(answer.url())
     );
     await save();
     await saved;
