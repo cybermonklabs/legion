@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -339,7 +338,7 @@ func TestTheIssueSessionsTriggerReadsAndWritesOneRowAnEvent(t *testing.T) {
 		 where issue_key = new.issue_key and session_id = new.actor->>'id';`)
 
 	t.Run("a first, a later and an older event of a pair", func(t *testing.T) {
-		db := storetest.Open(t)
+		db := store.OpenLatestMigratedTestStore(t)
 		seedProjectAndIssues(t, ctx, db, "TRG", "TRG-1")
 		if found := pairInsertPath(t, ctx, db, ""); len(found) > 0 {
 			t.Errorf("the insert path: %s", found)
@@ -351,7 +350,7 @@ func TestTheIssueSessionsTriggerReadsAndWritesOneRowAnEvent(t *testing.T) {
 	})
 
 	t.Run("a change that touches no pair runs no part of the trigger", func(t *testing.T) {
-		db := storetest.Open(t)
+		db := store.OpenLatestMigratedTestStore(t)
 		seedProjectAndIssues(t, ctx, db, "UPD", "UPD-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "UPD-1", 1, "s1", pairHour(10))
 		if held := readIssueSessions(t, ctx, db); len(held) != 1 {
@@ -390,7 +389,7 @@ func TestTheIssueSessionsTriggerReadsAndWritesOneRowAnEvent(t *testing.T) {
 
 func openPairUpdateFixture(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedProjectAndIssues(t, ctx, db, "UPD", "UPD-1", "UPD-2")
 	for i, event := range []struct {
 		actor string
@@ -538,7 +537,7 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 func TestAPairWrittenTwiceInOneTransactionKeepsTheFirstTimeItCommits(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	seedProjectAndIssues(t, ctx, db, "DEF", "DEF-1")
 	moveTo := func(tx pgx.Tx, seq, hour int) error {
 		_, err := tx.Exec(ctx, `update events set created_at = $1 where issue_key = 'DEF-1' and seq = $2`, pairHour(hour), seq)
@@ -617,11 +616,11 @@ func pairDeleteScenario(t *testing.T, ctx context.Context, db *store.Store) pair
 func TestDeletingEventsKeepsIssueSessionsEqualToEvents(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	if found := pairDeleteScenario(t, ctx, storetest.Open(t)); len(found) > 0 {
+	if found := pairDeleteScenario(t, ctx, store.OpenLatestMigratedTestStore(t)); len(found) > 0 {
 		t.Errorf("deleting events: %s", found)
 	}
 
-	db := storetest.Open(t)
+	db := store.OpenLatestMigratedTestStore(t)
 	pairExec(t, ctx, db.Pool, "drop the delete trigger", `drop trigger events_issue_sessions_deleted on events`)
 	requirePairControlFails(t, "events_issue_sessions_deleted dropped", pairDeleteScenario(t, ctx, db),
 		"oldest event deleted", "insert then delete", "project delete: ")
