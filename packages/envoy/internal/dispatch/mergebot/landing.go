@@ -1438,6 +1438,10 @@ func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, r
 			return true, nil
 		}
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
+		// After GitHub refused the call, a failed read counts as not merged, so that the bot takes its
+		// success back at once: while the success stands, anyone can merge the head outside the landing.
+		// A merge that GitHub made meanwhile then gets a wrong "not merged" check, but the landing's next
+		// read of the pull request still finds that merge and records it (landed).
 		if err != nil && a.RefusedKind == RefusedByGitHub {
 			return false, nil
 		}
