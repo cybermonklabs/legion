@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A person's Send that a session receives more than a minute after it was sent becomes the session's
+  own turn also when Envoy stores its record of the first handling some seconds late. Each request to
+  take such a Send now says in `Prefer: wait=<seconds>` how long the session still waits, and Dispatch
+  waits for the record that long, less one second. After a lost answer the session asks again until
+  its own limit ends, so it still learns of an accept in that last second.
+time: 2026-12-28T05:00:00Z
+custom:
+    Issue: INFRA-8445

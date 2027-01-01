@@ -28,11 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
+// ConnectOption is an option of Connect and ConnectOwningStream. They refuse WithRefusedSubscriptions
+// and a credential with a keeper, which only Dial takes.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithProcessCredential, WithCredential,
+// DialOption is a ConnectOption that Dial honours: WithProcessCredential, WithCredential,
 // WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
 // WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
 // WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
@@ -65,7 +68,9 @@ type connectOpts struct {
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
+	flushClock                  clock.Clock
 	environment                 func(string) (string, bool)
 	messageIDKey                *MessageIDKey
 	streamSubjectsRefresh       time.Duration
@@ -83,7 +88,6 @@ type connectOpts struct {
 	inboxPrefix                 string
 	permissionErrOnSubscribe    bool
 	observer                    *connectionObserver
-	replyPathHooks              ReplyPathHooks
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	maxPayloadCap               int64
@@ -107,6 +111,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	batchGateVersion            func(context.Context, *nats.Conn) string
 	unreadable                  unreadableSeries
 }
 
@@ -143,7 +148,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, requestAcknowledgementWait: untilDeadline, windowClock: clock.Real(), environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -194,8 +199,17 @@ func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (con
 	return context.WithTimeout(parent, timeout)
 }
 
+func untilDeadline(_ time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.Background(), deadline)
+}
+
 func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
+	return clientOption(func(o *connectOpts) {
+		o.publishAcknowledgementClock = clock
+		o.requestAcknowledgementWait = func(timeout time.Duration, _ time.Time) (context.Context, context.CancelFunc) {
+			return clock.WithTimeout(context.Background(), timeout)
+		}
+	})
 }
 
 func WithReconnectErrClock(now func() time.Time) DialOption {
@@ -203,7 +217,7 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 }
 
 func WithWindowClock(c clock.Clock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.windowClock = c })
+	return clientOption(func(o *connectOpts) { o.windowClock, o.flushClock = c, c })
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -269,6 +283,7 @@ func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialO
 // but one with a callback. No line is logged for it: the caller asked, so only the caller knows whether a
 // refusal is a fault. Where a reload of the hub's file takes away a subscription that the hub had
 // accepted, the client connects again, since the new file can accept one that the hub refused before.
+// Connect refuses the option, since a Client has to hear each refusal of its own subscriptions.
 func WithRefusedSubscriptions() DialOption {
 	return func(o *connectOpts) { o.refusedSubscriptions = true }
 }
@@ -384,7 +399,9 @@ type Client struct {
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
+	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
@@ -421,6 +438,7 @@ type Client struct {
 	stopMode           clientStopMode
 	coreAnswers        map[*nats.Conn]error
 	coreAnswerChanged  chan struct{}
+	coreRefusalHooks   map[string][]func()
 
 	reconnectHooksMu   sync.Mutex
 	reconnectHooks     []*reconnectHook
@@ -480,6 +498,7 @@ type Client struct {
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	batchGateVersion        func(context.Context, *nats.Conn) string
 	unreadable              unreadableSeries
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
@@ -598,6 +617,8 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 
 var errKeeperNeedsDial = errors.New("bus: a credential with a keeper connects by Dial, which tells the keeper of each server that does not take it")
 
+var errRefusalsNeedDial = errors.New("bus: a client judges its subscriptions by the refusals that its connection reports, and WithRefusedSubscriptions keeps them from it: connect by Dial")
+
 func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 	return newClient(urls, false, parseConnectOptions(options))
 }
@@ -609,6 +630,9 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	if opts.notConnected != nil {
 		return nil, errKeeperNeedsDial
+	}
+	if opts.refusedSubscriptions {
+		return nil, errRefusalsNeedDial
 	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
@@ -708,7 +732,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
+		requestAcknowledgementWait:  opts.requestAcknowledgementWait,
 		windowClock:                 opts.windowClock,
+		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
 		consumerNames:               opts.consumerNames,
 		sourceCheck:                 opts.sourceCheck,
@@ -732,6 +758,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		batchGateVersion:            opts.batchGateVersion,
 		unreadable:                  opts.unreadable,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
@@ -798,16 +825,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 }
 
 func (c *Client) jetStreamOn(nc *nats.Conn) (servedJetStream, error) {
-	timeout := publishAcknowledgementTimeout
-	if c.customAcknowledgementClock() {
-		timeout = 0
-	}
-	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
-}
-
-func (c *Client) customAcknowledgementClock() bool {
-	_, wall := c.publishAcknowledgementClock.(wallClock)
-	return c.publishAcknowledgementClock != nil && !wall
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(c.publishAsyncTimeoutForTest(publishAcknowledgementTimeout)))
 }
 
 func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
@@ -1146,6 +1164,13 @@ func (c *Client) ownClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.clock, clock.Real())
+}
+
+func (c *Client) ownFlushClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.flushClock, c.ownClock())
 }
 
 func (c *Client) ownDialClock() clock.Clock {
@@ -1554,8 +1579,23 @@ func (c *Client) CoreSubOK(subject string) bool {
 	return connOK && subOK
 }
 
+// AddCoreRefusalHook runs hook each time the client handles the server's refusal of its present core
+// subscription to subject. nats.go has one value for every slow consumer, so a refusal that came
+// between two of them is one that CoreRefusal cannot see before the client has handled it: a caller
+// that acts on CoreRefusal's answer for longer than a moment asks again when hook runs. The hook runs
+// on the goroutine of the connection's callbacks, so it waits for nothing.
+func (c *Client) AddCoreRefusalHook(subject string, hook func()) {
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	if c.coreRefusalHooks == nil {
+		c.coreRefusalHooks = make(map[string][]func())
+	}
+	c.coreRefusalHooks[subject] = append(c.coreRefusalHooks[subject], hook)
+}
+
 // CoreRefusal confirms subject alone on conn, within ctx, after the asynchronous refusal callbacks
-// for the connection's subscriptions have run. The caller supplies the whole confirmation's bound.
+// for the connection's subscriptions have run, except a refusal that AddCoreRefusalHook tells of.
+// The caller supplies the whole confirmation's bound.
 func (c *Client) CoreRefusal(ctx context.Context, conn *nats.Conn, subject string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1799,10 +1839,16 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if c.observer != nil {
 		c.observer.refused(nc, refusal.subject, err.Error())
 	}
+	for _, hook := range c.markRefused(nc, refusal) {
+		hook()
+	}
+}
+
+func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (hooks []func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn {
-		return
+		return nil
 	}
 	for _, held := range c.queueSubscriptions {
 		held.refused(refusal)
@@ -1810,9 +1856,11 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	core := c.coreSubscriptions[refusal.subject]
-	if core != nil && core.handler != nil && core.refusedBy(refusal) {
-		core.refused = true
+	if core == nil || core.handler == nil || !core.refusedBy(refusal) {
+		return nil
 	}
+	core.refused = true
+	return slices.Clone(c.coreRefusalHooks[refusal.subject])
 }
 
 func (c *Client) noteCoreAnswer(conn *nats.Conn, err error) {
@@ -1994,6 +2042,20 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 
 const reconnectRecheck = time.Second
 
+func (c *Client) awaitConnChange(ctx context.Context, changed <-chan struct{}) error {
+	recheck := c.ownClock().NewTimer(reconnectRecheck)
+	defer recheck.Stop()
+	select {
+	case <-ctx.Done():
+		return reconnectWaitEnded(ctx)
+	case <-c.stopCh:
+		return errStopped
+	case <-changed:
+	case <-recheck.C():
+	}
+	return nil
+}
+
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
 	for {
 		c.mu.Lock()
@@ -2015,21 +2077,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		if conn != nil && status != nats.CLOSED {
 			c.reconnectWaits.Add(1)
-			if c.reconnectWaitTickForTest(changed) {
-				continue
+			if err := c.aroundReconnectWaitForTest(c.awaitConnChange)(ctx, changed); err != nil {
+				return err
 			}
-			recheck := c.ownClock().NewTimer(reconnectRecheck)
-			select {
-			case <-ctx.Done():
-				recheck.Stop()
-				return reconnectWaitEnded(ctx)
-			case <-c.stopCh:
-				recheck.Stop()
-				return errStopped
-			case <-changed:
-			case <-recheck.C():
-			}
-			recheck.Stop()
 			continue
 		}
 
@@ -2053,9 +2103,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		if c.Conn != conn {
 			c.mu.Unlock()
-			nc.SetClosedHandler(nil)
-			nc.SetDisconnectErrHandler(nil)
-			nc.Close()
+			c.discard(nc)
 			c.log().Info("envoy nats discarded a second replacement connection", slog.String("name", c.name))
 			continue
 		}
@@ -2070,6 +2118,17 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		c.afterInstallForTest(nc)
 		return nil
 	}
+}
+
+func (c *Client) discard(nc *nats.Conn) {
+	nc.SetClosedHandler(func(nc *nats.Conn) {
+		c.heard.forget(nc)
+		c.connFlagMu.Lock()
+		defer c.connFlagMu.Unlock()
+		delete(c.connReports, nc)
+	})
+	nc.SetDisconnectErrHandler(nil)
+	nc.Close()
 }
 
 func (c *Client) UsesCoreTransport(topic string) bool {

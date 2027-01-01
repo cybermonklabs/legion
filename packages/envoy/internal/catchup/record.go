@@ -200,6 +200,6 @@ func (s *Service) countDropped(p *logins) {
 		return
 	}
 	s.series.dropped.Add(int64(more))
-	s.logger.Error("catch-up could not take heartbeats as fast as they came", "dropped", more)
+	s.sayAtTimes("heartbeats_dropped", "catch-up could not take heartbeats as fast as they came", "dropped", more)
 	s.failed(errDropped)
 }
