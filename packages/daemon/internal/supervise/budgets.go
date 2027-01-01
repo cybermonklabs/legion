@@ -120,8 +120,9 @@ func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
 	}
 	pending, err := m.deps.HeldRefreshPending(ctx, m.claim.Issue)
 	if err != nil {
-		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh", err)
-		return false
+		// A read that fails holds no launch past the limit: the claim ends as any claim whose launches ran out.
+		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh; its launch failures ran out", err)
+		return true
 	}
 	return !pending
 }
