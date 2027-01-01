@@ -3,8 +3,8 @@ import { type ReactNode, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
+import { LoadingLine } from "../../components/LoadingLine";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useReadFailure } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -91,7 +91,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.data === undefined) {
-    return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
+    return <LoadingLine className={`pt-2 ${PAGE_INSET}`}>Loading issue…</LoadingLine>;
   }
 
   // The slots, each given the same props: the header and the view row across the page; then the

@@ -14,7 +14,7 @@ func AwaitBroadcastDeliveries(t *testing.T, handler http.Handler, id string) api
 	t.Helper()
 	RelayBesideServing(t, handler)
 	return testwait.Until(t, "every recipient of the broadcast to hold a settled attempt (the broadcast last read)", func() (apitest.BroadcastResponse, bool) {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+id, nil, "alice")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/"+id, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read broadcast: status=%d body=%s", read.Code, read.Body.String())
 		}

@@ -10,6 +10,8 @@ const (
 	Setting = "ENVOY_FANOUT_QUIET_COPIES"
 	// Gauge names the metric with the limit that a process keeps to.
 	Gauge = "envoy_fanout_quiet_copies_limit"
+	// SettingGauge names the metric with the limit that the operator allows.
+	SettingGauge = "envoy_fanout_quiet_copies_setting"
 	// Member is what a hub build's mark names when the build keeps each subject's newest number in memory,
 	// also for the condition of a copy.
 	Member = "newest-number-in-memory"

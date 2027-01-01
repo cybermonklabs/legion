@@ -3,6 +3,7 @@ import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanst
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
@@ -16,7 +17,7 @@ import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
+import { appKeymap, useKeymap, useKeymapScope } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -1184,6 +1185,53 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]).toEqual([{ node: C1_ADDRESS, op: "delete", revision: "44" }]);
   });
+});
+
+function PageKeys() {
+  const [tab, setTab] = useState("conversation");
+  const [labels, setLabels] = useState(0);
+  useKeymapScope("issue");
+  useKeymap("issue", [
+    {
+      effect: "moves the reader",
+      id: "page-spec-tab",
+      keys: "t s",
+      label: "Spec tab",
+      run: () => setTab("spec"),
+    },
+    {
+      effect: "moves nothing",
+      id: "page-labels",
+      keys: "l",
+      label: "Edit labels",
+      run: () => setLabels((count) => count + 1),
+    },
+  ]);
+  return <output data-page-labels={labels} data-page-tab={tab} />;
+}
+
+test("on a focused row a page chord runs: t s opens its tab; after t, a page key that continues no chord does nothing, and j still moves to the next row", async () => {
+  const page = render(<PageKeys />);
+  const shown = (name: string) =>
+    page.container.querySelector("output")?.getAttribute(`data-page-${name}`);
+  try {
+    const given = server();
+    await withTree(given, async ({ row, user }) => {
+      await pick(user, row(R1));
+      await user.keyboard("tl");
+      expect(appKeymap.pending()).toBe("");
+      expect(document.activeElement).toBe(row(R1));
+      expect([shown("tab"), shown("labels")]).toEqual(["conversation", "0"]);
+      await user.keyboard("tj");
+      expect(row(C1).getAttribute("aria-selected")).toBe("true");
+      await user.keyboard("ts");
+      await waitFor(() => expect(shown("tab")).toBe("spec"));
+      expect(shown("labels")).toBe("0");
+      expect(given.sent).toEqual([]);
+    });
+  } finally {
+    page.unmount();
+  }
 });
 
 test("r on a row that is not a proposal opens a new row under it, as Enter and Write under it do; where nothing may stand under the row, and in the new row's field, r opens nothing", async () => {

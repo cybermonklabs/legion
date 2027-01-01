@@ -203,7 +203,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 			calls, count := providerCalls(mark), launchCount()
 			t.Logf("first daemon launch returned %d, stored %d launches, made %d provider calls: %s", response.Code, count, calls, response.Body)
 			if tc.replace {
-				apitest.RequireRefusedNaming(t, "refuse B's fresh proof for A's prepared tester", response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+				apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
 				if count != 0 || calls != 0 {
 					t.Fatalf("refusing B affected the launch or read the provider: launches=%d provider calls=%d", count, calls)
 				}
@@ -239,7 +239,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 					t.Fatalf("the same bound pull should have unread repository proof: %+v, %v", current, err)
 				}
 				mark = len(apitest.AccessLines(t, logged))
-				apitest.RequireRefusedNaming(t, "refuse the same binding until its repository proof returns",
+				apitest.RequireRefused(t,
 					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				if calls, count := providerCalls(mark), launchCount(); count != 1 || calls != 0 {
 					t.Fatalf("the refused replay changed the retained launch or read the provider: launches=%d provider calls=%d", count, calls)
@@ -247,7 +247,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				wrongBinding := binding
 				wrongBinding.BindingID = uuid.NewString()
 				mark = len(apitest.AccessLines(t, logged))
-				apitest.RequireRefusedNaming(t, "refuse a different binding to the unread prepared pull",
+				apitest.RequireRefused(t,
 					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, wrongBinding), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				if calls, count := providerCalls(mark), launchCount(); count != 1 || calls != 0 {
 					t.Fatalf("different binding changed the retained launch or read the provider: launches=%d provider calls=%d", count, calls)
