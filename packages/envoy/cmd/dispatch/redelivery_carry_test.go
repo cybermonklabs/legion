@@ -548,7 +548,7 @@ func TestTheListenersSweepPutsBothItsHoldsInTheAppsGitHubRateMessage(t *testing.
 	limits.SetBy = "dispatch-backoff/1"
 	app := &auth.AppConfig{ID: appID, ClientID: handoffClientID}
 	authority := redeliveryAuthority{hook: h.hook, appID: appID, limits: limits, attempts: githubreads.NewAttempts(h.pool),
-		calls: newRedeliveryCallCounter(counter, app), report: githubapp.AppLimitReport(app, counter)}
+		calls: newRedeliveryCallCounter(counter, app, func(context.Context) (bus.KeyValue, error) { return h.state, nil }), report: githubapp.AppLimitReport(app, counter)}
 	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), authority.handle)
 	if err != nil {
 		t.Fatal(err)
