@@ -85,6 +85,9 @@ func plain(t *testing.T, subject, source string) Copy {
 	return on(subject, envelope(t, subject, source, "a text"))
 }
 
+// longPreview is a preview of an answered post at its full length, which a small copy leaves out.
+var longPreview = strings.Repeat("é", 160)
+
 func directMessage(t *testing.T, to string) []byte {
 	t.Helper()
 	return directDelivery(t, to, directMessageEvent(to))
@@ -95,8 +98,8 @@ func directMessageEvent(to string) model.Event {
 	person := model.Actor{Kind: "user", ID: "alice"}
 	return model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
 		ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
-		CreatedAt: created, Deliveries: []model.MessageDelivery{},
-	}}}
+		InReplyTo: new("0b0e0c4e-7f0a-4b51-9a4f-3f1f4d5e6a7b"), CreatedAt: created, Deliveries: []model.MessageDelivery{},
+	}, ReplyBody: longPreview}}
 }
 
 func directDelivery(t *testing.T, to string, event any) []byte {
@@ -262,7 +265,9 @@ func TestJudge(t *testing.T) {
 		{name: "direct-message-with-its-text-left-out", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, smallCopy(t, directMessage(t, reads))), want: Whole},
 		{name: "direct-post-with-its-text-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directPost(t, reads, nil))), want: Whole},
+			copied: on(ownSubject, smallCopy(t, directPost(t, reads, map[string]any{"reply_to": other, "reply_block": model.ReplyBlock{Text: longPreview}}))), want: Whole},
+		{name: "direct-post-with-a-part-of-its-own-left-out", reader: full("INFRA"), list: listed,
+			copied: on(ownSubject, smallCopy(t, directPost(t, reads, map[string]any{"suggestion": model.Suggestion{ReplaceWith: strings.Repeat("a", 300)}}))), want: Whole},
 		{name: "direct-message-to-another-session", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 		{name: "direct-message-to-another-session-list-unread", reader: full("INFRA"), list: unlisted,

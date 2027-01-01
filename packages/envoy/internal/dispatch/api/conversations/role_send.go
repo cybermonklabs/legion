@@ -57,9 +57,9 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	}
 	answer := s.Deps.RoleSender.Send(ctx, request)
-	if answer.Outcome == rolesend.Refused && answer.Reason == rolesend.TooLarge {
+	if answer.RefusedForSize() {
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
-			"role", role, "idempotency_key", request.PublicationID)
+			"role", role, "idempotency_key", d.idempotencyKey)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
 		answer = s.Deps.RoleSender.Send(ctx, request)
 	}

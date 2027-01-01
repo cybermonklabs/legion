@@ -111,7 +111,7 @@ const (
 	SessionStopped = "session_stopped"
 	// ForbiddenMode refuses a delivery mode that the role's holder does not take.
 	ForbiddenMode = "forbidden_mode"
-	// TooLarge refuses a message for its size, and nothing of it was stored. It then goes once more with
+	// TooLarge refuses a message for its size, and no message was stored. It then goes once more with
 	// its payload left out, and only the answer to that copy is decided on.
 	TooLarge = "too_large"
 	// MaybeStored is the reason of a try whose end nobody knows. The next try keeps the
@@ -149,6 +149,9 @@ func (a Answer) MayBeStored() bool { return a.Reason == MaybeStored }
 func (a Answer) LacksRight() bool {
 	return a.Outcome == Refused && (a.Reason == forbiddenCaller || a.Reason == topicNotInProject)
 }
+
+// RefusedForSize says that no message was stored, since this one is too large.
+func (a Answer) RefusedForSize() bool { return a.Outcome == Refused && a.Reason == TooLarge }
 
 // DecidePost decides on the answer to a comment or a message. Every refusal ends it but one for a right
 // that Dispatch lacks (LacksRight).
