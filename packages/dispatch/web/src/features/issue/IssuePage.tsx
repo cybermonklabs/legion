@@ -626,6 +626,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           documentDrawn(spec) &&
           !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
             <SpecDocument
+              active={activeTab === "spec"}
               artifact={spec}
               askId={askId}
               besideTree={besideTree}

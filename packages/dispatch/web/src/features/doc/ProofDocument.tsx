@@ -144,7 +144,7 @@ import {
 import { NameVersionDialog } from "./NameVersionDialog";
 import { createPendingWaiter } from "./pending-waiter";
 import { refocusWhenSettled } from "./refocus-when-settled";
-import { RequirementMarks } from "./requirement-marks";
+import { RequirementMarks, type RequirementStanding } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
@@ -264,6 +264,7 @@ export interface ProofDocumentProps {
   onVersionChange(version: number | null): void;
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
+    readonly standings?: ReadonlyMap<string, RequirementStanding> | undefined;
   };
   surface?: "page" | "pane";
   undo?: EditorOptions["undo"];
@@ -1607,6 +1608,7 @@ export function ProofDocument({
           <RequirementMarks
             hosts={requirementHosts}
             requirements={requirementCoverage.requirements}
+            standings={requirementCoverage.standings}
           />
         ) : null}
         {}
