@@ -371,7 +371,9 @@ func countCommitPullRead(ctx context.Context, pool *store.Pool, installation int
 	return err
 }
 
-// takeCommitPullPermit answers the minute it charged and whether it took the permit.
+// takeCommitPullPermit answers the minute it charged and whether it took the permit. It commits
+// outside the block schema's fence (outside_fence.txt): the take counts requests sent to GitHub,
+// which a schema install that repeats the read cannot undo.
 func takeCommitPullPermit(
 	ctx context.Context, pool *store.Pool, installation int64, at time.Time, started bool, from time.Time,
 ) (time.Time, bool, error) {
@@ -416,7 +418,8 @@ func takeCommitPullPermit(
 	return minute, true, nil
 }
 
-// returnCommitPullPermit gives back one permit installation's budget charged in minute.
+// returnCommitPullPermit gives back one permit installation's budget charged in minute. Like the
+// take, it commits outside the block schema's fence (outside_fence.txt).
 func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation int64, minute time.Time) error {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
