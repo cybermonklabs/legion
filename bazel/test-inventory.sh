@@ -151,6 +151,7 @@ def report_errors(problems):
 early = []
 early_base_rules = None
 EARLY_BASE_GRAPH = """
+import ctypes
 import os
 import signal
 import subprocess
@@ -160,51 +161,60 @@ from pathlib import Path
 sys.path.insert(0, "bazel")
 from size_ratchet import base_graph, base_tree
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# This process leads a process group of its own, and every process it starts (the Bazel query, and
+# whatever that starts) is in it, also after its parent ends; an unrelated process never is. The
+# inventory forwards its signals here, and where the inventory ends without that, the kernel sends
+# SIGTERM (PR_SET_PDEATHSIG).
+os.setpgid(0, 0)
+try:
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)
+except (AttributeError, OSError):
+    pass
 
 
-def descendants():
-    children = {}
-    for entry in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            pid, parent = int(entry.parent.name), int(entry.read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, IndexError, ValueError):
-            continue
-        children.setdefault(parent, []).append(pid)
-    found, todo = [], [os.getpid()]
-    while todo:
-        for pid in children.get(todo.pop(), []):
-            found.append(pid)
-            todo.append(pid)
-    return found
-
-
-def running(pid):
+def in_group(pid):
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return False
+    return fields[0] != "Z" and fields[2] == str(os.getpid())
 
 
-def send(pids, signum):
-    for pid in pids:
-        try:
-            os.kill(pid, signum)
-        except ProcessLookupError:
-            pass
+def members():
+    return [int(entry.name) for entry in Path("/proc").glob("[0-9]*")
+            if int(entry.name) != os.getpid() and in_group(entry.name)]
+
+
+def kill(pid):
+    # The pidfd holds the process, so a PID that a new process took since the scan is left alone.
+    try:
+        handle = os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return
+    try:
+        if in_group(pid):
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
 
 
 def stop(signum, frame):
-    # On the first signal, end the processes this one started (the Bazel query): SIGTERM, then SIGKILL
-    # after 5 s to each that still runs. So the query returns and the worktree is removed below; later
-    # signals do not cut that short.
+    # On the first signal, end the rest of this process group: SIGTERM, then SIGKILL after 5 s to each
+    # that still runs. So the query returns and the worktree is removed below; later signals do not cut
+    # that short.
     for each in SIGNALS:
         signal.signal(each, signal.SIG_IGN)
-    started = descendants()
-    send(started, signal.SIGTERM)
+    os.killpg(0, signal.SIGTERM)
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and any(map(running, started)):
+    while time.monotonic() < deadline and members():
         time.sleep(0.1)
-    send([pid for pid in {*started, *descendants()} if running(pid)], signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and members():
+        for pid in members():
+            kill(pid)
+        time.sleep(0.1)
     raise SystemExit(128 + signum)
 
 
@@ -245,7 +255,20 @@ def stop_early():
             child.kill()
 
 
+def stop_on_signal(signum, frame):
+    # The worker of the base graph leads a process group of its own, so a signal to the inventory's
+    # group (a cancelled job, the checker's timeout) does not reach it: stop the processes started
+    # ahead, then end as the signal would have ended this process.
+    for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(each, signal.SIG_IGN)
+    stop_early()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
 atexit.register(stop_early)
+for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(each, stop_on_signal)
 early_base = early_compiler = None
 try:
     early_change_base = change_base()

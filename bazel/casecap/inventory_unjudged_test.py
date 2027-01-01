@@ -68,12 +68,20 @@ def inventory(words):
 
 
 # A stand-in for Bazel: the query of the change base's rule graph (a --batch query) writes its PID and
-# holds, with IGNORE_TERM set deaf to SIGTERM; the tree's own query waits until that one runs, then
-# fails, or with HOLD_HEAD set holds too.
+# holds, with IGNORE_TERM set deaf to SIGTERM, and with SPAWN_ON_TERM set it starts a new process on
+# SIGTERM and ends. The tree's own query waits until that one runs, then fails, or with HOLD_HEAD set
+# holds too.
 STAND_IN = """#!/usr/bin/env bash
 marks=$STAND_IN_MARKS
 case " $* " in
   *" --batch "*" query "*)
+    if [[ -n ${SPAWN_ON_TERM:-} ]]; then
+      trap 'sleep 60 & echo $! > "$marks/late.pid"; exit 0' TERM
+      sleep 60 &
+      echo $! > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"
+      wait
+      exit 0
+    fi
     if [[ -n ${IGNORE_TERM:-} ]]; then trap '' TERM; fi
     echo $$ > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"; exec sleep 60 ;;
   *" query "*)
@@ -142,8 +150,17 @@ class EarlyBaseGraphTest(TestCase):
         # The inventory waited for the early query's process: nothing is left when it returns.
         self.assert_nothing_left([self.marks / "base.pid"], 0)
 
+    def test_a_process_that_the_early_query_starts_as_it_ends_is_stopped_too(self):
+        # Its parent ends at once, so only the process group still names it as the early query's.
+        run = subprocess.run(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                             env={**self.env, "SPAWN_ON_TERM": "1"}, capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 1, run.stderr[-2000:])
+        self.assertTrue(Path(self.marks, "late.pid").is_file(), run.stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid", self.marks / "late.pid"], 0)
+
     def test_a_cancelled_inventory_leaves_no_query_and_no_worktree(self):
-        # A cancelled job and bazel/check-inventory.sh's timeout each send SIGTERM to the process group.
+        # A cancelled job and bazel/check-inventory.sh's timeout each send SIGTERM to the inventory's
+        # process group; the inventory passes it on to the early query's own group.
         inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh"], cwd=self.root,
                                      env={**self.env, "HOLD_HEAD": "1"}, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
