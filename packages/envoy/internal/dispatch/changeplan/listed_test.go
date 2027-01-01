@@ -29,9 +29,9 @@ const (
 	columnWritten     = `{"insert":"` + columnSentence + `","summary":"` + columnSummary + `"}`
 )
 
-func listedCatalogue(t *testing.T) goingapi.Catalogue {
+func listedCatalogue(t *testing.T, more ...goingapi.Operation) goingapi.Catalogue {
 	t.Helper()
-	catalogue, err := goingapi.New([]goingapi.Operation{
+	catalogue, err := goingapi.New(append([]goingapi.Operation{
 		{Name: editDocument, Method: "POST", Pattern: "/api/v2/artifacts/{id}/edits", Group: "artifacts", Edits: goingapi.EditOps, Row: "Edit",
 			Description: "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor.",
 			Body: json.RawMessage(`{"type":"object","properties":{"ops":{"type":["array","null"],"items":{"$ref":"#/components/schemas/EditOp"}},` +
@@ -60,7 +60,7 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 		{Name: projectSuggestion, Method: "POST", Pattern: "/api/v2/artifacts/{id}/comments", Group: "artifacts", Row: "Comment on", Words: map[string]string{"body": "comment"},
 			Description: "Comment on a project document or one of its quotes.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
-	}, nil, map[string]json.RawMessage{
+	}, more...), nil, map[string]json.RawMessage{
 		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"},"occurrence":{"type":["integer","null"]}}}`),
 		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"token":{"type":"string"}}}}}}`),
 		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"anchor":{"anyOf":[{"$ref":"#/components/schemas/AnchorInput"},{"type":"null"}]},` +
