@@ -859,6 +859,7 @@ type shapeRun struct {
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
+	BlocksRead         *shapeBlocksRead        `json:"blocks_read,omitempty"`
 	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
@@ -1426,6 +1427,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if run.neighbourCPU != nil {
 		run.DiskReads = shapeDiskReadsOf(rep.Readings, *run.neighbourCPU)
 	}
+	run.BlocksRead = shapeBlocksReadOf(rep)
 	load, neighbours, err := readWrittenFile[neighbourFile](filepath.Join(arg.Dir, shapeNeighbourFile), "a neighbour-drive output")
 	if err != nil {
 		return run, price, where(err)
@@ -3347,6 +3349,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 	}
 	writeShapeDiskReads(&b, sum.Shapes)
+	writeShapeBlocksRead(&b, sum)
 	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
 	writeShapeBackground(&b, sum)
@@ -3678,7 +3681,8 @@ copies_stopped, copies_held_check, limits, taken, take_again, recall_missed, cam
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
-left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict,
+left out (disk_reads), what each table, index and statement read from outside shared_buffers
+(blocks_read) and its database sessions' memory (connection_memory), which change no verdict,
 a shared run's two readings of the hours of the other databases' load and its CPU with the busiest of them (neighbour_hours), its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, its index_upkeep and its
 production_flags, shape.json's reading of production's database flags and the admitted differences)
