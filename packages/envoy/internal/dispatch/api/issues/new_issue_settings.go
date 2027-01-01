@@ -32,18 +32,16 @@ func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 	return set, ""
 }
 
-func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
+func (s *Server) configuredNewIssue(r *http.Request, q store.Queryer) (core.NewIssueSettings, error) {
+	return s.aroundNewIssueSettings(func(r *http.Request) (core.NewIssueSettings, error) {
+		return s.storedNewIssueSettings(r.Context(), q)
+	})(r)
 }
 
-func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return core.NewIssueSettings{}, err
-	}
+func (s *Server) storedNewIssueSettings(ctx context.Context, q store.Queryer) (core.NewIssueSettings, error) {
 	var set core.NewIssueSettings
-	err = store.AsOwnerIn(r.Context(), pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
-		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return core.NewIssueSettings{Label: s.Deps.NewIssueLabel, Session: s.Deps.NewIssueSession}, nil
@@ -51,17 +49,17 @@ func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings,
 	return set, err
 }
 
-func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueSettings) (core.NewIssueSettings, error) {
+func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, set core.NewIssueSettings) (core.NewIssueSettings, error) {
 	if set.Session == "" {
 		return set, nil
 	}
-	viewer, err := s.RequestViewer(ctx)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
 	if err != nil || access.SeesEveryRow(viewer) {
 		return set, err
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+	err = q.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
 		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	stop()
 	if err != nil {
@@ -73,13 +71,23 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	return set, nil
 }
 
-// SeenNewIssue is the new-issue settings as the request's caller is shown them.
+// SeenNewIssue is the new-issue settings as the request's caller is shown them. One snapshot holds the settings and the
+// caller's access, so a project that turns private meanwhile does not show its session.
 func (s *Server) SeenNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	set, err := s.configuredNewIssue(r)
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return core.NewIssueSettings{}, err
 	}
-	return s.withholdNewIssueSession(r.Context(), set)
+	var seen core.NewIssueSettings
+	err = pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		set, err := s.configuredNewIssue(r, tx)
+		if err != nil {
+			return err
+		}
+		seen, err = s.withholdNewIssueSession(r.Context(), tx, set)
+		return err
+	})
+	return seen, err
 }
 
 func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {

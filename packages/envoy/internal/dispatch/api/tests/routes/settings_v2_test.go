@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -130,6 +132,33 @@ func TestTheSettingsAnswerEachPartAsItsOldRouteDid(t *testing.T) {
 	t.Run("everything stored", compare)
 	f.HiddenNoLonger(t)
 	t.Run("every project public", compare)
+}
+
+func TestTheSettingsHoldOneSnapshotForTheAccessAndTheRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+	reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits), NewIssueSession: "ses-turning"})
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	apitest.SeedExec(t, database, "create a project", `insert into projects (key, name) values ('TURNS', 'Turns')`)
+	apitest.SeedExec(t, database, "place the session in it", `insert into session_projects (session_id, project_key) values ('ses-turning', 'TURNS')`)
+	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	newIssue := func(what string) string {
+		t.Helper()
+		parts, _ := settingsOf(t, what, apitest.DispatchRequest(t, reader, http.MethodGet, settingsPath, nil, "bob"))
+		return string(parts["new_issue"])
+	}
+	if got := newIssue("read while the project is public"); got != `{"label":"","session":"ses-turning"}` {
+		t.Fatalf("a person is answered %s while the project is public", got)
+	}
+	commits.Arm(func() { testserver.MakeProjectPrivate(t, database, deps, "TURNS") })
+	got := newIssue("read while the project turns private")
+	if !commits.Fired() {
+		t.Fatal("nothing was committed between two reads of the request")
+	}
+	if got != `{"label":"","session":""}` {
+		t.Errorf("a person is answered %s after the project turned private", got)
+	}
 }
 
 func TestTheSettingsGiveNullForABrokerThatDoesNotAnswer(t *testing.T) {

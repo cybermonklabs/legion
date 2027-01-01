@@ -7,6 +7,7 @@ import (
 
 	apicontext "context"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -302,7 +303,13 @@ var ReadIssueKeysForTest = readIssueKeys
 
 const RecoveryPointReadForTest = RecoveryPointRead
 
-var ServerConfiguredNewIssueForTest = (*Server).configuredNewIssue
+func ServerConfiguredNewIssueForTest(s *Server, r *http.Request) (set core.NewIssueSettings, err error) {
+	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		set, err = s.configuredNewIssue(r, tx)
+		return err
+	})
+	return set, err
+}
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWriter, r *http.Request) {
 	return v.deleteNewIssueSettings
