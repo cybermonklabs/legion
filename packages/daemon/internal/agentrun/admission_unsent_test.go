@@ -126,7 +126,7 @@ func TestTheGateHoldsAWaitForTheAgentsOwnJobWhileItStands(t *testing.T) {
 		saved := waitFor(2 * time.Hour)
 		saved.OwnJob = true
 		r.declareWait(r.save(saved))
-		pass(time.Minute)
+		pass(5 * time.Minute) // The runner sends a saved wait once it is older than a try (commandTry), so it is answered by now.
 		gate := r.daemon.orders()
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{OwnJobWait: true, EarliestDeadline: deadline})
 		pass(2 * time.Hour)
@@ -157,7 +157,7 @@ func TestTheDaemonIsToldWhenASavedWaitGoesOut(t *testing.T) {
 		}
 		r.daemon.dispatchAway(true)
 		r.declareWait(r.save(waitFor(24 * time.Hour)))
-		pass(time.Minute)
+		pass(5 * time.Minute) // The runner tries to send a saved wait once it is older than a try (commandTry).
 		if state, ok := told(); !ok || !state.WaitsUnsent {
 			t.Fatalf("the daemon was last told %+v (%t) while Dispatch is away, want a declared wait still to send", state, ok)
 		}

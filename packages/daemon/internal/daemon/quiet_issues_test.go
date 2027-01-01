@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -398,7 +401,10 @@ func TestTheQuietBootReadIsTriedAgainUntilItIsRead(t *testing.T) {
 	sleeper.ScriptIssuePod("LEGION-506", "pod-506")
 	sleeper.ScriptIssueSleep(runtime.IssueSleep{Issue: "LEGION-506", Asleep: true})
 	sleeper.FailIssueSleeps(errors.New("the store does not answer"))
-	cfg, ok := quietConfig(admittingPods{Runtime: sleeper, launchers: launchers}, &ownJobPods{}, quietLogger())
+	failed := make(chan struct{})
+	logged := atLine{Handler: slog.NewTextHandler(io.Discard, nil), run: sync.OnceFunc(func() { close(failed) }),
+		message: "quiet: the boot read of the issues recorded asleep failed; it is tried again, and no wake is acknowledged until it is read"}
+	cfg, ok := quietConfig(admittingPods{Runtime: sleeper, launchers: launchers}, &ownJobPods{}, slog.New(logged))
 	if !ok {
 		t.Fatal("the daemon runs no quiet decision for a pod runtime that puts an issue to sleep")
 	}
@@ -411,6 +417,8 @@ func TestTheQuietBootReadIsTriedAgainUntilItIsRead(t *testing.T) {
 	if err := w.issueWake(context.Background(), "LEGION-506"); !errors.Is(err, quiet.ErrNotRead) {
 		t.Fatalf("a wake before the boot read = %v, want it kept for later with ErrNotRead", err)
 	}
+	// Only a read that has failed can show a new try: a first read after the failure is cleared would succeed.
+	testwait.ReceiveWithin(t, 10*time.Second, "the first boot read", "it must fail while the store does not answer", failed)
 	sleeper.FailIssueSleeps(nil)
 	testwait.ReceiveWithin(t, 10*time.Second, "the quiet decision's boot read", "a read that failed must be tried again", d.Ready())
 	if err := w.issueWake(context.Background(), "LEGION-506"); err != nil {
