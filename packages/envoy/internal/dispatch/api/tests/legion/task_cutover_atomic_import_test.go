@@ -1169,3 +1169,27 @@ func computedQualifiedNeed(t *testing.T) (*testserver.RouteTour, workflowstore.P
 	t.Fatalf("premise: the twin's selected plan %+v has no task waiting with one resolved qualified need", selected.Tasks)
 	return nil, workflowstore.PlanTask{}, nil
 }
+
+// TestAnImportOfAttemptsThatFollowEachOtherEnds imports two unreported attempts of one task, each
+// naming the other as its previous attempt. The import takes them, as it checks only that an
+// attempt and its previous attempt share the task, and the import and the read after it end: each
+// walk over a task's earlier attempts stops at an attempt it has already passed. The read keeps
+// each previous attempt as the import named it.
+func TestAnImportOfAttemptsThatFollowEachOtherEnds(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID, team, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}}},
+		"attempts": []map[string]any{
+			{"id": first, "task": "check", "team_run": team, "current": true, "previous_attempt": second},
+			{"id": second, "task": "check", "team_run": team, "previous_attempt": first},
+		},
+	}), importID, planID, 1)
+	w := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}.Workflow(t)
+	if a, b := apitest.TaskAttemptIn(t, w, first), apitest.TaskAttemptIn(t, w, second); a.Previous != second || b.Previous != first {
+		t.Fatalf("the read names %q before %s and %q before %s, want each attempt before the other", a.Previous, first, b.Previous, second)
+	}
+}

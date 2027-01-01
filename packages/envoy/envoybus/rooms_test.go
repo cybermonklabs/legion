@@ -171,7 +171,7 @@ func dialRoomsWithKeys(t *testing.T, name, url, tokenFile string, keys [][]byte)
 
 func waitRoomConnection(t *testing.T, r *envoybus.Rooms) {
 	t.Helper()
-	testwait.Eventually(t, "the rooms connection to come up", r.Connected)
+	testwait.Eventually(t, "the rooms connection to come up", func() bool { return r.Connection() == envoybus.RoomConnected })
 }
 
 func (h roomHub) dispatch(t *testing.T, name string) *envoybus.Rooms {
@@ -727,7 +727,7 @@ func downAtStart(t *testing.T) {
 	start := time.Now()
 	r := dialRooms(t, "offline", h.URL(), h.dispatchToken)
 	require.WithinDuration(t, start, time.Now(), atOnce)
-	require.False(t, r.Connected())
+	require.NotEqual(t, envoybus.RoomConnected, r.Connection())
 	require.Zero(t, r.MaxPayload())
 	require.ErrorIs(t, r.Publish(relaySubject, nil), envoybus.ErrReconnecting)
 	result := requestRoom(t, r, relaySubject, nil, normalBound, longRequest, finishReply)
@@ -757,7 +757,7 @@ func reconnectInPlace(t *testing.T) {
 	changed := r.ConnectionChanged()
 	h.StopServer(t)
 	testwait.Receive(t, "ConnectionChanged on disconnect", changed)
-	require.False(t, r.Connected())
+	require.NotEqual(t, envoybus.RoomConnected, r.Connection())
 	changed = r.ConnectionChanged()
 	h.StartServer(t)
 	testwait.Receive(t, "ConnectionChanged on reconnect", changed)
@@ -1064,7 +1064,7 @@ func closeRoomsDuringOutage(t *testing.T) {
 	h := startRoomHub(t)
 	r := h.dispatch(t, "closed-during-outage")
 	h.StopServer(t)
-	testwait.Eventually(t, "the rooms connection to go down", func() bool { return !r.Connected() })
+	testwait.Eventually(t, "the rooms connection to go down", func() bool { return r.Connection() != envoybus.RoomConnected })
 
 	assert.NoError(t, r.Close(), "first Close during the outage")
 	assert.NoError(t, r.Close(), "second Close")

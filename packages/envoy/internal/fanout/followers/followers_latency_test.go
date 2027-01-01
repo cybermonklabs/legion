@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -25,10 +26,27 @@ const (
 	askedASecond    = 40
 	latencyLimit    = 500 * time.Millisecond
 	onTimeOf        = 2_000
+	leastTopics     = 3
+	longListsTopic  = "notifications.team.longlists"
 )
 
 func latencySession(i int) string {
 	return fmt.Sprintf("01a2%04x-%04x-7%03x-8%03x-%012x", i>>16, i&0xffff, i%4096, i*7%4096, i*2_654_435_761)
+}
+
+var listLengths = []struct{ above, topics float64 }{
+	{1.0 / latencySessions, 791}, {0.01, 269}, {0.1, 41}, {0.25, 20}, {0.5, 4}, {1, leastTopics},
+}
+
+func latencyTopics(i int) int {
+	above := float64(i*7_919%latencySessions+1) / latencySessions
+	next := 1
+	for above > listLengths[next].above {
+		next++
+	}
+	from, to := listLengths[next-1], listLengths[next]
+	slope := math.Log(to.topics/from.topics) / math.Log(to.above/from.above)
+	return max(leastTopics, int(math.Round(from.topics*math.Pow(above/from.above, slope))))
 }
 
 func latencyList(i int) listText {
@@ -40,6 +58,13 @@ func latencyList(i int) listText {
 	}
 	if i%10 == 0 {
 		topics = append(topics, "notifications.dispatch.issue.*", "notifications.github.org.*.ci.>")
+	}
+	length := latencyTopics(i)
+	if length >= 269 {
+		topics = append(topics, longListsTopic)
+	}
+	for next := len(topics); next < length; next++ {
+		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.P%02d-%d", (i+next)%40, (i*31+next*17)%20_000))
 	}
 	projects := []string{own}
 	for next := range i % 5 {
@@ -53,7 +78,7 @@ func latencyQuestions(t *testing.T) [][]byte {
 	var questions [][]byte
 	for _, topic := range []string{
 		"notifications.dispatch.issue.P07-3", "notifications.team.team07",
-		"notifications.github.org.repo007.pr.12.comment", "notifications.github.org.repo008.ci.run",
+		"notifications.github.org.repo007.pr.12.comment", "notifications.github.org.repo008.ci.run", longListsTopic,
 	} {
 		text, err := native.FanoutQuestion{V: native.FanoutQuestionVersion, Requester: native.FanoutRequester{Sees: native.FanoutSeesPublic, Projects: []string{"P01", "P02", "P03"}}, Topic: topic}.Encode()
 		if err != nil {
