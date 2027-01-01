@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -63,6 +64,7 @@ func newHeldRigWith(t *testing.T, reporterState string) heldRig {
 		reporter, apitest.StatesSession(heldIdle, apitest.StatesSeen),
 	})
 	rig := heldRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL})}
+	storetest.TurnRowSecurityOn(t, rig.Database)
 	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
 	rig.reporter = rig.Agent(t, heldSession, apitest.BrokerTestPerson, "the-reporter's-token")
 	rig.report(t, "the reporter's first use", rig.reporter, 0, "")
