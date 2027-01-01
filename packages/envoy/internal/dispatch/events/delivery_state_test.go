@@ -17,7 +17,7 @@ func TestDeliveryStateMigrationWaitsBeforeChoosingItsWatermark(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	for _, file := range []string{"20270101170000_event_delivery_state_only.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
+	for _, file := range []string{"20270101185000_event_delivery_state_only.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)

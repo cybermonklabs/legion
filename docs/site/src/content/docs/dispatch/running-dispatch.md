@@ -2034,7 +2034,7 @@ Before you upgrade a database with events, run an earlier release that has the t
 select seeded from event_delivery_rollout;
 ```
 
-Where that copy has not ended, as after an upgrade straight from a release without the table, the migration `20270101170000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
+Where that copy has not ended, as after an upgrade straight from a release without the table, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
 Start such an earlier release, wait for the query, and upgrade again.
 Going back to an earlier release that has the table needs no step.
 Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
@@ -2516,7 +2516,7 @@ Once a new version has migrated, an image rollback runs against the migrated dat
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
 Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor: this version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send.
-A build before `legion-envoy-v65.6.0` can also leave text without its vector
+A build before `legion-envoy-v80.1.0` reads and writes tables and columns that this version removes
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).

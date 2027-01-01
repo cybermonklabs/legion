@@ -3,7 +3,7 @@ package facts
 import "context"
 
 // DeliveryStateOnlyVersion is the migration that refuses a database where an event has no row of event_delivery_state.
-const DeliveryStateOnlyVersion = 20270101170000
+const DeliveryStateOnlyVersion = 20270101185000
 
 // CopyDeliveryState gives each event that has no row of event_delivery_state one with the event's own eight values, as
 // the release before DeliveryStateOnlyVersion does while it serves. database's schema is the one before that version.

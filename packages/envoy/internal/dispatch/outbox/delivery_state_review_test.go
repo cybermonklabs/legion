@@ -269,7 +269,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 	var versions int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations
-		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001, 20270101120238, 20270101170000)`).Scan(&versions); err != nil || versions != 0 {
+		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001, 20270101120238, 20270101185000)`).Scan(&versions); err != nil || versions != 0 {
 		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant, the functions' rights, the view's last column or the end of the mirror on upgrade: %v", versions, err)
 	}
 	if columns := readerReads(); columns != 0 {
@@ -451,7 +451,7 @@ func TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder(t *testing.T) {
 	}
 }
 
-const deliveryStateOnlyDown = "20270101170000_event_delivery_state_only.down.sql"
+const deliveryStateOnlyDown = "20270101185000_event_delivery_state_only.down.sql"
 
 func TestDeliveryStateInsertSchedulesEachStateShape(t *testing.T) {
 	t.Parallel()

@@ -109,7 +109,7 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // again at each call, and a read at a cut calls once a row.
 //
 // It renders the file that made them, so it also writes dispatch_person_words_form_event_keys, which
-// 20270101170000_event_delivery_state_only drops.
+// 20270101185000_event_delivery_state_only drops.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {

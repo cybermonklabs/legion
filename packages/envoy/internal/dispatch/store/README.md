@@ -337,6 +337,7 @@ If the tests of the migrations that are made from that list then find a differen
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
+Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
@@ -507,7 +508,7 @@ In every other state they run as the tables' owner, since this build is of step 
 Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 The document socket (`/ws/doc/{room}`) reads nothing on the request pool.
 Its text is loaded once for all sockets of the document, and each of its other reads decides who may open or write the document, or gives a fact that is the same for every socket.
-The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document's project by it (`socketProjectAccessSQL`).
+The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document by it (`socketProjectAccessSQL`).
 
 Two functions give a rule a fact about a row that the reader may not see: `dispatch_conversation_first`, which post began a direct conversation, and `dispatch_session_of_another`, whether a session belongs to another person than the named one.
 A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none.
@@ -917,11 +918,13 @@ The retirement's session carries `dispatch-index-build`, so a migration that nee
 Only retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)).
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
 So the background job builds none of them again.
+It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
+`store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
 It lists `issues_rank_order` too, which a marked build makes (`20261217112820`) and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order` (`20261218234549`).
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
-During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
+During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
 A test built with `-tags testhooks` retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
@@ -1019,6 +1022,53 @@ It replays each covering index build before the corresponding narrow index drop,
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor, which is not supported.
+
+## Removing the older search upkeep
+
+`store.RetireSearchUpkeep` drops the triggers, functions, tables, columns and indexes of the older search upkeep.
+A process whose roles include `worker` calls it after it serves (`indexretirement.Run`), each minute until nothing is left.
+It begins only when every [retired index](#retired-indexes) is gone, so an index that waits for its replacement holds it back.
+Meanwhile the older objects stand, and the server works the same with them.
+It is no migration, because the drop of a trigger or a column on a busy table waits for every open write, and a migration that waits holds the release up.
+
+**What it leaves.**
+`search_upkeep_enqueues`, `embedding_window_membership_repair` and `embedding_window_membership_owed` stay for a later release to drop.
+The release before this one still writes the first, and this one neither writes nor clears it.
+The one-time repair of the windows still uses the other two.
+
+**What it refuses.**
+It drops nothing until the database has switched and search upkeep is active.
+On a database that has not switched it returns `ErrOlderUpkeepOwed` while a window's text waits, or an item's failure stands, in `embeddings` alone, and names the release that must run first.
+The activation returns the same error (`RequireOlderUpkeepSettled`), since the switch would leave that work behind.
+
+**Its steps.**
+The four indexes go first, each with a concurrent drop by the code that drops the other retired indexes.
+Then each step drops the objects of one busy table in one transaction, with a lock wait of one second and a deadline of five seconds, on the server and in the client.
+A step that meets either bound rolls back, and the next try goes on from it.
+The step of `embeddings` also waits while an index that the store does not retire reads one of its columns, because PostgreSQL would drop that index with the column.
+The log then names the index (`ErrUpkeepColumnIndexed`), and someone has to drop it.
+The advisory key of the index retirement keeps two processes from working at once.
+
+**The order of its locks.**
+Each step takes `search_upkeep_switched` in `exclusive` mode before any other table, reads under it that search upkeep is active, and keeps it until the commit.
+A server transaction that uses an older object takes that table in `row share` mode first, so it either ends before the step or finds the object gone when it looks.
+An activation locks its input tables first and then writes `search_upkeep_switched`.
+While an activation waits for that table, search upkeep is not active, so the step reads that under its lock and ends before it asks for a table that the activation holds.
+
+**The key fill.**
+`embedding_issue_sources` and `search_coverage_issues` are steps of the key fill, which would stop at a table that is gone.
+So the transaction that drops such a table also records its step in `key_fills` as started and ended, for this release and for the one before it after a rollback.
+It drops first and writes that row second, because a batch of the fill locks its table before it takes the row.
+A batch that waited for the table fails, reads the row on its next try and passes the step over.
+
+**The columns.**
+`drop column` also drops every index that reads the column.
+A job of the release before can build one of the three marked indexes again until its processes stop, so the step reads the indexes of the five columns under its lock on `embeddings`, and defers while one stands.
+
+`embedding_issue_sources` goes last, so a database without it holds nothing of the older upkeep.
+`kepttriggers/drop.sql` gives tests the same schema in one script; change the script and the steps together.
+Some databases hold these objects and others do not, and the migrations still create them, so a later migration asks whether an object stands before it names it.
+`TestEachMigrationMergedAfterTheRetirementApplies` applies every migration that `testdata/migrations_before_the_upkeep_retirement.txt` does not list to a database without them.
 
 ## Repacking search_items after a bm25 index build
 
@@ -1591,7 +1641,7 @@ The outbox's two owed reads, of the oldest owed event and of the count by destin
 Migration `20261229085819` creates the tables and the bridge, the triggers on `events` that give an event its state row.
 The release that first carries it copies the older events' values into the state while it serves, in its boot repair `seed-event-delivery-state`, and sets `seeded` once every event at or below `event_delivery_rollout.through_id` has its row.
 
-Migration `20270101170000` sets `legacy_writes = false`.
+Migration `20270101185000` sets `legacy_writes = false`.
 Where `seeded` is true it asks nothing more.
 Otherwise it looks for an event at or below `through_id` without a state row, and refuses with SQLSTATE `55000` where it finds one: start the release before, wait until `seeded` is true, and migrate again.
 Where there is none, as in a new database, it sets `seeded` itself.
@@ -1629,7 +1679,7 @@ A return to a build from before the state tables needs the old columns to hold w
 
 3. Copy the eight values of `event_delivery_state` into `events`, in pages by event id, and update only the rows whose values differ.
 
-4. Run `20270101170000_event_delivery_state_only.down.sql`.
+4. Run `20270101185000_event_delivery_state_only.down.sql`.
    It compares the eight values of every event under an `access exclusive` lock, refuses with SQLSTATE `55000` while an event and its state differ, and puts back the functions and views that mirror.
 
 5. Start the older build.
@@ -1696,4 +1746,4 @@ It proves that a retry stores a lost copy once and in order, that a resend after
 It requires each committed event row unchanged after each fault.
 `outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
 `outbox/delivery_state_release_before_test.go` runs the statements of the release before that ask `legacy_writes`, and holds each to a change of the state alone.
-`store/delivery_state_only_migration_test.go` holds migration `20270101170000` to its refusal of an event without state.
+`store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state.

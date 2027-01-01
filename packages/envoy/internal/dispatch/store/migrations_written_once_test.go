@@ -10,63 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-)
 
-// TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys writes as a server of the release before does while the
-// files run, and looks at the rows after the key fill.
-func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T) {
-	t.Parallel()
-	const stampsStand = 20261229080218
-	write := func(t *testing.T, database *Store) {
-		t.Helper()
-		changeRow(t, database, `insert into events (type, actor, payload, notify, seq)
-			values ('user_agent_state.updated', '{"kind":"user","id":"carol"}', '{"login":"carol","session_id":"nobody"}', false, 1)`)
-		changeRow(t, database, `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
-			values ('issue', 'KEYCASE-1', 'user', 'carol', 'related', 1, 'session', 'nobody')`)
-		changeRow(t, database, `insert into issue_sessions (issue_key, session_id, first_at) values ('KEYCASE-1', 'nobody', now())`)
-	}
-	tables := []string{"events", "write_suggestions", "issue_sessions"}
-	for _, stage := range []struct {
-		name, before string
-		stale        []string
-	}{
-		{name: "as the files stand"},
-		{name: "with the stamps of an earlier rule", before: "events write_suggestions", stale: []string{"events", "write_suggestions"}},
-	} {
-		t.Run(stage.name, func(t *testing.T) {
-			t.Parallel()
-			database := openMigratedTestStore(t, stampsStand)
-			seedContentProjects(t, database)
-			earlier := beforeSessionTuples(contentSQLRegistry())
-			for _, name := range strings.Fields(stage.before) {
-				stamp, err := earlier.stampSQL(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				changeRow(t, database, stamp)
-			}
-			write(t, database)
-			contentWant(t, database, `select count(*)::text from issue_sessions where project_key is null`, "1")
-			for _, name := range strings.Fields(stage.before) {
-				stamp, err := RowSecurityClasses.stampSQL(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				changeRow(t, database, stamp)
-			}
-			migrateAbove(t, database, stampsStand, latestVersion)
-			changeRow(t, database, unpauseKeyFill)
-			fillRowSecurityKeys(t, database)
-			for _, name := range tables {
-				rows := countRowSecurityRows(t, database, name, rowSecurityExpectedKeyDifferenceSQL(rowSecurityMetadataOf(t, name)))
-				if stale := slices.Contains(stage.stale, name); (rows != 0) != stale {
-					t.Errorf("%s: %d rows hold other keys than the last rule gives, want some: %t", name, rows, stale)
-				}
-			}
-			contentWant(t, database, `select project_key from issue_sessions`, "SEEDA")
-		})
-	}
-}
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+)
 
 // TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
 // while these had no stamp yet and the tables that take keys from them had theirs. A change of a parent passes such a row
@@ -130,7 +77,7 @@ var writtenAgain = map[string]string{
 	"function artifacts_row_security_propagate":                        "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
 	"function comment_side_table_watermark":                            "the release that made it answers for a table without error_author, which a later release adds",
 	"function delivery_runs_changed":                                   "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
-	"function events_controller_feed":                                  "each writes its feeds for the same writes to the same projects: the second only asks first whether a controller can receive one, and the third names no strategic priority",
+	"function events_controller_feed":                                  "the first three write their feeds for the same writes to the same projects: the second only asks first whether a controller can receive one, the third names no strategic priority, and the fourth leaves out a feed that told of a deleted one",
 	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
 	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project, and the events of replies from before a later one get their keys from a step of the key fill",
 	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
@@ -167,7 +114,7 @@ var writtenAgainBy = map[string]string{
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
-	"20270101170000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
@@ -272,13 +219,23 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
 		}
 	}
+	migrations := shippedMigrations(t)
+	newest := newestBaseline(t, migrations)
+	// Once the files that it covers are gone, the newest baseline writes in their place. Its text stands here twice, since
+	// the reader answers only what more than one file writes.
+	inBaseline := map[string][]string{}
+	if !slices.ContainsFunc(newest.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return !pgmigratetest.CoveredAndGone(migrations, covered.Identity.Name)
+	}) {
+		inBaseline = writtenByMore(map[string]string{"once": newest.SQL, "twice": newest.SQL})
+	}
 	for object := range reasons {
-		if again[object] == nil {
+		if again[object] == nil && inBaseline[object] == nil {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}
 	}
 	for file := range writtenAgainBy {
-		if files[file] == "" {
+		if files[file] == "" && !pgmigratetest.CoveredAndGone(migrations, file) {
 			t.Errorf("no file %s is there by now, and writtenAgainBy still names it", file)
 		}
 	}
