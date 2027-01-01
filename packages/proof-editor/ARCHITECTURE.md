@@ -86,7 +86,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
   An import the tarball does not export yet means repacking it.
-  `src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball (`proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz`), not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
+  `src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball, not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
   `src/lib.ts` imports and installs `lineHostsPlugin`, routes the handle's `setLineHosts` through `./line-hosts`, and re-exports its `EditorLineHosts` and `LineHost` types.
   View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
   A heading fold hides its paragraph's host until the heading opens again.

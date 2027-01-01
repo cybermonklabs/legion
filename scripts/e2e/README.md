@@ -187,13 +187,17 @@ Every other process case, case c in case d's own target among them, starts its s
 - `search_items_queue` is empty, and so is `search_coverage_deltas` while `search_upkeep_kept_triggers_stand()` answers true.
   Once the database has switched to search upkeep it answers false and no server folds `search_coverage_deltas`, so a row left there is no debt.
 
-- `/healthz` answers 200 with a non-null numeric `decisions_step_owed` equal to zero; each Warm tick reads it once and records its nullable commit as `health_commit`.
+- `/healthz` answers 200; each Warm tick reads it once and records its nullable commit as `health_commit`.
 
 After the high control stops gracefully and passes its unchanged-frozen-XID check, the low-threshold head (`seed-low`) starts and rechecks every Warm probe after restart as well.
+
+- All seven reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_store_forms_owed`, `refs_result_forms_owed`, `refs_one_source_owed` and `refs_one_source_seed_owed`.
 
 ## `leading-mark-reads.sh`
 
 - the version read stores this build's rendering of a version when it differs from the stored bytes (`api/core/requestkit/artifacts.go`): `reads` fails at `stored bytes of … unchanged by the reads`
+
+a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its three parts in a loopback PostgreSQL the caller names:
 
 ## `leak-guard-image-job.sh`
 
@@ -231,7 +235,7 @@ On its proxy route that script calls it with the implement App's secret alone, s
 
 `dispatch-freeze-test` also starts each server with `DISPATCH_TEST_HOOKS=1`: seed mode's main build can be an older one, which turns its test hooks on only with that setting, and a build of the current code ignores it.
 
-Each Warm tick reads the real `/healthz` response once for its nullable commit, recorded as `health_commit`, and its decisions counter, which must be present, non-null and zero.
+Each Warm tick reads the real `/healthz` response once for its status and its nullable commit, recorded as `health_commit`.
 After the high control stops gracefully and its unchanged-frozen-XID control passes, the low process starts and runs every Warm probe again.
 
 - `no-lock-timeout` makes the freeze's lock timeout value zero, so its VACUUM waits for the lock without limit; case d must reject it, because no `lock_not_taken` line arrives inside the window the case allows for its server's wait.

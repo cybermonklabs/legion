@@ -16,5 +16,5 @@ It drives the tester and reviewer through the scripted worker runtime.
   The observer recognizes the marker's acknowledgement and rejects it as an acknowledgement of the report.
 
 The managed job supplies `DATABASE_URL` for an isolated loopback PostgreSQL database.
-A local run can supply `LEGION_TEST_PG_DSN` as for [handoff-records.sh](handoff-records.md).
+A local run can supply `LEGION_TEST_PG_DSN` as for handoff-records.sh.
 The proof writes its logs and exact acknowledgement receipt under `HANDOFF_RECORDS_RESTART_EVIDENCE_DIR` or a fresh directory under `TMPDIR`.
