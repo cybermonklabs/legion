@@ -230,6 +230,10 @@ func OpenFollowed(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, C
 	return opened, lent.pid.Load, nil
 }
 
+// WaitForQueuedBehind waits for backend to queue behind a lock the test's transaction holder holds,
+// or for answered to answer first, which it reports. A CurrentPID backend is read at each look, so
+// the wait is for the backend of the moment: pass the function itself, never a pid read once before
+// the request.
 func WaitForQueuedBehind[T any, B BackendPID](t testing.TB, holder pgx.Tx, backend B, answered <-chan T) (T, bool) {
 	t.Helper()
 	ctx := context.Background()

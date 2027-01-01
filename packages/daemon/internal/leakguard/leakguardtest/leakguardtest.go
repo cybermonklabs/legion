@@ -77,6 +77,10 @@ func WriteFile(dir, script string) (string, error) {
 	return path, nil
 }
 
+// Write writes script as the stand-in shared check in dir, and answers its path. A test of the leak
+// guard, or of code that runs it, takes this stand-in (with Passes, Refuses or a script of its own),
+// and the invented names of this package (InventedHost, InventedWord) where it needs text the guard
+// clears.
 func Write(t testing.TB, dir, script string) string {
 	t.Helper()
 	path, err := WriteFile(dir, script)

@@ -28,7 +28,9 @@ const BesideTemplateLimit = 2 * time.Minute
 // with its key and its time, fails each test that asks for it with the same words, and makes the
 // binary exit 1, though every test passed; one whose From is such a one fails at once with From's
 // error. Run waits for them to end before it drops them, and leaves one still being made as the
-// binary ends to a later binary's sweep.
+// binary ends to a later binary's sweep. Their builds use connections beside the slot of the one
+// test that waits for them, so such a binary uses more connections than its slots. The search
+// tests' TestMain makes the search-at-a-cut corpus and the hidden-rows templates this way.
 func RunBesideFrom(run func() int, from []From, before, beside []Filled) int {
 	return runPackage(0, 0, func(int) int { return run() }, func(raw string, atOnce int) {
 		makeEagerly(raw, atOnce, from, before, nil, madeBeforeTests)

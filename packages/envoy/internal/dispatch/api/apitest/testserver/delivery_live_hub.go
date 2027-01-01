@@ -373,6 +373,9 @@ func (r *HubRig) Cursors() (changeSeq, eventCursor int64) {
 	return r.ChangeCursor(), r.eventsThrough()
 }
 
+// WaitForEventCursor waits, through horizontest.PollInProcess, until the delivery hub's event log
+// is through want, for its account of the horizon: the log's position follows the horizon, while
+// the hub itself takes an event with no wait for an older write.
 func (r *HubRig) WaitForEventCursor(t *testing.T, want int64, what string) {
 	t.Helper()
 	horizontest.PollInProcess(t, fmt.Sprintf("the hub's event log through %d (%s)", want, what), r.Database, func() bool {

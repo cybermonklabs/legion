@@ -59,7 +59,10 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
-// a pool budget: it leaves out the test hooks' listeners.
+// a pool budget: it leaves out the test hooks' listeners. With the default reserve, the full budget
+// takes 8 processes × 143 connections + 20 connections for the suite + 3 reserved for superusers =
+// 1167. At ServerConnections plus reserve (1159), PoolBudget gives each process 142 connections, one
+// fewer than with the test hooks' listener.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve

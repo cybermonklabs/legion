@@ -1777,10 +1777,15 @@ func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {
 	})
 }
 
+// RequestTimeout is the wait this package measures once for the test, for a jetstream.New handle
+// whose calls carry no context of their own. It is a span nats.go arms per call, not the test's own
+// deadline, so a call made long after the handle can outlast the give-up by that much and the
+// binary's -timeout ends it.
 func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 	return jetstream.WithDefaultTimeout(left(t))
 }
 
+// MaxWait is RequestTimeout for a legacy JetStream context.
 func MaxWait(t testing.TB) natsgo.JSOpt {
 	return natsgo.MaxWait(left(t))
 }

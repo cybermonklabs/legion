@@ -17,6 +17,9 @@ func (s *Server) RouteOwnHandler(handler http.HandlerFunc) http.HandlerFunc {
 	return handler
 }
 
+// ReportsContextEnd writes a line when a request's context ends before its handler returns, in
+// dispatchd-test, the build with -tags testhooks. A test that cuts a request knows from that line
+// that Dispatch has had the cut while the route's handler runs.
 func (s *Server) ReportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		method, path, remote := r.Method, r.URL.Path, r.RemoteAddr
