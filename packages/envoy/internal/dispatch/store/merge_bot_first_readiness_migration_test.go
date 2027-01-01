@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,8 +14,8 @@ import (
 
 func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) {
 	t.Parallel()
-	const version = 20270101150418
-	db := openMigratedTestStore(t, version-1)
+	const before, version = 20270101170417, 20270101170419
+	db := openMigratedTestStore(t, before)
 	ctx := t.Context()
 	const (
 		repo      = "acme/widgets"
@@ -84,10 +86,10 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 
 func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 	t.Parallel()
-	const version = 20270101150418
+	const before, version = 20270101170417, 20270101170419
 	ctx := t.Context()
-	live := openMigratedTestStore(t, version-1)
-	history := openMigratedTestStore(t, version-1)
+	live := openMigratedTestStore(t, before)
+	history := openMigratedTestStore(t, before)
 	migrations := migrationsThrough(t, version)
 
 	if err := live.migrate(ctx, migrations); err != nil {
@@ -166,34 +168,30 @@ func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 	}
 }
 
-func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
+func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedProposal(t *testing.T) {
 	t.Parallel()
-	const version = 20270101150418
-	db := openMigratedTestStore(t, version-1)
+	const tables, fill = 20270101170418, 20270101170419
+	db := openMigratedTestStore(t, tables-1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	migrations := migrationsThrough(t, version)
 
-	execFixture(t, ctx, db, "seed backfill and reader rows", `
+	execFixture(t, ctx, db, "seed the proposal that the fill reads", `
 		insert into pull_request_heads (repo,number,head_sha,state) values ('acme/widgets',7,'head-7','open');
 		insert into merge_bot_marks (repo,kind,judgement) values ('acme/widgets','judgement',10);
 		insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
 		values ('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage');`)
-	execFixture(t, ctx, db, "install backfill pause", `
-		create function test_pause_readiness_backfill() returns trigger language plpgsql as $$
+	if err := db.migrate(ctx, migrationsThrough(t, tables)); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "install a pause after the fill reads the history", `
+		create function test_pause_readiness_fill() returns event_trigger language plpgsql as $$
 		begin
-			perform pg_advisory_xact_lock(672253567);
-			return new;
-		end $$;
-		create function test_attach_readiness_backfill_pause() returns event_trigger language plpgsql as $$
-		begin
-			if exists (select from pg_event_trigger_ddl_commands() where object_identity='public.merge_bot_first_readiness') then
-				create trigger test_pause_readiness_backfill before insert on merge_bot_first_readiness
-				for each row when (new.number=7) execute function test_pause_readiness_backfill();
+			if exists (select from pg_event_trigger_ddl_commands() where object_identity like '%.merge_bot_fill_readiness') then
+				perform pg_advisory_xact_lock(672253567);
 			end if;
 		end $$;
-		create event trigger test_attach_readiness_backfill_pause on ddl_command_end
-		when tag in ('CREATE TABLE') execute function test_attach_readiness_backfill_pause();`)
+		create event trigger test_pause_readiness_fill on ddl_command_end
+		when tag in ('CREATE TABLE AS') execute function test_pause_readiness_fill();`)
 	gate, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -209,11 +207,11 @@ func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
 	}
 	gatePID := int32(BackendPID(gate))
 	migrated := make(chan error, 1)
-	running.Go(func() { migrated <- db.migrate(ctx, migrations) })
-	migrationPID := testwait.Until(t, "the backfill to insert the seeded readiness row and wait on the advisory lock", func() (uint32, bool) {
+	running.Go(func() { migrated <- db.migrate(ctx, migrationsThrough(t, fill)) })
+	testwait.Until(t, "the fill to read the history and wait on the advisory lock", func() (uint32, bool) {
 		select {
 		case err := <-migrated:
-			t.Fatalf("migration returned before reaching the backfill pause: %v", err)
+			t.Fatalf("migration returned before reaching the fill pause: %v", err)
 		default:
 		}
 		var pid uint32
@@ -226,72 +224,62 @@ func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
 		return pid, pid != 0
 	})
 
-	for _, table := range []string{"pull_request_heads", "merge_bot_marks"} {
-		reader, err := db.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer reader.Release()
-		tx, err := reader.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `set local lock_timeout='150ms'`); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatal(err)
-		}
-		var count int
-		err = tx.QueryRow(ctx, "select count(*) from "+table+" where repo='acme/widgets'").Scan(&count)
-		_ = tx.Rollback(ctx)
-		if err != nil || count != 1 {
-			t.Errorf("ordinary SELECT on %s during backfill returned %d rows, error %v, want 1 row", table, count, err)
-		}
-	}
-
-	writes := []string{
+	// While the fill has read the history and not yet written it, reads and saves wait for
+	// nothing: a save that waited 3 s would break the migration off.
+	for _, query := range []string{
+		"select count(*) from pull_request_heads where repo='acme/widgets'",
+		"select count(*) from merge_bot_marks where repo='acme/widgets'",
+		// A newer judgement of the first pass displaces the proposal that gave #7 its first
+		// readiness in the history that the fill read.
 		`insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
-		 values ('acme/widgets','00000000-0000-0000-0000-000000000002','2026-10-02 UTC',10,'base','[{"number":8}]',4,'[]','stage')`,
+		 values ('acme/widgets','00000000-0000-0000-0000-000000000004','2026-10-01 UTC',11,'base','[]',4,'[]','stage')`,
+		`insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+		 values ('acme/widgets','00000000-0000-0000-0000-000000000002','2026-10-02 UTC',12,'base','[{"number":8}]',4,'[]','stage')`,
 		`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
 		 values ('acme/widgets','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001',
 			'base','[{"number":9}]','[]','2026-10-03 UTC')`,
-	}
-	completed := make([]chan error, len(writes))
-	for i, query := range writes {
-		writer, err := db.Pool.Acquire(ctx)
+	} {
+		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		writerPID := writer.Conn().PgConn().PID()
-		done := make(chan error, 1)
-		completed[i] = done
-		running.Go(func() {
-			defer writer.Release()
-			_, err := writer.Exec(ctx, query)
-			done <- err
-		})
-		if err, early := awaitBlockedBy(t, db, migrationPID, writerPID, done); early {
-			t.Fatalf("source insert %d returned before the migration committed: %v", i, err)
+		if _, err := tx.Exec(ctx, `set local lock_timeout='1s'`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, query); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s while the fill holds its history: %v, want no wait", query, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the migration to commit", migrated); err != nil {
+	if err := testwait.Receive(t, "the fill to commit", migrated); err != nil {
 		t.Fatal(err)
 	}
-	for _, done := range completed {
-		if err := testwait.Receive(t, "a source insert to commit with the new trigger", done); err != nil {
+	rows, err := db.Pool.Query(ctx, `select number, coalesce(first_ready_group::text,'') from merge_bot_first_readiness
+		where repo='acme/widgets' order by number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var number int
+		var group string
+		if err := rows.Scan(&number, &group); err != nil {
 			t.Fatal(err)
 		}
+		got = append(got, fmt.Sprintf("#%d %s", number, group))
 	}
-	var count int
-	err = db.Pool.QueryRow(ctx, `
-		select count(*) from merge_bot_first_readiness where repo='acme/widgets'
-		and (number, first_ready_group) in (
-			(7,'00000000-0000-0000-0000-000000000001'::uuid),
-			(8,'00000000-0000-0000-0000-000000000002'::uuid),
-			(9,'00000000-0000-0000-0000-000000000001'::uuid))`).Scan(&count)
-	if err != nil || count != 3 {
-		t.Fatalf("backfill and queued inserts recorded %d of 3 expected readiness rows: %v", count, err)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"#8 00000000-0000-0000-0000-000000000002", "#9 00000000-0000-0000-0000-000000000001"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("first readiness after the fill = %q, want %q: #7's proposal was displaced before the fill wrote it", got, want)
 	}
 }

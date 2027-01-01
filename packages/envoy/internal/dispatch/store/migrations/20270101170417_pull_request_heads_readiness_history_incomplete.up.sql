@@ -1,4 +1,4 @@
--- A row of pull_request_heads says whether the merge bot's record of its first readiness misses history. 20270101150418
+-- A row of pull_request_heads says whether the merge bot's record of its first readiness misses history. 20270101170418
 -- reads the column, so this file adds it alone: one table under a short lock_timeout.
 set local lock_timeout = '3s';
 -- The constant default changes the catalog alone.

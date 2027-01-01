@@ -1,9 +1,11 @@
 -- Keep first readiness and earlier unread evidence after proposal rows expire.
--- Read the old proposals and stagings before pruning can run. Triggers maintain the
--- same records for both server builds while a release rolls. The columns that this file
--- fills and reads come from 20270101150416 and 20270101150417, each alone under a short
--- lock_timeout, so this file stops the reads of no table. The first group time is kept in
--- the row of kind judgement in merge_bot_marks, which RecordGroup locks and writes.
+-- Triggers maintain the records for both server builds while a release rolls, and
+-- 20270101170419 fills them from the old proposals and stagings before pruning can run.
+-- The columns that this file fills and reads come from 20270101170416 and 20270101170417,
+-- each alone under a short lock_timeout, so this file stops the reads of no table. It holds
+-- its locks only to set the first group time and to create the triggers; the long read of the
+-- history is the next file's, which holds no lock that a save waits for. The first group time
+-- is kept in the row of kind judgement in merge_bot_marks, which RecordGroup locks and writes.
 create table merge_bot_first_readiness (
     repo text not null,
     -- GitHub pull request numbers are GraphQL Ints.
@@ -34,7 +36,7 @@ language sql immutable as $$
     from jsonb_array_elements(members) m where m->>'number' is not null
     union all
     select (l->>'number')::integer,
-        l->>'reason'='beyond_size' or l->>'reason'='stack_not_proven' and l->>'own_readiness'='ready',
+        l->>'reason' in ('beyond_size','cooling_down') or l->>'reason'='stack_not_proven' and l->>'own_readiness'='ready',
         case when l->>'reason' in ('not_judged','fact_not_read') or l->>'reason'='stack_not_proven'
             and coalesce(l->>'own_readiness','') in ('','not_judged','fact_not_read') then l->>'reason' end,
         nullif(l->'rank','null'::jsonb)
@@ -84,9 +86,6 @@ cross join lateral (
     select pass_at from merge_bot_groups where repo=j.repo order by pass_at limit 1
 ) g
 where j.kind='judgement';
-
-insert into merge_bot_first_readiness
-select * from merge_bot_first_readiness_history(null,null);
 
 update merge_bot_marks j set first_group_at=g.pass_at
 from pg_temp.merge_bot_first_group_times g where j.repo=g.repo and j.kind='judgement';
