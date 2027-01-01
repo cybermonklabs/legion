@@ -54,6 +54,7 @@ module protocol_executor {
   // started or which has a result, under the lease, a pending Stop and the spawn rules.
   def runAdmits(cmd: Cmd): bool =
     val c = cmd.call
+    runTicketUnreserved(c) and
     all {
       not(stale(cmd)),
       records.get(c) == "none",
@@ -70,7 +71,7 @@ module protocol_executor {
     busyCall == "",
     val c = cmd.call
     val writes = runAdmits(cmd)
-    val tkt = { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) }
+    val tkt = runTicket(c)
     all {
       // A Run that opens the generation and then has its call refused is `exRunOpensOnly`.
       writes or not(runOpensGeneration(cmd)),
@@ -331,6 +332,13 @@ module protocol_executor {
 
   def runCrashPicks(cmd: Cmd): Set[Set[str]] = startingIn(runCrashRecords(cmd)).powerset()
 
+  def reservableCall(c: str): bool =
+    planned(c) and not(cancelled(turnOf(c))) and not(startedIn(c)) and not(finished(c))
+
+  // An existing receipt goes through dupReserveLaunch and claimLaunch.
+  def runTicketUnreserved(c: str): bool =
+    not(reservedLaunch.contains(runTicket(c)))
+
   // A crash after the reservation committed and before the start. The reservation belongs to the
   // incarnation that wrote it; the restart then registers the next one.
   //
@@ -346,6 +354,8 @@ module protocol_executor {
     currentInc < MAX_CRASHES + 1,
     cmd.kind == "run",
     inbox.contains(cmd),
+    // The reservation rechecks the queued Run's lease and the call's committed log state.
+    fenceOk(cmd.epoch), reservableCall(cmd.call), runTicketUnreserved(cmd.call),
     busyCall == "",
     not(stale(cmd)),
     records.get(cmd.call) == "none",
@@ -402,6 +412,8 @@ module protocol_executor {
     if (c == "") nextInstance(currentInc) else instance.get(currentInc)
   action reserveLaunch(c: str): bool = all {
     c == "" or CALLS.contains(c),
+    // A standalone reservation uses the current lease epoch.
+    leaseLive,
     // The finite bound on admissions per incarnation: the watermark stays inside its range.
     lastReserve.get(currentInc) < CALLS.size(),
     not(stopPending), c == "" or not(retired.contains(currentInc)),
@@ -411,7 +423,7 @@ module protocol_executor {
       not(reservedLaunch.contains(tkt)),
       // A call admission comes from a Run of a call the log planned; a reaper or helper launch
       // plans no call.
-      c != "" implies (planned(c) and records.get(c) == "none" and not(startedIn(c)) and not(finished(c))),
+      c != "" implies (reservableCall(c) and records.get(c) == "none"),
       // A reaper launch opens the next generation, and only the next: ErrStaleGeneration.
       c == "" implies nextGenerationAllowed(currentInc),
       reservedLaunch' = reservedLaunch.union(Set(tkt)),

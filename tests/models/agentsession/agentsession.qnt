@@ -462,7 +462,7 @@ module agentsession {
     val c = cmd.call
     val writes = not(P::stale(cmd)) and P::records.get(c) == "none" and P::fenceOk(cmd.epoch) and
       not(oCancelled(oTurnOf(c))) and not(oStartedIn(c)) and not(oFinished(c)) and
-      not(P::stopPending) and P::canSpawn(P::currentInc)
+      not(P::stopPending) and P::canSpawn(P::currentInc) and P::runTicketUnreserved(c)
     log' = if (writes) log
       .append(oLaunchRow(c, P::nextInstance(P::currentInc), cmd.epoch))
       .append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: c, epoch: cmd.epoch }) else log,
@@ -2543,6 +2543,105 @@ module agentsession {
     .then(replyWith("d1", Set("c1")))
     .expect(P::Inv and Agrees and P::retired.contains(1) and P::planned("c1") and not(P::finished("c1")))
     .then(reserveLaunch("c1").fail())
+
+  action cancelledRunWithOpenGeneration =
+    init
+      .then(acquire("d2"))
+      .then(pause("d2"))
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1", "c2")))
+      .then(sendRun("d1", "c1"))
+      .then(sendRun("d1", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 2, driver: "d1" }))
+      .then(exStart)
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .expect(oCancelled(1) and P::reaperAlive.get(1) and P::fenceOk(2) and Agrees)
+
+  run cancelledRunCrashWithOpenGenerationRefusesReservationTest =
+    cancelledRunWithOpenGeneration
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d1" }, Set()).fail())
+
+  run cancelledCallRefusesStandaloneReservationTest =
+    cancelledRunWithOpenGeneration
+      .then(reserveLaunch("c1").fail())
+
+  run cancelledRunCrashWithoutOpenGenerationRefusesCallReservationTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set()))
+      .then(clientSend("u2"))
+      .then(gwCommit("u2"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1", "c2")))
+      .then(sendRun("d1", "c2"))
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .expect(oCancelled(2) and not(P::reaperAlive.get(1)) and P::fenceOk(1) and Agrees)
+      .then(exRunCrash({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  action queuedRunBeforeReservation =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+
+  run expiredLeaseRefusesRunCrashReservationTest =
+    queuedRunBeforeReservation
+      .then(pause("d1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  run expiredLeaseRefusesStandaloneReaperReservationTest =
+    queuedRunBeforeReservation
+      .then(pause("d1"))
+      .then(reserveLaunch("").fail())
+
+  run settledRunRefusesCrashReservationTest =
+    queuedRunBeforeReservation
+      .then(settleLostRun("d1", "c1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  run duplicateTicketCountedByCrashProbeTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .expect(P::lastReserve.get(1) == 1 and Agrees)
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  run duplicateTicketCountedByRunProbeTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1", "c2")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(sendRun("d1", "c2"))
+      .then(reserveLaunch("c2"))
+      .then(claimLaunch({ call: "c2", inc: 1, generation: 1, instance: 1 }))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 2 and not(oStartedIn("c2")) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
+
+  run duplicateCallCanOpenOnlyReaperTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .then(exRunOpensOnly({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 2 and P::reaperAlive.get(1) and not(oStartedIn("c1")) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 1 and
+        log[log.length() - 1].kind == "launch_reserved" and log[log.length() - 1].call == "" and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the

@@ -308,6 +308,7 @@ They show that the properties are not vacuous (the witnesses), that a planted fa
 They sample the model, not the Go code: `TestSimulation` in `packages/daemon/internal/agentsession/sim` runs the real log, driver and executor under fault schedules and replays the model's runs against them.
 
 The Go replay archive keeps all 200 sampled traces at seed `0x1234`. Five fixed prefixes cover `exRunCrash`, `resendReconcile`, `toolwrapDie`, `toolwrapGateClosed` and a late `exRun` after `settleLostRun` under the live lease. [`quint-replay-sample.sh`](../../../packages/daemon/internal/agentsession/sim/quint-replay-sample.sh) chooses the shortest matching prefixes from pinned pools. Every test part checks the same action census; each trace is replayed by one part.
+Searching the 200-trace toolwrap pools in ascending seed order from `0xA33` through `0xA34`, `0xA34` is the first seed that reaches both `toolwrapDie` and `toolwrapGateClosed`.
 
 ## Scripted runs and the defect random runs missed
 
