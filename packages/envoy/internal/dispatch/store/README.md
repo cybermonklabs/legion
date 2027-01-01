@@ -1605,6 +1605,21 @@ Roll back to a savepoint and release it in two statements, because in one batch 
 `event_delivery_state` owns `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`, `refused_destinations`, `owed_keys` and `owed_seq`.
 Its primary key is the event id, and no other index depends on those changing values.
 `event_delivery_queue` owns the indexed outstanding schedule, while `event_delivery_publications` owns the publication order of people's words.
+
+What each table holds, and why the nearest other table cannot hold it:
+
+- `event_delivery_state`: how far the outbox is with one event.
+  It replaces the eight columns of `events` with these names, which are dropped once no running build reads them.
+
+- `event_delivery_queue`: the events still to be sent, in the order of sending.
+  `event_delivery_state` has neither the event's owner nor its time, and an index there on the time of the next try would end the update of its rows in place.
+
+- `event_delivery_publications`: when an event with a person's words went out, for a session to resume its answers by.
+  `event_delivery_state` has neither the event's type nor its author, so an index there would hold every event, and a resume would read through all of them.
+
+- `event_delivery_rollout`: one row that says how far the seed is and whether the old columns are still written.
+  It is dropped with the old columns.
+
 The three `event_delivery*` views expose legacy rows without state during seeding.
 They select by state-row presence, since a null `owed_keys` means that no snapshot is known.
 
