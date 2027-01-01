@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -126,6 +127,8 @@ func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueLis
 const NoAdvancesFilterForTest = NoAdvancesFilter
 
 type ReferenceLinkReadForTest = ReferenceLinkRead
+
+var TestHookV2PatternForTest = routing.TestHookV2Pattern
 
 type V2IssueFilterSetForTest = v2IssueFilterSet
 

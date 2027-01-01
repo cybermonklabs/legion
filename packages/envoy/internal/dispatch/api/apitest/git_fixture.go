@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func ResultGitFixture(t *testing.T) (string, func(...string) string) {
+func GitFixture(t *testing.T) (string, func(...string) string) {
 	t.Helper()
 	checkout := t.TempDir()
 	git := func(args ...string) string {

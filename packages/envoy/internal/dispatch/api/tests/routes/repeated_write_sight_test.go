@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -164,7 +165,7 @@ func repeatHiddenPart(t *testing.T) {
 	if part < 0 {
 		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
 	}
-	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
+	tour, names, patterns := witnessed(t, testserver.NewRouteTourServing(t, apptest.RegisterModules)), map[string]bool{}, map[string]bool{}
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
@@ -255,7 +256,7 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 				}
 			}
 			fresh := again
-			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
+			if route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings || route.Pattern == "/api/v2/issues" {
 				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
 					found.stillTaken = append(found.stillTaken, step.NameMethod())
 					return
@@ -763,19 +764,24 @@ func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 
 func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	t.Parallel()
-	route := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
+	route := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: routing.SightFiltered}
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); !slices.Equal(refused, []string{"POST /api/v2/tour-inventions"}) {
 		t.Errorf("the start refuses %v, want the write that nobody judged", refused)
 	}
-	recovers := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues", Version: core.ApiV2, Sight: core.SightFilteredForTest, Resumes: true}
+	states := route
+	states.KeptAnswer = routing.KeptNoProject
+	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{states}); len(refused) != 0 {
+		t.Errorf("the start refuses %v, want none: the route states what its kept answer names", refused)
+	}
+	recovers := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues", Version: core.ApiV2, Sight: routing.SightFiltered, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route, recovers}); !slices.Equal(refused, []string{"POST /api/v2/issues"}) {
 		t.Errorf("the start refuses %v, want the write that names an issue and answers from a record too", refused)
 	}
-	carries := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries", Version: core.ApiV2, Sight: core.SightPathForTest, Resumes: true}
+	carries := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries", Version: core.ApiV2, Sight: routing.SightPath, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{carries}); !slices.Equal(refused, []string{"POST /api/v2/issues/{key}/result-carries"}) {
 		t.Errorf("the start refuses %v, want the result that names its check's issue and answers from a record too", refused)
 	}
-	route.Sight = core.SightPathForTest
+	route.Sight = routing.SightPath
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {
 		t.Errorf("the start refuses %v, want none: the gate reads the row of its path", refused)
 	}
