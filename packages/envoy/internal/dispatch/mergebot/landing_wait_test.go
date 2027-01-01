@@ -445,6 +445,60 @@ func TestALandingLeavesOutEachMemberThatItWaitsForAtOneLimit(t *testing.T) {
 	}
 }
 
+func TestALandingGivesANewlyWaitingMemberItsOwnLimit(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	const reason = "no merge for 10 minutes: git has not merged the tested head of #1 into main"
+	w.pull(2).Rank.Known = false
+	w.nextGroup(t, 3)
+	w.step(t)
+	w.builder.changeFails = 1
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+
+	requireOnlyRankDeparture := func(when string) {
+		t.Helper()
+		left := departures(t, w.stagingRig, w.staging)
+		if len(left) != 1 || left[2].reason != mergebot.LeftNotReady || !w.open(t) || len(w.g.merges()) != 0 {
+			t.Fatalf("%s departures=%+v, calls=%v; want only #2 to leave while #1 waits for git:\n%s", when, left, w.g.merges(), w.logs.String())
+		}
+	}
+	requireOnlyRankDeparture("when #1 first waits")
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	requireOnlyRankDeparture("one second before #1's limit")
+	w.stepAfter(t, time.Second)
+	left := departures(t, w.stagingRig, w.staging)
+	if len(left) != 2 || left[1].reason != mergebot.LeftNotReady || left[1].test != reason || left[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("at #1's limit departures=%+v, want #1 to leave after #2 for %q:\n%s", left, reason, w.logs.String())
+	}
+	if !landed(t, w.stagingRig) {
+		w.landSteps(t, w.g, 1)
+	}
+	w.requireMerges(t, "after both departures", "merge #3 head-3")
+	if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+		t.Fatalf("the landing did not end from its original staging:\n%s", w.logs.String())
+	}
+}
+
+func TestALandingRestartsTheWaitOfAMemberThatBecameReady(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.pull(2).Rank.Known = false
+	w.pull(3).Rank.Known = false
+	w.nextGroup(t, 1, 3)
+	w.step(t)
+	w.pull(2).Rank.Known = true
+	w.stepAfter(t, mergebot.LandingWaitLimit/2)
+	w.pull(2).Rank.Known = false
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit/2)
+	w.requireOpen(t, "at the first limit, after #2's rank was read")
+	w.stepAfter(t, mergebot.LandingWaitLimit/2-time.Second)
+	w.requireOpen(t, "one second before #2's new limit")
+	w.stepAfter(t, time.Second)
+	left := departures(t, w.stagingRig, w.staging)
+	if len(left) != 1 || left[2].reason != mergebot.LeftNotReady || !w.open(t) {
+		t.Fatalf("at #2's new limit departures=%+v, want #2 alone:\n%s", left, w.logs.String())
+	}
+}
+
 // While GitHub answers for no member, none leaves: the fault is not one member's.
 func TestALandingWaitsForEachMemberWhileGitHubAnswersNone(t *testing.T) {
 	w := newWaitingLanding(t, 3)
