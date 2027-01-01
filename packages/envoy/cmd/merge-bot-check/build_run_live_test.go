@@ -536,13 +536,13 @@ func TestGroupTargetsCollectsLiveEvidence(t *testing.T) {
 	stub := &stubRunner{objects: map[string][]byte{}}
 	stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v2/merge-bot/target-reports" {
+		if r.URL.Path != "/api/internal/merge-bot/target-reports" {
 			return false
 		}
 		if q := r.URL.Query(); q.Get("repo") != "acme/widgets" || q.Get("commit") != staging.SHA {
 			t.Errorf("target reports read as %s", r.URL.RawQuery)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"batches": fixture.Batches})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": fixture.Batches, "total": len(fixture.Batches), "next": nil})
 		return true
 	})
 	defer server.Close()
@@ -617,10 +617,10 @@ func collectGroupTargetsLive(t *testing.T, edit func(*groupTargetsRecord), objec
 	stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
 	maps.Copy(stub.objects, objects)
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v2/merge-bot/target-reports" {
+		if r.URL.Path != "/api/internal/merge-bot/target-reports" {
 			return false
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"batches": fixture.Batches})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": fixture.Batches, "total": len(fixture.Batches), "next": nil})
 		return true
 	})
 	t.Cleanup(server.Close)
