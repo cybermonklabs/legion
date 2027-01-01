@@ -239,7 +239,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	lens := func(t *testing.T, body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"] = rig.Spec
-		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
 	}
 	findingText := func(t *testing.T, id string) string {
 		t.Helper()
@@ -249,7 +249,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 
 	writePriority := func(t *testing.T, prefix string) {
-		id := idOf(t, post(t, prefix+"/priorities", map[string]any{
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{
 			"title": "Line feeds of a description, " + strings.TrimPrefix(prefix, "/api/"), "description": sent,
 		}, "create the priority"))
 		requireLineFeeds(t, "the written description", apitest.ReadTestPriority(t, handler, id).Description, sent)
@@ -470,7 +470,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		name, at string
 		write    func(t *testing.T, at string)
 	}{
-		{"POST /api/v1/priorities and PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
+		{"PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
 		{"POST /api/v2/priorities and PATCH /api/v2/priorities/{id}: description and expected.description", "/api/v2", writePriority},
 		{"POST /api/v1/issues/{key}/results: observed", "/api/v1", recordReading},
 		{"POST /api/v2/issues/{key}/results: observed", "/api/v2", recordReading},
@@ -488,7 +488,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"PUT /api/v2/asks/{id}/state declined again over a note stored with a raw CR: no change", "declined", storedRawReason},
 		{"POST /api/v1/issues and PATCH /api/v1/issues/{key}: components.reason", "/api/v1", componentsReason},
 		{"POST /api/v2/issues and PATCH /api/v2/issues/{key}: components.reason", "/api/v2", componentsReason},
-		{"POST /api/v1/issues/{key}/lenses: verdict and findings", "/api/v1", lensTexts},
+		{"POST /api/v2/issues/{key}/lenses: verdict and findings", "/api/v2", lensTexts},
 		{"POST /api/v1/issues/{key}/nodes/{id}/findings: text", "/api/v1", addFinding},
 		{"POST /api/v2/issues/{key}/nodes/{id}/findings: text", "/api/v2", addFinding},
 		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},

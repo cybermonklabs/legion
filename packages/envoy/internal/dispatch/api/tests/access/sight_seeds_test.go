@@ -291,7 +291,7 @@ func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour
 	apitest.SeedExec(t, tour.Database, "tie the broadcast's session to the control",
 		`insert into session_owners (session_id, login) values ($1, $2)`, apitest.TourRecipient, apitest.SightControl)
 	address := "dispatch://" + f.Hidden.Issue
-	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
+	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
 		"on": address, "kind": graphstore.LensKindPreMortem, "verdict": "HIDDEN's work can stall.",
 	}, "alice"); invoked.Code != http.StatusCreated {
 		t.Fatalf("invoke a lens on HIDDEN's issue: %d %s", invoked.Code, invoked.Body.String())
