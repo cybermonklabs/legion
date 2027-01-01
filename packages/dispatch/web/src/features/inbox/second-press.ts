@@ -8,9 +8,9 @@ import {
 } from "../../hooks/useSubmitGuard";
 import { MODIFIER_KEYS } from "../shell/keymap";
 
-const SECOND_PRESS_MS = 1_000;
-const SAME_SPOT_PX = 24;
-const SAME_TOUCH_PX = 100;
+export const SECOND_PRESS_MS = 1_000;
+export const SAME_SPOT_PX = 24;
+export const SAME_TOUCH_PX = 100;
 const DICTATED_IN_WEBKIT = "";
 const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
   DICTATED_IN_WEBKIT,

@@ -389,10 +389,13 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	})
 
 	sourceAddress := "dispatch://" + issue + "/artifact/" + slugOf(sourceDocument)
+	openedByTheBaseRelease := func(block, copied string) keptBlock {
+		return keptBlock{block: block, ask: blockAskOf(t, current, issue, block), copied: copied, mayLackNode: true}
+	}
 	keptBlocks := map[string][]keptBlock{
-		one.id: {{"decided-one", blockAskOf(t, current, issue, "decided-one"), ""}, {"pending-one", blockAskOf(t, current, issue, "pending-one"), ""}, {"shared", blockAskOf(t, current, issue, "shared"), sourceAddress},
-			{"declined-one", blockAskOf(t, current, issue, "declined-one"), ""}},
-		two.id: {{"lonely", blockAskOf(t, current, issue, "lonely"), ""}, {"declined-two", blockAskOf(t, current, issue, "declined-two"), ""}},
+		one.id: {openedByTheBaseRelease("decided-one", ""), openedByTheBaseRelease("pending-one", ""), openedByTheBaseRelease("shared", sourceAddress),
+			openedByTheBaseRelease("declined-one", "")},
+		two.id: {openedByTheBaseRelease("lonely", ""), openedByTheBaseRelease("declined-two", "")},
 	}
 	for _, document := range []approvedDocument{one, two} {
 		before := newestReviewOf(t, current, document.id)
@@ -458,7 +461,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	if held := askNodeHolds(t, ctx, database, fourthAsk); held[graphstore.TupleAnswerState].ToID != asks.StateAnswered {
 		t.Errorf("the node of the fourth document's ask, which this build wrote, holds %v once a person answered it, want the answer_state %q", held, asks.StateAnswered)
 	}
-	requireKeptForm(t, ctx, database, "the fourth document's version "+strconv.Itoa(fourthAnswered), fourthText, keptBlock{"fourth-ask", fourthAsk, ""})
+	requireKeptForm(t, ctx, database, "the fourth document's version "+strconv.Itoa(fourthAnswered), fourthText, keptBlock{block: "fourth-ask", ask: fourthAsk})
 	if request := approvalRequestOf(t, current, fourthRequest); fourthAnswered == fourthNamed || !request.waitsOnThePersonAt(fourthAnswered) {
 		t.Errorf("the version an answer wrote moved the approval request to its agent: the fourth document's request reads %s, the answer's version %d, the version requested %d", request, fourthAnswered, fourthNamed)
 	}
@@ -470,7 +473,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		t.Errorf("the fourth document reads %s and its request %s once the person approved through it, want approved at version %d, its latest, and the request answered", approvalState(approval), request, fourthAnswered)
 	}
 
-	fifthCopy := keptBlock{"lonely", lonelyAskID, "dispatch://" + issue + "/artifact/" + slugOf(second)}
+	fifthCopy := keptBlock{block: "lonely", ask: lonelyAskID, copied: "dispatch://" + issue + "/artifact/" + slugOf(second), mayLackNode: true}
 	fifthCarried := func(what string) {
 		t.Helper()
 		number, rendering := latestMarkdown(t, current, fifth)
@@ -495,7 +498,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	if request := approvalRequestOf(t, current, sixthRequest); !request.waitsOnThePersonAt(sixthBase) {
 		t.Fatalf("the sixth document's request reads %s once the fleet is one build, want it waiting on the person at version %d, the base release's", request, sixthBase)
 	}
-	sixthCopy := keptBlock{"lonely", lonelyAskID, fifthCopy.copied}
+	sixthCopy := keptBlock{block: "lonely", ask: lonelyAskID, copied: fifthCopy.copied, mayLackNode: true}
 	for _, own := range []string{"sixth-a", "sixth-b"} {
 		answerAsk(t, current, blockAskOf(t, current, issue, own), "Ship", "Ship the sixth now.")
 		settledDocument(t, ctx, current, database, sixth)
@@ -571,6 +574,7 @@ func copyOpenerOf(markdown string) string {
 
 type keptBlock struct {
 	block, ask, copied string
+	mayLackNode        bool
 }
 
 func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what, markdown string, kept keptBlock) string {
@@ -580,6 +584,9 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 	if err := database.QueryRow(ctx, `select state, coalesce(answer->>'user', ''), coalesce(answer->>'at', ''), node_kind is not null from asks where id = $1::uuid`,
 		kept.ask).Scan(&state, &answeredBy, &answeredAt, &onNode); err != nil {
 		t.Fatalf("%s: read the ask %s: %v", what, kept.ask, err)
+	}
+	if !onNode && !kept.mayLackNode {
+		t.Errorf("%s: the ask %s of the block %s is on no node, and this build puts each ask that it opens on one", what, kept.ask, kept.block)
 	}
 	if onNode {
 		held := askNodeHolds(t, ctx, database, kept.ask)
