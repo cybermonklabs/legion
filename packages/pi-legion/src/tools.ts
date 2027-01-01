@@ -778,7 +778,8 @@ export function createLegionTool(deps: {
         "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
         "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
         "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +
-        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then set it to `todo` in Dispatch. " +
+        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then add its own `legion` label and set it to `todo` in Dispatch: " +
+        "`dispatch issue-update --issue <child> --labels-add legion --status todo`. Admission needs the child's own label. " +
         "The status confirms the write, not admission. If the child does not start, read its `why` with `read_record`.\n" +
         "- A child in another project is not yours to start or end. It runs as the top of its own tree in its own project once it has `todo` and the `legion` label. " +
         "Its own architect or a person moves it.\n" +
