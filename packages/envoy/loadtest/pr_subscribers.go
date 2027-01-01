@@ -191,7 +191,7 @@ func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerc
 		for _, pr := range s.PullRequests {
 			topics = append(topics, prSubscriptionTopics(pr)...)
 		}
-		p.reg.bodies[i] = registrationFieldsOf(s.Session, topics, false)
+		p.reg.bodies[i] = registrationFieldsOf(s.Session, topics)
 	}
 	if err := nc.Flush(); err != nil {
 		p.close()

@@ -114,7 +114,7 @@ func syntheticSessions(fixture []listenerwire.SessionInfo, ids []string, now tim
 }
 
 func rosterFrontSession(id string, lastSeen int64) listenerwire.SessionInfo {
-	fields := registrationFieldsOf(id, []string{contracts.LegacyAgentSubject(id)}, false)
+	fields := registrationFieldsOf(id, []string{contracts.LegacyAgentSubject(id)})
 	machine := "loadtest-" + id
 	return listenerwire.SessionInfo{SessionID: id, State: rosterFrontLive, MachineID: machine, Host: machine, Dir: fields.Dir, Title: fields.Title,
 		Capabilities: fields.Capabilities, SelfSubscribed: fields.SelfSubscribed, Topics: fields.Topics, Roles: []string{},
