@@ -479,7 +479,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	var pushRun StagingRun
 	if completionErr == nil {
 		for _, run := range runs {
-			if run.Branch == push.Ref && (push.Run == 0 && (pushRun.ID == 0 || run.ID < pushRun.ID) || run.ID == push.Run) {
+			if run.Branch != "" && (push.Run == 0 && (pushRun.ID == 0 || run.ID < pushRun.ID) || run.ID == push.Run) {
 				pushRun = run
 			}
 		}
