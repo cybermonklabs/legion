@@ -240,6 +240,8 @@ var GoingOverdueRunsForTest = goingOverdueRuns
 
 var GoingRequestReadForTest = goingRequestRead
 
+var GoingLeaseEndForTest = goingLeaseEnd
+
 var RenewGoingRunForTest = renewGoingRun
 
 type GoingRunSightForTest = goingRunSight

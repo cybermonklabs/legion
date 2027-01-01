@@ -59,6 +59,10 @@ func TestEveryReadOfARunsLeaseEndReadsItsRowsByKey(t *testing.T) {
 	}
 	rowless := []explaintest.Statement{{SQL: "set local enable_seqscan = off"}}
 	planEachLeaseEndRead(t, ctx, pool, keys, byKey, "beside live nodes with no rows, with sequential scans off", rowless, reads)
+	explaintest.RequireTheCheckFails(t, ctx, pool, keys, byKey,
+		"the sweep of the runs past the hour with the lease end read through a join of the run's node", explaintest.PlanCacheModes, rowless,
+		explaintest.Statement{SQL: leaseEndThroughTheNode(t, apigoing.GoingRunsPastTheHourForTest), Args: pastTheHour})
+
 	facts.Exec(t, pool, `
 		insert into going_requests (author, project, words, created_at, ends_at, lease_ends_at)
 		select '{"kind":"user","id":"alice"}', '', 'a run for the planner ' || n, now() - n * interval '1 minute',
@@ -94,6 +98,16 @@ func planEachLeaseEndRead(t *testing.T, ctx context.Context, pool *store.Pool, k
 			t.Logf("%s %s under %s:\n  %s", read.name, condition, mode, strings.Join(allowed, "\n  "))
 		}
 	}
+}
+
+func leaseEndThroughTheNode(t *testing.T, statement string) string {
+	t.Helper()
+	today := apigoing.GoingLeaseEndForTest("r")
+	if strings.Count(statement, today) != 1 {
+		t.Fatalf("the statement holds the lease end %q %d times, not once:\n%s", today, strings.Count(statement, today), statement)
+	}
+	return strings.Replace(statement, today, `(select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease
+		join going_request_facts node on node.id = lease.id::text where lease.id = (r.id)::uuid)`, 1)
 }
 
 func analyzeForPlans(t *testing.T, ctx context.Context, pool *store.Pool, tables ...string) {
