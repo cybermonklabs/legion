@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 95,
     "production_recordings": 249,
-    "additional_recordings": 186,
-    "total_recordings": 435
+    "additional_recordings": 188,
+    "total_recordings": 437
   },
   "copied_recordings": [
     {
@@ -3483,7 +3483,8 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
       "source_symbol": "Server.recordResultSupersession",
-      "notes": "Current writer stores result_id, supersedes and check_block_id only, not the commit or the annotation reason/contexts."
+      "notes": "Current writer stores result_id, supersedes and check_block_id only, not the commit or the annotation reason/contexts.",
+      "source_commit": "c9a7661c088"
     },
     {
       "file": "role.undelivered-writer-copy-gone.json",
