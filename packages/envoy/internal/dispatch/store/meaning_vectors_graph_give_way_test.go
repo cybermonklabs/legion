@@ -31,8 +31,9 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	inTheWay := graphTestBuild(t, ctx, database, "gw_in_the_way", 20, 450, "")
 	beside := graphTestBuild(t, ctx, database, "gw_beside", 20, 400, "")
 	waiting := graphTestBuild(t, ctx, database, "gw_waiting", 20, 200, "")
+	budget := GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 2, lockTimeout: time.Minute}
 	pass := func() ([]string, error) {
-		return database.runMeaningGraphBuilds(ctx, GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 2, lockTimeout: time.Minute}, awaiting(inTheWay, beside, waiting))
+		return database.runMeaningGraphBuilds(ctx, budget, awaiting(inTheWay, beside, waiting))
 	}
 	release, _ := holdSnapshot(t, database)
 	type answer struct {
@@ -57,7 +58,27 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	if oid, _ := graphIndex(t, ctx, database, waiting); oid != 0 {
 		t.Errorf("%s started after a graph of its pass gave way", waiting.Index.Index)
 	}
-	if built, err := pass(); err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
+	gate := newOwedBoundaryGate(func(query pgx.TraceQueryStartData) bool {
+		return slices.Contains(query.Args, any("450MB"))
+	})
+	defer gate.open()
+	retry := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+	})
+	secondFinished := make(chan struct{})
+	retryCtx := context.WithValue(ctx, graphTestRetryResultKey{}, secondFinished)
+	retried := make(chan answer, 1)
+	go func() {
+		built, err := retry.runMeaningGraphBuilds(retryCtx, budget, awaiting(inTheWay, beside, waiting))
+		retried <- answer{built, err}
+	}()
+	testwait.Receive(t, "the retry of the first graph to reach its hold", gate.arrived)
+	testwait.Receive(t, "the retry to consume the second graph's completion", secondFinished)
+	gate.open()
+	result := testwait.Receive(t, "both retried graph builds to return", retried)
+	built, err := result.built, result.err
+	t.Logf("forced graph completion order: %v", built)
+	if err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
 	}
 }
