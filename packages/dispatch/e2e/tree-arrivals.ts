@@ -125,6 +125,9 @@ async function arrivalsOn(page: Page, tree: FarTree, one: ArrivalCase): Promise<
   }
   const deep = page.locator(`[data-tree-row="comment/${tree.deep}"]`);
   await expect(deep).toBeAttached();
+  await expect(page.locator('[role="treeitem"]:focus'), `${project}: no first focus`).toHaveCount(
+    1
+  );
   await deep.evaluate((row) => row.scrollIntoView({ block: "center" }));
   await page.waitForTimeout(400);
   if (select) {

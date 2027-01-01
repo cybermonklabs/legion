@@ -40,11 +40,10 @@ export function useTreePoint(
   tree: AssembledTree,
   items: ReadonlyMap<string, { readonly id: string; readonly parent: string | null }>,
   live: string | null,
-  reader: string,
-  maySettle: boolean
+  reader: string
 ): { readonly here: string | undefined; readonly marks: ReadonlyMap<string, PointMark> } {
   const line = live === null ? undefined : items.get(live);
-  const here = line === undefined ? hereOf(tree, reader, maySettle) : (line.parent ?? line.id);
+  const here = line === undefined ? hereOf(tree, reader) : (line.parent ?? line.id);
   const marks = useMemo(() => pointMarks(tree, items, here), [here, items, tree]);
   return { here, marks };
 }
