@@ -62,7 +62,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
 			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
-			{"20270101000100_items_follow_graph", "item_copies_lock"},
+			{"20270101000050_items_follow_graph_functions", "item_copies_lock"},
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
