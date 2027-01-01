@@ -261,6 +261,7 @@ func TestAPullRequestFinalizedEventStaysProtectedWithAMatchingHead(t *testing.T)
 			} else {
 				mirror := attributedHeadRow(187, nil, sourceNone)
 				mirror.Repo, mirror.HeadSHA = "acme/tools", merged.MergeCommitSHA
+				mirror.PullRepositoryID, mirror.PullRequestID = testRepositoryID(mirror.Repo), testPullRequestID(mirror.Repo, mirror.Number)
 				if err := UpsertPullRequestHead(ctx, pool, broker, mirror); err != nil {
 					t.Fatalf("record the matching pull request in another repository: %v", err)
 				}
