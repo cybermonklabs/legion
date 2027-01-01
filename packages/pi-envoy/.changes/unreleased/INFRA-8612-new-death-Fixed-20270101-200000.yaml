@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where Oh My Pi dies just after a `/new`, a session that takes its messages straight from Envoy now
+  still gets the unread messages of the conversation before it at its next start. Before, they did
+  not arrive.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-8612

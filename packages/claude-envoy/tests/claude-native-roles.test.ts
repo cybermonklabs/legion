@@ -1,8 +1,10 @@
-import { beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
+import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import { noteClearedSession, readLeftSession, sessionHandoffFile } from "../src/session-identity"
 import { recordingClient } from "./channel-session-harness"
 import {
   agentMail,
@@ -14,11 +16,12 @@ import {
 } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { StandInEnvoy } from "./stand-in-envoy"
-import { ELSEWHERE, Machine, SESSION } from "./stopped-session"
+import { claudeProcess, ELSEWHERE, Machine, SESSION } from "./stopped-session"
 import { askAllTheTime, OTHER_PROCESS, ROLE, THIRD, WatchedService } from "./watched-service"
 
 isolatePaneEnvironment()
 beforeEach(() => useRowGuard(30_000))
+afterEach(() => void setSystemTime())
 
 const LATER = "77777777-7777-4777-8777-777777777777"
 const LAST = "88888888-8888-4888-8888-888888888888"
@@ -350,4 +353,76 @@ test("a role that Envoy grants after the tool has stopped waiting is told to the
     await reach("the role's mail to show", async () => (await machine.shown(wordsOf(name))) === 1)
   }
   expect(await machine.shown(GRANTED)).toBe(1)
+})
+
+const noteClear = ({ machine }: RoleRun): Promise<void> => {
+  const handoff = sessionHandoffFile(machine.stateDirectory, process.pid)
+  return noteClearedSession(machine.stateDirectory, handoff, ELSEWHERE)
+}
+
+test.each([
+  ["starts in the new session", { startsAs: ELSEWHERE }],
+  ["starts in the old session and then reads the new one", { startsAs: SESSION }],
+  ["belongs to another Claude Code", { startsAs: ELSEWHERE, handoffPid: process.ppid }],
+])(
+  "after a death in the middle of a /clear, a process that %s has the role and names the old session to Envoy",
+  async (_, start) => {
+    useRowGuard(60_000)
+    const run = await startWithRoles()
+    const { envoy, machine, reach, service } = run
+    await takeRole(run)
+    service.isSilentTo = () => true
+    await run.process.kill()
+    service.isSilentTo = () => false
+    await noteClear(run)
+    service.mail("unread")
+    const next = await claudeProcess("a terminal", machine, {
+      ...start,
+      native: envoy.options,
+      client: recordingClient([]),
+      heartbeatMs: 100,
+      reads: ELSEWHERE,
+    })
+    await reach(
+      "the new session to have the role",
+      () => service.holder === ELSEWHERE && next.session.role() === "held",
+      1_000,
+    )
+    await reach("the role's mail to be handled", () => service.waiting() === 0)
+    const shown = shownIn(run, ["unread"])
+    expect([await shown(SESSION), await shown(ELSEWHERE)]).toEqual([[0], [1]])
+    expect(envoy.library.options.start.replaced).toEqual([{ session: SESSION }])
+    expect(envoy.requests.at(-1)?.replaces).toEqual([SESSION])
+    await reach("the note to be gone", async () => {
+      return (await readLeftSession(machine.stateDirectory, ELSEWHERE)) === undefined
+    })
+  },
+  60_000,
+)
+
+test("after a /clear whose process died, the role stays where another terminal has the old session, and the agent hears that once", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, reach, service } = run
+  await takeRole(run)
+  await noteClear(run)
+  const next = await claudeProcess("a terminal", machine, {
+    native: envoy.options,
+    client: recordingClient([]),
+    heartbeatMs: 25,
+    handoffPid: process.ppid,
+    startsAs: ELSEWHERE,
+    reads: ELSEWHERE,
+  })
+  const told = async (): Promise<readonly string[]> =>
+    (await machine.texts(ELSEWHERE)).filter((text) => text.includes("reviewer"))
+  const claims = (): number => service.asked.filter(({ verb }) => verb === "claim").length
+  const claimed = claims()
+  await reach("the new session to ask for the role", () => claims() > claimed)
+  setSystemTime(Date.now() + 2 * ROLE_CLAIM_WAIT_MS)
+  await reach("the agent to hear of it", async () => (await told()).length > 0)
+  const toldAt = run.pastMs()
+  await reach("a further minute to pass", () => run.pastMs() - toldAt >= 60_000, 1_000)
+  expect(await told()).toHaveLength(1)
+  expect(service.holder).toBe(SESSION)
+  expect(next.session.role()).not.toBe("held")
 })
