@@ -36,7 +36,7 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 		t.Helper()
 		claims := graphWrite{claims: []graphstore.Claim{
 			{
-				FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.TupleHeldBy,
+				FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 				ToKind: graphstore.KindSession, ToID: holder, At: at, Who: graphWriter, SourceEvent: event,
 			},
 			partOf(graphstore.KindSession, first, graphstore.KindRole, parent, at, event),

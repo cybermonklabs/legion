@@ -392,5 +392,24 @@ func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[st
 	if len(patterns) == 0 || len(paths) == 0 {
 		return nil, nil
 	}
-	return r.SelectPaths(ctx, Pathspecs(patterns), paths)
+	return r.SelectPaths(ctx, Pathspecs(patterns), mayMatch(patterns, paths))
+}
+
+// mayMatch leaves out the paths that no pattern can match, since Git builds an index of all the paths
+// it is given and a tree of this repository holds tens of thousands.
+func mayMatch(patterns, paths []string) []string {
+	prefixes := make([]string, len(patterns))
+	for i, p := range patterns {
+		if IsGlob(p) {
+			p = p[:strings.IndexAny(p, `*?[\`)]
+		}
+		prefixes[i] = p
+	}
+	var kept []string
+	for _, p := range paths {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(p, prefix) }) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }

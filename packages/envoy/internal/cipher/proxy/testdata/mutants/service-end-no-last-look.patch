@@ -1,0 +1,15 @@
+# service-end-no-last-look: a request leaves on the checks it was let in by, however long it has waited since.
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestIsCheckedAgainBeforeItLeaves
+# must fail: TestSlackPostsFollowALossWithinTenSeconds
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1136,7 +1136,7 @@
+ // its grants (lastLook), and then what their newest answers say of the route, the slot and the
+ // Slack channel it leaves with (settleCarried). It answers false for a call that it has refused.
+ func (s *Server) mayLeave(w http.ResponseWriter, r *http.Request, carried *carriedCall, info connInfo, chosen pair, channel string) bool {
+-	if refused := s.lastLook(r.Context(), carried); refused != nil {
++	if refused := (*readRefusal)(nil); false && refused != nil {
+ 		if why := cutOf(r.Context()); why != nil {
+ 			s.refuseCut(w, r, info, chosen, why)
+ 			return false

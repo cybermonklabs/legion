@@ -80,9 +80,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	}
 	st.finishSlots()
 	st.letClose()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(ledger.committedAt, st.published...)
 	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
@@ -129,7 +127,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
 		return false, err
 	}
-	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion); err != nil {
+	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion, st.credit.settlementActor()); err != nil {
 		return false, err
 	}
 	at := time.Now().UTC()

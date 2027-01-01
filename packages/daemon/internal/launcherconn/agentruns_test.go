@@ -3,6 +3,7 @@ package launcherconn
 import (
 	"bufio"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,28 +51,6 @@ func answerOf[T shimwire.Frame](t *testing.T, p *launcherPeer) T {
 	return answer
 }
 
-func TestAStartTaskAskIsAnsweredWaitWhileTheDaemonDecidesNothing(t *testing.T) {
-	t.Parallel()
-	peer := serveAgentLauncher(t)
-	if err := peer.write.WriteFrame(shimwire.LauncherStartTask{ID: "ask-1", Generation: 7, Session: "ses-1"}); err != nil {
-		t.Fatal(err)
-	}
-	answer := answerOf[shimwire.LauncherStartTaskAnswer](t, peer)
-	if answer.ID != "ask-1" || answer.State != shimwire.StartTaskWait {
-		t.Fatalf("the answer is %+v, want the ask's id with the state wait", answer)
-	}
-	if answer.Reason == "" {
-		t.Error("a wait carries no reason, and the agent is told one")
-	}
-
-	if err := peer.write.WriteFrame(shimwire.LauncherStartTask{ID: "ask-2", Generation: 8, Session: "ses-2"}); err != nil {
-		t.Fatalf("the connection did not take a second ask: %v", err)
-	}
-	if again := answerOf[shimwire.LauncherStartTaskAnswer](t, peer); again.ID != "ask-2" {
-		t.Fatalf("the second ask was answered %+v, want the connection to stay open and answer it", again)
-	}
-}
-
 func TestATurnEndedIsAnsweredAndTheConnectionStaysOpen(t *testing.T) {
 	t.Parallel()
 	peer := serveAgentLauncher(t)
@@ -100,18 +79,18 @@ func TestATurnEndedIsAnsweredAndTheConnectionStaysOpen(t *testing.T) {
 func TestARequestTheDaemonDoesNotUnderstandIsAnsweredAndKeepsTheConnection(t *testing.T) {
 	t.Parallel()
 	peer := serveAgentLauncher(t)
-	if err := peer.write.WriteFrame(shimwire.LauncherStartTask{ID: "ask-1"}); err != nil {
+	if err := peer.write.WriteFrame(shimwire.LauncherTurnEnded{ID: "end-1"}); err != nil {
 		t.Fatal(err)
 	}
-	answer := answerOf[shimwire.LauncherStartTaskAnswer](t, peer)
-	if answer.ID != "ask-1" || answer.State != shimwire.StartTaskWait || answer.Reason == "" {
-		t.Fatalf("a request with no generation was answered %+v, want a wait under its id with a reason", answer)
+	answer := answerOf[shimwire.LauncherTurnEndedAnswer](t, peer)
+	if answer.ID != "end-1" || !strings.Contains(answer.Error, "generation") {
+		t.Fatalf("an end with no generation was answered %+v, want an error under its id that names it", answer)
 	}
 
-	if err := peer.write.WriteFrame(shimwire.LauncherStartTask{ID: "ask-3", Generation: 9, Session: "ses-3"}); err != nil {
+	if err := peer.write.WriteFrame(shimwire.LauncherTurnEnded{ID: "end-2"}); err != nil {
 		t.Fatalf("the connection ended on a request the daemon did not understand: %v", err)
 	}
-	if again := answerOf[shimwire.LauncherStartTaskAnswer](t, peer); again.ID != "ask-3" {
+	if again := answerOf[shimwire.LauncherTurnEndedAnswer](t, peer); again.ID != "end-2" {
 		t.Fatalf("after the request it did not understand the daemon answered %+v", again)
 	}
 }
