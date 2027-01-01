@@ -97,6 +97,7 @@ import {
   type DiffLine,
   endsSomething,
   fieldLabel,
+  lastingWords,
   type Part,
   partsText,
   planCount,
@@ -1098,14 +1099,20 @@ function PlanRowItem({
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
-        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-          Sent, not undone
+        <span
+          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+          data-plan-lasting=""
+        >
+          {lastingWords(row, "done")}
         </span>
       ) : null}
       {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
       {reversal === "kept" ? (
-        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-          {row.class === "send" ? "Sent, not undone" : "Not undone"}
+        <span
+          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+          data-plan-lasting=""
+        >
+          {lastingWords(row, "kept")}
         </span>
       ) : null}
       {reversal === "part" ? (
@@ -1202,7 +1209,11 @@ function PlanRowItem({
         </div>
         {newIssue || !reviewing || (chips.length === 0 && !warned) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
-            {warned ? <span className={LASTING_CHIP}>Cannot be undone</span> : null}
+            {warned ? (
+              <span className={LASTING_CHIP} data-plan-lasting="">
+                {lastingWords(row, "waiting")}
+              </span>
+            ) : null}
             {chips.map((change) => (
               <Chip change={change} key={`${change.field}:${partsText(change.after)}`} />
             ))}
