@@ -302,7 +302,10 @@ envoy_bun_test_parts(
     candidates = _TEST_SUPPORT,
     data = _TEST_DATA,
     parts = [
-        (name, "the bytes the real reader takes from a longer input, counted exactly stdin %s from /dev/zero " % path)
+        (
+            name,
+            "the bytes the real reader takes from a longer input, counted exactly stdin %s from /dev/zero " % path,
+        )
         for name, path in [
             ("dash", "-"),
             ("dev_stdin", "/dev/stdin"),
