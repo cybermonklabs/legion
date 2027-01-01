@@ -1187,8 +1187,8 @@ go_test(
 
 go_test(
     name = "dispatch_test",
-    size = "medium",  # keep
-    timeout = "moderate",  # keep
+    size = "large",  # keep
+    timeout = "eternal",  # keep
     srcs = glob(
         ["*_test.go"],
         exclude = ["abort_bound_test.go"],
@@ -1199,7 +1199,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
-    deadline = 120,  # keep
+    deadline = 1800,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
     env = {
@@ -1212,6 +1212,7 @@ go_test(
     tools = [
         "git",
         "jq",
+        "postgresql",
     ],  # keep
     visibility = [
         "//packages/envoy:__pkg__",
