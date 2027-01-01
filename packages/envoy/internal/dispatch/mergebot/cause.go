@@ -282,6 +282,11 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			for _, target := range f.Targets {
 				if slices.Contains(FailedStatuses, target.Status) {
 					ct := CauseTarget{Label: target.Label, Status: target.Status, Log: target.Log, Unknown: target.UnknownBuildFailure()}
+					for _, m := range members {
+						if slices.ContainsFunc(m.Files, func(file string) bool { return strings.HasPrefix(target.Label, "//"+path.Dir(file)+":") }) {
+							ct.Members = append(ct.Members, m.Number)
+						}
+					}
 					if ct.Unknown == "" && target.Exit >= 128 {
 						ct.Unknown = signalFailure(target.Exit)
 					}
