@@ -291,9 +291,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
-  On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.
-  A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
-  The check prints each such name as left out, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
   It reports identical failures on both schemas as uncovered cases.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
   For a test that fails on both schemas, the comparison keeps every line the test writes: its result lines, the `t.Log`, `t.Error`, `t.Fatal` and `T.Output` lines that start with four spaces, and all panic or timeout output from its first `panic: ` or `fatal error: ` line on.
@@ -312,6 +309,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
   Without PostgreSQL that run refuses each new index whose check needs the previous release's catalog (a non-unique B-tree or other non-hash index without a predicate or expression key); add `--static` to list those as left to the replay instead.
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
+
+- On the candidate-migrated schema, the Release Packages check does not run a previous daemon subtest, one level below a test, that has the name `go test` gives a subtest named `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`.
+  In that name `go test` writes white space as `_` and each other non-printing character as its Go escape.
+  A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
+  The subtest still runs when a subtest of that name ran on the untouched schema, also when the column's own name differs.
+  When a new column's subtest takes an untouched subtest's name that way, as `go test` names subtests for `"launch failures"` and `launch_failures` both `launch_failures`, the comparison refuses.
+  The subtest also runs when its name is an untouched subtest's name followed by `#` and more, since `go test` names later subtests of one name `<name>#01`, `<name>#02` and so on, so a new column's subtest can move an untouched subtest to such a name.
+  When two new columns have one such name, `go test` names the later subtest `<name>#01`, which runs with no untouched result, and the check refuses.
+  A name that holds `/` makes no skip of its own, since the skip pattern matches one element of a subtest name.
+  The check prints each such name as left out, with its columns, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
 
 - A pull request runs the same check before it merges, in the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), and the required `ci` job fails unless each job its merge needs passed.
   For new migrations, `static check` compares the merge with the newest published release it contains, without PostgreSQL, and leaves each index check that needs the previous release's catalog to `replay from the published release`, which runs the release's replay.
