@@ -796,7 +796,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/v2-routes/` holds one empty file for each `/api/v2` route, so a pull request that adds a route shows it as a new file.
   `internal/dispatch/api/testdata/v2-address-faults/` names in the same form the routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
-  A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
+  An `/api/v2` route that goes leaves a file in `internal/dispatch/routes/v2/ended/` that names what took its place, and its address answers `410 API_ROUTE_ENDED` with that name.
+  A test refuses such a file while the route is still served, and where the build does not serve the successor that it names.
+  For both answers, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.

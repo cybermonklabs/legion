@@ -1,0 +1,15 @@
+# The `/api/v2` routes that Dispatch no longer serves
+
+Each other file here is one ended route.
+Its name is the route's escaped method and pattern, such as `GET%20%2Fapi%2Fv2%2Fwords`.
+Its one line says what took the route's place, in one of these forms:
+
+- `GET /api/v2/asks?issue={key}`: the route to use, with the query that it needs.
+
+- `POST /api/v2/answers and PATCH /api/v2/asks/{id}`: several routes, joined by ` and `.
+
+- `for programs: GET /api/internal/going-actions`: a route that only Dispatch's own programs call.
+
+- `none`: no route.
+
+A request at an ended route gets `410 API_ROUTE_ENDED`, whose text names what the line names.
