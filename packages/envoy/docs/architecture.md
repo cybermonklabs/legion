@@ -509,6 +509,7 @@ A request with `read_only` never has that reason, since it hands nothing off.
 A read of a stopped move answers `still_registered` where the route answers its 409 `still_registered`, and `not_found` where the route answers a 404.
 A read of a session says `from_record` where the session has no registration and its known-session record answers for it, as the route does.
 `sessions_roles` also lists, in `unregistered`, each session that runs with no registration, which has no presence record: `GET /v1/sessions` lists the same ones as `unresponsive`.
+Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
 `envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
 At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.
@@ -561,7 +562,7 @@ completes; every row that read removes for lack of evidence reports a lapse too,
 for its local deadline. That deadline bounds the cache, not a session's life: state is computed
 from the record's `UpdatedAt`, and an entry the cache no longer holds is read through to the bucket,
 where a record the bucket does not hold is `gone` and nothing else.
-A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. Any other caller gets the `503` for every such list, which tells it nothing of a session it may not see. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
+A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
 Every `/v1` request with a body must set `Content-Type: application/json` (parameters such as
 `charset=utf-8` are accepted). The listener returns a JSON 415 error otherwise. Webhook routes
 retain their signature and content handling. Every route that reads a body reads it to a limit,
@@ -771,8 +772,9 @@ Its agents lists and its states read answer the field under the same name, and i
 The list, registry read and send authorize the same known-session record snapshot that supplies
 their answer's metadata, delivery capabilities and `last_seen`: the `UpdatedAt` of an entry past
 the gone horizon read with the record, else the record's own `last_seen`, never a heartbeat the
-registry remembers, which can be a later registration's. They read the record and decide what it
-shows in one step (`privateHold.stoppedRecord`), and show that snapshot only to a caller the
+registry remembers, which can be a later registration's. They read the record (`knownRecordOf`)
+and decide what it shows (`privateHold.shownRecord`) from one look at the store's copy
+(`session.KnownSessions.Look`), and show that snapshot only to a caller the
 record's own scope shows it to: where an entry newer than the record decides that the session is
 shown, a record whose scope the caller may not see is answered as no record, so a newer public
 entry shows nothing of an older private registration's record. The list's `dir` and `title`
