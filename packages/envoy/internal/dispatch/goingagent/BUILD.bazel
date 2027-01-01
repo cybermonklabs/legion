@@ -32,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "claim_test.go",
+        "deadline_test.go",
         "ending_test.go",
         "grant_test.go",
         "levels_test.go",

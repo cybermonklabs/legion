@@ -85,12 +85,23 @@ func agentRunBoundsHooks() {
 	hold := parentSetting(runBoundsAgentHoldEnv) == "1"
 	panicking := parentSetting(runBoundsAgentPanicEnv)
 	if keep > 0 || hold || panicking != "" {
-		wrapAgentWireForTest = func(wire goingagent.Wire) goingagent.Wire {
-			return &claimHooks{Wire: wire, keep: keep, hold: hold, panicking: panicking, panics: map[string]bool{}}
-		}
+		shapeAgent(func(agent *goingagent.Agent) {
+			agent.Wire = &claimHooks{Wire: agent.Wire, keep: keep, hold: hold, panicking: panicking, panics: map[string]bool{}}
+		})
 	}
 	if parentSetting(runBoundsLeaksEnv) == "1" {
 		reportLeaksOnSignal(runBoundsAgent)
+	}
+}
+
+// shapeAgent adds shape to what shapeAgentForTest does to the agent its main builds.
+func shapeAgent(shape func(*goingagent.Agent)) {
+	before := shapeAgentForTest
+	shapeAgentForTest = func(agent *goingagent.Agent) {
+		if before != nil {
+			before(agent)
+		}
+		shape(agent)
 	}
 }
 
@@ -134,7 +145,8 @@ func (w *claimHooks) Call(ctx context.Context, request agentwire.CallRequest) (a
 }
 
 // keepForRun keeps keep bytes for as long as the process lives, and with hold starts a goroutine
-// that never ends.
+// that never ends. It writes every byte it keeps, a part on each processor the process has, so the
+// bytes become resident as fast as the process can make them.
 func keepForRun(keep int, hold bool) {
 	if hold {
 		go func() { <-runBoundsHeld }()
@@ -143,9 +155,17 @@ func keepForRun(keep int, hold bool) {
 		return
 	}
 	kept := make([]byte, keep)
-	for i := range kept {
-		kept[i] = byte(i)
+	share := (keep + runtime.GOMAXPROCS(0) - 1) / runtime.GOMAXPROCS(0)
+	var written sync.WaitGroup
+	for start := 0; start < keep; start += share {
+		part := kept[start:min(start+share, keep)]
+		written.Go(func() {
+			for i := range part {
+				part[i] = byte(i)
+			}
+		})
 	}
+	written.Wait()
 	runBoundsKept.Lock()
 	runBoundsKept.runs = append(runBoundsKept.runs, kept)
 	runBoundsKept.Unlock()
@@ -162,10 +182,8 @@ var runBoundsHeld = make(chan struct{})
 func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int, hold bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if delayPath != "" && r.Method == http.MethodGet && r.URL.Path == delayPath {
-			if raw, err := os.ReadFile(delayFile); err == nil {
-				if delay, err := time.ParseDuration(strings.TrimSpace(string(raw))); err == nil {
-					time.Sleep(delay)
-				}
+			if delay, ok := fileDuration(delayFile); ok {
+				time.Sleep(delay)
 			}
 		}
 		if (keep <= 0 && !hold) || r.Method != http.MethodPost || r.URL.Path != "/api/v2/going-runs" {
@@ -178,6 +196,16 @@ func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int, ho
 			keepForRun(keep, hold)
 		}
 	})
+}
+
+// fileDuration is the duration the file at path holds, once the file exists.
+func fileDuration(path string) (time.Duration, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	duration, err := time.ParseDuration(strings.TrimSpace(string(raw)))
+	return duration, err == nil
 }
 
 type statusWriter struct {

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -142,6 +144,86 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	}
 	if !panics["claim a command-bar run"] || !panics["renew the command-bar leases"] {
 		t.Fatalf("the two panics log no line each with the type of its value:\n%s", logged)
+	}
+}
+
+const agentKilledPanicked = "AGENT_KILLED: planning the change panicked"
+
+type panicOnce struct{ fired atomic.Int32 }
+
+func (p *panicOnce) now() {
+	if p.fired.Add(1) == 1 {
+		panic(apitest.PlantedCanary())
+	}
+}
+
+// TestAPanicInARunStopsNoRequest: a route that the server runs for a run panics once, in a read of the
+// planning or in the approved write. The server recovers it and logs it, the run fails with AGENT_KILLED in
+// the words that its planning panicked, the write that panicked leaves nothing behind, and the same
+// server answers the next request and carries out the next run.
+func TestAPanicInARunStopsNoRequest(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"a read", "an approved write"} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			logged, logger := apitest.ServerLog()
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			const words = "The ferry shipped on time."
+			testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{
+				Yes:   []string{"instructs", "touch:body"},
+				Picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
+			})
+			deps, plant := api.ServerDepsForTest(w.Server), new(panicOnce)
+			deps.Logger, deps.ChangeWriter = logger, apitest.ScriptedTitles(`{"body":"`+words+`"}`)
+			switch at {
+			case "a read":
+				reads := *api.ServerAgentReadsForTest(w.Server)
+				*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+					plant.now()
+					reads.ServeHTTP(out, r)
+				})
+			case "an approved write":
+				writes := testserver.GoingWritesOf(w.Server)
+				routes := writes.Handler()
+				writes.Put(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+					routes.ServeHTTP(out, r.WithContext(store.WithBeforeCommit(r.Context(), func(context.Context, pgx.Tx) error {
+						plant.now()
+						return nil
+					})))
+				}))
+			}
+			testserver.RunPlanner(t, w.Server)
+			comments := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, w.Db, `select count(*) from comments where issue_key = $1 and body = $2 and deleted_at is null`, issue, words)
+			}
+			ask := func(approved bool) string {
+				t.Helper()
+				path := w.Ask(t, going.GoingRunInputForTest{Words: "comment on " + issue + " that the ferry shipped on time", Line: "do"})
+				if approved {
+					w.Approve(t, path)
+				}
+				return path
+			}
+			failed := w.Reaches(t, ask(at == "an approved write"), "failed")
+			var stopped string
+			if failed.StopReason != nil {
+				stopped = *failed.StopReason
+			}
+			if stopped != agentKilledPanicked || plant.fired.Load() != 1 || comments() != 0 {
+				t.Fatalf("after %s panicked the run stops with %q, the planted panic ran %d times and %d comments stand; want %q, once and none",
+					at, stopped, plant.fired.Load(), comments(), agentKilledPanicked)
+			}
+			if !strings.Contains(logged.String(), `msg="dispatch: command-bar call panicked"`) {
+				t.Errorf("the server logged no recovered panic of the call:\n%s", logged.String())
+			}
+			apitest.RequireCommandStatus(t, "read "+issue+" after the panic", apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+issue, nil, ""), http.StatusOK)
+			w.RequireRowsDone(t, w.Reaches(t, ask(true), "done"), 1)
+			if made := comments(); made != 1 {
+				t.Fatalf("the next run after the panic made %d comments, want one", made)
+			}
+		})
 	}
 }
 
