@@ -160,7 +160,7 @@ func TestCommandBarWritesAnApprovedChangeOnceTheApproversMembershipIsConfirmedAg
 	}
 }
 
-func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfirmedInsideItsLastTry(t *testing.T) {
+func TestCommandBarFailsAChangeWhenTheApproversMembershipCannotBeConfirmedInsideItsLastTry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range approverStarts {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,7 +173,7 @@ func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfir
 			answers := w.RecordWrites()
 			w.PlannerCarriesOut(t, lastTryAtOnce)
 			refused := "503 " + apicode.SigninUnavailable.Name()
-			w.RequireStillApproved(t, path, before, refused)
+			w.RequireSignInFailed(t, path, before, refused)
 			if told := answers(); len(told) != agentwire.RowTries || slices.ContainsFunc(told, func(answer string) bool { return answer != refused }) {
 				t.Fatalf("the route answered %q, want %s on each of the three tries", told, refused)
 			}
@@ -385,7 +385,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	}
 }
 
-func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed(t *testing.T) {
+func TestCommandBarFailsAChangeWhileTheApproversSignInCannotBeConfirmed(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
@@ -393,7 +393,7 @@ func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed
 	before := w.Issues(t)
 	w.AnswerWritesTo(issue, apicode.SigninUnavailable, "the sign-in could not be confirmed")
 	w.PlannerCarriesOut(t, lastTryAtOnce)
-	w.RequireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
+	w.RequireSignInFailed(t, path, before, apicode.SigninUnavailable.Name())
 }
 
 func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *testing.T) {

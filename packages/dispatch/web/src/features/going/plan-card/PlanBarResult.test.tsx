@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
-import { realClock } from "../../../__tests__/fake-clock";
+import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
+  ASKED,
   type Bar,
   flush,
   give,
@@ -16,6 +17,7 @@ import {
   runOf,
   runView,
   startRun,
+  writes,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
 import type { ChangeRun, PlanRow, UndoAnswer } from "./run-api";
@@ -389,6 +391,62 @@ test("a run that fails after approval says why under what it made", async () => 
     expect(runView().textContent).toContain(
       "Dispatch's agent stopped while it worked on this run."
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+const SIGN_IN_UNCONFIRMED =
+  "Dispatch could not confirm your sign-in, so it did not make this change. Ask for it again in a minute.";
+
+async function failedAfter(
+  bar: Bar,
+  rows: readonly PlanRow[],
+  plan: "approved" | "done"
+): Promise<void> {
+  await startRun(bar);
+  bar.runs.set("run-1", {
+    ...runOf(bar, "run-1"),
+    plan: changePlan(rows, { state: plan }),
+    state: "failed",
+    stop_reason: "CALL_FAILED: the agent could not finish this run",
+  });
+  await give(bar, "run-1", "end", { offers: [], state: "failed" });
+}
+
+test("a run that failed before an approved change was made offers Continue, which continues the run", async () => {
+  const bar = openBar();
+  try {
+    await failedAfter(
+      bar,
+      [
+        { ...planRow(0), reason: SIGN_IN_UNCONFIRMED, state: "failed", tries: 3 },
+        { ...planRow(1, { issue: "DEMO-16", item: "DEMO-16" }), state: "approved" },
+      ],
+      "approved"
+    );
+    expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("failed");
+    expect(planRowElement(0).textContent).toContain(SIGN_IN_UNCONFIRMED);
+    expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("not-done");
+    const before = writes(bar, "POST", "/api/v2/going-runs").length;
+    await act(async () => within(runView()).getByRole("button", { name: "Continue" }).click());
+    await flush();
+    await tick(300, 50);
+    const sent = writes(bar, "POST", "/api/v2/going-runs");
+    expect(sent).toHaveLength(before + 1);
+    expect(sent.at(-1)).toEqual(expect.objectContaining({ continues: "run-1", words: ASKED }));
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run that failed after it made every approved change offers no Continue", async () => {
+  const bar = openBar();
+  try {
+    await failedAfter(bar, twoDone, "done");
+    expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("done");
+    expect(within(runView()).queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(within(runView()).queryByRole("button", { name: "Try again" })).toBeNull();
   } finally {
     bar.restore();
   }

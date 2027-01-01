@@ -224,6 +224,8 @@ var GoingRowPartsForTest = goingRowParts
 
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
+const GoingRowSignInWordsForTest = goingRowSignInWords
+
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords

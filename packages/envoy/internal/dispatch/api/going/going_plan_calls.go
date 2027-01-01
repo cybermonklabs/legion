@@ -475,7 +475,7 @@ func (a *AgentListener) carryOutCall(
 			}
 		}
 		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, goingRowWordsLost)}
-		if _, err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
+		if _, err := a.finishGoingCall(ctx, request, landing, "skipped", false); err != nil {
 			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
@@ -580,7 +580,7 @@ func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire
 }
 
 func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	kept, err := a.finishGoingCall(ctx, request, landing, state)
+	kept, err := a.finishGoingCall(ctx, request, landing, state, false)
 	if err != nil {
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}

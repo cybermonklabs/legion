@@ -51,7 +51,8 @@ func TestTheLastTryGivesEachChangeItsRetriesAndItsFinalCall(t *testing.T) {
 func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
-	path := w.ApproveAll(t, "close both", testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work"))
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work")}
+	path := w.ApproveAll(t, "close both", keys...)
 	before := w.Issues(t)
 	w.LapseMembershipInWrites(t, 1000)
 	w.PlannerCarriesOut(t, lastTryAtOnce)
@@ -69,8 +70,26 @@ func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T)
 		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tries); err != nil {
 		t.Fatal(err)
 	}
-	if rows := w.StoredRowStates(t, path); !slices.Equal(rows, []string{"approved", "approved"}) || !slices.Equal(tries, []int32{agentwire.RowTries, 0}) {
-		t.Fatalf("the changes are %v after %v tries, want both approved, so the plan says neither was made, after three tries of change 1 and none of change 2", rows, tries)
+	plan := w.ReadPlan(t, path)
+	if rows := []string{plan.Rows[0].State, plan.Rows[1].State}; !slices.Equal(rows, []string{"failed", "approved"}) || plan.Rows[0].Reason != going.GoingRowSignInWordsForTest || !slices.Equal(tries, []int32{agentwire.RowTries, 0}) {
+		t.Fatalf("the changes are %v (change 1 %q) after %v tries, want change 1 failed %q after its three tries, and change 2 approved and not tried, so the plan says it was not made",
+			rows, plan.Rows[0].Reason, tries, going.GoingRowSignInWordsForTest)
+	}
+	apitest.SeedExec(t, w.Db, "let the sign-in be confirmed again", `drop trigger lapse_confirmation on issues`)
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "close both", Continues: apitest.RunIDOf(path)}, "")
+	apitest.RequireCommandStatus(t, "Continue", res, http.StatusCreated)
+	next := apitest.CommandBarRuns + "/" + apitest.DecodeBody[struct{ ID string }](t, res).ID
+	w.PlannerCarriesOut(t, time.Hour)
+	w.Unchanged(t, before)
+	carried := w.ReadPlan(t, next)
+	if carried.State != "waiting" || len(carried.Rows) != 1 {
+		t.Fatalf("the Continue's plan is %s with %d rows, want change 2 alone, waiting for its person", carried.State, len(carried.Rows))
+	}
+	apitest.RequireCommandStatus(t, "approve the carried change", w.Review(t, next, carried, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	w.RequireClosedOnce(t, next, keys[1])
+	if first := before[slices.IndexFunc(before, func(issue apitest.CommandIssue) bool { return issue.Key == keys[0] })]; !slices.Contains(w.Issues(t), first) {
+		t.Fatalf("the Continue changed %s, whose change failed and is not carried", keys[0])
 	}
 }
 

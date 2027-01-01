@@ -358,19 +358,26 @@ func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string,
 }
 
 func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	if refusal.HasCode(apicode.AgentSignInUnavailable) {
+		kept, stopped := a.keepFailedAs(run, request, apicode.SigninUnavailable, goingRowSignInWords, refusal)
+		if stopped == nil {
+			stopped = refusal
+		}
+		return kept, stopped
+	}
 	code, told := try.refusal()
 	return a.keepFailedAs(run, request, code, told, refusal)
 }
 
 func (a *AgentListener) keepFailedAs(run context.Context, request agentwire.CallRequest, code apicode.Code, told string, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	if refusal.Code != apicode.AgentCallFailed.FrameName() || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
+	if !passingRefusal(refusal) || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
 		return agentwire.CallAnswer{}, refusal
 	}
 	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
 	defer done()
 	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
 		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}}
-	kept, err := a.finishGoingCall(storing, request, landing, "failed")
+	kept, err := a.finishGoingCall(storing, request, landing, "failed", true)
 	if err != nil {
 		var stopped *apirefusal.AgentRefusal
 		if errors.As(err, &stopped) {

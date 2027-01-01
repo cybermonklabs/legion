@@ -59,6 +59,7 @@ const (
 	goingRowRefusedWords    = "Dispatch refused this change."
 	goingRowWordsLost       = "This change was not made: its words came from something you could no longer see."
 	goingRowUnwrittenWords  = "Dispatch failed while it wrote this change, and did not make it."
+	goingRowSignInWords     = "Dispatch could not confirm your sign-in, so it did not make this change. Ask for it again in a minute."
 	goingRowMovedWords      = "It changed after you approved this change, so Dispatch did not make it."
 	goingDocumentMovedWords = "The document changed after this plan was made, so nothing was changed in it. Ask again to plan it on the new text."
 	GoingKeptRefusedWords   = "kept; Dispatch refused to reverse it"

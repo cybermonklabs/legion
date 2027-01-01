@@ -101,10 +101,10 @@ func (c pausesUpTo) Sleep(ctx context.Context, d time.Duration) error {
 	return c.Clock.Sleep(ctx, min(d, c.pause))
 }
 
-func (w CommandWitness) RequireStillApproved(t *testing.T, path string, before []apitest.CommandIssue, refusal string) {
+func (w CommandWitness) RequireSignInFailed(t *testing.T, path string, before []apitest.CommandIssue, refusal string) {
 	t.Helper()
-	if row := w.ReadPlan(t, path).Rows[0]; row.State != "approved" {
-		t.Fatalf("after %s the change is %s %q, want it approved for another try", refusal, row.State, row.Reason)
+	if row := w.ReadPlan(t, path).Rows[0]; row.State != "failed" || row.Reason != going.GoingRowSignInWordsForTest {
+		t.Fatalf("after %s on each try the change is %s %q, want it failed %q", refusal, row.State, row.Reason, going.GoingRowSignInWordsForTest)
 	}
 	w.Unchanged(t, before)
 }
