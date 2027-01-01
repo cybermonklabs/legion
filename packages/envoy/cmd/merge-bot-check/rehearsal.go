@@ -199,15 +199,18 @@ func rehearsalJobsKey(id int64, attempt int) string {
 }
 
 const (
-	rehearsalRepoKey     = "github repo"
-	rehearsalLogKey      = "log"
-	rehearsalPoliciesKey = "alert policies"
-	rehearsalChannelsKey = "alert channels"
+	rehearsalRepoKey       = "github repo"
+	rehearsalLogKey        = "log"
+	rehearsalPoliciesKey   = "alert policies"
+	rehearsalChannelsKey   = "alert channels"
+	rehearsalAlertsKey     = "alerts"
+	rehearsalDeliveriesKey = "notification events"
 )
 
 var (
 	rehearsalDispatchKeys = regexp.MustCompile(`^dispatch (groups|staging|journal) (\d{4}-\d{2}-\d{2})$`)
 	rehearsalCommentsKeys = regexp.MustCompile(`^dispatch comments ([A-Za-z][A-Za-z0-9]*-\d+)$`)
+	rehearsalPullKeys     = regexp.MustCompile(`^github pull (\d+)$`)
 )
 
 // A GitHub route: the read a key names. A list route walks GitHub's pages; a trimmed route keeps
