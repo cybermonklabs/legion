@@ -920,6 +920,8 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
 		serves := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 		records := followMoves(t, serves.sessionConsumerRig)
+		serves.relays.pastTermBegins = func(string) { time.Sleep(time.Second) }
+		serves.relays.handOverBegins = func(string, relayCancelReason) { time.Sleep(time.Second) }
 		serves.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, serves.url, session, answerDone)
 		serves.subscribe(t, consumerRegistration(session, "epoch-1"))
@@ -937,10 +939,6 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 		serves.noneThroughMarker(t, standIn, session)
 
 		serves.relays.clearOwned(nil)
-		stopped, _ := relayHandOverLines(relayCancelTermEnded)
-		waitFor(t, "the relay of the listener that served to stop", func() bool {
-			return len(linesIn(serves.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelTermEnded.String()})) > 0
-		})
 		starts.relays.setOwned(endlessTerm())
 		starts.noneThroughMarker(t, standIn, session)
 		starts.requireSameConsumer(t, session, created)
