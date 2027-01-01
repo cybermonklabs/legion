@@ -25,15 +25,9 @@ mb_put() {
 
 mb_manifest() {
 	local manifest="$out/run-manifest.json"
-	if [[ -z ${PROOF_POD_NAME:-} || -z ${PROOF_POD_UID:-} || -z ${PROOF_JOB_UID:-} ]]; then
-		echo "merge-bot: the command has incomplete pod identity" >&2
-		exit 2
-	fi
 	jq -n --arg commit "$MB_COMMIT" --arg targets "$(cat "$out/targets.sha256")" --slurpfile objects "$out/objects.jsonl" \
-		--arg pod "$PROOF_POD_NAME" --arg pod_uid "$PROOF_POD_UID" --arg job_uid "$PROOF_JOB_UID" \
-		'{commit: $commit, targets_sha256: $targets, pod: $pod, pod_uid: $pod_uid, job_uid: $job_uid, objects: $objects}' >"$manifest"
+		'{commit: $commit, targets_sha256: $targets, objects: $objects}' >"$manifest"
 	mb_put run-manifest.json "$manifest"
-	sha256sum "$manifest" | cut -d' ' -f1 >"$RUNNER_TEMP/legion-remote-test-manifest.sha256"
 }
 
 mb_check_checkout() {
