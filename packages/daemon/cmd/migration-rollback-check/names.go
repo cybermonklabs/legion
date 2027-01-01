@@ -57,7 +57,7 @@ func relationKind(object pgquery.ObjectType) nameKind {
 // of each relation and type that the previous release's migrations leave in public (previousNames).
 // public and indexes hold what is in public after the new migrations before, as publicNames follows
 // them: the kinds of each relation and type, and the table of each index that a CREATE INDEX made, by
-// the schema and the name of the index. A name that a new migration drops, renames or moves away so
+// the schema and the name of the index. A name that a new migration drops, renames or moves away
 // leaves the names that it can take, and a name that one creates joins none.
 type releaseNames struct {
 	previous, public map[string]nameKind
@@ -254,11 +254,15 @@ func createdRelations(node *pgquery.Node, temporary map[string]nameKind) []creat
 
 // previousNames are the names of the relations and types that the store migrations of the previous
 // release, by path, leave in public, with their kinds and indexes (releaseNames), read in the order
-// Migrate applies them: each
-// that a statement creates, or renames or moves a relation or type to, with no schema or in public,
-// and that no later statement drops, renames or moves away. A temporary relation is in pg_temp until
-// a DISCARD TEMP or DISCARD ALL of its migration ends it, or the migration's session ends with
-// DISCARD ALL. A DO block or a function body can create one that the check cannot read.
+// Migrate applies them: each that a statement names as what it creates, a table, view, sequence, type
+// or domain or the index of a CREATE INDEX, or as what it renames or moves a relation or type to, with
+// no schema or in public, and that no later statement drops, renames or moves away. They leave out
+// what a statement creates besides what it names: the index of a PRIMARY KEY, UNIQUE or EXCLUDE
+// constraint, also a named one, and the sequence of a serial or identity column, also one that
+// SEQUENCE NAME names; and an index that CREATE INDEX creates with no name. So a new statement with
+// no schema that takes one of those names passes. A temporary relation is in pg_temp until a DISCARD
+// TEMP or DISCARD ALL of its migration ends it, or the migration's session ends with DISCARD ALL. A
+// DO block or a function body can create one that the check cannot read.
 func previousNames(files map[string]string) (releaseNames, error) {
 	names := make(map[string]nameKind)
 	indexes := make(map[[2]string]string)
