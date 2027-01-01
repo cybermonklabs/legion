@@ -20,9 +20,17 @@ func TestARouteFollowsTheCasesUnlessAFolderHasAFileForIt(t *testing.T) {
 			t.Errorf("%s follows the cases: %t, want %t", route, !want, want)
 		}
 	}
+	for route := range going {
+		if FollowsTheCases(route) {
+			t.Errorf("%s has a file in going/ and follows the cases", route)
+		}
+	}
 	for route, lines := range RefusalFaults() {
 		if !strings.Contains(route, " /api/v2") || len(lines) == 0 {
 			t.Errorf("the file of %q holds the lines %q, want a route of /api/v2 and a line at least", route, lines)
+		}
+		if FollowsTheCases(route) {
+			t.Errorf("%s has a file in refusalfaults/ and follows the cases", route)
 		}
 	}
 
