@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -46,6 +47,12 @@ const (
 	CICopiesSubjects    = cievidence.CopiesSubjects
 	CIReceiptsStream    = cievidence.ReceiptsStream
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
+	// ControllerFeedReceiptsStream holds a receipt after the controller's host writes a feed.
+	ControllerFeedReceiptsStream = "ENVOY_CONTROLLER_FEED_RECEIPTS"
+	// ControllerFeedReceiptPrefix begins the subjects keyed by each accepted feed.
+	ControllerFeedReceiptPrefix = "envoy.controller-feed.receipt."
+	// ControllerFeedReceiptSubjects is the receipt stream's full subject family.
+	ControllerFeedReceiptSubjects = ControllerFeedReceiptPrefix + ">"
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
 	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
 	MergeStateBucket = "envoy_merge_state"
@@ -58,6 +65,11 @@ const (
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
 	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
+	// MarkedExpirySubject is a listener's marked expiry notice of a parked role copy, a second
+	// subject of KeptNoticesStream outside the ordinary notification stream.
+	MarkedExpirySubject = "envoy.dispatch.marked-expiry.v1"
+	// MarkedExpiryDurable is the sole consumer of marked expiry notices, on KeptNoticesStream.
+	MarkedExpiryDurable = "dispatch-marked-expiries"
 )
 
 // RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
@@ -291,6 +303,22 @@ func Declared() []Store {
 		},
 		intake[0],
 		intake[1],
+		{
+			Stream: &nats.StreamConfig{
+				Name:              ControllerFeedReceiptsStream,
+				Subjects:          []string{ControllerFeedReceiptSubjects},
+				Storage:           nats.FileStorage,
+				Replicas:          3,
+				Retention:         nats.LimitsPolicy,
+				Discard:           nats.DiscardNew,
+				MaxAge:            contracts.DeliveryDuplicateWindow,
+				MaxMsgsPerSubject: 1,
+				MaxBytes:          controllerFeedReceiptsMaxBytes,
+			},
+			Source: "dispatch://INFRA-9487/artifact/spec@v20; the byte limit is controllerFeedReceiptsLimit's",
+			Limit:  controllerFeedReceiptsLimit(),
+		},
+		keptNotices(),
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   MergeStateBucket,

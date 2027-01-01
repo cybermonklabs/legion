@@ -59,11 +59,13 @@ func TestEachStreamOfTheReadServicesGrantHasItsServers(t *testing.T) {
 	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_session_records"}, onNativeServers(t, streams))
 }
 
-func TestTheKeptNoticesStandBesideTheLog(t *testing.T) {
+func TestTheNewStoresStandBesideTheLog(t *testing.T) {
 	t.Parallel()
-	servers, err := topology.ServersOf("ENVOY_KEPT_NOTICES")
-	require.NoError(t, err)
-	require.Equal(t, topology.LogServers, servers)
+	for _, stream := range []string{topology.ControllerFeedReceiptsStream, topology.KeptNoticesStream} {
+		servers, err := topology.ServersOf(stream)
+		require.NoError(t, err, stream)
+		require.Equal(t, topology.LogServers, servers, stream)
+	}
 }
 
 func TestEachStreamThatFanoutReadsHasItsServers(t *testing.T) {
