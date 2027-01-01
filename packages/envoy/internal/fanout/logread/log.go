@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -39,6 +38,7 @@ type Option func(*options) error
 type options struct {
 	window int
 	note   func(unanswered.Note)
+	dial   bus.DefiniteDial
 }
 
 // WithWindow limits one reader to between one and DefaultWindow messages read ahead.
@@ -58,6 +58,14 @@ func WithNotes(note func(unanswered.Note)) Option {
 	return func(o *options) error { o.note = note; return nil }
 }
 
+// WithDial lets a refusal end the reading: each request that goes unanswered on the reader's connection
+// goes out again on a connection of its own that dial opens (bus.DefiniteOn), and so does a probe of a
+// pull whose heartbeat is missing. Without it the reader asks again on its own connection alone, and no
+// refusal ends the reading.
+func WithDial(dial bus.DefiniteDial) Option {
+	return func(o *options) error { o.dial = dial; return nil }
+}
+
 // Info is the leader's log identity, settings, bounds and clock at one read.
 type Info struct {
 	LogID       string
@@ -66,7 +74,8 @@ type Info struct {
 	Config      jetstream.StreamConfig
 }
 
-// Open owns an ephemeral reading from from, inclusive; CheckSettings is separate.
+// Open owns an ephemeral reading from from, inclusive; CheckSettings is separate. Where it fails after a
+// create of the reader's consumer that may have made it, it deletes that consumer before it returns.
 func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint64, opts ...Option) (*Reader, error) {
 	if from == 0 {
 		return nil, errors.New("log read start must be greater than zero")
@@ -77,7 +86,7 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 			return nil, err
 		}
 	}
-	r := &Reader{js: js, stream: stream, next: from, window: cfg.window, wait: unanswered.Wait{What: "log", Note: cfg.note}}
+	r := &Reader{js: js, dial: cfg.dial, stream: stream, next: from, window: cfg.window, wait: unanswered.Wait{What: "log", Note: cfg.note}}
 	info, err := r.Info(ctx)
 	if err != nil {
 		return nil, err
@@ -86,6 +95,11 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	if err := r.createConsumer(ctx); err != nil {
 		r.cancel()
+		if r.naming != "" {
+			if deleteErr := r.deleteConsumer(r.naming); deleteErr != nil {
+				err = errors.Join(err, fmt.Errorf("delete consumer %s of %s: %w", r.naming, r.stream, deleteErr))
+			}
+		}
 		return nil, err
 	}
 	return r, nil
@@ -201,7 +215,6 @@ func (r *Reader) read(ctx context.Context) (route.Message, error) {
 		}
 		if r.batch == nil {
 			fetchCtx, cancel := context.WithCancel(r.ctx)
-			r.beforePull = r.js.Conn().LastError()
 			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second), jetstream.FetchMaxBytes(pullBatchBytes))
 			if err != nil {
 				cancel()
@@ -224,8 +237,10 @@ func (r *Reader) read(ctx context.Context) (route.Message, error) {
 					r.wait.End()
 					continue
 				}
-				if refused := r.missingRight(r.beforePull, r.api("CONSUMER.MSG.NEXT."+r.stream+"."+r.consumer)); refused != nil {
-					err = refused
+				if errors.Is(err, jetstream.ErrNoHeartbeat) {
+					if refused := r.probe(ctx); refused != nil {
+						err = refused
+					}
 				}
 				r.leaveConsumer()
 				return route.Message{}, err
@@ -255,44 +270,57 @@ func (r *Reader) Close() error {
 		defer r.mu.Unlock()
 		r.endBatch()
 		r.pending = route.Message{}
-		if r.handle != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), r.js.Options().DefaultTimeout)
-			defer cancel()
-			r.closeErr = r.js.DeleteConsumer(ctx, r.stream, r.consumer)
-			if errors.Is(r.closeErr, jetstream.ErrConsumerNotFound) {
-				r.closeErr = nil
-			}
+		switch {
+		case r.handle != nil:
+			r.closeErr = r.deleteConsumer(r.consumer)
+		case r.naming != "":
+			r.closeErr = r.deleteConsumer(r.naming)
 		}
 	})
 	return r.closeErr
 }
 
+func (r *Reader) deleteConsumer(name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), r.js.Options().DefaultTimeout)
+	defer cancel()
+	if err := r.js.DeleteConsumer(ctx, r.stream, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return err
+	}
+	return nil
+}
+
 // Info reads the log's identity, bounds and settings at its leader.
 func (r *Reader) Info(ctx context.Context) (Info, error) {
-	stream, err := ask(ctx, r, func(ctx context.Context) (jetstream.Stream, error) {
-		return r.js.Stream(ctx, r.stream)
-	}, func(ctx context.Context, conn *nats.Conn) (jetstream.Stream, error) {
-		js, err := r.jetStreamOn(conn)
-		if err != nil {
-			return nil, err
+	return askFor(ctx, r, r.api("STREAM.INFO."+r.stream), nil, func(reply *nats.Msg) (Info, error) {
+		var response struct {
+			Error *jetstream.APIError `json:"error"`
+			*jetstream.StreamInfo
 		}
-		return js.Stream(ctx, r.stream)
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return Info{}, err
+		}
+		if response.Error != nil {
+			if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
+				return Info{}, jetstream.ErrStreamNotFound
+			}
+			return Info{}, response.Error
+		}
+		info := response.StreamInfo
+		if info == nil {
+			return Info{}, jetstream.ErrInvalidJetStreamResponse
+		}
+		if info.Config.Name != r.stream {
+			return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
+		}
+		id := info.Config.Metadata[bus.StreamIDMetadataKey]
+		if id == "" {
+			return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
+		}
+		return Info{
+			LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq,
+			At: info.TimeStamp, Config: info.Config,
+		}, nil
 	})
-	if err != nil {
-		return Info{}, err
-	}
-	info := stream.CachedInfo()
-	if info.Config.Name != r.stream {
-		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
-	}
-	id := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if id == "" {
-		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
-	}
-	return Info{
-		LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq,
-		At: info.TimeStamp, Config: info.Config,
-	}, nil
 }
 
 // Get reads an exact log message at the leader, never with a direct get.
@@ -319,7 +347,6 @@ var (
 	errDeliveryOrder  = errors.New("delivery out of order")
 	errStoredHeader   = errors.New("unreadable stored header")
 	errChangedMessage = errors.New("the log's leader holds another message under the number of a delivered one")
-	errMadeAside      = errors.New("the consumer was made on a connection of its own, which closed")
 )
 
 var endings = []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed, errStoredHeader}
@@ -333,61 +360,60 @@ func oneOf(err error, of []error) bool {
 	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
 }
 
-// ask sends request within the client's limit. Where it goes unanswered and the connection reported the
-// server's refusal of a publish while it waited, the refusal may be its own: the server names the
-// refused subject alone, and other senders share the connection, so the refusal can be another send's,
-// or another refusal can have taken its place as the connection's last error. Only again, the same
-// request on a connection of its own (bus.DefiniteOn), says: its answer is the request's answer, and its
-// refusal is the request's own, which ends the reading. Any other outcome of again leaves the request
-// unanswered, and the reader asks again on its own connection. A refusal of the connection's inbox ends
-// the reading, since no answer to any request can come back.
+// ask sends request within the client's limit. The reader's connection, which other senders share, keeps
+// one last error, and a refusal there names a subject alone, so the reader hears no refusal on it. Where
+// request goes unanswered and the reader has a dial, again sends the same request as the one publish of a
+// connection of its own (bus.DefiniteOn), and its outcome is the request's: an answer, a JetStream error, or
+// a refusal (bus.ErrPublishDenied, or the refusal of again's reply subscription), which ends the reading.
+// Where again answers nothing too, the request stays unanswered, and the reader asks again.
 func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn) (T, error)) (T, error) {
-	conn := r.js.Conn()
-	before := conn.LastError()
 	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
-	if !unanswered.Is(err) {
+	if r.dial == nil || !unanswered.Is(err) {
 		return answer, err
-	}
-	last := conn.LastError()
-	if last == before || !errors.Is(last, nats.ErrPermissionViolation) {
-		return answer, err
-	}
-	if r.inboxRefused(last) {
-		return answer, last
 	}
 	definiteCtx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
 	defer cancel()
-	definite, definiteErr := bus.DefiniteOn(definiteCtx, bus.DialLike(conn), again)
-	if definiteErr == nil || errors.Is(definiteErr, bus.ErrPublishDenied) {
-		return definite, definiteErr
+	definite, definiteErr := bus.DefiniteOn(definiteCtx, r.dial, again)
+	if errors.Is(definiteErr, bus.ErrNoDefiniteAnswer) {
+		return answer, err
 	}
-	return answer, err
+	return definite, definiteErr
 }
 
-// missingRight is the refusal of the reader's pull, or of the connection's inbox, that came in since
-// before. The pull's subject names the reader's own consumer, which no other sender pulls from, and
-// each earlier pull of it was answered, since a batch that ends in an error leaves the consumer: so a
-// refusal of that subject is the reader's own.
-func (r *Reader) missingRight(before error, subject string) error {
-	last := r.js.Conn().LastError()
-	if last == before || !errors.Is(last, nats.ErrPermissionViolation) {
+func askFor[T any](ctx context.Context, r *Reader, subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
+	return ask(ctx, r, func(ctx context.Context) (T, error) {
+		reply, err := r.js.Conn().RequestWithContext(ctx, subject, data)
+		if err != nil {
+			var none T
+			return none, err
+		}
+		return parse(reply)
+	}, func(ctx context.Context, conn *nats.Conn) (T, error) {
+		reply, err := bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: data})
+		if err != nil {
+			var none T
+			return none, err
+		}
+		return parse(reply)
+	})
+}
+
+func (r *Reader) probe(ctx context.Context) error {
+	if r.dial == nil {
 		return nil
 	}
-	if refused, sent := bus.RefusedPublishSubject(last); sent && refused == subject || r.inboxRefused(last) {
-		return last
+	probeCtx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
+	defer cancel()
+	_, err := bus.DefiniteOn(probeCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: []byte(`{"batch":1,"no_wait":true}`)})
+	})
+	if errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, bus.ErrNoDefiniteAnswer) {
+		return err
 	}
 	return nil
 }
 
-func (r *Reader) inboxRefused(last error) bool {
-	inbox := strings.TrimSuffix(r.js.Conn().Opts.InboxPrefix, ".")
-	if inbox == "" {
-		inbox = strings.TrimSuffix(nats.InboxPrefix, ".")
-	}
-	return strings.Contains(last.Error(), `Subscription to "`+inbox)
-}
-
-func (r *Reader) apiPrefix() string {
+func (r *Reader) api(request string) string {
 	opts := r.js.Options()
 	prefix := strings.TrimSuffix(opts.APIPrefix, ".")
 	if prefix == "" {
@@ -396,21 +422,9 @@ func (r *Reader) apiPrefix() string {
 			prefix = "$JS." + opts.Domain + ".API"
 		}
 	}
-	return prefix
+	return prefix + "." + request
 }
 
-func (r *Reader) api(request string) string {
-	return r.apiPrefix() + "." + request
-}
-
-// jetStreamOn is the reader's JetStream API on conn, a connection of a definite answer.
-func (r *Reader) jetStreamOn(conn *nats.Conn) (jetstream.JetStream, error) {
-	return jetstream.NewWithAPIPrefix(conn, r.apiPrefix())
-}
-
-// createConsumer makes the reader's consumer. A making that went unanswered on the reader's connection
-// and was then made on a connection of its own (ask) keeps its name, so the next making asks for the
-// same consumer on the reader's connection, and the server answers with the one it made.
 func (r *Reader) createConsumer(ctx context.Context) error {
 	if r.naming == "" {
 		r.naming = nuid.Next()
@@ -423,32 +437,82 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 		Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
 		MaxWaiting: 1, MaxRequestBatch: r.window,
 	}
-	var madeAside atomic.Bool
-	handle, err := ask(ctx, r, func(ctx context.Context) (jetstream.Consumer, error) {
-		return r.js.CreateConsumer(ctx, r.stream, config)
-	}, func(ctx context.Context, conn *nats.Conn) (jetstream.Consumer, error) {
-		js, err := r.jetStreamOn(conn)
+	body, err := json.Marshal(struct {
+		Stream string                   `json:"stream_name"`
+		Config jetstream.ConsumerConfig `json:"config"`
+		Action string                   `json:"action"`
+	}{r.stream, config, "create"})
+	if err != nil {
+		return err
+	}
+	create := func(ctx context.Context) (jetstream.Consumer, error) {
+		handle, err := r.js.CreateConsumer(ctx, r.stream, config)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := js.CreateConsumer(ctx, r.stream, config); err != nil {
+		if err := r.madeAs(handle.CachedInfo(), name); err != nil {
 			return nil, err
 		}
-		madeAside.Store(true)
-		return nil, errMadeAside
+		return handle, nil
+	}
+	handle, err := ask(ctx, r, create, func(ctx context.Context, conn *nats.Conn) (jetstream.Consumer, error) {
+		reply, err := bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.CREATE." + r.stream + "." + name), Data: body})
+		if err != nil {
+			return nil, err
+		}
+		info, err := consumerMade(reply)
+		if err != nil {
+			return nil, err
+		}
+		return nil, r.madeAs(info, name)
 	})
-	if err == nil || !madeAside.Load() {
+	if err == nil && handle == nil {
+		handle, err = unanswered.Ask(ctx, r.js.Options().DefaultTimeout, create)
+	}
+	if settled(err) {
 		r.naming = ""
 	}
 	if err != nil {
 		return err
 	}
-	if made := handle.CachedInfo(); made.Stream != r.stream || made.Name != name {
-		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
-	}
 	r.handle, r.consumer = handle, name
 	r.deliverySeq = 0
 	return nil
+}
+
+func (r *Reader) madeAs(made *jetstream.ConsumerInfo, name string) error {
+	if made.Stream != r.stream || made.Name != name {
+		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
+	}
+	return nil
+}
+
+func consumerMade(reply *nats.Msg) (*jetstream.ConsumerInfo, error) {
+	var response struct {
+		Error *jetstream.APIError `json:"error"`
+		*jetstream.ConsumerInfo
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return nil, err
+	}
+	if response.Error != nil {
+		switch response.Error.ErrorCode {
+		case jetstream.JSErrCodeStreamNotFound:
+			return nil, jetstream.ErrStreamNotFound
+		case jetstream.JSErrCodeMaximumConsumersLimit:
+			return nil, jetstream.ErrMaximumConsumersLimit
+		}
+		return nil, response.Error
+	}
+	if response.ConsumerInfo == nil {
+		return nil, jetstream.ErrConsumerCreationResponseEmpty
+	}
+	return response.ConsumerInfo, nil
+}
+
+func settled(err error) bool {
+	var answer jetstream.JetStreamError
+	return err == nil || errors.Is(err, nats.ErrPermissionViolation) || errors.As(err, &answer) && answer.APIError() != nil && !unanswered.Is(err)
 }
 
 func (r *Reader) endBatch() {
@@ -476,39 +540,32 @@ type storedMessage struct {
 
 func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 	body := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), '}')
-	subject := r.api("STREAM.MSG.GET." + r.stream)
-	reply, err := ask(ctx, r, func(ctx context.Context) (*nats.Msg, error) {
-		return r.js.Conn().RequestWithContext(ctx, subject, body)
-	}, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: body})
-	})
-	if err != nil {
-		return nil, err
-	}
-	var response struct {
-		Message *storedMessage      `json:"message"`
-		Error   *jetstream.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, err
-	}
-	if response.Error != nil {
-		switch {
-		case bus.LeaderReturnedNoMessage(response.Error):
-			return nil, nats.ErrMsgNotFound
-		case response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound:
-			return nil, jetstream.ErrStreamNotFound
+	return askFor(ctx, r, r.api("STREAM.MSG.GET."+r.stream), body, func(reply *nats.Msg) (*storedMessage, error) {
+		var response struct {
+			Message *storedMessage      `json:"message"`
+			Error   *jetstream.APIError `json:"error"`
 		}
-		return nil, response.Error
-	}
-	if response.Message == nil {
-		return nil, jetstream.ErrInvalidJetStreamResponse
-	}
-	if response.Message.Header == nil {
-		response.Message.Header = []byte{}
-	}
-	if response.Message.Sequence != seq {
-		return nil, fmt.Errorf("%w: the read of message %d was answered with message %d", bus.ErrOtherAnswer, seq, response.Message.Sequence)
-	}
-	return response.Message, nil
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return nil, err
+		}
+		if response.Error != nil {
+			switch {
+			case bus.LeaderReturnedNoMessage(response.Error):
+				return nil, nats.ErrMsgNotFound
+			case response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound:
+				return nil, jetstream.ErrStreamNotFound
+			}
+			return nil, response.Error
+		}
+		if response.Message == nil {
+			return nil, jetstream.ErrInvalidJetStreamResponse
+		}
+		if response.Message.Header == nil {
+			response.Message.Header = []byte{}
+		}
+		if response.Message.Sequence != seq {
+			return nil, fmt.Errorf("%w: the read of message %d was answered with message %d", bus.ErrOtherAnswer, seq, response.Message.Sequence)
+		}
+		return response.Message, nil
+	})
 }
