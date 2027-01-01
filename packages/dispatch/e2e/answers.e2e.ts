@@ -417,7 +417,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(entries.nth(0)).toContainText("Hold");
     await expect(entries.nth(0)).not.toContainText("Changed since");
     await expect(entries.nth(1)).toContainText("Changed since");
-    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You answered");
+    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You chose Hold");
     await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
       "Hold"
     );

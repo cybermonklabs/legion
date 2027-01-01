@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import type { Ask, AskWithTrees } from "../../api/types";
+import { askAnswerBand, textPrimaryOnSurface } from "../../theme/classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { askSettledState } from "../inbox/AskFrameHead";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -101,18 +103,45 @@ function words(root: Element): string {
   return parts.join("").replace(/\s+/g, " ").trim();
 }
 
-test("an approval of two documents says once who approved which versions, with no choices left", async () => {
+function part(name: string): HTMLElement {
+  const found = result().querySelector<HTMLElement>(`[data-ask-result-${name}]`);
+  if (found === null) throw new Error(`the result draws no ${name}`);
+  return found;
+}
+
+function band(): HTMLElement {
+  return part("headline").closest(".rounded-lg") as HTMLElement;
+}
+
+function choices(): { chosen: boolean; description: string | null; label: string }[] {
+  const list = within(result()).getByRole("list", { name: "Options" });
+  return within(list)
+    .getAllByRole("listitem")
+    .map((row) => ({
+      chosen: within(row).queryByRole("img", { name: "Selected" }) !== null,
+      description: row.querySelector("[data-ask-option-description]")?.textContent?.trim() ?? null,
+      label: row.querySelector("[data-ask-option-label]")?.textContent?.trim() ?? "",
+    }));
+}
+
+const APPROVAL_CHOICES = [
+  { description: "Approve this version of the document.", label: "Approve" },
+  { description: "Say what must change before it can be approved.", label: "Request changes" },
+];
+
+test("an approval of two documents leads with who approved which versions, then both choices with their instructions", async () => {
   const view = draw(approvalAsk("Approve", [SPEC, CHECKS]));
   try {
-    await waitFor(() =>
-      expect(words(result())).toMatch(/^You approved spec\.md v2 and verification\.md v1 · /)
-    );
+    await waitFor(() => expect(words(part("headline"))).toBe("You approved"));
+    expect(words(band())).toMatch(/^You approved spec\.md v2 and verification\.md v1 \S.*$/);
+    expect(band().className).toContain(askAnswerBand.main.approved.band);
+    expect(choices()).toEqual([
+      { ...APPROVAL_CHOICES[0], chosen: true },
+      { ...APPROVAL_CHOICES[1], chosen: false },
+    ]);
     const card = view.container;
-    expect(card.textContent).not.toContain("Approve this version of the document.");
-    expect(card.textContent).not.toContain("Say what must change");
     expect(card.textContent).not.toContain("Answered by");
-    expect(card.textContent?.match(/verification\.md/g)).toHaveLength(2);
-    const link = within(result()).getByRole("link", { name: /^spec\.md\sv2$/ });
+    const link = within(band()).getByRole("link", { name: /^spec\.md\sv2$/ });
     expect(link.className).toContain("text-prose-link");
     expect(link.textContent).toBe("spec.md\u00a0v2");
     expect(link.getAttribute("href")).toMatch(/[?&]v=2(&|$)/);
@@ -125,87 +154,120 @@ test("an approval of two documents says once who approved which versions, with n
 test("an approval of one document by another person names that person", async () => {
   const view = draw(approvalAsk("Approve", [SPEC]), "bob");
   try {
-    await waitFor(() => expect(words(result())).toMatch(/^alice approved spec\.md v2 · /));
+    await waitFor(() => expect(words(part("headline"))).toBe("alice approved"));
+    expect(words(band())).toMatch(/^alice approved spec\.md v2 \S/);
   } finally {
     view.unmount();
   }
 });
 
-test("a request for changes says so over both documents and keeps the note under it", async () => {
+test("a request for changes says so over both documents, keeps the note in the band and both choices under it", async () => {
   const view = draw(
     approvalAsk("Request changes", [SPEC, CHECKS], "Name the rollback path.\n\nSay who signs off.")
   );
   try {
-    await waitFor(() =>
-      expect(words(result())).toMatch(
-        /^You requested changes to spec\.md v2 and verification\.md v1 · .*Name the rollback path\. Say who signs off\.$/
-      )
-    );
+    await waitFor(() => expect(words(part("headline"))).toBe("You requested changes"));
     expect(result().dataset.askResult).toBe("changes_requested");
+    expect(band().className).toContain(askAnswerBand.main.changes.band);
+    expect(words(part("note"))).toBe("Name the rollback path. Say who signs off.");
+    expect(band().contains(part("note"))).toBe(true);
+    expect(words(band())).toMatch(
+      /^You requested changes spec\.md v2 and verification\.md v1 \S.* Name the rollback path\. Say who signs off\.$/
+    );
+    expect(choices()).toEqual([
+      { ...APPROVAL_CHOICES[0], chosen: false },
+      { ...APPROVAL_CHOICES[1], chosen: true },
+    ]);
   } finally {
     view.unmount();
   }
 });
 
-test("a question with options leads with the chosen one, then the note, then who answered, and folds the rest", async () => {
-  const user = userEvent.setup();
+test("one choice names the chosen label in the band, then every choice stands with its instruction", async () => {
   const view = draw(optionsAsk("Mirror first, for one more day."));
   try {
-    await waitFor(() =>
-      expect(words(result())).toMatch(
-        /^Mirror first The ledger follows a day later\. Mirror first, for one more day\. You answered · .* 2 other options$/
-      )
-    );
-    const fold = screen.getByRole("button", { name: "2 other options" });
-    expect(fold.getAttribute("aria-expanded")).toBe("false");
-    const folded = document.getElementById(fold.getAttribute("aria-controls") ?? "");
-    expect(folded?.hidden).toBe(true);
-    await user.click(fold);
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expect(folded?.hidden).toBe(false);
-    expect(words(folded as HTMLElement)).toBe(
-      "Ledger first Move the ledger first. Both at once Both in one window."
-    );
+    await waitFor(() => expect(words(part("headline"))).toBe("You chose Mirror first"));
+    expect(result().dataset.askResult).toBe("answered");
+    expect(band().className).toContain(askAnswerBand.main.neutral.band);
+    expect(words(part("note"))).toBe("Mirror first, for one more day.");
+    expect(choices()).toEqual([
+      { chosen: false, description: "Move the ledger first.", label: "Ledger first" },
+      { chosen: true, description: "The ledger follows a day later.", label: "Mirror first" },
+      { chosen: false, description: "Both in one window.", label: "Both at once" },
+    ]);
+    expect(screen.queryByRole("button", { name: /other option/ })).toBeNull();
+    expect(view.container.querySelector("[hidden]")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("Change answer sits in the quiet line after the time, once", async () => {
-  const user = userEvent.setup();
-  let pressed = 0;
-  const view = draw(optionsAsk(null), "alice", () => {
-    pressed += 1;
-  });
+test("a label and its instruction are separate cells of one shared grid", async () => {
+  const view = draw(optionsAsk(null));
   try {
-    const change = await screen.findByRole("button", { name: "Change answer" });
-    expect(view.container.querySelectorAll("[data-ask-change-answer]")).toHaveLength(1);
-    expect(change.hasAttribute("data-ask-change-answer")).toBe(true);
-    const line = change.closest("p");
-    expect(line?.className.split(" ")).toContain("text-xs");
-    const ink = result().className.split(" ").at(-1) as string;
-    expect(line?.className.split(" ")).not.toContain(ink);
-    expect(change.closest(".inline-flex")?.className.split(" ")).toContain(ink);
-    expect(words(line as HTMLElement)).toMatch(/^You answered · .+ · Change answer$/);
-    await user.click(change);
-    expect(pressed).toBe(1);
+    const list = await within(await screen.findByRole("list", { name: "Options" })).findAllByRole(
+      "listitem"
+    );
+    for (const row of list) {
+      expect(row.className.split(" ")).toEqual(
+        expect.arrayContaining(["col-span-full", "grid-cols-subgrid"])
+      );
+      const label = row.querySelector("[data-ask-option-label]");
+      const description = row.querySelector("[data-ask-option-description]");
+      expect(label?.parentElement).toBe(row);
+      expect(description?.parentElement).toBe(row);
+      expect(label?.contains(description ?? null)).toBe(false);
+    }
+    const grid = list[0]?.parentElement as HTMLElement;
+    expect(grid.className).toContain("grid-cols-[1rem_minmax(0,1fr)]");
+    expect(grid.className).toContain(
+      "@min-[36rem]/ask-options:grid-cols-[1rem_fit-content(40%)_minmax(0,1fr)]"
+    );
+    expect(grid.parentElement?.className).toContain("@container/ask-options");
   } finally {
     view.unmount();
   }
 });
 
-test("one option left over folds under 1 other option", async () => {
+test("a choice with no instruction is its label alone, across both columns", async () => {
   const view = draw(
     answeredAsk({ answer: { at: AT, selected: ["Ship"], text: null, user: "alice" } })
   );
   try {
-    expect(await screen.findByRole("button", { name: "1 other option" })).toBeTruthy();
+    await waitFor(() => expect(words(part("headline"))).toBe("You chose Ship"));
+    expect(choices()).toEqual([
+      { chosen: true, description: null, label: "Ship" },
+      { chosen: false, description: null, label: "Hold" },
+    ]);
+    const label = result().querySelector("[data-ask-option-label]");
+    expect(label?.className.split(" ")).toContain("-col-end-1");
   } finally {
     view.unmount();
   }
 });
 
-test("a free answer is its words, then who answered", async () => {
+test("several choices count what was chosen of all, and tick each one", async () => {
+  const view = draw(
+    answeredAsk({
+      answer: { at: AT, selected: ["Ledger first", "Both at once"], text: null, user: "alice" },
+      multiple: true,
+      options: [
+        { description: "Move the ledger first.", label: "Ledger first" },
+        { description: "The ledger follows a day later.", label: "Mirror first" },
+        { description: "Both in one window.", label: "Both at once" },
+        { description: "Wait for the next window.", label: "Neither yet" },
+      ],
+    })
+  );
+  try {
+    await waitFor(() => expect(words(part("headline"))).toBe("You chose 2 of 4"));
+    expect(choices().map(({ chosen }) => chosen)).toEqual([true, false, true, false]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a free answer says who answered and keeps the words in the band", async () => {
   const view = draw(
     answeredAsk({
       answer: { at: AT, selected: [], text: "Move the mirror on Sunday.", user: "alice" },
@@ -214,23 +276,53 @@ test("a free answer is its words, then who answered", async () => {
     "bob"
   );
   try {
-    await waitFor(() =>
-      expect(words(result())).toMatch(/^Move the mirror on Sunday\. alice answered · /)
-    );
+    await waitFor(() => expect(words(part("headline"))).toBe("alice answered"));
+    expect(words(part("note"))).toBe("Move the mirror on Sunday.");
+    expect(within(result()).queryByRole("list", { name: "Options" })).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("the settled question keeps the open card's type, so nothing above the result moves", () => {
+test("Change answer stands after the time at the end of the headline's line, once, in the quiet ink", async () => {
+  const user = userEvent.setup();
+  let pressed = 0;
+  const view = draw(optionsAsk(null), "alice", () => {
+    pressed += 1;
+  });
+  try {
+    const change = await screen.findByRole("button", { name: "Change answer" });
+    expect(view.container.querySelectorAll("[data-ask-change-answer]")).toHaveLength(1);
+    const line = part("when");
+    expect(line.contains(change)).toBe(true);
+    expect(line.className.split(" ")).toEqual(
+      expect.arrayContaining(["text-xs", askAnswerBand.main.quiet])
+    );
+    expect(line.parentElement).toBe(part("headline").parentElement);
+    expect(words(line)).toMatch(/^\S.* · Change answer$/);
+    await user.click(change);
+    expect(pressed).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the settled question keeps the open card's type and place, in the secondary ink", () => {
   const view = draw(optionsAsk(null));
   try {
     const question = screen
       .getByText("Which service moves first?")
       .closest("[data-ask-header] > div");
-    expect(question?.className.split(" ")).toEqual(
-      expect.arrayContaining(["text-sm", "leading-5", "touch-floor:leading-6"])
+    const classes = question?.className.split(" ");
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        "text-sm",
+        "leading-5",
+        "touch-floor:leading-6",
+        textSecondaryOnSurface,
+      ])
     );
+    expect(classes).not.toContain(textPrimaryOnSurface);
     expect(question?.className).not.toContain("font-medium");
   } finally {
     view.unmount();
@@ -259,7 +351,6 @@ for (const frame of ["card", "block", "inset"] as const) {
       for (const label of ["Ledger first", "Mirror first", "Both at once"]) {
         expect(view.container.textContent).toContain(label);
       }
-      expect(screen.queryByRole("button", { name: /other option/ })).toBeNull();
     } finally {
       view.unmount();
     }

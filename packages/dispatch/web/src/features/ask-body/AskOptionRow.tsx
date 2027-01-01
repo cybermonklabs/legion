@@ -287,7 +287,7 @@ export function AskRecordRow({
           </span>
         ) : null}
         <span
-          className={`col-start-2 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? settled.chosen : settled.label} ${described ? "" : "-col-end-1"}`}
+          className={`col-start-2 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? settled.chosen : settled.label}${described ? "" : " -col-end-1"}`}
           data-ask-option-label=""
         >
           {renderText({

@@ -74,15 +74,15 @@ export function AskAnswerResult({
   const picked = options.filter((option) => chosen.includes(option.label));
   const tone =
     approval === "approved" ? band.approved : approval === undefined ? band.neutral : band.changes;
-  const [only] = picked;
+  const named = approval === undefined && picked.length === 1 ? picked[0] : undefined;
   const act =
     approval === "approved"
       ? ASK_RECORD_WORDS.approved
-      : approval !== undefined
+      : approval === "changes_requested"
         ? ASK_RECORD_WORDS.requested_changes
         : picked.length > 1
           ? `${ASK_RECORD_WORDS.chose} ${picked.length} ${ASK_RECORD_WORDS.of} ${options.length}`
-          : only === undefined
+          : named === undefined
             ? ASK_RECORD_WORDS.answered
             : ASK_RECORD_WORDS.chose;
   const links = approval === undefined ? null : <AskApprovalLink ask={ask} look="record" />;
@@ -101,21 +101,21 @@ export function AskAnswerResult({
         </span>
         <div className="min-w-0 grow">
           <div
-            className={`grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 ${links === null ? "" : "@min-[36rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
+            className={`grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3${links === null ? "" : " @min-[36rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
           >
             <p
               className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
               data-ask-result-headline=""
             >
               <Answerer answer={answer} askId={ask.id} /> {act}
-              {only === undefined || picked.length > 1 ? null : (
+              {named === undefined ? null : (
                 <>
                   {" "}
                   {renderText({
-                    markdown: only.label,
+                    markdown: named.label,
                     source,
                     surface: "ask-option-text",
-                    tree: only.label_tree,
+                    tree: named.label_tree,
                     variant: "inline",
                   })}
                 </>
@@ -127,7 +127,7 @@ export function AskAnswerResult({
               </p>
             )}
             <p
-              className={`col-start-2 row-start-1 text-xs whitespace-nowrap ${band.quiet} ${links === null ? "" : "@min-[36rem]/ask-result:col-start-3"}`}
+              className={`col-start-2 row-start-1 text-xs whitespace-nowrap ${band.quiet}${links === null ? "" : " @min-[36rem]/ask-result:col-start-3"}`}
               data-ask-result-when=""
             >
               <Timestamp at={answer.at} />
