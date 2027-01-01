@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
 --- a/packages/envoy/internal/fanout/slice/proof.go
 +++ b/packages/envoy/internal/fanout/slice/proof.go
-@@ -137,7 +137,7 @@
+@@ -138,7 +138,7 @@
  	}
  	for _, n := range p.named[m.Seq] {
  		switch {

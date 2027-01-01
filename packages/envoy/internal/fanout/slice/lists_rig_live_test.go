@@ -309,6 +309,14 @@ func reasonsOf(t testing.TB, r *rig, session string) []string {
 	return reasons
 }
 
+func (r *rig) untilCopied(session string, message uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the copy of message %d", message), func() ([]uint64, bool) {
+		sources := sourcesOf(r.copies(session))
+		return sources, slices.Contains(sources, message)
+	})
+}
+
 func (r *rig) entriesOf(session string) []string {
 	r.t.Helper()
 	var entries []string

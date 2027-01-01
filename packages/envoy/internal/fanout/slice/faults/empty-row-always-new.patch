@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
 --- a/packages/envoy/internal/fanout/slice/first.go
 +++ b/packages/envoy/internal/fanout/slice/first.go
-@@ -153,6 +153,8 @@
+@@ -159,6 +159,8 @@
  
  func (c *core) rowLost(s *session, newest uint64) bool {
  	switch {

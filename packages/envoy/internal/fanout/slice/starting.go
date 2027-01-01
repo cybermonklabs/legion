@@ -97,7 +97,7 @@ func (c *core) takeStart(s *session) {
 	switch {
 	case st.moved() && s.row.FromChange != entry.Change:
 		c.askMove(s, st)
-	case st.moved() || s.servedIn(entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID:
+	case st.moved() || s.servedIn(entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
 		c.endStart(s)
 	default:
 		c.askWaiting(s, st)
