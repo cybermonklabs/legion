@@ -67,8 +67,7 @@ func TestATaskPlanAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.T) {
 	closeRelease := sync.OnceFunc(func() { close(release) })
 	defer closeRelease()
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "dispatch.repository-default-branch:") &&
-			strings.Contains(data.SQL, "pull-request-link-read:") && strings.Contains(data.SQL, "pg_advisory_xact_lock_shared")
+		return strings.Contains(data.SQL, "pg_advisory_xact_lock(") && strings.Contains(data.SQL, "pull-request-link-read:")
 	}, func(_ context.Context, conn *pgx.Conn) {
 		paused <- conn.PgConn().PID()
 		<-release
@@ -80,7 +79,7 @@ func TestATaskPlanAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.T) {
 			"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": repo, "pull_request": 73}},
 		})
 	}()
-	writerPID := testwait.UntilBeforeAnswer(t, "the plan's shared repository acquisition", "the plan save", answered, func() (uint32, bool) {
+	writerPID := testwait.UntilBeforeAnswer(t, "the plan to have its repository's shared lock and reach its pull request's", "the plan save", answered, func() (uint32, bool) {
 		select {
 		case pid := <-paused:
 			return pid, true

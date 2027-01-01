@@ -160,9 +160,16 @@ func TestATaskPlanLocksTwoRepositoriesInTheSameOrder(t *testing.T) {
 		testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 		tasks = append(tasks, knowsHead(t, rig, repo, 73, "open"))
 	}
-	holder, answered, _, ended := savesBeside(t, rig, correctsBranchOf("acme/gadgets"), tasks...)
-	var widgetsFree bool
-	if err := holder.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:acme/widgets', 0))`).Scan(&widgetsFree); err != nil {
+	var first, second string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select (array_agg(repo order by key))[1], (array_agg(repo order by key))[2] from (
+			select repo, hashtextextended('dispatch.repository-default-branch:' || repo, 0) as key from unnest(array['acme/widgets', 'acme/gadgets']) repo
+		) locks`).Scan(&first, &second); err != nil {
+		t.Fatal(err)
+	}
+	holder, answered, _, ended := savesBeside(t, rig, correctsBranchOf(first), tasks...)
+	var secondFree bool
+	if err := holder.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:' || $1::text, 0))`, second).Scan(&secondFree); err != nil {
 		t.Fatal(err)
 	}
 	if err := holder.Commit(t.Context()); err != nil {
@@ -173,8 +180,8 @@ func TestATaskPlanLocksTwoRepositoriesInTheSameOrder(t *testing.T) {
 	} else {
 		testwait.Receive(t, "the two-repository plan after the correction committed", answered)
 	}
-	if !widgetsFree {
-		t.Error("the plan locked acme/widgets before acme/gadgets")
+	if !secondFree {
+		t.Errorf("the plan locked %s before %s, whose lock has the lower key", second, first)
 	}
 }
 
