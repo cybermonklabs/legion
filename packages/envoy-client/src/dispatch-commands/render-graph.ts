@@ -181,7 +181,7 @@ export function blockLines(
       ? [
           `Block: ${blockID}`,
           ...(typed === undefined ? [] : [`Type: ${typed.type}`]),
-          `Document: ${node.document ?? ref.document}`,
+          `Document: ${node.document ?? ref.holder}`,
           ...(typed?.attributes ?? []).map(
             ({ name, kind, value }) =>
               `${name}: ${value === "" ? "(empty)" : attributeValueText(kind, value)}`

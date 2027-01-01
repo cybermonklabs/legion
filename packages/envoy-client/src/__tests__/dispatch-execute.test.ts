@@ -9275,10 +9275,13 @@ describe("executeDispatchTool", () => {
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(
           new Error(`No block b9 in ${commentRef}.`)
         );
-        const named = "dispatch://CORE/artifact/C# notes.md";
-        await expect(readBlock(`${named}#b-b9`, absent, absent).result).rejects.toThrow(
-          new Error(`No block b9 in ${named}.`)
-        );
+      });
+
+      test("a block whose address the server does not take is refused in the server's words", async () => {
+        const unread = () => response({ error: "not a reference", code: "INVALID_REFERENCE" }, 400);
+        await expect(
+          readBlock("dispatch://CORE/artifact/C# notes.md#b-b9", unread, unread).result
+        ).rejects.toThrow("not a reference");
       });
 
       // If this test fails because it is brittle, delete it.
