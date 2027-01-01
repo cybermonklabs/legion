@@ -69,8 +69,9 @@ type turnQueue struct {
 	loads  map[turnLock]*turn
 	turns  []*turn
 
-	holdsEnded map[[2]string]holdEnds
-	metrics    *turnMetrics
+	longestPause time.Duration
+	holdsEnded   map[[2]string]holdEnds
+	metrics      *turnMetrics
 }
 
 type turn struct {
@@ -108,7 +109,7 @@ type turn struct {
 func newTurnQueue(limits TurnLimits) *turnQueue {
 	return &turnQueue{
 		limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]*turn{},
-		holdsEnded: map[[2]string]holdEnds{},
+		holdsEnded: map[[2]string]holdEnds{}, longestPause: longestPlacePause,
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -263,6 +264,74 @@ func (rig closeDeployRig) closeBehind(t *testing.T, held func() *lockstep.Hold, 
 	holder.Release()
 	response = testwait.Receive(t, "the close once "+holder.Name+" is free", answered)
 	return response, asked.Load() > before
+}
+
+type acquireHook struct {
+	testserver.BatchStatementHook
+	asked func()
+}
+
+func (hook acquireHook) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	hook.asked()
+	return ctx
+}
+
+func (acquireHook) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	const askedByAnAttempt = 2
+	rig := newCloseDeployRig(t, "", true, true)
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
+	var taken atomic.Bool
+	waits := make(chan struct{})
+	waiting := sync.OnceFunc(func() { close(waits) })
+	config := rig.Database.Pool.Config()
+	config.ConnConfig.Tracer = acquireHook{func(string) {}, func() {
+		if taken.Load() {
+			waiting()
+		}
+	}}
+	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, config)
+	release := func() {}
+	var asked atomic.Int32
+	rig.Github.Mu.Lock()
+	rig.Github.BeforeExactBranch = func() {
+		if asked.Add(1) != askedByAnAttempt {
+			return
+		}
+		timers.Advance(core.CloseSampleAge + time.Second)
+		only, err := (*api.ServerDepsForTest(served)).Store.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Errorf("take the server's only connection: %v", err)
+			return
+		}
+		release = only.Release
+		taken.Store(true)
+	}
+	rig.Github.Mu.Unlock()
+	answered := rig.startClose(t, t.Context(), handler)
+	testwait.Receive(t, "the close to wait for a connection", waits)
+	timers.Advance(core.CloseSampleAge)
+	release()
+	var response *httptest.ResponseRecorder
+	testwait.Eventually(t, "the close to pause before its next try, or to answer", func() bool {
+		select {
+		case response = <-answered:
+			return true
+		default:
+		}
+		_, paused := timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			next := now.Add(core.CloseConnectionRetryDelay)
+			return next, slices.ContainsFunc(armed, next.Equal)
+		})
+		return paused
+	})
+	if response == nil {
+		response = testwait.Receive(t, "the close once the connection is free", answered)
+	}
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 }
 
 func TestAnExactCloseWaitsForEachOfItsLocksPastTheAgeOfItsBranches(t *testing.T) {

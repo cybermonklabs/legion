@@ -26,12 +26,11 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 	call.FirstRead = &core.FirstIssueRead{}
 	var noConnection time.Time
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
-		began := s.Clock().Now()
 		written, err := s.writeIssueWithRank(ctx, call)
 		waited := errors.Is(err, store.ErrAcquireWait)
 		switch {
 		case waited && noConnection.IsZero():
-			noConnection = began
+			noConnection = s.Clock().Now()
 		case waited:
 		case errors.Is(err, core.ErrCloseBranchesOld):
 		case errors.Is(err, core.ErrStaleCloseChecks):

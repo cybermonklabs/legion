@@ -1761,10 +1761,6 @@ func githubIssueLockKey(repo, number string) string {
 	return strings.ToLower(repo) + "#" + number
 }
 
-func lockGitHubIssueLink(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('external-link:' || $1, 0)`, Arg: key})
-}
-
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return store.LockAdvisories(ctx, tx, `hashtextextended('external-link:' || $1, 0)`, keys)

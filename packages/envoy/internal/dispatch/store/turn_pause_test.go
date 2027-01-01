@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -32,6 +34,20 @@ func (p *turnProcess) stateOf(owner Owner) (state turnState, waits bool) {
 	return 0, false
 }
 
+func (p *turnProcess) pauseForAnHour(owner Owner) {
+	p.t.Helper()
+	queue := p.pool.turns
+	queue.mu.Lock()
+	writer := queue.byLock[turnLock{owner: owner}][0]
+	queue.longestPause, writer.pause = time.Hour, time.Hour/2
+	queue.mu.Unlock()
+	testwait.Eventually(p.t, "the writer of "+owner.Key+" to begin its long pause", func() bool {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		return writer.pause == time.Hour
+	})
+}
+
 func TestAWriteWithoutAPlaceTriesSeldomAndTheLongestWaitingTakesAFreedPlace(t *testing.T) {
 	t.Parallel()
 	const watched, longestPauseAtLeast = 2 * time.Second, 150 * time.Millisecond
@@ -61,6 +77,7 @@ func TestAWriteWithoutAPlaceTriesSeldomAndTheLongestWaitingTakesAFreedPlace(t *t
 	}
 
 	startWithoutAPlace(issues[9])
+	process.pauseForAnHour(issues[8])
 	releaseFirst()
 	requireTurnCommit(t, process.granted(first, "the writer of "+issues[0].Key))
 	process.awaitCounts("the longest waiting writer in the free place", turnCounts{inMemory: 1, inLine: 8})

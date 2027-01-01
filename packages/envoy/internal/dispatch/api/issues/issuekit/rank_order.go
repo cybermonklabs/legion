@@ -69,10 +69,10 @@ type rankOrders struct {
 	before   []deliveryrank.ProjectOrder
 }
 
-// LockRankOrders locks the projects whose delivery order a write of seeds can move, with the projects
-// of also in the same sorted call, and reads each order before the write. A link that commits while
-// it waits can add a project, so it reads the set again under the locks and tries once more.
-func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, also ...string) (rankOrders, error) {
+// LockRankOrders locks the projects whose delivery order a write of seeds can move, and
+// reads each order before the write. A link that commits while it waits can add a project, so it reads
+// the set again under the locks and tries once more.
+func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
 	projects, err := rankOrderProjects(ctx, tx, seeds)
 	if err != nil {
 		return rankOrders{}, err
@@ -82,7 +82,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 		if err != nil {
 			return rankOrders{}, err
 		}
-		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(slices.Concat(projects, also), actor)...); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(projects, actor)...); err != nil {
 			_ = attempt.Rollback(ctx)
 			return rankOrders{}, err
 		}

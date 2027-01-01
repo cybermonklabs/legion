@@ -128,7 +128,6 @@ type IssueWriteTransaction struct {
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
 	RankSeeds      []string            `json:"-" dispatch:"private"`
-	RankProjects   []string            `json:"-" dispatch:"private"`
 	Unblocked      []string            `json:"-" dispatch:"private"`
 }
 
