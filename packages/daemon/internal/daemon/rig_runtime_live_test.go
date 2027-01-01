@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func rigHeadListener(t *testing.T) (string, string) {
+func rigHeadListener(t *testing.T, x ...string) (string, string) {
 	t.Helper()
 	root := proofCheckoutRoot(t)
 	revisionCmd := exec.Command("git", "-C", root, "rev-parse", "--verify", "HEAD")
@@ -50,7 +50,11 @@ func rigHeadListener(t *testing.T) (string, string) {
 		t.Fatalf("checkout revision %q is not a full commit", revision)
 	}
 	binary := filepath.Join(t.TempDir(), "listener")
-	build := exec.Command("go", "build", "-buildvcs=true", "-o", binary, "./cmd/listener")
+	args := []string{"build", "-buildvcs=true"}
+	if len(x) > 0 {
+		args = append(args, "-ldflags", "-X "+strings.Join(x, " -X "))
+	}
+	build := exec.Command("go", append(args, "-o", binary, "./cmd/listener")...)
 	build.Dir = filepath.Join(root, "packages", "envoy")
 	build.Env = append(os.Environ(), "GOFLAGS=")
 	if _, err := testgo.Output(build); err != nil {
