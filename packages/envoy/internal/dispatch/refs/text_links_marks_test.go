@@ -25,6 +25,9 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 		{"the copy of a save fails", func(t *testing.T, w *linkWorld, id string) {
 			w.save(t, link, id, "secret words")
 		}, [4]string{"failed 23514 no_secret", "failed 23514 no_secret", "failed 23514 no_secret", "differs created_at"}},
+		{"a save makes it large", func(t *testing.T, w *linkWorld, id string) {
+			w.linkBlocks(t, linkedText{"message", id}, "LNK", 10, 2010)
+		}, [4]string{"to_build large", "to_build large", "to_build large", "differs created_at"}},
 		{"the fill leaves it for later", func(t *testing.T, w *linkWorld, id string) {
 			holder := w.begin(t)
 			w.exec(t, holder, `select from messages where id = $1 for key share`, id)
@@ -53,7 +56,7 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 			for column, mark := range marks {
 				w.save(t, `delete from message_block_refs where message_id = $1 and block_id <> 'b1'`, id)
 				w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1') on conflict do nothing`, id)
-				w.save(t, `select text_links_follow('message', $1)`, id)
+				w.save(t, `select text_links_follow('message', $1, false)`, id)
 				w.save(t, `delete from table_copy_open`)
 				if mark != "" {
 					w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'message', $2, split_part($3, ' ', 1), split_part($3, ' ', 2))`, TextLinksCopy, id, mark)

@@ -37,6 +37,9 @@ type referenceKey struct {
 // makes no difference. It states again what a row of text_links holds and does not call
 // text_links_follow, whose mistakes it has to find. After the last text it counts the rows of refs that
 // start at no text, in slices of the key of refs.
+//
+// The statement brings two lists of links that have no index together by full joins and groups alone. For
+// another join the planner can pick a nested loop, which takes minutes for a large text.
 func (c *TextLinks) Compare(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
 	at := textLinksComparePlace{}
 	if len(place) > 0 {
@@ -181,19 +184,20 @@ func (s textLinkSource) compareStatement() string {
 	),
 	old as (
 		select b.id, b.block_id, b.kind, b.to_kind, b.to_id, b.created_version,
-			fact.from_id is not null as by_fact, b.created_at, b.source_seq,
+			b.node_kind is not null as names_node, fact.from_id is not null as by_fact, fact.asserted, b.created_at, b.source_seq,
 			fact.at as fact_at, fact.legacy_source_seq as fact_seq, fact.source_event as fact_event
 		from block_link b
-		left join fact on fact.from_kind = b.node_kind and fact.from_id = b.node_address and fact.kind = b.kind
+		full join fact on fact.from_kind = b.node_kind and fact.from_id = b.node_address and fact.kind = b.kind
 			and fact.to_kind = b.to_kind and fact.to_id = b.to_id
 		union all
-		select m.id, '', 'mentions', m.to_kind, m.to_id, null, false, m.created_at, m.source_seq, null, null, null
+		select m.id, '', 'mentions', m.to_kind, m.to_id, null, false, false, null, max(m.created_at), max(m.source_seq), null, null, null
 		from (
-			select r.from_id::uuid as id, r.to_kind, r.to_id, r.created_at, r.source_seq
+			select r.from_id::uuid as id, r.to_kind, r.to_id, r.created_at, r.source_seq, false as in_block
 			from refs r where r.from_kind = $2 and r.from_id = any($1::text[])
+			union all
+			select b.id, b.to_kind, b.to_id, null, null, true from block_link b
 		) m
-		left join (select distinct id, to_kind, to_id from block_link) b on b.id = m.id and b.to_kind = m.to_kind and b.to_id = m.to_id
-		where b.id is null
+		group by m.id, m.to_kind, m.to_id having not bool_or(m.in_block)
 	),
 	due as (
 		select o.id, o.block_id, o.kind, o.to_kind, o.to_id, o.created_version,
@@ -232,12 +236,9 @@ func (s textLinkSource) compareStatement() string {
 		select 'block_gone', count(*) from block_link l where not exists (
 			select from ` + s.blocks + ` b where b.` + s.item + ` = l.id and b.block_id = l.block_id and ` + s.blockStands + `)
 		union all
-		select 'fact_missing', count(*) from block_link b where b.node_kind is not null and not exists (
-			select from fact where fact.from_kind = b.node_kind and fact.from_id = b.node_address and fact.kind = b.kind
-				and fact.to_kind = b.to_kind and fact.to_id = b.to_id)
+		select 'fact_missing', count(*) from old where names_node and not by_fact
 		union all
-		select 'fact_taken_back', count(*) from block_link b join fact on fact.from_kind = b.node_kind and fact.from_id = b.node_address
-			and fact.kind = b.kind and fact.to_kind = b.to_kind and fact.to_id = b.to_id where not fact.asserted
+		select 'fact_taken_back', count(*) from old where not asserted
 		union all
 		select 'node_gone', count(*) from block_link b where b.node_kind is not null and not exists (
 			select from graph_nodes n where n.kind = b.node_kind and n.id = b.node_address and n.state <> '` + graphstore.StateGone + `')

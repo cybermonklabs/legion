@@ -1,0 +1,252 @@
+package refs
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func (w *linkWorld) linkBlocks(t *testing.T, text linkedText, prefix string, from, to int) {
+	t.Helper()
+	source, err := textLinkSourceOf(text.Kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, one := "", ""
+	if text.Kind == "artifact" {
+		version, one = ", created_version", ", 1"
+	}
+	w.save(t, `insert into `+source.links+` (`+source.item+`, block_id, from_node, to_kind, to_id`+version+`)
+		select $1, 'b' || n, '', 'issue', $2 || '-' || n`+one+` from generate_series($3::int, $4::int) n`, text.ID, prefix, from, to)
+}
+
+func (w *linkWorld) linkWholeText(t *testing.T, text linkedText, prefix string, from, to int) {
+	t.Helper()
+	w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) select $1, $2, 'issue', $3 || '-' || n from generate_series($4::int, $5::int) n`, text.Kind, text.ID, prefix, from, to)
+}
+
+func (w *linkWorld) copiedRows(t *testing.T, text linkedText, prefix string) (rows int) {
+	t.Helper()
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from text_links where from_kind = $1 and from_id = $2 and to_id like $3 || '-%'`, text.Kind, text.ID, prefix).Scan(&rows); err != nil {
+		t.Fatalf("count the rows of %s %s: %v", text.Kind, text.ID, err)
+	}
+	return rows
+}
+
+func (w *linkWorld) requireEqualAfterTheJob(t *testing.T, when string) {
+	t.Helper()
+	w.mustRun(t)
+	w.requireEqual(t, when)
+}
+
+// A save of a text with more than 2,000 links, or with more rows in text_links, copies nothing.
+//
+// Control: without the limit, a save writes or deletes every row of the text at its commit.
+func TestASaveLeavesALargeTextToTheJob(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	comment := w.texts[4]
+	w.linkBlocks(t, comment, "BIG", 1, 2000)
+	if rows, open := w.copiedRows(t, comment, "BIG"), w.open(t); rows != 2000 || len(open) > 0 {
+		t.Errorf("a save with 2,000 links left %d rows and %q in table_copy_open, want each link and no mark", rows, open)
+	}
+	mark := []string{"comment " + comment.ID + " to_build large"}
+	for _, save := range []struct {
+		name       string
+		write      func()
+		rows, then int
+	}{
+		{"one more link", func() { w.linkBlocks(t, comment, "BIG", 2001, 2001) }, 2000, 2001},
+		{"all links but ten go", func() {
+			w.save(t, `delete from comment_block_refs where comment_id = $1 and block_id !~ '^b.$|^b10$'`, comment.ID)
+		}, 2001, 10},
+	} {
+		save.write()
+		if rows, open := w.copiedRows(t, comment, "BIG"), w.open(t); rows != save.rows || !slices.Equal(open, mark) {
+			t.Errorf("%s: the save left %d rows and %q in table_copy_open, want the %d from before and %q", save.name, rows, open, save.rows, mark)
+		}
+		w.requireEqualAfterTheJob(t, save.name)
+		if rows := w.copiedRows(t, comment, "BIG"); rows != save.then {
+			t.Errorf("%s: the job left %d rows, want %d", save.name, rows, save.then)
+		}
+	}
+}
+
+// A step deletes and writes 5,000 rows at most and the next one goes on with the same text at once. A save
+// between two steps changes what is left to do.
+//
+// Control: without the limit, the first step does the whole text.
+func TestTheJobCopiesALargeTextInParts(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.mustRun(t)
+	document := w.texts[1]
+	w.linkWholeText(t, document, "OLD", 1, 6000)
+	w.requireEqualAfterTheJob(t, "the first links")
+	w.save(t, `delete from refs where from_id = $1`, document.ID)
+	w.linkWholeText(t, document, "NEW", 1, 6000)
+	job := w.newJob()
+	step := func(old, written int, want ...string) {
+		t.Helper()
+		if more, err := job.Step(t.Context()); err != nil || !more {
+			t.Fatalf("a step of the job ended with %t, %v", more, err)
+		}
+		if gotOld, gotNew, open := w.copiedRows(t, document, "OLD"), w.copiedRows(t, document, "NEW"), w.open(t); gotOld != old || gotNew != written || !slices.Equal(open, want) {
+			t.Errorf("text_links holds %d old and %d new rows, and table_copy_open %q, want %d, %d and %q", gotOld, gotNew, open, old, written, want)
+		}
+	}
+	mark := "artifact " + document.ID + " to_build large"
+	step(1000, 5000, mark)
+	w.save(t, `delete from refs where from_id = $1 and to_id in (select to_id from text_links where from_id = $1::uuid and to_id like 'NEW-%' limit 10)`, document.ID)
+	step(0, 5990)
+	w.requireEqual(t, "after both parts")
+}
+
+// PostgreSQL takes the text for a small one here, because it read the tables while they were empty or has
+// not read them at all.
+//
+// Control: a nested loop over the two lists of 12,000 links runs into the limit of each step. In the second
+// case a merge join does so too, because it matches the links by to_kind alone.
+func TestTheJobCopiesALargeTextThatTheStatisticsTakeForASmallOne(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name               string
+		analyzed, inBlocks bool
+	}{
+		{"the tables were empty when PostgreSQL read them", true, true},
+		{"PostgreSQL has not read the tables and refs alone names the links", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLinkWorld(t)
+			w.mustRun(t)
+			for _, table := range append([]string{"text_links"}, oldLinkTables...) {
+				w.save(t, `alter table `+table+` set (autovacuum_enabled = off)`)
+				if c.analyzed {
+					w.save(t, `analyze `+table)
+				}
+			}
+			document := w.texts[1]
+			for _, prefix := range []string{"OLD", "NEW"} {
+				w.save(t, `delete from block_refs`)
+				w.save(t, `delete from refs`)
+				if c.inBlocks {
+					w.linkBlocks(t, document, prefix, 1, 12000)
+				}
+				w.linkWholeText(t, document, prefix, 1, 12000)
+				w.mustRun(t)
+				if rows := w.copiedRows(t, document, prefix); rows != 12000 {
+					t.Errorf("text_links holds %d rows %s, want 12,000", rows, prefix)
+				}
+			}
+			w.requireEqual(t, "after both rounds")
+		})
+	}
+}
+
+// Control: without enable_seqscan = off, a follow with these plans reads five tables from end to end.
+func TestTheFollowOfTextLinksReadsNoTableWhole(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.mustRun(t)
+	w.save(t, `vacuum analyze text_links, refs, block_refs, comment_block_refs, ask_block_refs, message_block_refs, document_blocks, graph_tuples, graph_nodes, events, table_copy_open`)
+	w.withoutTriggers(t, func() {
+		for _, text := range w.texts {
+			w.linkBlocks(t, text, "NEW", 1, 3)
+			w.linkWholeText(t, text, "NEW", 2, 5)
+		}
+	})
+	tx := w.begin(t)
+	w.exec(t, tx, `set local plan_cache_mode = force_generic_plan`)
+	whole := func() (scans map[string]int) {
+		if err := tx.QueryRow(t.Context(), `select coalesce(json_object_agg(relname, seq_scan) filter (where seq_scan > 0), '{}') from pg_stat_xact_user_tables`).Scan(&scans); err != nil {
+			t.Fatal(err)
+		}
+		return scans
+	}
+	for _, call := range []string{`select text_links_large($1, $2)`, `select text_links_follow($1, $2, false)`} {
+		for _, text := range w.texts {
+			before := whole()
+			w.exec(t, tx, call, text.Kind, text.ID)
+			if after := whole(); !maps.Equal(before, after) {
+				t.Errorf("%s of the %s %s read a table whole: %v before it, %v after it", call, text.Kind, text.ID, before, after)
+			}
+		}
+	}
+	w.commit(t, tx)
+	w.requireEqual(t, "after each text was followed")
+}
+
+// A trigger makes each row of the two slow texts take longer than a step may hold a text. One of them has an
+// owner, and the other one is a direct message.
+//
+// Control: a fill without the limit holds each text until its rows are written, and one that ends at the
+// limit never comes to the texts behind it.
+func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.save(t, `create function slow_link() returns trigger language plpgsql as $$ begin perform pg_sleep(20); return new; end $$`)
+	w.save(t, `create trigger slow_link before insert on text_links for each row when (new.to_id like 'SLOW-%') execute function slow_link()`)
+	slow := []linkedText{w.texts[4], w.texts[7]}
+	w.withoutTriggers(t, func() {
+		for _, text := range w.texts {
+			w.linkWholeText(t, text, "LNK", 1, 1)
+		}
+		for _, text := range slow {
+			w.linkWholeText(t, text, "SLOW", 1, 1)
+		}
+	})
+	job := w.newJob()
+	for more := true; more; {
+		var err error
+		if more, err = job.Step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"comment " + slow[0].ID + " to_build slow", "message " + slow[1].ID + " to_build slow"}
+	if open := w.open(t); !slices.Equal(open, want) {
+		t.Errorf("table_copy_open holds %q, want %q", open, want)
+	}
+	for _, text := range w.texts {
+		if rows := w.copiedRows(t, text, "LNK"); (rows == 1) == slices.Contains(slow, text) {
+			t.Errorf("text_links holds %d rows of %s %s", rows, text.Kind, text.ID)
+		}
+	}
+	w.save(t, `drop trigger slow_link on text_links`)
+	w.requireEqualAfterTheJob(t, "once both texts are fast")
+}
+
+// Control: a fill that lets the function leave the large texts marks both in one transaction.
+func TestTheWalkWithoutOwnersLeavesEachLargeTextToAStepOfItsOwn(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	gone := []linkedText{{"comment", "00000000-0000-4000-8000-00000000000a"}, {"comment", "00000000-0000-4000-8000-00000000000b"}}
+	w.withoutTriggers(t, func() {
+		for _, text := range gone {
+			w.linkWholeText(t, text, "BIG", 1, 2001)
+		}
+	})
+	batch := w.begin(t)
+	next, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "comment", "size": 2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var place textLinksFillPlace
+	if err := json.Unmarshal(next, &place); err != nil {
+		t.Fatal(err)
+	}
+	if want := []store.OpenTableCopyItem{leftToAgain(gone[0], "large"), leftToAgain(gone[1], "large")}; texts != 0 || !slices.Equal(place.Left, want) {
+		t.Errorf("the batch copied %d texts and leaves %v, want %v", texts, place.Left, want)
+	}
+	var marks int
+	if err := batch.QueryRow(t.Context(), `select count(*) from table_copy_open`).Scan(&marks); err != nil || marks > 0 {
+		t.Errorf("the batch itself marked %d texts (%v), want none", marks, err)
+	}
+	if err := batch.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.requireEqualAfterTheJob(t, "after the job copied both")
+}

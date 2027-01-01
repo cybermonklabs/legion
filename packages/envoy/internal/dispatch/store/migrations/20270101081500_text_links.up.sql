@@ -19,6 +19,17 @@
 -- errors of a server that is short of something or ends a statement, and those that end a transaction
 -- for good.
 --
+-- A save waits for none of the large texts (text_links_large): it marks the text as to_build and copies
+-- nothing. The job then calls text_links_follow for a text of any size, under the lock that a save takes.
+-- One call removes and writes at most 5,000 rows each, and answers true where more can be left. The rows
+-- that still differ say what the next call has to do, so a save between two calls changes nothing about it.
+--
+-- text_links_follow brings two lists of the links of one text together by hash joins alone, since only
+-- those use the whole key whatever the planner expects. Where it expects few links, it also takes a nested
+-- loop, or a merge join on to_kind alone, and both compare each link with each other one: minutes for
+-- 20,000 links. The function reads no table whole either, because a connection keeps the plans that it
+-- made while a table was small.
+--
 -- No answer reads the table in this release. It has no foreign key to the five tables, since those
 -- rows come and go in the same transactions, and the row of its copy in table_copies stands before the
 -- first trigger that can mark a text.
@@ -64,13 +75,40 @@ create index text_links_stated_from on public.text_links
 
 insert into public.table_copies (copy) values ('text_links');
 
-create function public.text_links_follow(of_kind text, of_id uuid) returns void
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
-as $$
+create function public.text_links_large(of_kind text, of_id uuid) returns boolean
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp
+set enable_seqscan = off as $$
 declare
+  most constant integer := 2000;
+begin
+  return exists (select from public.refs r where r.from_kind = of_kind and r.from_id = of_id::text offset most)
+    or exists (select from public.text_links l where l.from_kind = of_kind and l.from_id = of_id offset most)
+    or case of_kind
+      when 'artifact' then exists (select from public.block_refs r where r.artifact_id = of_id offset most)
+      when 'comment' then exists (select from public.comment_block_refs r where r.comment_id = of_id offset most)
+      when 'ask' then exists (select from public.ask_block_refs r where r.ask_id = of_id offset most)
+      when 'message' then exists (select from public.message_block_refs r where r.message_id = of_id offset most)
+    end;
+end;
+$$;
+
+create function public.text_links_follow(of_kind text, of_id uuid, of_any_size boolean) returns boolean
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+set enable_nestloop = off set enable_mergejoin = off set enable_seqscan = off as $$
+declare
+  most constant integer := 5000;
+  removed integer;
+  written integer;
   refused_column text;
   refused_constraint text;
 begin
+  if not of_any_size and public.text_links_large(of_kind, of_id) then
+    insert into public.table_copy_open as held (copy, kind, id, why, detail)
+    values ('text_links', of_kind, of_id::text, 'to_build', 'large')
+    on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
+      where held.why <> 'differs';
+    return false;
+  end if;
   with block_link as materialized (
     select r.block_id, r.kind, r.to_kind, r.to_id, r.created_at, r.created_version, r.source_seq, r.node_kind, r.node_address
     from public.block_refs r
@@ -117,23 +155,39 @@ begin
   ),
   gone as (
     delete from public.text_links held
-    where held.from_kind = of_kind and held.from_id = of_id
-      and not exists (select from want w where w.block_id = held.block_id and w.kind = held.kind
-        and w.to_kind = held.to_kind and w.to_id = held.to_id)
+    using (
+      select h.block_id, h.kind, h.to_kind, h.to_id from public.text_links h
+      where h.from_kind = of_kind and h.from_id = of_id
+        and not exists (select from want w where w.block_id = h.block_id and w.kind = h.kind
+          and w.to_kind = h.to_kind and w.to_id = h.to_id)
+      limit most
+    ) old
+    where held.from_kind = of_kind and held.from_id = of_id and held.block_id = old.block_id and held.kind = old.kind
+      and held.to_kind = old.to_kind and held.to_id = old.to_id
+    returning held.kind
+  ),
+  put as (
+    insert into public.text_links as held
+      (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, source_event)
+    select of_kind, of_id, w.block_id, w.kind, w.to_kind, w.to_id, w.created_at, w.created_version, w.source_seq, w.source_event
+    from want w
+    where not exists (select from public.text_links h where h.from_kind = of_kind and h.from_id = of_id
+      and h.block_id = w.block_id and h.kind = w.kind and h.to_kind = w.to_kind and h.to_id = w.to_id
+      and (h.created_at, h.created_version, h.source_seq, h.source_event)
+        is not distinct from (w.created_at, w.created_version, w.source_seq, w.source_event))
+    limit most
+    on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do update set
+      created_at = excluded.created_at, created_version = excluded.created_version,
+      source_seq = excluded.source_seq, source_event = excluded.source_event
+    returning held.kind
   )
-  insert into public.text_links as held
-    (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, source_event)
-  select of_kind, of_id, w.block_id, w.kind, w.to_kind, w.to_id, w.created_at, w.created_version, w.source_seq, w.source_event
-  from want w
-  where not exists (select from public.text_links h where h.from_kind = of_kind and h.from_id = of_id
-    and h.block_id = w.block_id and h.kind = w.kind and h.to_kind = w.to_kind and h.to_id = w.to_id
-    and (h.created_at, h.created_version, h.source_seq, h.source_event)
-      is not distinct from (w.created_at, w.created_version, w.source_seq, w.source_event))
-  on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do update set
-    created_at = excluded.created_at, created_version = excluded.created_version,
-    source_seq = excluded.source_seq, source_event = excluded.source_event;
+  select (select count(*) from gone), (select count(*) from put) into removed, written;
+  if removed = most or written = most then
+    return true;
+  end if;
   delete from public.table_copy_open o
   where o.copy = 'text_links' and o.kind = of_kind and o.id = of_id::text and o.why <> 'differs';
+  return false;
 exception when others then
   if left(sqlstate, 2) in ('40', '53', '55', '57', '58', 'XX') then
     raise;
@@ -144,6 +198,7 @@ exception when others then
     concat_ws(' ', sqlstate, nullif(refused_column, ''), nullif(refused_constraint, '')))
   on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
     where held.why <> 'differs';
+  return false;
 end;
 $$;
 
@@ -184,7 +239,7 @@ begin
   foreach of_text in array texts loop
     continue when position(of_text || ',' in followed) > 0
       or of_text !~ '^(artifact|ask|comment|message) [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
-    perform public.text_links_follow(split_part(of_text, ' ', 1), split_part(of_text, ' ', 2)::uuid);
+    perform public.text_links_follow(split_part(of_text, ' ', 1), split_part(of_text, ' ', 2)::uuid, false);
     followed := case when length(followed) > 3600 then '' else followed end || of_text || ',';
     perform set_config('dispatch.text_links_followed', followed, true);
   end loop;
@@ -192,7 +247,7 @@ begin
 end;
 $$;
 
-revoke execute on function public.text_links_follow(text, uuid), public.text_links_changed(), public.text_links_follow_row() from public;
+revoke execute on function public.text_links_large(text, uuid), public.text_links_follow(text, uuid, boolean), public.text_links_changed(), public.text_links_follow_row() from public;
 
 do $$
 begin

@@ -23,7 +23,7 @@ func TestTheComparisonOfTextLinksFindsEachDifference(t *testing.T) {
 			id := map[string]string{"artifact": document.ID, "comment": comment.ID}[mistake.kind]
 			w.save(t, mistake.statement, id)
 			w.requireDiffers(t, "after the mistake", mistake.kind+" "+id+" differs "+mistake.detail)
-			w.save(t, `select text_links_follow($1, $2)`, mistake.kind, id)
+			w.save(t, `select text_links_follow($1, $2, false)`, mistake.kind, id)
 			if open := w.open(t); len(open) != 1 {
 				t.Errorf("a follow that corrected the text left %q in table_copy_open, want its trace", open)
 			}

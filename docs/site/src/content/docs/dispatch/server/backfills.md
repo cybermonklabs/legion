@@ -338,7 +338,7 @@ At the end of each comparison it reads every text that stands as `differs` once 
 To read where a copy stands:
 
 - `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended that found both places equal, and what it counted.
-  `compared_at` is empty from the moment at which a comparison finds a difference, and after one that left a text out.
+  `compared_at` is empty from the moment at which a comparison finds a difference or leaves a text out.
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
 
@@ -347,8 +347,8 @@ To read where a copy stands:
 - `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
   The job copies the text again each 30 seconds.
 
-- `to_build`: the fill could not hold the text, or the text moved to another issue during the fill.
-  The job copies it again in the same way.
+- `to_build`: the job still has to copy the text, and `detail` says why: another transaction held it during the fill (`locked`), it moved to another issue during the fill (`moved`), it has more than 2,000 links (`large`), or its copy took longer than a save may wait (`slow`).
+  The job copies it again in the same way, a large text in parts of 5,000 rows.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
   The job repairs none of these, because a repair would hide the cause.

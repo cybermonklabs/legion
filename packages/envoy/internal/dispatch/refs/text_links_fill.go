@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,10 @@ const (
 	// TextLinksCopy is the name of the copy of the five tables of links into text_links.
 	TextLinksCopy = "text_links"
 
+	textLinksHoldAtMost = "2s"
 	unownedTextLockWait = "200ms"
+
+	leftLocked, leftLarge, leftSlow = "locked", "large", "slow"
 
 	textLinksMostTexts   = 500
 	textLinksBatchTarget = 200 * time.Millisecond
@@ -83,6 +87,10 @@ type textLinksFillPlace struct {
 // A rebuild of such a text can write refs alone, and so without any of these rows. If it has written its
 // rows of text_links and has not ended, the copy has to wait for it. Fill and Again wait for a moment only,
 // because an edit of the text waits for them meanwhile. Then they leave the text to a later try.
+//
+// A save waits for the whole step that holds its text. So a step stops a statement that runs for longer
+// than textLinksHoldAtMost. Fill then takes a single text, and leaves one that is still too slow to Again.
+// It copies no large text at all (text_links_large): Again does, a part in each step.
 //
 // A document whose links name a block that it has no more goes into refs_forms_owed, because only
 // another index of it drops those links.
@@ -169,8 +177,20 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 			return at, 0, err
 		}
 	}
-	if err := followTextLinks(ctx, tx, batch); err != nil {
+	stopped, err := inTextLinksLimits(ctx, tx, func(tx pgx.Tx) error {
+		_, err := followTextLinks(ctx, tx, batch, false)
+		return err
+	})
+	if err != nil {
 		return at, 0, err
+	}
+	copied := len(batch)
+	if stopped != "" {
+		if len(batch) > 1 {
+			at.Size = 1
+			return at, 0, nil
+		}
+		at.Left, copied = []store.OpenTableCopyItem{leftToAgain(batch[0], stopped)}, 0
 	}
 	if !document {
 		at.Size = store.NextTimedBatch(at.Size, textLinksMostTexts, clock.Real().Now().Sub(started), textLinksBatchTarget, false)
@@ -178,16 +198,51 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 	if len(batch) < len(found) {
 		last := batch[len(batch)-1]
 		at.Kind, at.ID = last.Kind, last.ID
-		return at, len(batch), nil
+		return at, copied, nil
 	}
 	nextOwner, err := nextTextOwner(ctx, tx, at.Walk, at.Owner)
 	if err != nil {
 		return at, 0, err
 	}
 	if nextOwner == "" {
-		return textLinksFillPlace{Walk: afterWalk(at.Walk)}, len(batch), nil
+		return textLinksFillPlace{Walk: afterWalk(at.Walk), Left: at.Left}, copied, nil
 	}
-	return textLinksFillPlace{Walk: at.Walk, Owner: nextOwner, Size: at.Size}, len(batch), nil
+	return textLinksFillPlace{Walk: at.Walk, Owner: nextOwner, Size: at.Size, Left: at.Left}, copied, nil
+}
+
+func leftToAgain(text linkedText, detail string) store.OpenTableCopyItem {
+	return store.OpenTableCopyItem{Kind: text.Kind, ID: text.ID, Why: store.TableCopyToBuild, Detail: detail}
+}
+
+func inTextLinksLimits(ctx context.Context, tx pgx.Tx, copyTexts func(tx pgx.Tx) error) (stopped string, err error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("set the savepoint of a batch of text_links: %w", err)
+	}
+	defer func() { _ = savepoint.Rollback(ctx) }()
+	if err := limitTextLinksHold(ctx, savepoint); err != nil {
+		return "", err
+	}
+	err = copyTexts(savepoint)
+	switch state := store.ReadSQLState(err); {
+	case state.Is(pgerrcode.LockNotAvailable):
+		return leftLocked, nil
+	case state.Is(pgerrcode.QueryCanceled) && ctx.Err() == nil:
+		return leftSlow, nil
+	case err != nil:
+		return "", err
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return "", fmt.Errorf("release the savepoint of a batch of text_links: %w", err)
+	}
+	return "", nil
+}
+
+func limitTextLinksHold(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, textLinksHoldAtMost); err != nil {
+		return fmt.Errorf("limit how long a step of text_links holds a text: %w", err)
+	}
+	return nil
 }
 
 func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
@@ -203,19 +258,19 @@ func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return nil
 }
 
-func followTextLinks(ctx context.Context, tx pgx.Tx, texts []linkedText) error {
+func followTextLinks(ctx context.Context, tx pgx.Tx, texts []linkedText, anySize bool) (more bool, err error) {
 	if len(texts) == 0 {
-		return nil
+		return false, nil
 	}
 	kinds, ids := make([]string, len(texts)), make([]string, len(texts))
 	for index, text := range texts {
 		kinds[index], ids[index] = text.Kind, text.ID
 	}
-	if _, err := tx.Exec(ctx, `
-		select public.text_links_follow(text.kind, text.id) from unnest($1::text[], $2::uuid[]) as text (kind, id)`, kinds, ids); err != nil {
-		return fmt.Errorf("copy the links of %d texts, from %s %s: %w", len(texts), texts[0].Kind, texts[0].ID, err)
+	if err := tx.QueryRow(ctx, `
+		select bool_or(public.text_links_follow(text.kind, text.id, $3)) from unnest($1::text[], $2::uuid[]) as text (kind, id)`, kinds, ids, anySize).Scan(&more); err != nil {
+		return false, fmt.Errorf("copy the links of %d texts, from %s %s: %w", len(texts), texts[0].Kind, texts[0].ID, err)
 	}
-	return nil
+	return more, nil
 }
 
 func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPlace) (textLinksFillPlace, int, bool, error) {
@@ -242,37 +297,43 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 			unowned = append(unowned, id)
 			continue
 		}
-		var copied bool
-		if err := tx.QueryRow(ctx, `select exists (select from text_links where from_kind = $1 and from_id = $2::uuid)`, source.kind, id).Scan(&copied); err != nil {
-			return at, 0, false, fmt.Errorf("read whether %s %s is copied: %w", source.kind, id, err)
+		var seen bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select from text_links where from_kind = $1 and from_id = $2::uuid)
+				or exists (select from table_copy_open where copy = $3 and kind = $1 and id = $2::uuid::text)`, source.kind, id, TextLinksCopy).Scan(&seen); err != nil {
+			return at, 0, false, fmt.Errorf("read whether the walk over the owners saw %s %s: %w", source.kind, id, err)
 		}
-		if !copied {
-			at.Left = append(at.Left, store.OpenTableCopyItem{Kind: source.kind, ID: id, Why: store.TableCopyToBuild, Detail: "moved"})
+		if !seen {
+			at.Left = append(at.Left, leftToAgain(linkedText{Kind: source.kind, ID: id}, "moved"))
 		}
 	}
-	copied, err := source.followUnowned(ctx, tx, unowned)
-	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		if size > 1 {
-			at.Left, at.Size = nil, 1
-			return at, 0, false, nil
-		}
-		copied, err = nil, nil
-	}
+	var left map[string]string
+	stopped, err := inTextLinksLimits(ctx, tx, func(tx pgx.Tx) (err error) {
+		left, err = source.followUnowned(ctx, tx, unowned)
+		return err
+	})
 	if err != nil {
 		return at, 0, false, err
 	}
+	if stopped != "" && size > 1 {
+		at.Left, at.Size = nil, 1
+		return at, 0, false, nil
+	}
+	copied := 0
 	for _, id := range unowned {
-		if _, ours := copied[id]; !ours {
-			at.Left = append(at.Left, store.OpenTableCopyItem{Kind: source.kind, ID: id, Why: store.TableCopyToBuild, Detail: "locked"})
+		if detail := cmp.Or(stopped, left[id]); detail != "" {
+			at.Left = append(at.Left, leftToAgain(linkedText{Kind: source.kind, ID: id}, detail))
+		} else {
+			copied++
 		}
 	}
 	at.Size = store.NextTimedBatch(size, textLinksMostTexts, clock.Real().Now().Sub(started), textLinksBatchTarget, false)
 	if len(walked) == size || len(at.Left) > 0 {
 		at.ID = walked[len(walked)-1]
-		return at, len(copied), false, nil
+		return at, copied, false, nil
 	}
 	at.Kind, at.ID, at.Size = kindAfter(source.kind), "", 0
-	return at, len(copied), at.Kind == "", nil
+	return at, copied, at.Kind == "", nil
 }
 
 func kindAfter(kind string) string {
@@ -311,32 +372,34 @@ func (s textLinkSource) textsAfter(ctx context.Context, tx pgx.Tx, after string,
 	return ids, nil
 }
 
-func (s textLinkSource) followUnowned(ctx context.Context, tx pgx.Tx, ids []string) (map[string]struct{}, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("set the savepoint of %d %ss that have no owner: %w", len(ids), s.kind, err)
-	}
-	defer func() { _ = savepoint.Rollback(ctx) }()
-	held, err := s.holdUnowned(ctx, savepoint, ids)
+func (s textLinkSource) followUnowned(ctx context.Context, tx pgx.Tx, ids []string) (left map[string]string, err error) {
+	left = make(map[string]string, len(ids))
+	held, err := s.holdUnowned(ctx, tx, ids)
 	if err != nil {
 		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select text.id::text from unnest($2::uuid[]) as text (id) where public.text_links_large($1, text.id)`, s.kind, ids)
+	if err != nil {
+		return nil, fmt.Errorf("find the large ones of %d %ss: %w", len(ids), s.kind, err)
+	}
+	large, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("find the large ones of %d %ss: %w", len(ids), s.kind, err)
+	}
+	for _, id := range large {
+		left[id] = leftLarge
 	}
 	texts := make([]linkedText, 0, len(held))
 	for _, id := range ids {
-		if _, ours := held[id]; ours {
+		if _, ours := held[id]; !ours {
+			left[id] = leftLocked
+		}
+		if left[id] == "" {
 			texts = append(texts, linkedText{Kind: s.kind, ID: id})
 		}
 	}
-	if err := followTextLinks(ctx, savepoint, texts); err != nil {
-		return nil, err
-	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("release the savepoint of %d %ss that have no owner: %w", len(ids), s.kind, err)
-	}
-	return held, nil
+	_, err = followTextLinks(ctx, tx, texts, false)
+	return left, err
 }
 
 func (s textLinkSource) holdUnowned(ctx context.Context, tx pgx.Tx, ids []string) (map[string]struct{}, error) {
@@ -387,18 +450,21 @@ func (s textLinkSource) holdUnowned(ctx context.Context, tx pgx.Tx, ids []string
 	return held, nil
 }
 
-// Again copies the links of one text that stands in table_copy_open. Where it cannot hold the text
-// now, or the text got another owner while it waited, it leaves the text as it stands.
-func (c *TextLinks) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
+// Again copies the links of one text that stands in table_copy_open, of any size. Where it cannot hold
+// the text now, or the text got another owner while it waited, it leaves the text as it stands.
+func (c *TextLinks) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (more bool, err error) {
 	if _, held, err := holdLinkedText(ctx, tx, item); err != nil || !held {
-		return err
+		return false, err
 	}
-	return followTextLinks(ctx, tx, []linkedText{{Kind: item.Kind, ID: item.ID}})
+	return followTextLinks(ctx, tx, []linkedText{{Kind: item.Kind, ID: item.ID}}, true)
 }
 
 func holdLinkedText(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (textLinkSource, bool, error) {
 	source, err := textLinkSourceOf(item.Kind)
 	if err != nil {
+		return source, false, err
+	}
+	if err := limitTextLinksHold(ctx, tx); err != nil {
 		return source, false, err
 	}
 	owner, _, err := sourceOwner(ctx, tx, item.Kind, item.ID)

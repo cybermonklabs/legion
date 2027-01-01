@@ -68,6 +68,7 @@ var ownerRunFunctions = []string{
 	"search_upkeep_truncated",
 	"text_links_follow",
 	"text_links_follow_row",
+	"text_links_large",
 }
 
 var (
