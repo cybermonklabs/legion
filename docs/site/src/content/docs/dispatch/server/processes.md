@@ -21,7 +21,8 @@ Check each process's commit through `/healthz` to confirm that every process run
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
+This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.

@@ -203,6 +203,7 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText(t *testing.T) {
 	textA := switchIssueTitleA + "\n\n" + switchIssueSpec
 	textB := switchIssueTitleB + "\n\n" + switchIssueSpec
 	requireSwitchVector(t, run.database, "issue", run.issue.Key, textA, embed.BedrockModel, nil)
+	upkeepRequire(t, storetest.MigrateOlderEvents(testwait.Context(t), run.database))
 	migrateUpkeepSwitchBesideEarlier(t, run)
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleB)
 	requireSwitchPending(t, run.database, "issue", run.issue.Key, textA, textB, nil, false)
