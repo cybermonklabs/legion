@@ -173,13 +173,13 @@ func TestAHiddenRowOfEqualScoreChangesNothingInTheReadersList(t *testing.T) {
 	}
 }
 
-// TestHiddenRowsInATieDeeperThanFourScansChangeNothingInTheReadersList gives the reader more rows of
+// TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList gives the reader more rows of
 // one score than four scans of a kind read, each four times as deep as the one before, and adds as
 // many rows of that score that they may not read, at times between theirs. Their list holds the rows
 // written last before the hidden rows come, after them, and after the pieces of each index are joined.
 // The lists are read at small depths, so that a few hundred rows make a tie as deep as thousands make
 // at production's depths.
-func TestHiddenRowsInATieDeeperThanFourScansChangeNothingInTheReadersList(t *testing.T) {
+func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testing.T) {
 	t.Parallel()
 	const equal = 350
 	depths := core.SearchKeywordListDepthsForTest{Rows: 15, Scan: 51, KindRows: 5, KindScan: 5}
