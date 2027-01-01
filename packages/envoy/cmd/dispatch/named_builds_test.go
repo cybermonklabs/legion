@@ -10,23 +10,14 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
-const (
-	headVariable     = "HEAD_SHA"
-	evidenceVariable = "EVIDENCE_DIR"
-	shownDifferences = 20
-)
-
-var fullCommitID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+const evidenceVariable = "EVIDENCE_DIR"
 
 func couldNotRun(t *testing.T, problems ...string) {
 	t.Helper()
@@ -79,104 +70,6 @@ func fileSHA256(path string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
-}
-
-type sourceCheckout struct {
-	root, dir string
-	env       []string
-}
-
-func openCheckout(t *testing.T) sourceCheckout {
-	t.Helper()
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("read the test's directory: %v", err)
-	}
-	dir := t.TempDir()
-	checkout := sourceCheckout{root: here, dir: dir, env: sourceControlEnv(dir)}
-	root, err := checkout.output(nil, "rev-parse", "--show-toplevel")
-	if err != nil {
-		couldNotRun(t, fmt.Sprintf("the test's directory %s is in no checkout git reads (%v): the run reads each commit, and the head's files against HEAD_SHA's tree, through git", here, err))
-	}
-	checkout.root = root
-	return checkout
-}
-
-func sourceControlEnv(home string) []string {
-	return []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
-	}
-}
-
-func (c sourceCheckout) command(extra []string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", c.root}, args...)...)
-	cmd.Dir = c.dir
-	cmd.Env = append(slices.Clone(c.env), extra...)
-	return cmd
-}
-
-func (c sourceCheckout) read(extra []string, args ...string) ([]byte, error) {
-	var stderr strings.Builder
-	cmd := c.command(extra, args...)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
-}
-
-func (c sourceCheckout) output(extra []string, args ...string) (string, error) {
-	out, err := c.read(extra, args...)
-	return strings.TrimSpace(string(out)), err
-}
-
-func (c sourceCheckout) requireTree(t *testing.T, commit, when string) {
-	t.Helper()
-	differences, err := c.differences(commit)
-	if err != nil {
-		couldNotRun(t, fmt.Sprintf("compare the checkout %s with %s=%s's tree %s: %v", c.root, headVariable, commit, when, err))
-	}
-	if len(differences) > 0 {
-		couldNotRun(t, fmt.Sprintf("the checkout %s is not %s=%s's tree %s, so its build would not be that commit's: %d file(s) differ, among them %s; "+
-			"run from a checkout whose files are that commit's", c.root, headVariable, commit, when, len(differences),
-			strings.Join(differences[:min(len(differences), shownDifferences)], "; ")))
-	}
-}
-
-func (c sourceCheckout) differences(commit string) ([]string, error) {
-	scratch, err := os.MkdirTemp(c.dir, "tree-")
-	if err != nil {
-		return nil, err
-	}
-	index := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	if _, err := c.read(index, "read-tree", commit); err != nil {
-		return nil, err
-	}
-	if _, err := c.read(index, "update-index", "-q", "--refresh"); err != nil {
-		return nil, err
-	}
-	changed, err := c.read(index, "diff-files", "--name-only", "-z")
-	if err != nil {
-		return nil, err
-	}
-	untracked, err := c.read(index, "ls-files", "-z", "--others", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
-	var differences []string
-	for path := range strings.SplitSeq(strings.TrimSuffix(string(changed), "\x00"), "\x00") {
-		if path != "" {
-			differences = append(differences, path+" differs from the tree")
-		}
-	}
-	for path := range strings.SplitSeq(strings.TrimSuffix(string(untracked), "\x00"), "\x00") {
-		if path != "" {
-			differences = append(differences, path+" is no file of the tree")
-		}
-	}
-	return differences, nil
 }
 
 func baseRelease(t *testing.T) string {

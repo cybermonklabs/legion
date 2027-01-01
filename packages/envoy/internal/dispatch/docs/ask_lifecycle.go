@@ -33,12 +33,7 @@ func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error 
 	if err != nil {
 		return err
 	}
-	for _, document := range documents {
-		if err := store.ClaimDocument(tx, store.IssueOwner(issueKey), document); err != nil {
-			return err
-		}
-	}
-	return nil
+	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
 }
 
 func documentsOfIssue(ctx context.Context, tx pgx.Tx, issueKey string) ([]string, error) {

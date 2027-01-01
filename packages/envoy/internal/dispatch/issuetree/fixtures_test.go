@@ -105,7 +105,6 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 			exec(`analyze asks`)
 			exec(`analyze artifacts`)
 			exec(`analyze document_blocks`)
-			source := NewStoreSource(tx, "TREE-1", model.Actor{Kind: "user", ID: "alice"}, model.Viewer{Open: true, All: true})
 			at := Position{Kind: "issue", ID: "TREE-1"}
 			root := displaymodel.IssueTreeNode{ID: at.ID, Kind: at.Kind, Text: "Issue 1"}
 			cursor := func(p Position) *string { return &p.After }
@@ -115,6 +114,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 				pos := at
 				for pass := range 2 {
 					start := time.Now()
+					source := NewStoreSource(tx, "TREE-1", model.Actor{Kind: "user", ID: "alice"}, model.Viewer{Open: true, All: true})
 					frame := displaymodel.IssueTreeRead{Issue: at.ID}
 					var top *displaymodel.IssueTreeNode
 					if pass == 0 {

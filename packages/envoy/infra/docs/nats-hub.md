@@ -737,7 +737,8 @@ The preview also refuses these, as a `core.InputError`:
   The comparison takes the rights of the release that renders, so a release that takes a right from `DaemonPermissions()` refuses a login that still holds it.
 
 The user may be one of `daemon: true` or one of `permissions`.
-The component adds no deny to a `permissions` user and does not judge here which ones it lacks: a missing one lets this login pull another program's messages.
+The component does not judge here which denies a `permissions` user lacks, and a missing one lets this login pull another program's messages.
+So the stack that writes its list has to give them.
 
 The input changes no byte of `auth.conf` by itself: the file is that of the same hub without `privateProjects`, with the server tag added.
 On a hub with a `loginLevel` or an account layout, the entry `envoy-file` changes with the tag, since it holds a digest of the file.
@@ -747,7 +748,8 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 The hub closes a connection when its login ends, 10 to 15 minutes after it began.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
-A right ends when a session's mail path changes or gets a new link, and when the operator ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
+The operator also ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -772,7 +774,7 @@ A sign-in can take twice that time, and the cut waits 5 seconds after it finds a
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
-accounts and paths whose connections are cut.
+accounts, paths, tokens, credentials and bindings whose connections are cut.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
 in the broker's own database, and rows that are there stay.
 
@@ -1578,7 +1580,7 @@ The release that grants `envoy_listener` and `envoy_last_seen` adds their calls
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
-hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that limits Dispatch's lane and GitHub's lane adds a publish deny to every set built
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
@@ -1586,7 +1588,7 @@ on the listener grant: `notifications.dispatch.>` and `notifications.github.>` t
 `DispatchPermissions`. That changes the
 rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
-and a hub with none of them keeps its VM. A clustered hub reloads its users instead
+and a hub with none of them keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same release adds
 `githubWebhook`. A deployment whose `listenerMachineId` user is the user of the listener that
 receives GitHub's webhook sets `githubWebhook: true` on that user in the same change that moves
@@ -1601,19 +1603,19 @@ The release that adds the CI lane adds `notifications.ci.>` to the publish deny 
 `HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to
 `WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open. That changes the rendered users of every hub with
 a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
-VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
+VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub without accounts reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that declares ClickHouse's durable `clickhouse-ci` on `ENVOY_CI_EVENTS` adds its info
 and creates to `WebhookListenerHostPermissions`, which changes the rendered user of every hub with
 a `githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
-a hub with none keeps its VM. A clustered hub reloads its users instead
+a hub with none keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
 `natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
 refused the durable's info and create until its copy is taken again.
 The release that takes the reports of failed role messages out of `DaemonPermissions()`
 (`notifications.envoy.exceptions.notifications.role.>`) changes the rendered user of every hub with
 a `daemon: true` user: upgrading such a hub to it replaces its VM once, with the outage below, and a
-hub with none keeps its VM. A clustered hub reloads its users instead
+hub with none keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The daemon's release and the hub's can
 come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
 on. A user with a `permissions` list of its own keeps the right until that list changes: take the
@@ -1623,7 +1625,7 @@ The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
 rendered users of every hub with a `listener` or a `listenerMachineId` user: upgrading such a hub
 to it replaces its VM once, with the outage below, and a hub with neither keeps its VM. A
-clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
@@ -1634,21 +1636,21 @@ from `ListenerHostPermissions` and `WebhookListenerHostPermissions`.
 This changes the rendered users of every hub with a `listener` or a `listenerMachineId` user.
 Upgrading such a hub replaces its VM once, with the outage below.
 A hub with neither keeps its VM.
-A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that subject to
 `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `HostPermissions`, `DispatchPermissions` and `EdgePermissions`, while `SessionPermissions` and
 `DaemonPermissions` gain nothing of it; that changes the rendered users of every hub with a
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
-clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that takes every stream's create and update out of `HostPermissions`, and adds a
 subscribe deny of `notifications.ci.>` to every set built on the listener grant but the edge
 listener's and Dispatch's (`ListenerPermissions`, `ListenerHostPermissions`,
 `WebhookListenerHostPermissions`; `HostPermissions` had it), changes the rendered users of every
 hub with a `listener`, a `machineId` or a `listenerMachineId` user:
 upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none of them
-keeps its VM. A clustered hub reloads its users instead
+keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
 The release that adds the stream barriers' deny adds `notifications.envoy.hold.barrier` and
@@ -1666,12 +1668,12 @@ The release that adds the read of the stream's consumer names,
 `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
 while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
-and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
+and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub without accounts
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that grants Dispatch its reply prefix adds the subscribe
 `_INBOX_envoy.dispatch.<machine id>.>` (`natsgrant.DispatchReplyPrefix`) to `DispatchPermissions`
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
-a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
+a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub without accounts reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the session-access service
 adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
@@ -1681,29 +1683,29 @@ request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
 but `EdgePermissions`, while `SessionPermissions` and `DaemonPermissions` gain nothing; it changes
 the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
-and a hub with none of them keeps its VM. A clustered hub reloads its users instead
+and a hub with none of them keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the `session-move` kind gives two rights on `envoy_transfers`: its two leader reads, and the addresses of the server's answers to them (`bus.TransferReplyPrefix`).
 `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` get both, `EdgePermissions` gets the reads alone, and `HostPermissions`, `SessionPermissions` and `DaemonPermissions` get neither.
 It changes the rendered users of every hub with a `listener`, a `listenerMachineId` or a `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
-A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The waiting-items grants affect only dedicated cluster listener users: the hub's `listener` and
 `listenerMachineId` users, including one with `githubWebhook: true`.
 Changing their rendered permissions changes a VM hub's cloud-config and replaces that VM.
 A host's `machineId`, an edge user and a `dispatchMachineId` user gain no grant on the waiting items ([Envoy's invariants](../../ARCHITECTURE.md#invariants) say who can reach an item all the same).
 A `dispatchMachineId` user alone gains the key write and the replies of `session_use_floor`, which changes its rendered permissions and so replaces that VM too.
-On a clustered hub the permission additions reload ([A reload, not a replacement](#a-reload-not-a-replacement)), while adding or changing the metadata collector rolls the pods.
+On a clustered hub without accounts the permission additions reload ([A reload, not a replacement](#a-reload-not-a-replacement)), while adding or changing the metadata collector rolls the pods.
 The release that lets Dispatch publish the private form of a project's Legion records adds the
 publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the
 rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
-the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
+the outage below, and a hub without one keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that adds the ACP relay adds the publishes `envoy.acp.*.open` and `envoy.acp.*.down.*`
 and the subscribe `envoy.acp.*.up.*` to `DispatchPermissions` alone, and to the grant that the auth
 service gives a session (`natsgrant.Session`) the other end for that session; it changes the
 rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
-the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
+the outage below, and a hub without one keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). A session gets its new grant from the
 auth service of that release when it next connects.
 
@@ -1712,7 +1714,7 @@ The release that grants the listeners their account replies adds the subscribe
 store account's word to `ListenerPermissions`, and so to `ListenerHostPermissions` and
 `WebhookListenerHostPermissions`, and to `DispatchPermissions`; it changes the rendered users of
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
-hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
+hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub without accounts
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that shares the failed renewals of role claims adds the direct get and the key write of
 `renewal.listener-<machine id>.*` (`natsgrant.ListenerState`) to `ListenerPermissions`, and so to
@@ -1720,14 +1722,14 @@ The release that shares the failed renewals of role claims adds the direct get a
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
-hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that adds the listener's endpoints for Dispatch adds to `DispatchPermissions` alone the
 five request subjects of its own machine id (`native.DispatchEndpoints`), to publish and, in the
 queue group `envoy-dispatch-endpoints` alone, to subscribe, and the publish of the answers under
 `_INBOX_envoy.dispatch.<machine id>.endpoints.`; it changes the rendered user of every hub with a
 `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub
-without one keeps its VM. A clustered hub reloads its users instead
+without one keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
@@ -1858,7 +1860,7 @@ Where the hub's pin moved first, run a rollout restart of the hub's pods once th
 `envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, that level or a higher one in the hub's own `auth.conf`, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
-They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
+They are allows with no deny beside them, so they change no deny digest: a clustered hub without accounts takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
 A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
 
 The way back.
@@ -2604,6 +2606,29 @@ A refusal names each server, each account and the kind of what differs:
 - No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
   For these, only the entry `envoy-file` speaks.
 
+### The comparison on another build of nats-server
+
+**Before you give a hub's servers another build of nats-server,** show that the comparison holds on that build.
+At a commit of this repository, on Linux, give the test the absolute path of the finished program:
+
+```bash
+bazel test //packages/envoy/infra/serversbuild:serversbuild_natslive_test \
+  --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
+  --nocache_test_results --test_output=all --test_arg=-test.v
+```
+
+The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
+It compares them with the file in both ways: signed in to the hub, and at the monitoring ports as `envoy-infra accounts-compare` does.
+Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
+
+- The log holds the SHA-256 of the program, and the version and the commit that each server reports.
+- Bazel knows the program by its path alone.
+  Without `--nocache_test_results` it can repeat the result of another program that had the same path.
+- Keep the program outside `/tmp`, since Bazel's `linux-sandbox` gives each test an empty `/tmp` of its own.
+- The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
+- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
+  It fails where the variable is set, so that it cannot pass in place of this one.
+
 ### The comparison in a deploy
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
@@ -2766,7 +2791,7 @@ Once the text is gone, no later deploy asks for the key, so leave the setting on
 A hub that begins with a layout step has no `auth.conf` in `<name>-config` from the start.
 
 **A slow roll.** Pulumi waits 100 minutes for all servers together, and each server alone may take 90 minutes to load its stores.
-So a roll can go on after its deploy has failed: wait for the end of `kubectl rollout status statefulset/<name>`, then deploy the same configuration again for the rest of the stack.
+So a roll can go on after its deploy has failed: wait for the end of `kubectl -n <namespace> rollout status statefulset/<name>`, then deploy the same configuration again for the rest of the stack.
 
 **A held roll.** The component sets no `partition` on the StatefulSet, and keeps one that a stack sets with a Pulumi transform.
 A server below the partition keeps its file, also when it restarts.
@@ -2793,7 +2818,7 @@ So go back in three steps:
 3. Deploy the earlier file.
 
 A deploy that timed out needs neither: Pulumi has recorded what it wrote.
-A deploy that also sets another `partition` needs no refresh either, because it writes the whole StatefulSet.
+A deploy whose `partition` differs from the one in Pulumi's record needs no refresh either, because it writes the whole StatefulSet.
 
 A server that never got ready on the later file goes back the same way.
 In a held roll it stays on that file, also when its container restarts, while its number is below the partition.
@@ -2825,7 +2850,8 @@ With such a file, the component refuses a `natsImage` unless one of these says t
 - The tag beside the digest, `<version>-legion.<n>` or `<version>-legion.<n>.<m>`, is `2.15.4-legion.5` or a later one.
   A tag without `<m>` counts as `<m>` 0, so `2.15.4-legion.6.1` comes after `2.15.4-legion.6` and before `2.15.4-legion.7`.
   A repaired image needs only this tag, and no release of this module.
-- `natsversion` lists the digest, for an image that the stack names by its digest alone.
+- `natsversion` lists the digest, for a build whose mark names `global-account-in-accounts`.
+  This is for an image that the stack names by its digest alone.
   It can list only a build whose record says that it carries the LoadLastSeq fix ([Moving the hub's nats-server](#moving-the-hubs-nats-server)).
   For each other build, use the tag.
 
