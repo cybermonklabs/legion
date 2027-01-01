@@ -2604,7 +2604,7 @@ ATTRIBUTION_PASSES_FILE=attribution-passes.json
 START_TABLES_FILE=start-tables.json
 START_TABLES_BEFORE_JOB=before-worker-tables START_TABLES_BEFORE=/work/before-worker-tables.json
 START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-start-tables.json
-START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
+START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600 LOAD_START_TABLES_WAIT=60s
 DECISIONS_STEP_FILE=decisions-step.json
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
@@ -10163,6 +10163,7 @@ replay_mix_run() {
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
+  if keyword_list_one; then probe_args+=(-load-start-tables "$LOAD_START_TABLES_WAIT"); else probe_args+=(-load-start-tables 0s); fi
   [ -z "$FAILOVER_INSTANCE" ] || failover_loadgen "$name"
   run_seconds=$((warmup_s + full_minute_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS + REPLAY_EXTRA_SECONDS))
   replay_pods_listing "$name" "$dir" start
