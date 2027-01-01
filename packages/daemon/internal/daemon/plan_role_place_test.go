@@ -20,13 +20,14 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	}
 	check := defined("check", "checker", stepplan.TypeReview, "Check the error messages.")
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{check, {ID: "work", Role: "implementer"}, {ID: "probe", Role: "prober"}}},
+		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{check, {ID: "work", Role: "implementer"}, {ID: "probe", Role: "prober"}, {ID: "scan", Role: "scanner"}}},
 		Tasks: []dispatch.WorkflowTaskSlot{
 			{ID: "check", Key: "plan-1/check", Role: "checker"},
 			{ID: "port", Key: "port", Role: "porter", Attempt: "attempt-port"},
 			{ID: "away", Key: "away", Role: "scout", Attempt: "attempt-away"}},
 		Attempts: []dispatch.WorkflowAttempt{
 			{ID: "attempt-old", TaskKey: "plan-1/check", Definition: defined("check", "checker", stepplan.TypeTesting, "An earlier text.")},
+			{ID: "attempt-scan", TaskKey: "plan-1/scan", Definition: defined("scan", "scanner", stepplan.TypeReview, "An earlier plan's text.")},
 			{ID: "attempt-port-1", TaskKey: "port", Definition: defined("port", "porter", stepplan.TypeReview, "Look at it.")},
 			{ID: "attempt-port", TaskKey: "port", Current: true, Definition: defined("port", "porter", stepplan.TypeImplementation, "Port it.")},
 			{ID: "attempt-away", TaskKey: "away", Current: true, TeamIssue: "LEGION-77", Definition: defined("away", "scout", stepplan.TypeReview, "Look around.")}}}
@@ -53,6 +54,7 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	unknown(custodyTestIssue, "scout")
 	unknown("LEGION-77", "checker")
 	unknown(custodyTestIssue, "prober")
+	unknown(custodyTestIssue, "scanner")
 	agents, err := st.PlanAgents(ctx, "legion", custodyTestIssue)
 	if err != nil {
 		t.Fatal(err)

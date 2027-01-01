@@ -370,13 +370,17 @@ func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
 			roles = append(roles, store.PlannedRole{Issue: issue, Role: claim.Role(d.Role), Type: d.Type, Model: d.Model, Prompt: *d.RolePrompt})
 		}
 	}
+	named := map[string]bool{}
 	if snapshot.Plan != nil {
 		for _, task := range snapshot.Plan.Tasks {
 			define(snapshot.Issue, task)
+			named[task.Role] = true
 		}
 	}
 	for _, attempt := range slices.Backward(snapshot.Attempts) {
-		define(cmp.Or(attempt.TeamIssue, snapshot.Issue), attempt.Definition)
+		if issue := cmp.Or(attempt.TeamIssue, snapshot.Issue); issue != snapshot.Issue || !named[attempt.Definition.Role] {
+			define(issue, attempt.Definition)
+		}
 	}
 	return roles
 }
