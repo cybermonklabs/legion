@@ -1218,6 +1218,9 @@ func resolveControllerP0(file fileConfig, cfg *Config) {
 }
 
 func checkProviderKeyFiles(file fileConfig) error {
+	if file.Actors != nil && len(file.ProviderKeys) != 0 {
+		return errors.New("provider_keys is not used when runtime is actors: an actor's model calls go to the model gateway with its actor token, and no provider key reaches an actor; remove provider_keys")
+	}
 	if file.Kubernetes == nil {
 		return nil
 	}

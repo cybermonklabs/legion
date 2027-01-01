@@ -103,7 +103,8 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
-	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving}
+	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
+		githubAPI: o.githubAPI}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -124,6 +125,8 @@ type actorFactory struct {
 	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
 	serving   func(ghrepo.Repository) ghrepo.Repository
 	tokens    actors.ProvisionTokens
+	githubAPI string
+	leakCheck actors.LeakCheckReader
 }
 
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, _ appauth.RoleApps,
@@ -139,6 +142,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	}()
 	if apps != nil {
 		f.tokens = newImplementTokens(apps, f.serving)
+		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
 	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
@@ -175,6 +179,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ProbeInterval: f.cfg.ProbeInterval,
 		Log:           f.log,
 		Tokens:        f.tokens,
+		LeakCheck:     f.leakCheck,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

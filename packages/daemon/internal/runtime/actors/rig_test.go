@@ -162,10 +162,11 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp    map[string]chan struct{}
-	activation string
-	options    Options
-	tokens     *fakeTokens
+	rolesUp      map[string]chan struct{}
+	activation   string
+	options      Options
+	tokens       *fakeTokens
+	leakCheckTag string
 }
 
 type fakeTokens struct {
@@ -414,8 +415,11 @@ func (g *rig) rolesConnected(uid string) {
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
+	g.mu.Lock()
+	leakCheckTag := g.leakCheckTag
+	g.mu.Unlock()
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation})
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation, LeakCheckTag: leakCheckTag})
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
@@ -442,6 +446,8 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 				for _, answer := range answerGeneration(frame, &running) {
 					_ = writer.WriteFrame(answer)
 				}
+			case shimwire.LauncherLeakCheck:
+				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
 			case shimwire.WorkspaceWork:
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {

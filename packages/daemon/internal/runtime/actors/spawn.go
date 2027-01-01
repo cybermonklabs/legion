@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
@@ -133,6 +136,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
 	}
+	if err := r.serveLeakCheck(starting, spec.Claim, owner.UID, session); err != nil {
+		return fail("serve the shared public leak check", err)
+	}
 	in := r.start
 	in.Spec, in.Project, in.StopGrace, in.ActorUID = spec, r.projectToken, r.stopGrace, owner.UID
 	in.Workspace, err = r.workspaceOf(kind, spec)
@@ -143,7 +149,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	case runtime.BackendClaude:
 		in.Session = claudelaunch.NewSessionID()
 	case runtime.BackendOmp:
-		if in.AgentSecretsURL != "" && spec.ResumeSession == "" && spec.ResumeSessionFile == "" {
+		if in.AgentSecretsURL != "" && spec.AgentProgram == "" && spec.ResumeSession == "" && spec.ResumeSessionFile == "" {
 			id, err := uuid.NewV7()
 			if err != nil {
 				return fail("choose its Oh My Pi session id", err)
@@ -176,6 +182,74 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	r.record(loc)
 	r.nameSession(loc, spec, in.Session)
 	return loc, nil
+}
+
+// LeakCheckReader reads the shared public leak check at a tag: its body, its manifest digest and
+// the frames that carry it to a launcher, as the Agent Sandbox runtime's reader does.
+type LeakCheckReader interface {
+	Get(ctx context.Context, tag string) (leakguard.Served, error)
+}
+
+const leakCheckHopBound = 2 * time.Minute
+
+func (r *Runtime) serveLeakCheck(ctx context.Context, token claim.Token, uid string, session *launcherconn.Session) error {
+	setting := r.start.LeakCheck
+	refuse := func(what string, err error) error {
+		return runtime.LeakCheckRefusal{Cause: leakguard.Cause(what, err)}
+	}
+	tag := session.LeakCheckTag
+	if tag == "" || session.LeakCheckInstalled.Load() || !setting.Configured() {
+		return nil
+	}
+	if r.leakCheck == nil {
+		return refuse("the daemon runs with no GitHub App, so it cannot read "+setting.Repository.String(), nil)
+	}
+	served, err := r.leakCheck.Get(ctx, tag)
+	if err != nil {
+		if marked := appauth.LaunchFailure(err); errors.As(marked, new(*runtime.CredentialRefused)) || errors.As(marked, new(*runtime.CredentialWaits)) {
+			return fmt.Errorf("read it at %s: %w", tag, marked)
+		}
+		return refuse(err.Error(), nil)
+	}
+	switch {
+	case served.ManifestSHA256 == "":
+		return refuse("the check the daemon read at "+tag+" has no manifest digest", nil)
+	case !r.launchers.Current(session):
+		return refuse("the actor's launcher reconnected before the shared public leak check could be pushed", nil)
+	case served.ManifestSHA256 != setting.ManifestSHA256:
+		return refuse(fmt.Sprintf("the check the daemon served at %s has manifest digest %s, but the role would be told %s",
+			tag, served.ManifestSHA256, setting.ManifestSHA256), nil)
+	}
+	hop, cancel := context.WithTimeout(ctx, leakCheckHopBound)
+	defer cancel()
+	for _, frame := range served.Frames {
+		answer, confirmed, err := r.launchers.RequestSession(hop, session, frame, launcherconn.SliceWaiter(frame.ID, frame.Index))
+		if err != nil {
+			if hop.Err() != nil && ctx.Err() == nil {
+				return refuse(fmt.Sprintf("the actor's launcher did not answer the install of %s within %s", tag, leakCheckHopBound), nil)
+			}
+			return refuse(fmt.Sprintf("the actor's launcher did not answer the install of %s", tag), err)
+		}
+		result, ok := answer.(shimwire.LauncherLeakCheckResult)
+		if !ok {
+			return refuse(fmt.Sprintf("the actor's launcher answered slice %d of %s with a %s frame", frame.Index, tag, answer.FrameType()), nil)
+		}
+		if err := result.Validate(); err != nil {
+			return refuse(fmt.Sprintf("the actor's launcher answered slice %d of %s with a malformed result", frame.Index, tag), err)
+		}
+		if !result.OK {
+			return refuse(result.Error, nil)
+		}
+		if !result.Installed {
+			continue
+		}
+		confirmed.LeakCheckInstalled.Store(true)
+		r.log.Info("launcher leak check: the actor's launcher installed the shared public leak check the daemon read",
+			"launcher", token, "actor", uid, "repository", setting.Repository.String(), "tag", tag,
+			"manifest_sha256", served.ManifestSHA256, "bytes", len(served.Body), "slices", len(served.Frames))
+		return nil
+	}
+	return refuse(fmt.Sprintf("the actor's launcher took every slice of %s without installing it", tag), nil)
 }
 
 // slots are the launcher slots of an actor of kind: the controller's alone, or every issue role.

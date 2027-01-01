@@ -135,6 +135,20 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 }
 
+// Runtime actors refuses provider_keys: an actor's model calls go to the model gateway with its actor
+// token, and no provider key reaches an actor, so a key the file names would be dropped unread. The
+// control is the same actors file with no provider_keys, which loads.
+func TestTheActorsRuntimeRefusesProviderKeys(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no provider_keys: %v", err)
+	}
+	keyed := actorsFile(t, "", "") + "provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}\n"
+	if _, err := LoadForValidation(writeConfigFile(t, keyed), noEnv); err == nil || !strings.Contains(err.Error(), "provider_keys is not used when runtime is actors") {
+		t.Fatalf("LoadForValidation of an actors file with provider_keys = %v, want the refusal naming provider_keys", err)
+	}
+}
+
 // The daemon starts under runtime actors with its API on TLS, and refuses the block without it:
 // each actor's launcher dials the worker stream over WSS, which only the TLS API listener serves.
 // The control is the same file's validation, which has no TLS either.

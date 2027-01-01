@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -472,6 +474,86 @@ func TestAnEnrolledOhMyPiFreshStartNamesItsSession(t *testing.T) {
 	named := start.Argv[at+1]
 	if got, ok := g.r.LaunchSession(loc); !ok || got != named {
 		t.Fatalf("LaunchSession of the enrolled Oh My Pi fresh start = %q, %t; want %q, the session its argv names", got, ok, named)
+	}
+}
+
+type fakeLeakCheck struct {
+	served leakguard.Served
+	mu     sync.Mutex
+	tags   []string
+}
+
+func (f *fakeLeakCheck) Get(_ context.Context, tag string) (leakguard.Served, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tags = append(f.tags, tag)
+	return f.served, nil
+}
+
+// A role launcher in an actor whose hello names a leak check tag is sent the shared public leak check
+// the daemon read at that tag, each slice, before its start, as a pod's launcher is; the role is told
+// the configured checker, which the served check's manifest digest must match. A served check of
+// another digest is refused with runtime.LeakCheckRefusal, and the role does not start. Control: a
+// runtime that serves no check starts the role with no slice sent.
+func TestAnActorsRoleLauncherIsServedTheLeakCheckBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	const tag, digest = "leak-check-v70", "c0ffee0000000000000000000000000000000000000000000000000000000000"
+	parts := []shimwire.LauncherLeakCheck{
+		{ID: "lc-1", Index: 0, Count: 2, Tag: tag, SHA256: digest, Payload: []byte("first")},
+		{ID: "lc-1", Index: 1, Count: 2, Tag: tag, SHA256: digest, Payload: []byte("second")},
+	}
+	served := func(manifest string) *fakeLeakCheck {
+		return &fakeLeakCheck{served: leakguard.Served{Tag: tag, Body: []byte("firstsecond"), ManifestSHA256: manifest, Frames: parts}}
+	}
+	rigWith := func(check *fakeLeakCheck) *rig {
+		g := newRig(t, func(o *Options) {
+			o.Start.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("sjawhar/leak-check"), ManifestSHA256: "m1"}
+			o.LeakCheck = check
+		})
+		g.mu.Lock()
+		g.leakCheckTag = tag
+		g.mu.Unlock()
+		return g
+	}
+	sent := func(g *rig, token claim.Token) (checks []shimwire.LauncherLeakCheck, startedAfter bool) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, frame := range g.commands[token] {
+			switch frame := frame.(type) {
+			case shimwire.LauncherLeakCheck:
+				checks = append(checks, frame)
+			case shimwire.LauncherStart:
+				startedAfter = len(checks) == len(parts)
+			}
+		}
+		return checks, startedAfter
+	}
+
+	check := served("m1")
+	g := rigWith(check)
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatalf("a start whose launcher names the leak check tag %s: %v", tag, err)
+	}
+	checks, startedAfter := sent(g, spec.Claim)
+	if len(checks) != len(parts) || !startedAfter {
+		t.Fatalf("the role launcher was sent %d leak check slices, the start after them %t; want every slice of %s, then the start", len(checks), startedAfter, tag)
+	}
+	check.mu.Lock()
+	read := slices.Clone(check.tags)
+	check.mu.Unlock()
+	if len(read) != 1 || read[0] != tag {
+		t.Fatalf("the daemon read the leak check at %v, want once at the launcher's tag %s", read, tag)
+	}
+
+	other := rigWith(served("m2"))
+	refused := other.spec(testIssue, claim.RoleTester, 1)
+	_, err := other.r.Spawn(other.ctx, refused)
+	if refusal := (runtime.LeakCheckRefusal{}); !errors.As(err, &refusal) || !strings.Contains(refusal.Cause, "m2") {
+		t.Fatalf("a start whose served check has the manifest digest m2, not the role's m1 = %v; want runtime.LeakCheckRefusal naming m2", err)
+	}
+	if _, started := other.launcherStart(refused.Claim, 1); started {
+		t.Fatal("the role started although its launcher was refused the leak check")
 	}
 }
 
