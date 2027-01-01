@@ -193,6 +193,8 @@ For a file that contains its own `BEGIN` and `COMMIT`, which `grep -lix 'begin;'
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
+Once `20270101051002_drop_doc_conditional_edit_queue` has run, `20261231060000_one_plan.down.sql` and `20261231231143_primary_key_stamp_read.down.sql` fail whole and change nothing, because each names an object that it dropped.
+A rollback to the rollback floor or a later release needs neither file: each of those releases runs on the functions that the migrations leave.
 
 **A cold migration of the whole set stays under 20 s.**
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
