@@ -79,8 +79,10 @@ func TestAnswerFromTheGraph(t *testing.T) {
 		read  func() ([]Ask, error)
 	}{
 		{"one stored question at a time", nil, func() (read []Ask, err error) {
+			x := begin(t, database)
+			defer x.tx.Rollback(ctx)
 			for _, id := range ids {
-				stored, err := StoredUnchecked(ctx, database.Pool, id)
+				stored, err := Locked(ctx, x.unsent, x.lock, id)
 				if err != nil {
 					return nil, err
 				}

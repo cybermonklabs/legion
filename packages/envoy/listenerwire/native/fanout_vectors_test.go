@@ -752,7 +752,7 @@ func TestFanoutMaximumValues(t *testing.T) {
 	for i := range protecting {
 		protecting[i] = fmt.Sprintf("A%09d", i)
 	}
-	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", ProtectedProjects: native.ProtectedProjects{Projects: protecting, Login: native.CopyLoginProjectsPrefix}, Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
+	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", ProtectedProjects: native.ProtectedProjects{Projects: protecting, Login: native.CopyLoginProjectsPrefix}, SourceProjects: protecting[:native.CopySourceProjectsMax], Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
 	timeSign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, StoredAt: seq}
 	logSign, entrySign, placeSign := timeSign, timeSign, timeSign
 	logSign.PublicationDigest, entrySign.WriteID = digest, id

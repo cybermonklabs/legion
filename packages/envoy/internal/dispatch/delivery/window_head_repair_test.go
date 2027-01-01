@@ -99,6 +99,46 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	nextNotification(t, conn, "the window's wake once its repair made the new head readable")
 }
 
+// TestAHeadRepairTheRowRefusesLeavesThePullRequestUnread shows the window's repair of a head row
+// that the row's event-time guard refuses. The fork's row of #40 holds the parent's pull request,
+// with the parent's ids and an event time later than the fork's pull request was updated. The
+// window lists the fork's own #40 at a new head and reads it over REST to repair the row. The head
+// upsert keeps the stored row, as it keeps any row against an older answer, so the window must not
+// hold #40 as read at the listed head: it leaves its facts unread.
+func TestAHeadRepairTheRowRefusesLeavesThePullRequestUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
+	nameTheParentsPullRequest(t, ctx, r.pool, 40)
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set event_at = '2030-01-01T00:00:00Z', pull_repository_id = $3, pull_request_id = $4
+		where repo = $1 and number = $2`, forkRepo, 40, testRepositoryID(parentRepo), testPullRequestID(parentRepo, 40)); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(40, "main", "head-40b"), windowTestPull(41, "main")}
+	fake.rest[40] = windowRESTPullAt(40, "LINK-1: the work", "main", "head-40b")
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if got := windowRESTReads(fake)[forkRepo+"#40"]; got != 1 {
+		t.Fatalf("the window read %s#40 %d times, want once: the repair", forkRepo, got)
+	}
+	if row, stored := readParentRow(t, ctx, r.pool, forkRepo, 40); !stored || row.url != parentURL(40) || row.headSHA != "head-40" {
+		t.Fatalf("after the repair read, (%s, 40) = %+v (stored %v), want the stored row kept: the parent's url %s at head-40",
+			forkRepo, row, stored, parentURL(40))
+	}
+	var unread bool
+	if err := r.pool.QueryRow(ctx, `select coalesce($3 = any(unread), false) from pull_request_window_facts where repo = $1 and number = $2`,
+		forkRepo, 40, mergewindow.UnreadState).Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if !unread {
+		t.Fatalf("after the head row refused GitHub's answer for #40, the window holds #40 as read at head-40b, want its facts unread")
+	}
+}
+
 func TestAnAgreeingHeadRowCostsTheWindowNoRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
