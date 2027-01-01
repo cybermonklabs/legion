@@ -161,6 +161,7 @@ type workflowRuntime struct {
 	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
+	firstTodos                                              map[string]firstTodo
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueRepairs                                            atomic.Uint64
@@ -483,6 +484,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
+	below := map[string]string{}
 	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
@@ -494,6 +496,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
 		case records[summary.Key] != nil || fact.Status == "todo":
+			if w.taskIssues != nil && records[summary.Key] == nil && w.stopHoldsListedTodo(ctx, records, walk, nil, &fact, below) {
+				continue
+			}
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
@@ -548,6 +553,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			}
 		}
 		listed = append(listed, fact)
+	}
+	if err := w.oweTodosBelow(ctx, below, walk, boot); err != nil {
+		return nil, nil, err
 	}
 	var recoveryGeneration int64
 	if options.repositoryRecovery {
