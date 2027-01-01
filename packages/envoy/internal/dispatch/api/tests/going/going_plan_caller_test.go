@@ -35,7 +35,6 @@ const (
 	lastTryAtOnce = time.Nanosecond
 )
 
-// pauseDoing is a clock that does do in each pause of the agent before its next try.
 type pauseDoing struct {
 	clock.Clock
 	do func()
@@ -289,14 +288,14 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		state, told string
 		retry       bool
 	}{
-		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", "", false},
-		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", "", false},
-		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", "", false},
-		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", "", false},
-		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", "", false},
-		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", "", false},
-		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", "", false},
-		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", "", false},
+		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "done", "", false},
+		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "done", "", false},
+		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "done", "", false},
+		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "done", "", false},
+		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "done", "", false},
+		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "done", "", false},
+		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "done", "", false},
+		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "done", "", false},
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", false},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", false},
 		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else", false},
@@ -311,19 +310,22 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			before := w.Issues(t)
 			writes := w.AnswerFirstWrites(1, tc.code, tc.words)
 			w.PlannerCarriesOut(t, lastTryAtOnce)
-			row := w.ReadPlan(t, path).Rows[0]
-			if row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
-				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one, since a claim before the last "+
-					"gives back a refusal that may pass and leaves the change to the next claim", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
+			row, want := w.ReadPlan(t, path).Rows[0], int32(1)
+			if tc.state == "done" {
+				want = 2
+			}
+			if row.State != tc.state || row.Reason != tc.told || writes.Load() != want {
+				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after %d, since a refusal that may pass "+
+					"is tried again and only one that another try cannot change is kept", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told, want)
 			}
 			if row.Retry != tc.retry {
 				t.Fatalf("after %s the %s change says that asking again may pass: %t, want %t", tc.code.Name(), row.State, row.Retry, tc.retry)
 			}
-			w.Unchanged(t, before)
-			if tc.state == "approved" {
-				w.PlannerCarriesOut(t, lastTryAtOnce)
+			if tc.state == "done" {
 				w.RequireClosedOnce(t, path, issue)
+				return
 			}
+			w.Unchanged(t, before)
 		})
 	}
 }
@@ -419,6 +421,7 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 func TestCommandBarSaysSoOfACreateWhoseAnswerWasLost(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
 	path, _ := w.Propose(t, "file the ferry work", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": apitest.CommandWitnessProject, "title": "Ferry work"}))
 	apitest.RequireCommandStatus(t, "approve the create", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)

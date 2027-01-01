@@ -17,7 +17,6 @@ type rowWrite struct {
 	named string
 }
 
-// pausingClock ends each pause at once and keeps its length.
 type pausingClock struct {
 	*fakeClock
 	paused []time.Duration
@@ -33,9 +32,6 @@ func (c *pausingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-// carriedOut carries out rows approved changes, the first of which the server already sent tried
-// times, and answers each send with the next of answers: a refusal, or nil for the answer of a
-// change the server wrote or kept.
 func carriedOut(t *testing.T, answers []*agentwire.Error, rows, tried int) ([]rowWrite, []time.Duration, []agentwire.EndRequest) {
 	t.Helper()
 	clock := &pausingClock{fakeClock: newClock()}

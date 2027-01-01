@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,8 +61,16 @@ func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T)
 		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&state, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if want := "CALL_FAILED: approved changes 1 and 2 were not made"; state != "failed" || reason != want {
-		t.Fatalf("the run is %s %q, want failed %q: change 2 was never tried", state, reason, want)
+	if want := "CALL_FAILED: the agent could not finish this run"; state != "failed" || reason != want {
+		t.Fatalf("the run is %s %q, want failed %q", state, reason, want)
+	}
+	var tries []int32
+	if err := w.Db.Pool.QueryRow(ctx, `select array_agg(tries order by row) from going_plan_rows where run_id = $1::uuid`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tries); err != nil {
+		t.Fatal(err)
+	}
+	if rows := w.StoredRowStates(t, path); !slices.Equal(rows, []string{"approved", "approved"}) || !slices.Equal(tries, []int32{agentwire.RowTries, 0}) {
+		t.Fatalf("the changes are %v after %v tries, want both approved, so the plan says neither was made, after three tries of change 1 and none of change 2", rows, tries)
 	}
 }
 

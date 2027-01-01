@@ -24,7 +24,6 @@ import (
 
 var errWaits = errors.New("the plan waits for its person again")
 
-// rowPauses are the pauses before the second and the third try of an approved change.
 var rowPauses = [agentwire.RowTries - 1]time.Duration{5 * time.Second, 20 * time.Second}
 
 const (
@@ -222,9 +221,6 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-// write sends an approved change that the server already sent tried times until it is answered, at
-// most agentwire.RowTries times in all. The server keeps the failure of the last try as the change's
-// outcome and answers it; a later send names the reason of the last refusal that gave one.
 func (w *Work) write(ctx context.Context, request agentwire.CallRequest, tried int) *agentwire.Error {
 	defer w.took(&w.tool, w.a.now())
 	for try := tried + 1; ; try++ {

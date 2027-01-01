@@ -954,8 +954,6 @@ function markOf(
   }
 }
 
-// The server counts each try of a change as it sends it, and makes three in all: from the second
-// on, an earlier try failed.
 function triesAgainWords(tries: number): string {
   return `Dispatch could not make this change yet and tries again (try ${Math.min(tries, 3)} of 3)`;
 }

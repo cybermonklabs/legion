@@ -267,9 +267,6 @@ func unnamedRefusal(read goingSources, path string) *apirefusal.AgentRefusal {
 	return nil
 }
 
-// tryOf counts a try of an approved row's change before it is sent. The try that reaches
-// agentwire.RowTries is final: its failure is kept as the row's outcome. A count the stale lease
-// refuses leaves the call to the refusal of its own checks.
 func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest) goingTry {
 	if request.Row == nil {
 		return goingTry{}

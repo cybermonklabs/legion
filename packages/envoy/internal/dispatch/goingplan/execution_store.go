@@ -130,18 +130,17 @@ func MarkSent(ctx context.Context, tx pgx.Tx, run string, plan, row int) error {
 	return err
 }
 
-// CountTry counts one more try of a plan row's change that is approved or whose outcome is unknown,
-// and answers its tries with this one. The caller commits it before the change is sent, so a try
-// that a crash cut off still counts and a later claim goes on from there. A try after the first
-// tells the run's reader, whose person sees that Dispatch tries the change again. The caller holds
-// the live run lock.
+// CountTry counts one more try of a plan row's change, and answers its tries with this one. The
+// caller commits it before the change is sent, so a try that a crash cut off still counts and a later
+// claim goes on from there. A try after the first of a change not yet done tells the run's reader,
+// whose person sees that Dispatch tries the change again. The caller holds the live run lock.
 func CountTry(ctx context.Context, tx pgx.Tx, run string, plan, row int) (int, error) {
 	var tries int
 	var state string
 	err := tx.QueryRow(ctx, `update going_plan_rows set tries = tries + 1
-		where run_id = $1::uuid and plan = $2 and row = $3 and state in ('approved', 'unknown')
+		where run_id = $1::uuid and plan = $2 and row = $3
 		returning tries, state`, run, plan, row).Scan(&tries, &state)
-	if err != nil || tries < 2 {
+	if err != nil || tries < 2 || state == "done" {
 		return tries, err
 	}
 	return tries, goingrun.RowFrame(ctx, tx, run, plan, row, state, "")
