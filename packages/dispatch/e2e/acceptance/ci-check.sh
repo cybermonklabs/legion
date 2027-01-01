@@ -652,11 +652,15 @@ derived k3 "the re-run in the newer attempt decides: a fail, where the first att
   "$k3_sha" failure 301 "$ci_words"
 
 
-readonly proved_refusal='check c-fresh is proved by CI run "contracts": dispatch results reads its result from that run, and no role records one'
+# A check with ci_check takes an agent's result at any current or former pull request head of its
+# issue, whatever the CI record holds there. No pull request head of k1 is at the plain commit, so
+# the result is refused for the commit, not for the job.
+proved_refusal="check c-fresh uses CI job \"contracts\": Dispatch knows no current or former pull request head of $k1 at commit $plain_commit. No agent result was recorded"
+readonly proved_refusal
 cli result --issue "$k1" --check c-fresh --verdict pass --commit "$plain_commit" \
   --negative-control "$result_control" \
-  >"$work/out" 2>&1 && fail k4 "the tester's result for c-fresh is refused" "it was recorded: $(<"$work/out")"
-line k4 "the tester's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block and the run" \
+  >"$work/out" 2>&1 && fail k4 "the tester's result for c-fresh at a commit of no pull request head is refused" "it was recorded: $(<"$work/out")"
+line k4 "the tester's result for c-fresh is refused CHECK_PROVED_BY_CI, naming the block, the job and the commit" \
   "CHECK_PROVED_BY_CI: $proved_refusal"
 no_rows k4 "nothing is stored for c-fresh" "$k1_artifact" c-fresh
 run k4 "record a tester's pass for c-plain" result --issue "$k1" --check c-plain \
