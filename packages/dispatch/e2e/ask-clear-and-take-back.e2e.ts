@@ -1,7 +1,8 @@
 /** @stack real A picked option clears before sending, so words alone go as a reply and record no
  *  answer; and the person who answered takes the answer back, which opens the ask again and marks
- *  the answer taken back in the history and the answer ledger. What the asking session receives
- *  is read off the bus in e2e/ask-take-back.bus.e2e.ts. */
+ *  the answer taken back in the history, the answer ledger and the issue's History and Activity,
+ *  and an answer given again stands beside it. What the asking session receives is read off the
+ *  bus in e2e/ask-take-back.bus.e2e.ts. */
 
 import { baseUrl, createIssue, e2eAgentToken, getAsk, listMyAnswers, userHeaders } from "./api";
 import {
@@ -16,6 +17,7 @@ import {
   tester,
 } from "./ask-card";
 import { DONE, inboxRow, openAnswered } from "./inbox-pane";
+import { gotoIssue, openDetails } from "./issue-page";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -24,6 +26,10 @@ const WIDTHS = [1280, 390] as const;
 const SURFACES: readonly Surface[] = ["reading pane", "conversation", "decision block"];
 
 const WORDS = "Audit first; the mirror is stale.";
+
+const WORDS_AGAIN = "Move first; the audit runs after.";
+
+const TOOK_BACK = "took back the answer to";
 
 async function openCard(
   page: Page,
@@ -287,4 +293,126 @@ for (const width of WIDTHS) {
       }
     });
   }
+
+  test(`in the tree at ${width} px a picked option clears, and the words then go as a reply with no answer`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedTreeAsk();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const question = await openQuestion(page, "the tree", seeded, width);
+      const action = question.locator("[data-ask-action]");
+      const option = question.getByRole("radio", { name: /^Run it first/ });
+      await option.check();
+      await question.locator("[data-ask-answer]").fill("I need the numbers before I choose.");
+      await expect(action).toHaveText("Answer");
+
+      await question.getByRole("button", { name: "Clear selection" }).click();
+      await expect(option).not.toBeChecked();
+      await expect(option).toBeFocused();
+      await expect(question.getByRole("button", { name: "Clear selection" })).toHaveCount(0);
+      await expect(action).toHaveText("Ask back");
+      await testInfo.attach(`cleared-the-tree-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await action.click();
+      await expect
+        .poll(async () => {
+          const read = await getAsk(seeded.askId);
+          return {
+            answer: read.ask.answer,
+            answers: (read.answers ?? []).length,
+            last: (read.replies ?? []).at(-1)?.body,
+            state: read.ask.state,
+          };
+        })
+        .toEqual({
+          answer: null,
+          answers: 0,
+          last: "I need the numbers before I choose.",
+          state: "open",
+        });
+      await testInfo.attach(`replied-the-tree-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+
+  test(`in the conversation at ${width} px an answer taken back shows in History and Activity, and an answer given again stands while the ask's history keeps the one taken back`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("conversation");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const card = await openQuestion(page, "the conversation", seeded, width);
+      await card.getByRole("radio", { name: /^Run it first/ }).check();
+      await card.locator("[data-ask-answer]").fill(WORDS);
+      await card.locator("[data-ask-action]").click();
+      await expect.poll(async () => (await getAsk(seeded.askId)).ask.state).toBe("answered");
+      const answered = await openTakeBack(page, "the conversation", seeded, width);
+      await answered.getByRole("button", { name: "Take back answer" }).click();
+      await expect.poll(async () => (await getAsk(seeded.askId)).ask.state).toBe("open");
+
+      await gotoIssue(page, `/issues/${seeded.issueKey}/conversation`);
+      await openDetails(page);
+      const history = page.locator('[data-testid="issue-history"] >> visible=true').first();
+      await expect(history).toContainText(TOOK_BACK);
+      await testInfo.attach(`history-taken-back-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await page.goto(`/issues/${seeded.issueKey}/activity`);
+      const activity = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+      await expect(activity.filter({ hasText: TOOK_BACK })).toHaveCount(1);
+      await testInfo.attach(`activity-taken-back-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      const again = await openCard(page, "conversation", seeded, width);
+      await again.getByRole("radio", { name: /^Move first/ }).check();
+      await again.locator("[data-ask-answer]").fill(WORDS_AGAIN);
+      await again.locator("[data-ask-action]").click();
+      await expect
+        .poll(async () => {
+          const read = await getAsk(seeded.askId);
+          return {
+            selected: read.ask.answer?.selected,
+            state: read.ask.state,
+            takenBack: (read.answers ?? []).map((entry) => entry.withdrawn_at !== undefined),
+            text: read.ask.answer?.text,
+          };
+        })
+        .toEqual({
+          selected: ["Move first"],
+          state: "answered",
+          takenBack: [true, false],
+          text: WORDS_AGAIN,
+        });
+
+      const record = await openTakeBack(page, "the conversation", seeded, width);
+      await expect(record).toContainText(WORDS_AGAIN);
+      const earlier = record.getByTestId("ask-answer-history");
+      await earlier.getByText("Show 1 earlier answer").click();
+      const takenBack = earlier.locator("[data-ask-answer-taken-back]");
+      await expect(takenBack).toContainText(WORDS);
+      await expect(takenBack).toContainText("taken back");
+      await testInfo.attach(`answered-again-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
 }
