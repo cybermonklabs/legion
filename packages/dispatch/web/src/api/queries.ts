@@ -69,7 +69,7 @@ function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): S
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ signal }) => api.whoAmI(signal),
     select: signedInUser,
   });
 

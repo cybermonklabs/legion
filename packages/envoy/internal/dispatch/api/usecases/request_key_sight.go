@@ -128,7 +128,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		err = s.refuseUnplacedCheck(r)
 	case requestkit.SightReadsPathRow(mounted.Sight) && (refused || names == KeptUnstated):
 	default:
-		err = s.refuseKept(r, names, held)
+		err = s.refuseKept(w, r, names, held)
 	}
 	switch {
 	case err == nil:
@@ -156,7 +156,7 @@ func hidesPathTarget(r *http.Request) bool {
 
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
 // A lost answer has no words to hold back (recoveredNamingWrites).
-func (s *Server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
+func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
 	refused := held.Status != nil && !held.Succeeded()
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
@@ -169,7 +169,7 @@ func (s *Server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		case names == KeptRun && held.StoredSuccess() != nil:
 			return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
 		case names == keptAgent:
-			return s.refuseUnseenAgent(r)
+			return s.refuseUnseenAgent(w, r)
 		}
 		return nil
 	}
@@ -228,12 +228,12 @@ func (s *Server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	return nil
 }
 
-func (s *Server) refuseUnseenAgent(r *http.Request) error {
+func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error {
 	session, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
 	if problem != "" {
 		return errKeptUnjudged
 	}
-	seen, err := s.SeesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), w, session)
 	if err == nil && !seen {
 		err = errKeptUnjudged
 	}
