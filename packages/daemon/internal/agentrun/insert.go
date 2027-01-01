@@ -45,7 +45,7 @@ func (r *runner) newWorkspace() error {
 	made := r.settings.NewWorkspace.UTC().Format(time.RFC3339)
 	note := journal.Held{ID: "workspace:" + made, State: journal.HeldWorkspace, Name: NewWorkspaceNote + made +
 		". The files and commits that you had not pushed before are gone, whatever this conversation says of them. Look at what is there before you go on."}
-	if r.settings.NewWorkspace.IsZero() || r.saved[note.ID] {
+	if r.saved[note.ID] {
 		return nil
 	}
 	if known, _ := r.journal.Conversation(); known.ID != r.settings.Conversation {
