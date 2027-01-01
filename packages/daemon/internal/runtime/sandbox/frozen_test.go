@@ -217,6 +217,51 @@ func TestAFrozenPodThatEndedBeforeTheNextLookIsStillTheCauseOfItsAgentsEnd(t *te
 	}
 }
 
+func TestAFrozenPodThatEndedIsTheCauseOfItsAgentsEndAlsoBeforeTheSandboxStoreHearsOfIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, evicted string
+		want          bool
+	}{
+		{"the frozen pod is evicted", recorded, true},
+		{"the pod after the frozen one is evicted", "uid-pod-later", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			held := make(chan struct{})
+			close(held)
+			g := runningIssuePod(t, withPodFailures(make(chan runtime.PodFailure, 4)), withHeldSandboxInformer(held, make(chan struct{})))
+			name, loc := SandboxName(workerToken), rolesLocator(workerToken, tc.evicted)
+			g.answers(name)
+			g.freeze(name, recorded)
+			g.eventually("the daemon to end the frozen pod", func() bool {
+				g.observed(rolesLocator(workerToken, recorded))
+				return g.endedAsFrozen(name)
+			})
+			if tc.evicted != recorded {
+				g.endPod(name)
+				if err := g.kube.Tracker().Add(podObject(name, tc.evicted, sandboxUID, claimLabels(claim.RoleTester), runningStatus())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.update(g.pod(name), func(p *corev1.Pod) { p.Status = endedPodStatus("Evicted") })
+			g.eventually("the pod store to hold the evicted pod", func() bool {
+				pod := g.r.storedPod(name)
+				return pod != nil && string(pod.UID) == tc.evicted && terminal(pod)
+			})
+			if s, err := g.r.storedSandbox(name); err != nil || s == nil || s.Annotations[frozenPodAnnotation] != "" || g.sandbox(name).Annotations[frozenPodAnnotation] != recorded {
+				t.Fatalf("the store holds the Sandbox %+v (%v) and the API %+v, want the mark of frozen pod %s in the API alone", s, err, g.sandbox(name), recorded)
+			}
+
+			obs := g.observed(loc)
+
+			if froze := obs.Cause.Kind == runtime.DeathPodFroze; obs.Kind != runtime.Gone || obs.PodEnd == "" || froze != tc.want {
+				t.Errorf("observed %+v, want Gone with the eviction, and as the end of a frozen pod: %t", obs, tc.want)
+			}
+		})
+	}
+}
+
 func TestAReportThatWaitsKeepsNoFrozenPodAndALostConnectionEndsNone(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(takesReports))

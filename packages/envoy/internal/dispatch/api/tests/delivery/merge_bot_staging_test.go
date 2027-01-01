@@ -211,7 +211,7 @@ func TestMergeBotStagingAndTreeChecksRefuseInvalidReads(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true})
 	for _, route := range []string{"staging", "tree-checks"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
 	}
 	handler, _ = testserver.NewTestHandlerWithStore(t)
 	for _, route := range []string{"staging", "tree-checks"} {
@@ -223,7 +223,7 @@ func TestMergeBotStagingAndTreeChecksRefuseInvalidReads(t *testing.T) {
 			{"repo=acme/widgets&day=no-date", "alice", "INVALID_QUERY", 400},
 			{"repo=acme&day=2026-12-07", "alice", "INVALID_REPOSITORY", 400},
 		} {
-			apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+bad.query, nil, bad.login), bad.status, bad.code)
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+bad.query, nil, bad.login), bad.status, bad.code)
 		}
 	}
 }
@@ -333,7 +333,7 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	if !slices.Equal(ended[0].Left, []delivery.MergeBotStagingLeftV2ForTest{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
 		t.Errorf("by=ended lost the overnight staging's departure: %+v", ended[0].Left)
 	}
-	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
 }
 
 func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
