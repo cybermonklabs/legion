@@ -120,13 +120,7 @@ const FOCUS_VARIANTS: readonly string[] = [
 ];
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [
-    focusBorder,
-    focusRing,
-    focusVisibleRing,
-    hasFocusVisibleRing,
-    ...tokens(pageField).filter((token) => token.startsWith("focus:")),
-  ].flatMap(tokens)
+  [focusBorder, focusRing, focusVisibleRing, hasFocusVisibleRing].flatMap(tokens)
 );
 
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;

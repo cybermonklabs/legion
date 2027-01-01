@@ -17,7 +17,6 @@ export interface AppDialogProps
     | "backdrop"
     | "children"
     | "className"
-    | "flush"
     | "onChangeCapture"
     | "onClick"
     | "onClickCapture"

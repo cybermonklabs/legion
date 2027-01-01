@@ -1,8 +1,8 @@
 // Package envoy is how Dispatch reads Envoy's sessions and sends to them (Directory). Client does it
 // over the listener's HTTP control API (cmd/listener/api.go). It calls the listener through
 // listenerclient.Client, so every body it sends and every answer it reads is the listener's own type,
-// and adds what is Dispatch's: its identity at the listener, the window of a call, and the errors
-// below. Direct takes the reads of sessions and the ends of follows from Envoy's public interfaces.
+// and adds what is Dispatch's: its identity at the listener, the window of a call, and the errors in
+// listener_errors.go. Direct takes the reads of sessions and the ends of follows from Envoy's public interfaces.
 // It also holds Dispatch's sender to Envoy's role service (RoleSender), the one place that uses the
 // names of that service's contract.
 package envoy
