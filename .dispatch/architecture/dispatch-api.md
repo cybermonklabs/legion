@@ -13,6 +13,7 @@ depends_on:
   dispatch-asks-routes: build
   dispatch-asks-rows: build
   dispatch-auth: build
+  dispatch-check-ins: build
   dispatch-checks: build
   dispatch-corpora: build
   dispatch-delivery: build

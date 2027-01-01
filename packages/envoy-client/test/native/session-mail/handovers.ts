@@ -165,7 +165,9 @@ export class Handovers {
     if (written === undefined) return undefined;
     const { looks } = this.ledger.state.records;
     this.ledger.note(session, { kind: "went_to", to, since: handover.since });
-    this.ledger.record(session).woke = true;
+    const record = this.ledger.record(session);
+    record.woke = true;
+    delete record.given_again;
     looks.set(session, {
       since: this.ledger.clock.now(),
       askers: looks.get(session)?.askers ?? [],

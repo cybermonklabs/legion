@@ -157,7 +157,7 @@ var firstOnePlanFunctions = []string{
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
 	return function == "answer_agreements_row_security_stamp()"
-}), []string{"agreements_row_security_stamp()"})
+}), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()"})
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -198,10 +198,12 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 	}
 }
 
+const olderThanPrimaryKeyRead = "check_result_supersessions"
+
 func markPrimaryKeyRead(classes RowSecurityList) {
 	for _, name := range stampTables(onePlanFunctions) {
 		table := classes[name]
-		table.primaryKeyRead = true
+		table.primaryKeyRead = name != olderThanPrimaryKeyRead
 		classes[name] = table
 	}
 }
@@ -217,7 +219,7 @@ func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
-	classes := beforePrimaryKeyRead(source)
+	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
 	markOnePlan(classes, false)
 	return classes
 }
@@ -277,7 +279,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := beforeAgreements(RowSecurityClasses)
+	classes := beforeAgreements(beforeUnseenReaders(RowSecurityClasses))
 	for _, name := range tables {
 		installed, found := beforeAgreements(contentInstalledRegistry)[name]
 		if !found {

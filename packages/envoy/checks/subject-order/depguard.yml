@@ -60,6 +60,14 @@ linters:
             - "slices$"
             - "strings$"
             - "github.com/sjawhar/envoy/listenerwire/native$"
+        privatelist:
+          list-mode: lax
+          files:
+            - "**/internal/privatelist/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/catchup$", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
+            - {pkg: "github.com/sjawhar/envoy/internal/catchup/", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
         platform:
           list-mode: lax
           files:
@@ -1537,7 +1545,7 @@ linters:
           files:
             - "**/internal/dispatch/issuerecords/**_test.go"
             - "**/internal/dispatch/legion/**_test.go"
-            - "**/internal/dispatch/podview/**_test.go"
+            - "**/internal/dispatch/podview/**"
             - "**/internal/dispatch/workflowstore/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply$", desc: "legion stands below checks"}
@@ -2250,7 +2258,7 @@ linters:
             - "!**/internal/dispatch/lanerepair/**_test.go"
             - "!**/internal/dispatch/legion/**_test.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/**_test.go"
-            - "!**/internal/dispatch/podview/**_test.go"
+            - "!**/internal/dispatch/podview/**"
             - "!**/internal/dispatch/privateprojects/**_test.go"
             - "!**/internal/dispatch/processes/**_test.go"
             - "!**/internal/dispatch/push/**_test.go"
@@ -2379,7 +2387,6 @@ linters:
             - "!**/internal/dispatch/legion/legionbench/*.go"
             - "!**/internal/dispatch/legion/legionbench/cmd/*.go"
             - "!**/internal/dispatch/legion/legiontest/*.go"
-            - "!**/internal/dispatch/legion/metrics/*.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/*.go"
             - "!**/internal/dispatch/privateprojects/*.go"
             - "!**/internal/dispatch/processes/*.go"
@@ -2943,8 +2950,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/issues' is"}
       - {linters: [depguard], path: "internal/dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}

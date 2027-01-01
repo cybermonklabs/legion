@@ -1,0 +1,12 @@
+# batch-of-sent-events: a pass that forgets which events this process sent, and batches them again, violates nothingLost.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -255,7 +255,7 @@
+   action read(p: str): bool = {
+     val q = process.get(p)
+     val due = readable.exclude(rows.later)
+-    val alone = due.filter(e => e <= q.through or q.sent.contains(e))
++    val alone = due.filter(e => e <= q.through)
+     def owes(e, d) = goesTo(p, e, d) and not(rows.got.contains({ event: e, to: d }))
+     def heldBack(e, d) = readable.intersect(rows.later).exists(x => x < e and (owes(x, d) or owes(x, TOPIC)))
+     all {

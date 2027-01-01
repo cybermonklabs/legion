@@ -413,7 +413,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
 	var restricts bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where visibility = 'private')
+		select exists (select 1 from projects where visibility is distinct from 'public')
 			or exists (select 1 from people where member_kind = 'restricted')
 	`).Scan(&restricts); err != nil {
 		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
@@ -569,8 +569,9 @@ func admittedGroupMembersSQL(nameExpr string) string {
 }
 
 // SessionProof is what the broker says of a session's name beside a token that names the session
-// and a person. A token keeps the person of the moment it was made and lives on after the broker
-// gives the name to another person, so the token alone does not say whose session it is now.
+// and a person. A token keeps the person that it, or the grant it was made from, was given, also
+// after the broker gives the name to another person, so the token alone does not say whose session
+// it is now.
 type SessionProof int
 
 const (
