@@ -343,7 +343,7 @@ state='
     {pod: $pod.uid, process: $agent.pids, launch: $agent.generation, task: task($work; "implementer"; null), conversation: $agent.conversation};'
 
 # shellcheck disable=SC2016
-restart_judge='
+pod_restart_judge='
   def open($at): .began < $at and (.ended == null or .ended > $at);
   def still: [.ticks as $t | range(1; $t | length) | $t[.] - $t[. - 1]] | max // 0;
   def wrong($run):
@@ -379,10 +379,10 @@ restart_judge='
     elif $run != "pod-ends" and $second == null then "UNKNOWN no command of the agent ran when the fault ended" else empty end
     end;'
 
-judge_restart() { jq -r --arg run "$1" "$restart_judge"' wrong($run)' "$2"; }
+judge_pod_restart() { jq -r --arg run "$1" "$pod_restart_judge"' wrong($run)' "$2"; }
 
-self_test_restart() {
-  jq -rn --arg runs "$restarts" "$restart_judge"'
+self_test_pod_restart() {
+  jq -rn --arg runs "$restarts" "$pod_restart_judge"'
     def good($run):
       {pod: "P", process: 7, launch: 1, task: "T", conversation: "C"} as $agent |
       {from: 1150, to: 1300, heard: 1250, met: 3, before: $agent, after: $agent, goes_on: true, prompts: [],
@@ -438,13 +438,13 @@ self_test_readings() {
     {at: 1100, kind: "message", text: "A turn of yours was interrupted\n- `: agent-restart-call; for`"}, {at: 1101, kind: "call", id: "3", name: "Bash", text: "dispatch task start"}, {at: 1102, kind: "message", text: "later"}]' >"$work/conversation.json"
   printf '{"pod":"O","process":[5],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   up_at='' down_at=1050
-  restart_reading "$work" >"$work/run.json" && judge_restart pod-ends "$work/run.json"
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
   jq -r 'select((.prompts | length) != 1) | "the prompts of pod-ends are \(.prompts)"' "$work/run.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"}, {at: 1242, kind: "result", id: "1", name: "Bash", text: ([range(1001; 1241)] | map(tostring) | join("\n"))},
     {at: 1250, kind: "call", id: "3", name: "Bash", text: ": agent-restart-call; for"}, {at: 1492, kind: "result", id: "3", name: "Bash", text: "1251\n1252\n"}]' >"$work/conversation.json"
   printf '{"pod":"P","process":[7],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   down_at=1150 up_at=1300 heard_at=1250 met=2
-  restart_reading "$work" >"$work/run.json" && judge_restart daemon-cut "$work/run.json"
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart daemon-cut "$work/run.json"
 }
 
 self_test() {
@@ -504,7 +504,7 @@ self_test() {
     faults=1
   fi
   local restart
-  restart=$(self_test_restart) || restart='the judge of daemon-restart does not run'
+  restart=$(self_test_pod_restart) || restart='the judge of daemon-restart does not run'
   if [ -n "$restart" ]; then
     printf 'FAIL self-test of daemon-restart: %s\n' "$restart" >&2
     faults=1
@@ -794,7 +794,7 @@ elif [ "$case" = hung-call ]; then
   wrong=$(judge_hung "$what" "$dir/run.json") || unknown "the observations cannot be read"
 elif [ "$case" = daemon-restart ]; then
   restarts_daemon
-  wrong=$(judge_restart "$what" "$dir/run.json") || unknown "the observations cannot be read"
+  wrong=$(judge_pod_restart "$what" "$dir/run.json") || unknown "the observations cannot be read"
 else
   refuses 30 -short
   refuses 180 ''
