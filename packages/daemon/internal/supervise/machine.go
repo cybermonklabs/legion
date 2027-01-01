@@ -1127,6 +1127,8 @@ func TaskProcessAdoption(ctx context.Context) map[string]*runtime.Locator {
 	return bindings
 }
 
+var ErrTaskProcessAdoptionStale = errors.New("the claim moved before its task process could be adopted")
+
 func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc runtime.Locator) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1138,7 +1140,7 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	}
 	if m.claim.Locator != nil || (!m.claim.UnfinishedLaunch() && !IsGone(m.claim.State)) ||
 		m.claim.Generation != generation || m.claim.Token != loc.Claim {
-		return errors.New("the claim moved before its task process could be adopted")
+		return ErrTaskProcessAdoptionStale
 	}
 	before := m.claim
 	if loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {

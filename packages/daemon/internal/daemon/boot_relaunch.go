@@ -165,15 +165,33 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}
-	for i, launch := range launches {
+	sameStart := func(held supervise.Claim) bool {
+		return held.Generation == c.Generation && held.Locator == nil
+	}
+	reload := func(waitErr error) (bool, error) {
+		if waitErr != nil {
+			return false, waitErr
+		}
+		held := m.Claim()
+		if !sameStart(held) {
+			return false, nil
+		}
+		c = held
+		var err error
+		launches, err = st.TaskClaimLaunches(ctx, c.Token)
+		return err == nil, err
+	}
+	for _, launch := range launches {
 		if launch.ProcessGeneration == 0 && preparedTaskPod(c, launch) != nil {
 			if err := st.RestorePreparedTaskBinding(ctx, launch); err != nil {
+				if errors.Is(err, store.ErrTaskCustodyChanged) && !sameStart(m.Claim()) {
+					return true, nil
+				}
 				return true, err
 			}
-			launches[i].ProcessGeneration = c.Generation
 		}
 	}
-	if err := m.WriteOwedTaskStartRefusal(ctx, c.Generation); err != nil {
+	if ready, err := reload(m.WriteOwedTaskStartRefusal(ctx, c.Generation)); !ready {
 		return true, err
 	}
 	if c.State == supervise.StateLaunching && c.NativeTaskStartBinding != "" {
@@ -188,16 +206,30 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				}
 				return nativeTaskStartIsUnbound(c, current), err
 			})
-			if released || err != nil {
+			if released {
+				return true, err
+			}
+			if ready, err := reload(err); !ready {
 				return true, err
 			}
 		}
 	}
+	recovering = !c.UnfinishedLaunch() && !supervise.IsGone(c.State)
 	finder, ok := s.runtime.(runtime.TaskProcessFinder)
 	if !ok {
 		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
 	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	if !sameStart(m.Claim()) {
+		return true, nil
+	}
+	adopt := func(ctx context.Context, loc runtime.Locator) error {
+		err := m.AdoptTaskProcess(ctx, c.Generation, loc)
+		if errors.Is(err, supervise.ErrTaskProcessAdoptionStale) && !sameStart(m.Claim()) {
+			return nil
+		}
+		return err
+	}
 	verifier, verifiesAbsence := finder.(runtime.TaskProcessAbsenceVerifier)
 	_, readsPreparedPod := finder.(runtime.PreparedTaskPodReader)
 	cleanMiss := readErr == nil && !found
@@ -208,20 +240,20 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		}
 		expected := *launch.ProcessLocator
 		if readErr == nil && found && loc.Claim == expected.Claim && loc.Incarnation == expected.Incarnation {
-			return true, m.AdoptTaskProcess(ctx, c.Generation, expected)
+			return true, adopt(ctx, expected)
 		}
 		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
 			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
+			// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
+			// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
+			// holds the claim until it is over, so this waits for that and stops no good start.
+			if !ended && !sameStart(m.Claim()) {
+				return true, nil
+			}
 			if err != nil {
 				return true, unprovedEnd{errors.Join(readErr, err), launch}
 			}
 			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
-				// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
-				// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
-				// holds the claim until it is over, so this waits for that and stops no good start.
-				if held := m.Claim(); held.Generation != c.Generation || held.Locator != nil {
-					return true, nil
-				}
 				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
 					return true, unprovedEnd{err, launch}
 				}
@@ -239,7 +271,13 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		}
 		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
+	if recovering && !taskProcessSearchOwed(c, launches) {
+		return true, nil
+	}
 	prepared, podErr := s.readPreparedTaskStarts(ctx, c, launches, readsPreparedPod && cleanMiss)
+	if !sameStart(m.Claim()) {
+		return true, nil
+	}
 	if prepared.process != nil && podErr == nil {
 		loc, found, readErr = *prepared.process, true, nil
 	}
@@ -255,6 +293,9 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return preparedTaskPod(c, l) != nil })
 		if i >= 0 && c.State == supervise.StateQueued && c.Locator == nil {
 			observed, err := s.preparedTaskExit(ctx, loc, c.Generation)
+			if !sameStart(m.Claim()) {
+				return true, nil
+			}
 			if err != nil {
 				return true, unprovedEnd{err, launches[i]}
 			}
@@ -262,6 +303,9 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		} else {
 			var observed runtime.Observation
 			observed, readErr = s.runtime.Probe(ctx, loc)
+			if !sameStart(m.Claim()) {
+				return true, nil
+			}
 			found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
 		}
 	}
@@ -283,7 +327,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				ctx = supervise.WithTaskProcessAdoption(ctx, bindings)
 			}
 		}
-		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
+		return true, adopt(ctx, loc)
 	}
 	readErr = errors.Join(readErr, podErr)
 	if readErr != nil && len(prepared.absent) == 0 {
@@ -325,7 +369,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		if readErr != nil {
 			return true, errors.Join(err, readErr)
 		}
-		if found && current.Generation > c.Generation {
+		if found && !sameStart(current) {
 			return true, nil
 		}
 	}
