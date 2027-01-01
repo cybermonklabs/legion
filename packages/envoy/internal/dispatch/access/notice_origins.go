@@ -13,7 +13,7 @@ import (
 )
 
 // AnyPrivateProjectSQL says whether the deployment holds a private project, for a statement whose
-// caller asks nothing more while it holds none.
+// caller asks nothing more while it holds none. A request under the row policies finds no hidden project in it, so a statement with it runs on the server's own pool.
 const AnyPrivateProjectSQL = Marker + `AnyPrivateProjectSQL */ exists (select from public.projects where visibility = 'private')`
 
 // Notice is an event's text for agents and the project that the event belongs to, empty where it
