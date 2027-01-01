@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -22,7 +23,8 @@ const heldAdvisoryLockCount = `select count(*) from pg_locks where pid = pg_back
 // reads both keys granted while its statement counts the two locks; the savepoint's rollback gives
 // them back. Behind another transaction's hold of the second key, a wait under a bound of 300 ms
 // fails SendBatch with SQLSTATE 57014, which is the answer's Err unchanged, and the read behind it
-// never runs.
+// never runs. Behind a read whose callback answers pgx.ErrNoRows, the wait is still read: SendBatch
+// answers pgx.ErrNoRows, and the answer holds both keys, which the transaction holds.
 func TestAStatementOverKeysGoesOnALockBatch(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
@@ -38,7 +40,6 @@ func TestAStatementOverKeysGoesOnALockBatch(t *testing.T) {
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		return tx
 	}
-	// Not parallel: the cases share the test's store.
 	t.Run("in a savepoint, before the read it guards", func(t *testing.T) {
 		tx := begin(t)
 		savepoint, err := tx.Begin(ctx)
@@ -71,7 +72,6 @@ func TestAStatementOverKeysGoesOnALockBatch(t *testing.T) {
 			t.Errorf("after the savepoint's rollback the transaction holds %d locks, want none", locked)
 		}
 	})
-	// Not parallel: the cases share the test's store.
 	t.Run("cut by its bound", func(t *testing.T) {
 		holder, tx := begin(t), begin(t)
 		if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock("+keys[1].SQL+")", keys[1].Args...); err != nil {
@@ -101,6 +101,30 @@ func TestAStatementOverKeysGoesOnALockBatch(t *testing.T) {
 		}
 		if ran {
 			t.Error("the read behind the failed wait ran")
+		}
+	})
+	t.Run("behind a callback that fails", func(t *testing.T) {
+		tx := begin(t)
+		batch := &LockBatch{}
+		batch.Queue(`select 1 where false`).QueryRow(func(row pgx.Row) error {
+			var one int
+			return row.Scan(&one)
+		})
+		restore := QueueStatementTimeout(&batch.batch, time.Minute)
+		answer := batch.QueueKeys(advisorystore.WaitKeys(keys, modes))
+		restore()
+		if err := SendBatch(ctx, tx, batch); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("the batch answered %v, want its failed callback's %v", err, pgx.ErrNoRows)
+		}
+		if got := slices.Sorted(slices.Values(answer.Granted())); !slices.Equal(got, []int{0, 1}) || answer.Err() != nil {
+			t.Errorf("the wait was granted %v and answered %v, want both keys and no error", answer.Granted(), answer.Err())
+		}
+		var locked int
+		if err := tx.QueryRow(ctx, heldAdvisoryLockCount).Scan(&locked); err != nil {
+			t.Fatalf("count the locks: %v", err)
+		}
+		if locked != 2 {
+			t.Errorf("the transaction holds %d locks, want the wait's 2", locked)
 		}
 	})
 }

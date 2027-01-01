@@ -396,20 +396,17 @@ func (r *splitResults) Close() error {
 	return r.BatchResults.Close()
 }
 
-// A sender may send one batch of the registry's as several pgx batches. A take whose statement
-// runs in a later pgx batch of its transaction is timed and recorded there, and a take whose
-// transaction ends before its statement runs is not. In the first case, the batch goes out as two
-// pgx batches on one transaction, a second apart: the first ends before the take of issue-rank,
-// and the second runs that take, then a failing statement, which leaves the take of spec-terms
-// behind it unrun until the rollback a second later. The issue-rank take waits under a second, and
-// holds from its grant to the rollback, at least 1 s and under 2 s: a wait timed from the first
-// pgx batch would be over a second, and a hold from it over 2 s. The spec-terms take observes no
-// wait and no hold, and the recorder holds the issue-rank take alone. In the second case, the
-// first pgx batch begins and commits a transaction, and the second runs a take outside it: that
-// take observes no wait and no hold, and adds no take to the recorder. In the third, the second pgx
-// batch's take waits behind another transaction's hold until its context is cancelled: as a take
-// of a single pgx batch does, it observes no wait and no hold, adds no take to the recorder, and
-// counts one cancellation.
+// A sender that keeps Batch.Send's rule may send one batch of the registry's as several pgx batches
+// on one transaction. A take whose statement runs in a later pgx batch is timed and recorded
+// there. In the first case, the batch goes out as two pgx batches, a second apart: the first ends
+// before the take of issue-rank, and the second runs that take, then a failing statement, which
+// leaves the take of spec-terms behind it unrun until the rollback a second later. The issue-rank
+// take waits under a second, and holds from its grant to the rollback, at least 1 s and under 2 s:
+// a wait timed from the first pgx batch would be over a second, and a hold from it over 2 s. The
+// spec-terms take observes no wait and no hold, and the recorder holds the issue-rank take alone.
+// In the second, the second pgx batch's take waits behind another transaction's hold until its
+// context is cancelled: as a take of a single pgx batch does, it observes no wait and no hold,
+// adds no take to the recorder, and counts one cancellation.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and the first holds a wait under 1 s and a hold under 2 s of real time.
 func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
@@ -435,21 +432,6 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 		r.counts(&SpecTerms, 0, 0)
 		if takes := recorded(); len(takes) != 1 || takes[0].Class != IssueRank.Name {
 			t.Errorf("the recorder took %v, want the take of %s alone", takes, IssueRank.Name)
-		}
-	})
-	t.Run("a take whose transaction ends before its batch is not timed", func(t *testing.T) {
-		r := instrumented(t, pool)
-		recorded := recordTakes(t)
-		conn := r.conn()
-		batch := &pgx.Batch{}
-		var locks Batch
-		batch.Queue(`begin`)
-		committed := batch.Queue(`commit`)
-		locks.Queue(batch, LockIssueRank("COMMITTED"))
-		must(t, locks.Send(r.ctx, splitSender{t, conn, committed, func() {}}, batch).Close())
-		r.counts(&IssueRank, 0, 0)
-		if takes := recorded(); len(takes) != 0 {
-			t.Errorf("the recorder took %v from a take whose transaction ended before it ran, want nothing", takes)
 		}
 	})
 	t.Run("a take that the second batch runs is counted, not timed, when its context ends", func(t *testing.T) {
@@ -478,6 +460,95 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 			t.Errorf("the recorder took %v from a cancelled take, want nothing", takes)
 		}
 	})
+}
+
+// A take that is the first statement of its own pgx batch, behind a first pgx batch that read its
+// start, holds nothing and observes no wait where that pgx batch never answers it: pgx does not send
+// the pgx batch, or the connection ends before the take answers, though pgx reads it there, in
+// QueryExecModeExec always and in pgx's default mode where the connection ends after the send, and
+// answers it that failure. In pgx's default mode and in QueryExecModeExec, a sender cuts a part
+// right before a try of project-copies prepared on its connection: where the part's context ended
+// before the second pgx batch, the try's row observes no wait and no hold, counts one cancellation,
+// and the recorder takes nothing;
+// where the connection closed before the second pgx batch, and where another session ended the
+// backend between the two, whose fatal failure (SQLSTATE 57P01) the batch answers, the row
+// observes no wait and no hold, nothing counts as cancelled, and the recorder takes nothing.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeFirstInAPgxBatchThatNeverAnsweredItObservesNoWait(t *testing.T) {
+	for _, mode := range execModes(t) {
+		for _, end := range pgxBatchEnds {
+			t.Run(mode.name+"/"+end.String(), func(t *testing.T) {
+				r := instrumented(t, mode.pool)
+				recorded := recordTakes(t)
+				tx := r.tx()
+				ctx, cancel := context.WithCancel(r.ctx)
+				defer cancel()
+				var locks Batch
+				batch := &pgx.Batch{}
+				locks.Queue(batch, TryProjectCopies("UNSENT"))
+				r.prepare(tx, batch.QueuedQueries[0].SQL)
+				sender := cutSender{q: tx, between: r.between(end, tx, cancel), cut: func(queued []*pgx.QueuedQuery) int {
+					return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.takes[q] != nil })
+				}}
+				err := locks.Send(ctx, sender, batch).Close()
+				switch {
+				case end == backendEnds && !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
+					t.Errorf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
+				case err == nil:
+					t.Error("the batch answered no error, want pgx's failure to send the try's pgx batch")
+				}
+				if end == contextEnds {
+					must(t, tx.Rollback(r.ctx))
+					r.cancelledOnce(&ProjectCopies)
+				} else {
+					r.cancelledNone()
+				}
+				r.counts(&ProjectCopies, 0, 0)
+				if takes := recorded(); len(takes) != 0 {
+					t.Errorf("the recorder took %v from a try pgx never sent, want nothing", takes)
+				}
+			})
+		}
+	}
+}
+
+// A take that is the first statement of its own pgx batch and fails on the server, with its
+// connection left open, keeps its own failure and its wait from its start to the failure's
+// arrival. In pgx's default mode and in QueryExecModeExec, a sender cuts a part right before a wait
+// for a spec-terms key that another transaction holds, behind its save and its lift, and the second
+// pgx batch runs the wait under a lock_timeout of 300 ms: the batch answers its SQLSTATE 55P03, the
+// row observes one wait of at least 300 ms and, at the rollback, no hold, nothing counts as
+// cancelled, and the recorder takes nothing.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and holds its wait to at least 300 ms of real time.
+func TestATakeFirstInAPgxBatchThatFailsOnTheServerKeepsItsWait(t *testing.T) {
+	for _, mode := range execModes(t) {
+		t.Run(mode.name, func(t *testing.T) {
+			r := instrumented(t, mode.pool)
+			recorded := recordTakes(t)
+			lock := LockSpecTerms("FAILS")
+			holder, tx := r.tx(), r.tx()
+			r.holdLock(holder, lock)
+			r.sql(tx, `set local lock_timeout = '300ms'`)
+			var locks Batch
+			batch := &pgx.Batch{}
+			locks.Queue(batch, lock)
+			sender := cutSender{q: tx, cut: func(queued []*pgx.QueuedQuery) int {
+				return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.takes[q] != nil })
+			}}
+			if err := locks.Send(r.ctx, sender, batch).Close(); !sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
+				t.Fatalf("the batch answered %v, want the wait's SQLSTATE %s", err, pgerrcode.LockNotAvailable)
+			}
+			r.observed(&SpecTerms, waitMetric, 300*time.Millisecond, time.Minute)
+			must(t, tx.Rollback(r.ctx))
+			r.counts(&SpecTerms, 1, 0)
+			r.cancelledNone()
+			if takes := recorded(); len(takes) != 0 {
+				t.Errorf("the recorder took %v from a wait that failed, want nothing", takes)
+			}
+		})
+	}
 }
 
 type sendsNothing struct{ t *testing.T }

@@ -117,7 +117,10 @@ type StatementCapture struct {
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
 // row's Tried statement is its exclusive try; a row that is also tried shared, in a statement over
-// its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue.
+// its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue. So
+// does a row whose own statement takes several keys in the order of their text rather than their
+// numbers, which a wait over its keys (WaitKeys) would not keep, and a row whose transactions take
+// at most one of its keys exclusive, which a wait over its keys does not exceed.
 type Row struct {
 	Name              string
 	Key               Key
@@ -134,6 +137,8 @@ type Row struct {
 	SQLModes          []SQLMode
 	unlockSQL         string
 	triesShared       bool
+	takesKeysByText   bool
+	oneExclusiveKey   bool
 }
 
 const (
@@ -315,8 +320,8 @@ const (
 	repositoryDefaultBranchSQL    = `select pg_advisory_xact_lock(` + repositoryDefaultBranchKey + `)
 		from (values ($1::text)) named(repo)`
 	repositoryHeadWritesShared = `
-		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
-		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`
+		select pg_advisory_xact_lock_shared(key)
+		from (select distinct ` + repositoryDefaultBranchKey + ` as key from unnest($1::text[]) named(repo) order by key offset 0) locked`
 )
 
 const (
@@ -354,7 +359,8 @@ var (
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
+		Statements:      []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
+		takesKeysByText: true,
 	}
 	SessionTie = Row{
 		Name: "session-tie", Key: pair(hashName(SessionTieName), hashInput("")),
@@ -634,10 +640,11 @@ var (
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "993265ea",
-		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
+		Guards:          "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
+		ChanceMeeting:   chance64,
+		KeyCapturedAt:   "993265ea",
+		Statements:      []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
+		oneExclusiveKey: true,
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

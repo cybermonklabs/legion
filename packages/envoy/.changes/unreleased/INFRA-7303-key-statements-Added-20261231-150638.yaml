@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The advisory lock registry builds the one statement that tries, or waits for, the keys of several
+  takes of one lock, or of an issue's, an artifact's and a project's owner locks together
+  (`advisorystore.TryKeys`, `advisorystore.WaitKeys`, queued through store's `LockBatch.QueueKeys`),
+  answers which keys it took before the read queued behind it runs, and times, holds and records
+  each lock's keys as it does its own takes; a wait takes the keys in the order of their numbers,
+  the order of the locks' own statements over several keys. To a sender that keeps
+  `advisorystore.Batch.Send`'s rule, as store's `SendBatch` does, a probe sent right before the
+  statement tells whether Postgres skipped it or its connection ended before it answered, in which
+  case it holds no key and answers `advisorystore.ErrNotRun`; one that may have run but could not be
+  read answers `advisorystore.ErrNotRead`. Only closing its batch's results reads a part that holds
+  such a statement.
+time: 2026-12-31T15:06:38Z
+custom:
+    Issue: INFRA-7303
