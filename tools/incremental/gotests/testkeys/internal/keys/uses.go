@@ -95,6 +95,9 @@ func (g *Graph) Uses() []Use {
 // InitOrder is what fixes when each package's initialization runs.
 func (g *Graph) InitOrder() []string { return g.order }
 
+// Starts are the packages of the binary, by their IDs, with what each runs before the first test.
+func (g *Graph) Starts() []Start { return g.starts }
+
 // Settings are what every key of the binary holds of how it is built.
 func (g *Graph) Settings() []string { return g.settings }
 

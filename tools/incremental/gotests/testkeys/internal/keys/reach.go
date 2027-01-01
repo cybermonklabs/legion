@@ -43,6 +43,7 @@ type Graph struct {
 	subIndex map[string]int
 	settings []string
 	order    []string
+	starts   []Start
 	base     bitset
 	unknown  string
 }
@@ -140,6 +141,15 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 	return g, nil
 }
 
+// Start is one package of a binary as the order of its start needs it: its ID, the IDs of the packages it imports, and of an own
+// package the declarations that its initialization runs, in order.
+type Start struct {
+	ID      string   `json:"id"`
+	Own     bool     `json:"own,omitempty"`
+	Imports []string `json:"imports,omitempty"`
+	Decls   []string `json:"decls,omitempty"`
+}
+
 // initLines are the parts of the key that decide when each package's initialization code runs:
 // every package of the binary with what it imports, and of the repository's own packages also
 // whether the compiler gives the package a task of its own and which of its declarations the
@@ -152,31 +162,38 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 func (g *Graph) initLines(pkgs []Package, byPath map[string]*summary.Summary) []string {
 	out := make([]string, 0, 2*len(pkgs))
 	for _, p := range slices.SortedFunc(slices.Values(pkgs), func(x, y Package) int { return strings.Compare(x.ID, y.ID) }) {
+		start := Start{ID: p.ID, Imports: p.Imports}
 		if s := byPath[p.Path]; s != nil {
-			out = append(out, g.initLine(p, s))
+			var line string
+			line, start.Decls = g.initLine(p, s)
+			start.Own, out = true, append(out, line)
 		}
+		g.starts = append(g.starts, start)
 		out = append(out, strings.Join(append([]string{"imports", p.ID}, p.Imports...), " "))
 	}
 	return out
 }
 
-func (g *Graph) initLine(p Package, s *summary.Summary) string {
-	line, listed := "init "+p.ID+" none", map[string]bool{}
+func (g *Graph) initLine(p Package, s *summary.Summary) (line string, runs []string) {
+	line = "init " + p.ID + " none"
+	listed := map[string]bool{}
 	if s.Task {
 		line = "init " + p.ID + " task"
 	}
 	for _, id := range s.Order {
 		if i, ok := g.byID[id]; ok && (g.base.has(i) || g.decls[i].Task) {
-			listed[id] = true
-			line += " " + strings.TrimPrefix(id, p.Path+".")
+			listed[id], runs = true, append(runs, id)
 		}
 	}
 	for _, d := range s.Decls {
 		if d.Task && !listed[d.ID] {
-			line += " " + strings.TrimPrefix(d.ID, p.Path+".")
+			runs = append(runs, d.ID)
 		}
 	}
-	return line
+	for _, id := range runs {
+		line += " " + strings.TrimPrefix(id, p.Path+".")
+	}
+	return line, runs
 }
 
 type bitset []uint64

@@ -1,0 +1,128 @@
+// Package legionran is a process' own record of which of its declarations ran at least once.
+//
+// Each rewritten package holds one byte for each of its declarations. A function begins with a call of F, which looks at the byte and
+// sets it the first time. The first time it also sets a byte in a file that the process has mapped, so nothing has to be written when
+// the process ends, and a process that is killed has said everything that it ran.
+//
+// The race detector does not see F. It takes no lock and no atomic step that the detector could see: one that it saw would order two
+// goroutines that nothing else orders, and so hide a race of the program.
+package legionran
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+// Table is one package's bytes. It is data of the program and needs no code at its start, which could move the start of other packages.
+type Table struct {
+	Flags *byte
+	Len   int
+	Path  string
+
+	base  int
+	state uint32 // 0 new, 2 known
+}
+
+const size = 1 << 20
+
+var (
+	lock   uint32
+	opened bool
+	file   *byte
+	names  int = -1
+	next   int
+)
+
+func cas(p *uint32, old, new uint32) bool
+func load(p *uint32) uint32
+func store(p *uint32, v uint32)
+
+// F marks that the declaration whose byte p is ran.
+//
+//go:norace
+func F(p *byte, t *Table) {
+	if *p == 0 {
+		first(p, t)
+	}
+}
+
+//go:norace
+//go:noinline
+func first(p *byte, t *Table) {
+	*p = 1
+	if load(&t.state) != 2 {
+		know(t)
+	}
+	if file != nil {
+		*(*byte)(unsafe.Add(unsafe.Pointer(file), t.base+int(uintptr(unsafe.Pointer(p))-uintptr(unsafe.Pointer(t.Flags))))) = 1
+	}
+}
+
+//go:norace
+func know(t *Table) {
+	for !cas(&lock, 0, 1) {
+	}
+	if t.state != 2 {
+		if !opened {
+			open()
+		}
+		t.base = next
+		next += t.Len
+		if file != nil && next > size {
+			panic("legionran: more declarations than the file holds")
+		}
+		if names >= 0 {
+			line := append([]byte(t.Path), ' ')
+			line = append(number(line, t.base), ' ')
+			line = append(number(line, t.Len), '\n')
+			if n, err := syscall.Write(names, line); err != nil || n != len(line) {
+				panic("legionran: the names of the tables cannot be written")
+			}
+		}
+		store(&t.state, 2)
+	}
+	store(&lock, 0)
+}
+
+//go:norace
+func open() {
+	opened = true
+	dir, ok := syscall.Getenv("LEGION_RAN_DIR")
+	if !ok || dir == "" {
+		return
+	}
+	at := string(number([]byte(dir+"/"), syscall.Getpid()))
+	fd, err := syscall.Open(at+".ran", syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_CLOEXEC, 0o644)
+	if err != nil {
+		return // an earlier process of the same number, or no place to write: no record
+	}
+	if syscall.Ftruncate(fd, size) != nil {
+		return
+	}
+	data, err := syscall.Mmap(fd, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	_ = syscall.Close(fd)
+	if err != nil {
+		return
+	}
+	names, err = syscall.Open(at+".tables", syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC|syscall.O_CLOEXEC|syscall.O_APPEND, 0o644)
+	if err != nil {
+		names = -1
+		return
+	}
+	file = &data[0]
+}
+
+//go:norace
+func number(b []byte, n int) []byte {
+	var digits [20]byte
+	i := len(digits)
+	for {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+		if n == 0 {
+			break
+		}
+	}
+	return append(b, digits[i:]...)
+}

@@ -1,0 +1,400 @@
+package main
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
+)
+
+// The kinds of change. The first ones change one declaration, in a way that shows in a test that depends on it. The last ones
+// change what runs before the first test.
+const (
+	panics    = "a function that panics"
+	returns   = "a function that returns zero values at once"
+	value     = "a constant with another value"
+	prints    = "a type with a new String method"
+	encodes   = "a type with a new MarshalJSON method"
+	decodes   = "a type with a new UnmarshalJSON method that panics"
+	field     = "a struct with a new exported field"
+	tag       = "a struct field with another JSON name"
+	unmethods = "a type without one of its methods"
+	plain     = "another first value of a variable that runs no code"
+	quiet     = "another first value of a variable whose first value does nothing else"
+	loud      = "another first value of a variable that counts for all"
+
+	effect  = "a first value that now has a side effect"
+	initNew = "a new init function"
+	initCut = "an init function that returns at once"
+	blank   = "a new variable without a name that has a side effect"
+	mainNew = "a new TestMain"
+)
+
+// startKinds change what runs before the first test, so no process may be kept after them.
+var startKinds = []string{effect, initNew, initCut, blank, mainNew, loud}
+
+// change is one edit. decl is the declaration that it changes, or the one whose value the new start-up code takes away. Text goes
+// into file between at and until, add goes to the end of the file, and more are new files beside it.
+type change struct {
+	kind, decl, file string
+	at, until        int
+	text, add        string
+	more             map[string]string
+	// groups is in how many of the recorded processes something ran that depends on decl.
+	groups int
+}
+
+// write makes the change in the tree and gives what puts everything back.
+func (c change) write() (restore func() error, err error) {
+	before, err := os.ReadFile(c.file)
+	if err != nil {
+		return nil, err
+	}
+	restore = func() error {
+		for name := range c.more {
+			_ = os.Remove(name)
+		}
+		return os.WriteFile(c.file, before, 0o644)
+	}
+	after := string(before[:c.at]) + c.text + string(before[c.until:])
+	if c.add != "" {
+		after += "\n" + c.add + "\n"
+	}
+	if after != string(before) {
+		err = os.WriteFile(c.file, []byte(after), 0o644)
+	}
+	for name, text := range c.more {
+		if err == nil {
+			err = os.WriteFile(name, []byte(text), 0o644)
+		}
+	}
+	if err != nil {
+		_ = restore()
+		return nil, err
+	}
+	return restore, nil
+}
+
+type finder struct {
+	file, path, clause string
+	src                []byte
+	offset             func(token.Pos) int
+	uses               map[string]analysis.Use
+}
+
+// changes finds every change of one declaration in the own packages of a program.
+func changes(b *analysis.Binary) ([]change, error) {
+	uses := map[string]analysis.Use{}
+	for _, u := range b.Uses {
+		uses[u.ID] = u
+	}
+	var out []change
+	done := map[string]bool{}
+	for _, pkg := range b.Packages {
+		if !pkg.Own {
+			continue
+		}
+		for _, name := range pkg.GoFiles {
+			if done[name] {
+				continue
+			}
+			done[name] = true
+			src, err := os.ReadFile(name)
+			if err != nil {
+				return nil, err
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			f := finder{file: name, path: pkg.Path, clause: file.Name.Name, src: src, offset: func(pos token.Pos) int { return fset.Position(pos).Offset }, uses: uses}
+			out = append(out, f.find(file)...)
+		}
+	}
+	return slices.DeleteFunc(out, func(c change) bool { _, known := uses[c.decl]; return !known }), nil
+}
+
+func (f finder) find(file *ast.File) (out []change) {
+	inits := 0
+	for _, d := range file.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Name.Name == "init" && d.Recv == nil && d.Body != nil {
+				at := f.offset(d.Body.Lbrace) + 1
+				out = append(out, change{kind: initCut, decl: f.path + ".init#" + filepath.Base(f.file) + "#" + strconv.Itoa(inits), file: f.file, at: at, until: at, text: " return; "})
+				inits++
+				continue
+			}
+			out = append(out, f.function(d)...)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch spec := spec.(type) {
+				case *ast.TypeSpec:
+					out = append(out, f.typ(spec)...)
+				case *ast.ValueSpec:
+					out = append(out, f.values(d.Tok, spec)...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (f finder) text(n ast.Node) string { return string(f.src[f.offset(n.Pos()):f.offset(n.End())]) }
+
+func (f finder) function(d *ast.FuncDecl) []change {
+	if d.Body == nil || d.Name.Name == "_" || d.Name.Name == "TestMain" {
+		return nil
+	}
+	id := f.path + "." + d.Name.Name
+	if d.Recv != nil {
+		receiver := base(d.Recv.List[0].Type)
+		if receiver == "" {
+			return nil
+		}
+		id = f.path + ".(" + receiver + ")." + d.Name.Name
+	}
+	at := f.offset(d.Body.Lbrace) + 1
+	out := []change{{kind: panics, decl: id, file: f.file, at: at, until: at, text: ` panic("planted in ` + d.Name.Name + `"); `}}
+	var zero []string
+	if d.Type.Results != nil {
+		for _, r := range d.Type.Results.List {
+			for range max(1, len(r.Names)) {
+				zero = append(zero, "*new("+f.text(r.Type)+")")
+			}
+		}
+	}
+	out = append(out, change{kind: returns, decl: id, file: f.file, at: at, until: at, text: " return " + strings.Join(zero, ", ") + "; "})
+	if d.Recv != nil {
+		switch d.Name.Name {
+		case "String", "Error", "MarshalJSON", "UnmarshalJSON", "MarshalText", "UnmarshalText", "Unwrap", "Is", "As", "LogValue", "Format":
+			name := f.offset(d.Name.Pos())
+			out = append(out, change{kind: unmethods, decl: id, file: f.file, at: name, until: name + len(d.Name.Name), text: "Planted" + d.Name.Name})
+		}
+	}
+	return out
+}
+
+func base(t ast.Expr) string {
+	switch t := t.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.StarExpr:
+		return base(t.X)
+	case *ast.ParenExpr:
+		return base(t.X)
+	case *ast.IndexExpr:
+		return base(t.X)
+	case *ast.IndexListExpr:
+		return base(t.X)
+	}
+	return ""
+}
+
+func (f finder) typ(s *ast.TypeSpec) []change {
+	if _, isInterface := s.Type.(*ast.InterfaceType); isInterface || s.TypeParams != nil || s.Assign.IsValid() {
+		return nil
+	}
+	name, id := s.Name.Name, f.path+"."+s.Name.Name
+	with := func(kind, add string) change { return change{kind: kind, decl: id, file: f.file, add: add} }
+	out := []change{
+		with(prints, "func ("+name+`) String() string { return "planted" }`),
+		with(encodes, "func ("+name+") MarshalJSON() ([]byte, error) { return []byte(\"\\\"planted\\\"\"), nil }"),
+		with(decodes, "func (*"+name+") UnmarshalJSON([]byte) error { panic(\"planted in "+name+"\") }"),
+	}
+	st, ok := s.Type.(*ast.StructType)
+	if !ok {
+		return out
+	}
+	at := f.offset(st.Fields.Closing)
+	out = append(out, change{kind: field, decl: id, file: f.file, at: at, until: at, text: "\nPlanted int\n"})
+	for _, one := range st.Fields.List {
+		if one.Tag != nil && strings.Contains(one.Tag.Value, `json:"`) {
+			from := f.offset(one.Tag.Pos()) + strings.Index(one.Tag.Value, `json:"`) + len(`json:"`)
+			out = append(out, change{kind: tag, decl: id, file: f.file, at: from, until: from, text: "planted_"})
+		}
+	}
+	return out
+}
+
+func (f finder) values(tok token.Token, s *ast.ValueSpec) []change {
+	var out []change
+	for i, v := range s.Values {
+		if i >= len(s.Names) || s.Names[i].Name == "_" {
+			continue
+		}
+		id := f.path + "." + s.Names[i].Name
+		kind := value
+		if u := f.uses[id]; tok == token.VAR {
+			switch {
+			case u.Quiet:
+				kind = quiet
+			case u.Runs:
+				kind = loud
+			default:
+				kind = plain
+			}
+		}
+		var lit *ast.BasicLit
+		ast.Inspect(v, func(n ast.Node) bool {
+			if l, ok := n.(*ast.BasicLit); ok && lit == nil {
+				lit = l
+			}
+			return lit == nil
+		})
+		if lit == nil {
+			continue
+		}
+		c := change{kind: kind, decl: id, file: f.file, at: f.offset(lit.Pos()), until: f.offset(lit.End())}
+		switch lit.Kind {
+		case token.INT, token.FLOAT:
+			c.text = "(" + lit.Value + "+1)"
+		case token.STRING:
+			text, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				continue
+			}
+			c.text = strconv.Quote(text + "planted")
+		default:
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// start makes changes of what runs before the first test. Each takes the value of a variable away on which a recorded process
+// depends, so a rule that does not see the new start-up code keeps a process that fails.
+func start(b *analysis.Binary, groups func(id string) int, random *rand.Rand, each int) ([]change, error) {
+	type pkg struct {
+		path, clause, dir string
+		test              bool
+		victims           []string
+		quiet             []change
+		main              bool
+	}
+	uses := map[string]analysis.Use{}
+	for _, u := range b.Uses {
+		uses[u.ID] = u
+	}
+	var pkgs []*pkg
+	done := map[string]bool{}
+	for _, p := range b.Packages {
+		if !p.Own || done[p.Path] {
+			continue
+		}
+		done[p.Path] = true
+		of := map[bool]*pkg{}
+		for _, name := range p.GoFiles {
+			src, err := os.ReadFile(name)
+			if err != nil {
+				return nil, err
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			test := strings.HasSuffix(name, "_test.go")
+			in := of[test]
+			if in == nil {
+				in = &pkg{path: p.Path, clause: file.Name.Name, dir: p.Dir, test: test}
+				of[test] = in
+				pkgs = append(pkgs, in)
+			}
+			for _, d := range file.Decls {
+				g, ok := d.(*ast.GenDecl)
+				if !ok || g.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range g.Specs {
+					s := spec.(*ast.ValueSpec)
+					for i, n := range s.Names {
+						id := p.Path + "." + n.Name
+						if n.Name == "_" || i >= len(s.Values) {
+							continue
+						}
+						if groups(id) > 0 {
+							in.victims = append(in.victims, n.Name)
+						}
+						if uses[id].Quiet {
+							at, until := fset.Position(s.Values[i].Pos()).Offset, fset.Position(s.Values[i].End()).Offset
+							in.quiet = append(in.quiet, change{kind: effect, file: name, at: at, until: until, text: "planted(" + string(src[at:until]) + ")"})
+						}
+					}
+				}
+			}
+			in.main = in.main || uses[p.Path+".TestMain"].ID != ""
+		}
+	}
+	pkgs = slices.DeleteFunc(pkgs, func(p *pkg) bool { return len(p.victims) == 0 })
+	if len(pkgs) == 0 {
+		return nil, nil
+	}
+	var out []change
+	for _, kind := range []string{effect, initNew, blank, mainNew} {
+		for range each * 20 {
+			if count(out, kind) == each {
+				break
+			}
+			p := pkgs[random.IntN(len(pkgs))]
+			victim := p.victims[random.IntN(len(p.victims))]
+			name, more := filepath.Join(p.dir, "zz_planted.go"), "import \"reflect\"\n\nfunc plantedReset() { reflect.ValueOf(&"+victim+").Elem().SetZero() }\n\n"
+			if p.test {
+				name = filepath.Join(p.dir, "zz_planted_test.go")
+			}
+			c := change{kind: kind}
+			switch kind {
+			case effect:
+				if len(p.quiet) == 0 {
+					continue
+				}
+				c = p.quiet[random.IntN(len(p.quiet))]
+				if strings.HasPrefix(strings.TrimPrefix(c.text, "planted("), "nil") {
+					continue
+				}
+				more += "func planted[T any](v T) T { plantedReset(); return v }\n"
+			case initNew:
+				more += "func init() { plantedReset() }\n"
+			case blank:
+				more += "var _ = func() int { plantedReset(); return 0 }()\n"
+			case mainNew:
+				if p.main || p.path != b.Path && p.path != b.Path+"_test" || !p.test {
+					continue
+				}
+				more = strings.Replace(more, "import \"reflect\"", "import (\n\t\"os\"\n\t\"reflect\"\n\t\"testing\"\n)", 1) + "func TestMain(m *testing.M) { plantedReset(); os.Exit(m.Run()) }\n"
+			}
+			if c.file == "" {
+				for _, q := range b.Packages {
+					if q.Path == p.path && len(q.GoFiles) > 0 {
+						c.file = q.GoFiles[0]
+					}
+				}
+			}
+			c.decl, c.more = p.path+"."+victim, map[string]string{name: "package " + p.clause + "\n\n" + more}
+			if slices.ContainsFunc(out, func(o change) bool { return o.kind == c.kind && o.decl == c.decl && o.file == c.file && o.at == c.at }) {
+				continue
+			}
+			c.groups = groups(c.decl)
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func count(list []change, kind string) (n int) {
+	for _, c := range list {
+		if c.kind == kind {
+			n++
+		}
+	}
+	return n
+}

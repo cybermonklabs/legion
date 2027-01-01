@@ -1,0 +1,25 @@
+#include "textflag.h"
+
+// func cas(p *uint32, old, new uint32) bool
+TEXT ·cas(SB), NOSPLIT, $0-17
+	MOVQ p+0(FP), BX
+	MOVL old+8(FP), AX
+	MOVL new+12(FP), CX
+	LOCK
+	CMPXCHGL CX, 0(BX)
+	SETEQ ret+16(FP)
+	RET
+
+// func load(p *uint32) uint32
+TEXT ·load(SB), NOSPLIT, $0-12
+	MOVQ p+0(FP), BX
+	MOVL 0(BX), AX
+	MOVL AX, ret+8(FP)
+	RET
+
+// func store(p *uint32, v uint32)
+TEXT ·store(SB), NOSPLIT, $0-12
+	MOVQ p+0(FP), BX
+	MOVL v+8(FP), AX
+	XCHGL AX, 0(BX)
+	RET

@@ -1,0 +1,287 @@
+package groups_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
+	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
+	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
+)
+
+var files = map[string]string{
+	"go.mod": "module example.com/m\n\ngo 1.26\n",
+	"low/low.go": `package low
+
+import "errors"
+
+var ErrGone = errors.New("gone")
+var Wrapped = []error{ErrGone}
+var Unused = errors.New("unused")
+var Count = register("low")
+
+var names []string
+
+func register(name string) int { names = append(names, name); return len(names) }
+
+type Kind int
+
+const Limit = 3
+
+func Small(n int) bool { return n < Limit }
+func Never() string    { return "never" }
+func (k Kind) Twice() Kind { return k * 2 }
+`,
+	"m.go": `package m
+
+import (
+	"fmt"
+
+	"example.com/m/low"
+)
+
+var later = func() string { return "later" }
+
+func init() { fmt.Sprint("start") }
+
+func Gone() error          { return low.Wrapped[0] }
+func Show(k low.Kind) string { return fmt.Sprint(k) }
+func Later() string        { return later() }
+`,
+	"m_test.go": `package m
+
+import (
+	"testing"
+
+	"example.com/m/low"
+)
+
+func TestGone(t *testing.T)  { t.Log(Gone()) }
+func TestShow(t *testing.T)  { t.Log(Show(low.Kind(2))) }
+func TestSmall(t *testing.T) { t.Log(low.Small(2)) }
+func TestLater(t *testing.T) { t.Log(Later()) }
+func TestFails(t *testing.T) { t.Error("fails") }
+`,
+}
+
+func module(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "-mod=mod")
+	for name, text := range files {
+		write(t, dir, name, text)
+	}
+	return dir
+}
+
+func write(t *testing.T, dir, name, text string) {
+	t.Helper()
+	at := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func load(t *testing.T, dir string, o analysis.Options) (*analysis.Binary, *groups.Program) {
+	t.Helper()
+	b, err := analysis.Load(context.Background(), dir, ".", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := groups.Of(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, p
+}
+
+// record runs these tests in one process of the program with flags, and gives its record.
+func record(t *testing.T, dir string, b *analysis.Binary, p *groups.Program, race bool, tests ...string) *groups.Record {
+	t.Helper()
+	program, tables := build(t, dir, b, race)
+	ran := t.TempDir()
+	cmd := exec.Command(program, "-test.run=^("+strings.Join(tests, "|")+")$")
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	processes, err := tables.Read(ran)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(processes) != 1 || len(processes[cmd.Process.Pid]) == 0 {
+		t.Fatalf("the process %d left %v", cmd.Process.Pid, processes)
+	}
+	r, err := p.Record(tests, processes[cmd.Process.Pid])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *flags.Tables) {
+	t.Helper()
+	out := t.TempDir()
+	overlay, tables, err := flags.Write(out, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(out, "m.test")
+	args := []string{"test", "-c", "-overlay=" + overlay, "-o", program}
+	if race {
+		args = append(args, "-race")
+	}
+	cmd := exec.Command("go", append(args, ".")...)
+	cmd.Dir = dir
+	if text, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	return program, tables
+}
+
+func TestAProcessSaysWhatItRan(t *testing.T) {
+	for _, race := range []bool{false, true} {
+		dir := module(t)
+		b, p := load(t, dir, analysis.Options{Race: race})
+		r := record(t, dir, b, p, race, "TestGone", "TestLater")
+		for id, want := range map[string]bool{
+			"example.com/m.TestGone": true, "example.com/m.Gone": true, "example.com/m.TestLater": true, "example.com/m.Later": true,
+			"example.com/m.later": true, "example.com/m.init#m.go#0": true, "example.com/m/low.register": true,
+			"example.com/m.TestShow": false, "example.com/m.Show": false, "example.com/m/low.Small": false, "example.com/m/low.Never": false,
+		} {
+			if _, ok := r.Ran[id]; ok != want {
+				t.Errorf("race %v: %s ran: %v, want %v", race, id, ok, want)
+			}
+		}
+	}
+}
+
+// TestAProcessHoldsOnlyWhileNothingItRanMoved makes one change after the other to the same program.
+func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
+	dir := module(t)
+	b, before := load(t, dir, analysis.Options{})
+	gone := record(t, dir, b, before, false, "TestGone")
+	rest := record(t, dir, b, before, false, "TestShow", "TestSmall", "TestLater")
+	type holds struct{ gone, rest bool }
+	neither, both := holds{}, holds{true, true}
+	for _, c := range []struct {
+		name, file, old, new string
+		today, byUse         holds
+	}{
+		{"nothing", "m.go", "package m", "package m // a comment", both, both},
+		{"a function that one ran", "m.go", "return low.Wrapped[0]", "return nil", holds{false, true}, holds{false, true}},
+		{"a function that none ran", "low/low.go", `return "never"`, `return "ever"`, both, both},
+		{"a constant behind a function", "low/low.go", "Limit = 3", "Limit = 1", holds{true, false}, holds{true, false}},
+		{"a function literal in a variable", "m.go", `return "later"`, `return "now"`, holds{true, false}, holds{true, false}},
+		{"a first value that one uses through another variable", "low/low.go", `New("gone")`, `New("lost")`, neither, holds{false, true}},
+		{"a first value that none uses", "low/low.go", `New("unused")`, `New("still unused")`, neither, both},
+		{"a first value that calls our own code", "low/low.go", `register("low")`, `register("lower")`, neither, neither},
+		{"a first value that now has a side effect", "low/low.go", `= errors.New("unused")`, `= func() error { names = nil; return nil }()`, neither, neither},
+		{"an init function", "m.go", `Sprint("start")`, `Sprint("go")`, neither, neither},
+		{"a new init function", "m.go", "package m\n", "package m\n\nfunc init() { later = nil }\n", neither, neither},
+		{"a new variable without a name", "m.go", "package m\n", "package m\n\nvar _ = Later()\n", neither, neither},
+		{"a new TestMain", "m_test.go", "func TestGone", "func TestMain(m *testing.M) { m.Run() }\nfunc TestGone", neither, neither},
+		{"a new method of a type", "low/low.go", "type Kind int", "type Kind int\n\nfunc (k Kind) String() string { return \"kind\" }", holds{true, false}, holds{true, false}},
+		{"another test", "m_test.go", "func TestGone", "func TestNew(t *testing.T) {}\nfunc TestGone", both, both},
+		{"a test that went away", "m_test.go", `func TestSmall(t *testing.T) { t.Log(low.Small(2)) }`, "", holds{true, false}, holds{true, false}},
+		{"a package from outside that is new", "m.go", "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"expvar\"\n", neither, neither},
+		{"the version of the language", "go.mod", "go 1.26", "go 1.25", neither, neither},
+	} {
+		if strings.Count(files[c.file], c.old) < 1 {
+			t.Fatalf("%s: %s holds no %q", c.name, c.file, c.old)
+		}
+		write(t, dir, c.file, strings.Replace(files[c.file], c.old, c.new, 1))
+		_, now := load(t, dir, analysis.Options{})
+		if now.Unknown != "" {
+			t.Fatalf("%s: %s", c.name, now.Unknown)
+		}
+		for _, rule := range []groups.Rule{{}, {StartByUse: true}} {
+			want := c.today
+			if rule.StartByUse {
+				want = c.byUse
+			}
+			one, why := gone.Holds(now, rule)
+			other, whyOther := rest.Holds(now, rule)
+			if (holds{one, other}) != want {
+				t.Errorf("%s, %+v: %v (%s) and %v (%s), want %+v", c.name, rule, one, why, other, whyOther, want)
+			}
+		}
+		write(t, dir, c.file, files[c.file])
+	}
+}
+
+// TestTheRaceDetectorStillSeesARace checks that the flags order no two goroutines: two that race each run the same function first.
+func TestTheRaceDetectorStillSeesARace(t *testing.T) {
+	dir := module(t)
+	write(t, dir, "m_test.go", `package m
+
+import (
+	"testing"
+	"time"
+)
+
+var shared int
+
+func add() { shared++ }
+
+func TestRace(t *testing.T) {
+	done := make(chan bool)
+	go func() { add(); done <- true }()
+	time.Sleep(50 * time.Millisecond)
+	add()
+	<-done
+}
+`)
+	b, _ := load(t, dir, analysis.Options{Race: true})
+	program, _ := build(t, dir, b, true)
+	cmd := exec.Command(program)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "DATA RACE") {
+		t.Fatalf("no race: %v\n%s", err, out)
+	}
+}
+
+// TestAKilledProcessHasSaidWhatItRan kills a process in the middle of a test.
+func TestAKilledProcessHasSaidWhatItRan(t *testing.T) {
+	dir := module(t)
+	write(t, dir, "m_test.go", "package m\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHangs(t *testing.T) { Gone(); println(\"ran\"); time.Sleep(time.Hour) }\n")
+	b, _ := load(t, dir, analysis.Options{})
+	program, tables := build(t, dir, b, false)
+	ran := t.TempDir()
+	cmd := exec.Command(program)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
+	said, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
+	if _, err := said.Read(make([]byte, 4)); err != nil {
+		t.Fatal(err)
+	}
+	stop.Stop()
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	processes, err := tables.Read(ran)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(processes[cmd.Process.Pid], "example.com/m.Gone") {
+		t.Errorf("the process says that it ran %v", processes[cmd.Process.Pid])
+	}
+}

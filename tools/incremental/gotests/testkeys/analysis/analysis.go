@@ -25,11 +25,14 @@ type Use = keys.Use
 // Place is where a declaration stands.
 type Place = keys.Place
 
+// Start is one package of the binary with what it runs before the first test.
+type Start = keys.Start
+
 // Package is one package of the binary.
 type Package = golist.Package
 
 // Format names the encoding and the meaning of a Binary.
-const Format = "go-analysis/v6"
+const Format = "go-analysis/v7"
 
 // Options are how the test binary is built, and where the analysis of its packages is kept.
 type Options struct {
@@ -109,6 +112,8 @@ type Binary struct {
 	// Settings and Inits are the lines that Build and Order hash, for a person who asks what moved.
 	Settings []string `json:"settings"`
 	Inits    []string `json:"inits"`
+	// Starts are what Inits say, for a program.
+	Starts []Start `json:"starts"`
 }
 
 // Load analyses the test binary of the package that pattern names, from dir.
@@ -152,7 +157,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	}
 	slices.Sort(b.Tests)
 	b.Tests = slices.Compact(b.Tests)
-	b.Settings, b.Inits = res.Graph.Settings(), res.Graph.InitOrder()
+	b.Settings, b.Inits, b.Starts = res.Graph.Settings(), res.Graph.InitOrder(), res.Graph.Starts()
 	b.Build = store.Key(append([]string{"go-build/v2"}, b.Settings...)...)
 	b.Order = store.Key(append([]string{"go-order/v1"}, b.Inits...)...)
 	b.Uses, b.Closed = res.Graph.Uses(), res.Graph.DeclKeys()
