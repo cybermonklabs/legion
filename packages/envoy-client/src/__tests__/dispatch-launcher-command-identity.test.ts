@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDeclareWaitCommand } from "../dispatch-launcher-cli";
 import { runReportCommand } from "../dispatch-launcher-report";
-import { readTaskFile, writeTaskFile } from "../dispatch-saved-request";
+import { writeTaskFile } from "../dispatch-saved-request";
 import type { LauncherWireLine } from "../launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
 

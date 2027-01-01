@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
-import type { Server } from "node:http";
-import { createServer as createUnixServer, type Server as NetServer } from "node:net";
+import { createServer as createUnixServer } from "node:net";
 import { join } from "node:path";
 import { type DispatchCliIo, runDispatchCli } from "../dispatch-cli";
 import { runDeclareWaitCommand, runReportCommand } from "../dispatch-launcher-cli";
 import { readSavedRequest } from "../dispatch-saved-request";
-import type { LauncherWireLine } from "../launcher-client";
 import {
   AGENT_IDENTITY,
   cleanupAll,

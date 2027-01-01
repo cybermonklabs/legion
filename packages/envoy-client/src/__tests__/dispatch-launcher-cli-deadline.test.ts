@@ -1,7 +1,5 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
-import { createServer as createUnixServer, type Server as NetServer } from "node:net";
 import { join } from "node:path";
 import {
   type PullRequestMeta,
@@ -12,7 +10,6 @@ import {
 import { checkCommitPushed, StreamingCommitMatcher } from "../dispatch-launcher-commit-check";
 import { sendToDispatch } from "../dispatch-launcher-send";
 import { readSavedRequest } from "../dispatch-saved-request";
-import type { LauncherWireLine } from "../launcher-client";
 import {
   AGENT_IDENTITY,
   cleanupAll,
@@ -20,7 +17,6 @@ import {
   echoKeyResponse,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
-  STARTED_TASK,
   tempDir,
   writeStartedTask,
 } from "./launcher-test-support";
@@ -436,14 +432,19 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
     const origPath = process.env.PATH;
     try {
       process.env.PATH = `${binDir}:${origPath}`;
+      jest.useFakeTimers();
       const qp = stubPull("not_found");
-      expect(await checkCommitPushed("unused", "test/repo", 1, "d".repeat(40), qp)).toBe(
-        "unreachable"
-      );
+      const result = checkCommitPushed("unused", "test/repo", 1, "d".repeat(40), qp);
+      jest.advanceTimersByTime(14_999);
+      await Promise.resolve();
+      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+      jest.advanceTimersByTime(1);
+      expect(await result).toBe("unreachable");
     } finally {
+      jest.useRealTimers();
       process.env.PATH = origPath;
     }
-  }, 30_000);
+  });
 
   test("unreachable: child spawn error from missing executable", async () => {
     const emptyBinDir = join(tempDir(), "empty-bin");

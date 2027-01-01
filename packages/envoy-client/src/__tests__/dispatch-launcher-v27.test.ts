@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer as createUnixServer, type Server as NetServer } from "node:net";
+import { createServer as createUnixServer } from "node:net";
 import { join } from "node:path";
 
 import { runDeclareWaitCommand } from "../dispatch-launcher-cli";
 import { sendToDispatch } from "../dispatch-launcher-send";
 import { runTaskStartCommand } from "../dispatch-launcher-task-start-command";
 import { readSavedRequest, saveRequest } from "../dispatch-saved-request";
-import type { LauncherWireLine } from "../launcher-client";
 import {
   AGENT_IDENTITY,
   cleanupAll,
@@ -15,7 +14,6 @@ import {
   echoKeyResponse,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
-  STARTED_TASK,
   tempDir,
   trackServer,
   writeStartedTask,
