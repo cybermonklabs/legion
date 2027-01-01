@@ -627,11 +627,8 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 		Merges: new(false), Needs: []string{"test"}, Attests: []string{"test"}}
 	launch := r.importHandoffWorker(tester, test, reviewTask)
 	r.testerCheck(tester, head, "pass")
-	testwait.Eventually(t, "the tester's pull head to have a current check projection", func() bool {
-		snapshot := readTypedPlan(t, r.taskClient, r.a7)
-		return slices.ContainsFunc(snapshot.Checks, func(set dispatch.WorkflowCheckSet) bool {
-			return set.Repository == liveRepo && set.Head == head && set.Serial > 0 && set.Current
-		})
+	testwait.Eventually(t, "the tester's recorded check to pass at the pull head", func() bool {
+		return handoffCheckPasses(readTypedPlan(t, r.taskClient, r.a7), head)
 	})
 	r.awaitImportedHandoffPrompt(tester, launch)
 	facts := report.Facts{Summary: "Every criterion holds.", Verdict: "pass", Commit: *completion.Commit, Body: *completion.Report}
@@ -733,14 +730,29 @@ func (r *handoffRecordsLive) awaitTesterDecision(receipt report.Receipt, want st
 	t.Helper()
 	var a dispatch.WorkflowAttempt
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
-		var found bool
-		a, found = taskAttemptOf(readTypedPlan(t, r.taskClient, receipt.Issue), receipt.Run)
-		return found && a.Decision == want && a.TestedCommit == receipt.Commit && a.CheckSerial > 0
+		view := readTypedPlan(t, r.taskClient, receipt.Issue)
+		a, _ = taskAttemptOf(view, receipt.Run)
+		if a.Decision != want || a.TestedCommit != receipt.Commit || a.CheckSerial == 0 {
+			return false
+		}
+		if want == "fail" {
+			return slices.Contains(a.ChecksNotPassed, handoffRecordsCheck)
+		}
+		return a.PassStands && handoffCheckPasses(view, receipt.Commit)
 	}) {
 		t.Fatalf("test report %s at %s: decision %q from checks at %s with serial %d, want %s",
 			receipt.ID, receipt.Commit, a.Decision, a.TestedCommit, a.CheckSerial, want)
 	}
 	r.note("Dispatch decided %s for test report %s from the checks at %s", want, receipt.ID, receipt.Commit)
+}
+
+func handoffCheckPasses(view dispatch.WorkflowSnapshot, head string) bool {
+	return slices.ContainsFunc(view.Checks, func(set dispatch.WorkflowCheckSet) bool {
+		return set.Repository == liveRepo && set.Head == head && set.Serial > 0 && set.Current &&
+			slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
+				return check.ID == handoffRecordsCheck && check.State == "yes" && check.Cursor > 0
+			})
+	})
 }
 
 func (r *handoffRecordsLive) testerCheck(tester *handoffClaimant, head, verdict string) {
