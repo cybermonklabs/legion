@@ -909,14 +909,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if intentNamesActor {
-		if _, err := tx.Exec(r.Context(), `
-			update message_deliveries set session_id = $3 where message_id = $1 and attempt = $2
-		`, message.ID, input.Attempt, actor.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		attempt.SessionID = actor.ID
 	}
+	session := s.answeredBy(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -976,9 +971,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		updated, err := core.ScanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, error_author = $4, session_id = $5 where message_id = $1 and attempt = $2
 			returning `+core.MessageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error, errorAuthor,
+			message.ID, input.Attempt, *input.Error, errorAuthor, session,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1006,11 +1001,11 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, session_id = $4
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID)
+			`, message.ID, input.Attempt, reply.ID, session)
 			return queueAnsweredDelivery(b, answeredDelivery{
-				session: attempt.SessionID, was: attempt.State,
+				session: session, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID)
 		}); err != nil {
 			s.WriteHandlerError(w, r, err)

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Classify administrator token revocation as a credential operation in the controller scenario's checks.
+time: 2026-12-29T08:42:00Z
+custom:
+  Issue: admin-token-revoke

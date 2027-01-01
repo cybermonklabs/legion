@@ -200,7 +200,7 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	defer cancel()
 	stopClose := context.AfterFunc(ctx, conn.Close)
 	defer stopClose()
-	js, err := conn.JetStream(nats.MaxWait(storeCheckBound))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(storeCheckBound))
 	if err != nil {
 		return err
 	}
